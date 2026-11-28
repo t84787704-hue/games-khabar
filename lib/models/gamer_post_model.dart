@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../data/fallback_images.dart';
 import 'gamer_user_model.dart';
 
 class GamerPost {
@@ -55,9 +56,26 @@ class GamerPost {
     this.isVerified = false,
     this.isDemoAccount = false,
     this.createdAt,
-  }) : imageUrl = imageUrl ?? mediaUrl;
+  }) : imageUrl = (imageUrl != null && imageUrl != '')
+            ? imageUrl
+            : ((mediaUrl != null && mediaUrl != '') ? mediaUrl : null);
 
-  String? get mediaUrl => imageUrl ?? videoUrl;
+  String? get mediaUrl => (imageUrl != null && imageUrl!.trim().isNotEmpty)
+      ? imageUrl
+      : ((videoUrl != null && videoUrl!.trim().isNotEmpty) ? videoUrl : null);
+
+  static String? sanitizePostMediaUrl(dynamic raw, {bool isSteamNews = false}) {
+    if (raw == null) return null;
+    final clean = raw.toString().trim();
+    if (clean.isEmpty || clean.toLowerCase() == 'null') return null;
+    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+      return null;
+    }
+    if (!isSteamNews && isFallbackGameArtUrl(clean)) {
+      return null;
+    }
+    return clean;
+  }
 
   GamerRankBadge getRankBadge() {
     final lowerRank = userRank.toLowerCase().trim();
@@ -117,17 +135,29 @@ class GamerPost {
         created = (rawCreated as dynamic).toDate();
       } catch (_) {}
     }
+
+    final bool isSteamNews = data['is_steam_news'] == true ||
+        data['user_id']?.toString() == 'system_steam';
+    final String? cleanVideo = sanitizePostMediaUrl(
+      data['video_url'] ?? data['videoUrl'],
+      isSteamNews: isSteamNews,
+    );
+    final String? cleanImage = sanitizePostMediaUrl(
+      data['image_url'] ??
+          data['imageUrl'] ??
+          (cleanVideo == null ? (data['media_url'] ?? data['mediaUrl']) : null),
+      isSteamNews: isSteamNews,
+    );
+
     return GamerPost(
       postId: (data['id'] ?? data['post_id'] ?? data['postId'] ?? '').toString(),
       userId: (data['user_id'] ?? data['userId'] ?? '').toString(),
       username: (data['username'] ?? 'gamer').toString(),
-      // FIX: user_avatar ko priority, empty check ke saath
       userPhoto: (data['user_avatar'] ?? data['userPhoto'] ?? data['avatar_url'] ?? '').toString(),
-      // FIX: display_name (snake_case) ko priority
       displayName: (data['display_name'] ?? data['displayName'] ?? data['username'] ?? 'Gamer').toString(),
       text: (data['content'] ?? data['text'] ?? '').toString(),
-      imageUrl: (data['image_url'] ?? data['imageUrl'] ?? data['media_url']) as String?,
-      videoUrl: (data['video_url'] ?? data['videoUrl'] ?? data['mediaUrl']) as String?,
+      imageUrl: cleanImage,
+      videoUrl: cleanVideo,
       gameTag: (data['game'] ?? data['gameTag'] ?? data['game_tag'] ?? 'BGMI').toString(),
       userRank: (data['userRank'] ?? data['user_rank'] ?? 'Ace').toString(),
       userKd: (data['userKd'] ?? data['user_kd'] as num?)?.toDouble() ?? 0.0,
@@ -141,7 +171,10 @@ class GamerPost {
       originalAuthorUsername: (data['original_author_username'] ?? data['originalAuthorUsername'])?.toString(),
       originalAuthorAvatar: (data['original_author_avatar'] ?? data['originalAuthorAvatar'])?.toString(),
       originalContent: (data['original_content'] ?? data['originalContent'])?.toString(),
-      originalImageUrl: (data['original_image_url'] ?? data['originalImageUrl'])?.toString(),
+      originalImageUrl: sanitizePostMediaUrl(
+        data['original_image_url'] ?? data['originalImageUrl'],
+        isSteamNews: isSteamNews,
+      ),
       isVerified: data['isVerified'] == true || data['is_verified'] == true,
       isDemoAccount: data['isDemoAccount'] == true || data['is_demo_account'] == true,
       createdAt: created,
@@ -162,61 +195,27 @@ class GamerPost {
         docId = data['postId']?.toString() ?? data['id']?.toString() ?? '';
       }
     }
-    DateTime? created;
-    final rawCreated = data['createdAt'] ?? data['created_at'];
-    if (rawCreated != null) {
-      if (rawCreated is DateTime) {
-        created = rawCreated;
-      } else if (rawCreated is String) {
-        created = DateTime.tryParse(rawCreated);
-      } else {
-        try {
-          created = (rawCreated as dynamic).toDate();
-        } catch (_) {}
-      }
-    }
-    return GamerPost(
-      postId: (data['postId'] ?? data['id'] ?? docId).toString(),
-      userId: (data['userId'] ?? data['user_id'] ?? '').toString(),
-      username: (data['username'] ?? 'gamer').toString(),
-      // FIX: user_avatar ko priority
-      userPhoto: (data['user_avatar'] ?? data['userPhoto'] ?? data['avatar_url'] ?? '').toString(),
-      // FIX: display_name (snake_case) ko priority
-      displayName: (data['display_name'] ?? data['displayName'] ?? data['username'] ?? 'Gamer').toString(),
-      text: (data['text'] ?? data['content'] ?? '').toString(),
-      imageUrl: (data['imageUrl'] ?? data['image_url']) as String?,
-      videoUrl: (data['videoUrl'] ?? data['video_url'] ?? data['mediaUrl']) as String?,
-      gameTag: (data['gameTag'] ?? data['game'] ?? 'BGMI').toString(),
-      userRank: (data['user_rank'] ?? data['userRank'] ?? 'Ace').toString(),
-      userKd: (data['userKd'] ?? data['user_kd'] as num?)?.toDouble() ?? 0.0,
-      likesCount: (data['likesCount'] ?? data['likes_count'] as num?)?.toInt() ?? 0,
-      commentsCount: (data['commentsCount'] ?? data['comments_count'] as num?)?.toInt() ?? 0,
-      repostsCount: (data['reposts_count'] ?? data['repostsCount'] ?? data['shares_count'] as num?)?.toInt() ?? 0,
-      isRepost: data['is_repost'] == true || data['isRepost'] == true,
-      repostOfId: (data['repost_of_id'] ?? data['repostOfId'])?.toString(),
-      repostType: (data['repost_type'] ?? data['repostType'])?.toString(),
-      originalAuthorId: (data['original_author_id'] ?? data['originalAuthorId'])?.toString(),
-      originalAuthorUsername: (data['original_author_username'] ?? data['originalAuthorUsername'])?.toString(),
-      originalAuthorAvatar: (data['original_author_avatar'] ?? data['originalAuthorAvatar'])?.toString(),
-      originalContent: (data['original_content'] ?? data['originalContent'])?.toString(),
-      originalImageUrl: (data['original_image_url'] ?? data['originalImageUrl'])?.toString(),
-      isVerified: data['isVerified'] == true || data['is_verified'] == true,
-      isDemoAccount: data['isDemoAccount'] == true || data['is_demo_account'] == true,
-      createdAt: created,
-    );
+    return GamerPost.fromMap({
+      ...data,
+      if ((data['id'] ?? data['postId'] ?? data['post_id']) == null && docId.isNotEmpty)
+        'id': docId,
+    });
   }
 
   // SUPABASE MAP
   Map<String, dynamic> toMap() {
+    final cleanImg = sanitizePostMediaUrl(imageUrl);
+    final cleanVid = sanitizePostMediaUrl(videoUrl);
+    final cleanOrigImg = sanitizePostMediaUrl(originalImageUrl);
     return {
       'user_id': userId,
       'username': username,
       'user_avatar': userPhoto,
       'display_name': displayName,
       'content': text,
-      'image_url': imageUrl,
-      'video_url': videoUrl,
-      'media_url': videoUrl,
+      'image_url': cleanImg,
+      'video_url': cleanVid,
+      'media_url': cleanImg ?? cleanVid,
       'game': gameTag,
       'game_tag': gameTag,
       'user_rank': userRank,
@@ -232,7 +231,7 @@ class GamerPost {
       'original_author_username': originalAuthorUsername,
       'original_author_avatar': originalAuthorAvatar,
       'original_content': originalContent,
-      'original_image_url': originalImageUrl,
+      'original_image_url': cleanOrigImg,
       'is_verified': isVerified,
       'is_demo_account': isDemoAccount,
     };

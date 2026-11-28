@@ -775,8 +775,9 @@ class GamerSocialService {
     final postContent = text.isNotEmpty ? text : (content ?? '');
     final finalGame =
         (gameTag.isNotEmpty && gameTag != 'BGMI') ? gameTag : (game ?? gameTag);
-    final finalMedia = imageUrl ?? mediaUrl;
-    final finalVideo = videoUrl;
+    final String? finalMedia = GamerPost.sanitizePostMediaUrl(imageUrl) ??
+        GamerPost.sanitizePostMediaUrl(mediaUrl);
+    final String? finalVideo = GamerPost.sanitizePostMediaUrl(videoUrl);
 
     await _ensureUserExists(
       userId: effectiveUserId,
@@ -1033,6 +1034,13 @@ class GamerSocialService {
     final isQuote = quoteText != null && quoteText.trim().isNotEmpty;
     final finalContent = isQuote ? quoteText.trim() : (originalContent ?? '');
     final finalGame = (originalGame != null && originalGame.isNotEmpty) ? originalGame : 'BGMI';
+    final bool isOrigSteam = originalAuthorId == 'system_steam' ||
+        originalPostId.startsWith('steam_');
+    final String? cleanOrigImg = GamerPost.sanitizePostMediaUrl(
+      originalImageUrl,
+      isSteamNews: isOrigSteam,
+    );
+    final String? topLevelImg = isQuote ? null : cleanOrigImg;
 
     Map<String, dynamic>? response;
     try {
@@ -1045,8 +1053,8 @@ class GamerSocialService {
             'display_name': freshDisplayName,
             'user_avatar': freshAvatar,
             'content': finalContent,
-            'image_url': originalImageUrl,
-            'media_url': originalImageUrl,
+            'image_url': topLevelImg,
+            'media_url': topLevelImg,
             'game': finalGame,
             'likes_count': 0,
             'comments_count': 0,
@@ -1059,7 +1067,7 @@ class GamerSocialService {
             'original_author_username': originalAuthorUsername,
             'original_author_avatar': originalAuthorAvatar,
             'original_content': originalContent,
-            'original_image_url': originalImageUrl,
+            'original_image_url': cleanOrigImg,
           })
           .select()
           .single();
@@ -1077,8 +1085,8 @@ class GamerSocialService {
             'display_name': freshDisplayName,
             'user_avatar': freshAvatar,
             'content': fallbackContent,
-            'image_url': originalImageUrl,
-            'media_url': originalImageUrl,
+            'image_url': cleanOrigImg,
+            'media_url': cleanOrigImg,
             'game': finalGame,
             'likes_count': 0,
             'comments_count': 0,

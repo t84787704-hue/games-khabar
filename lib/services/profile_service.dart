@@ -58,8 +58,13 @@ class ProfileFeedItem {
           data['avatar_url']?.toString() ??
           '',
       text: data['content']?.toString() ?? data['text']?.toString() ?? '',
-      mediaUrl:
-          data['media_url']?.toString() ?? data['mediaUrl']?.toString() ?? '',
+      mediaUrl: GamerPost.sanitizePostMediaUrl(
+            data['image_url'] ??
+                data['imageUrl'] ??
+                data['media_url'] ??
+                data['mediaUrl'],
+          ) ??
+          '',
       gameTag:
           data['game']?.toString() ?? data['gameTag']?.toString() ?? 'BGMI',
       likesCount: (data['likes_count'] as num?)?.toInt() ??

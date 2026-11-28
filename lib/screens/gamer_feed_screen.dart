@@ -18,6 +18,7 @@ import '../services/r2_storage_service.dart';
 import 'gamer_profile_screen.dart';
 import 'user_search_screen.dart';
 import '../services/notification_service.dart';
+import '../services/profile_service.dart';
 import 'notifications_screen.dart';
 import '../widgets/gamer_avatar.dart';
 import '../services/theme_service.dart';
@@ -39,6 +40,8 @@ class GamerFeedScreen extends StatefulWidget {
 }
 
 class _GamerFeedScreenState extends State<GamerFeedScreen> {
+  static const String _feedCachePrefsKey = 'cached_feed_posts_v3';
+
   List<Map<String, dynamic>> posts = [];
   Map<String, Map<String, dynamic>> userProfiles = {};
   Set<String> likedPostIds = {};
@@ -61,16 +64,39 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   );
 
+  Map<String, dynamic> _sanitizeCommunityPostMap(Map<String, dynamic> raw) {
+    final map = Map<String, dynamic>.from(raw);
+    final bool isSteamNews = map['is_steam_news'] == true ||
+        map['user_id']?.toString() == 'system_steam';
+    if (isSteamNews) return map;
+
+    String? cleanUrl(dynamic val) {
+      if (val == null) return null;
+      final s = val.toString().trim();
+      if (s.isEmpty || s.toLowerCase() == 'null') return null;
+      if (!s.startsWith('http://') && !s.startsWith('https://')) return null;
+      if (isFallbackGameArtUrl(s)) return null;
+      return s;
+    }
+
+    map['image_url'] = cleanUrl(map['image_url']);
+    map['imageUrl'] = cleanUrl(map['imageUrl']);
+    map['media_url'] = cleanUrl(map['media_url']);
+    map['original_image_url'] = cleanUrl(map['original_image_url']);
+    return map;
+  }
+
   @override
   void initState() {
     super.initState();
     if (_globalCachedFeed != null && _globalCachedFeed!.isNotEmpty) {
-      posts = _globalCachedFeed!;
+      posts = _globalCachedFeed!.map(_sanitizeCommunityPostMap).toList();
       isLoading = false;
     } else {
       _loadCachedFeedFromDisk();
     }
     NewsImageResolver.onImageResolved.addListener(_onNewsImageResolved);
+    GamerSocialService().feedRefreshNotifier.addListener(_onSocialFeedRefreshed);
     _initScreen();
     _timeAgoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
@@ -79,6 +105,12 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     _thirtyMinAutoFeedTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       _runThirtyMinuteAutoFeedCycle();
     });
+  }
+
+  void _onSocialFeedRefreshed() {
+    if (mounted) {
+      _loadFeed(isPullToRefresh: true);
+    }
   }
 
   Future<void> _runThirtyMinuteAutoFeedCycle() async {
@@ -96,11 +128,13 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   Future<void> _loadCachedFeedFromDisk() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final jsonStr = prefs.getString('cached_feed_posts_v2');
+      // Purge legacy v2 cache that could contain fallback images on community posts
+      await prefs.remove('cached_feed_posts_v2');
+      final jsonStr = prefs.getString(_feedCachePrefsKey);
       if (jsonStr != null && jsonStr.isNotEmpty) {
         final List<dynamic> decoded = jsonDecode(jsonStr);
         final List<Map<String, dynamic>> diskPosts = decoded
-            .map((e) => Map<String, dynamic>.from(e))
+            .map((e) => _sanitizeCommunityPostMap(Map<String, dynamic>.from(e)))
             .where((p) => !_isRewardOrInvalidNewsPost(p))
             .toList();
         if (diskPosts.isNotEmpty && mounted && posts.isEmpty) {
@@ -114,7 +148,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       debugPrint('[FeedCache] Corrupt cache detected, clearing automatically: $e');
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.remove('cached_feed_posts_v2');
+        await prefs.remove(_feedCachePrefsKey);
       } catch (_) {}
     }
   }
@@ -141,6 +175,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   @override
   void dispose() {
     NewsImageResolver.onImageResolved.removeListener(_onNewsImageResolved);
+    GamerSocialService().feedRefreshNotifier.removeListener(_onSocialFeedRefreshed);
     _timeAgoRefreshTimer?.cancel();
     _thirtyMinAutoFeedTimer?.cancel();
     super.dispose();
@@ -272,7 +307,29 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   String _resolvePostImage(Map<String, dynamic> post) {
-    final rawUrl = (post['image_url'] ?? post['media_url'] ?? '').toString().trim();
+    final bool isSteamNews = post['is_steam_news'] == true ||
+        post['user_id']?.toString() == 'system_steam';
+
+    final rawField = post['image_url'] ?? post['imageUrl'] ?? post['media_url'];
+    final String rawUrl =
+        (rawField == null || rawField.toString().trim().toLowerCase() == 'null')
+            ? ''
+            : rawField.toString().trim();
+
+    // For user/community posts: ONLY return the post's own genuine uploaded image URL.
+    // Never resolve via NewsImageResolver and never attach a fallback game banner!
+    if (!isSteamNews) {
+      if (post['repost_type']?.toString() == 'quote') {
+        return '';
+      }
+      if (rawUrl.isNotEmpty &&
+          (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) &&
+          !isFallbackGameArtUrl(rawUrl)) {
+        return rawUrl;
+      }
+      return '';
+    }
+
     final sourceUrl = (post['source_url'] ?? post['url'] ?? '').toString().trim();
 
     // Check if NewsImageResolver has resolved or pre-seeded the genuine article image
@@ -409,6 +466,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
       final fetchedPosts = List<Map<String, dynamic>>.from(results[0] as List)
           .where((p) => !_isRewardOrInvalidNewsPost(p))
+          .map(_sanitizeCommunityPostMap)
           .toList();
       final steamNewsList = results[1];
 
@@ -648,7 +706,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('cached_feed_posts_v2', jsonEncode(combinedFeed));
+        await prefs.remove('cached_feed_posts_v2');
+        await prefs.setString(_feedCachePrefsKey, jsonEncode(combinedFeed));
       } catch (_) {}
 
       if (mounted) {
@@ -662,11 +721,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       // Fallback to disk cache if network/Supabase fails
       try {
         final prefs = await SharedPreferences.getInstance();
-        final jsonStr = prefs.getString('cached_feed_posts_v2');
+        final jsonStr = prefs.getString(_feedCachePrefsKey);
         if (jsonStr != null && jsonStr.isNotEmpty) {
           final List<dynamic> decoded = jsonDecode(jsonStr);
           final List<Map<String, dynamic>> diskPosts = decoded
-              .map((e) => Map<String, dynamic>.from(e))
+              .map((e) => _sanitizeCommunityPostMap(Map<String, dynamic>.from(e)))
               .where((p) => !_isRewardOrInvalidNewsPost(p))
               .toList();
           if (diskPosts.isNotEmpty && mounted) {
@@ -980,14 +1039,16 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       }
     }
 
-    final image = (
-      post['image_url'] ??
-      post['imageUrl'] ??
-      post['media_url'] ??
-      post['thumbnail'] ??
-      post['urlToImage'] ??
-      _resolvePostImage(post)
-    ).toString().trim();
+    final String image = isSteamNews
+        ? (post['image_url'] ??
+                post['imageUrl'] ??
+                post['media_url'] ??
+                post['thumbnail'] ??
+                post['urlToImage'] ??
+                _resolvePostImage(post))
+            .toString()
+            .trim()
+        : _resolvePostImage(post);
 
     return {'content': content, 'image': image};
   }
@@ -1009,6 +1070,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     final resolved = await _resolveRepostContentAndImage(post);
     final originalContent = resolved['content']!;
     final originalImage = resolved['image']!;
+    final String? cleanOrigImg = originalImage.isNotEmpty ? originalImage : null;
     final originalGame = (post['game'] ?? post['game_tag'] ?? 'BGMI').toString();
 
     setState(() {
@@ -1039,21 +1101,21 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         originalAuthorUsername: originalAuthorName,
         originalAuthorAvatar: originalAuthorAvatar,
         originalContent: originalContent,
-        originalImageUrl: originalImage,
+        originalImageUrl: cleanOrigImg,
         originalGame: originalGame,
         quoteText: null,
       );
 
       if (newPostId.isNotEmpty && mounted) {
-        final newRepostItem = {
+        final newRepostItem = <String, dynamic>{
           'id': newPostId,
           'user_id': currentUserId,
           'username': currentUsername,
           'display_name': currentUsername,
           'user_avatar': currentAvatarUrl,
           'content': originalContent,
-          'image_url': originalImage,
-          'media_url': originalImage,
+          'image_url': cleanOrigImg,
+          'media_url': cleanOrigImg,
           'game': originalGame,
           'likes_count': 0,
           'comments_count': 0,
@@ -1066,7 +1128,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           'original_author_username': originalAuthorName,
           'original_author_avatar': originalAuthorAvatar,
           'original_content': originalContent,
-          'original_image_url': originalImage,
+          'original_image_url': cleanOrigImg,
         };
         setState(() {
           posts.insert(0, newRepostItem);
@@ -1207,27 +1269,29 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                 );
 
                                 try {
+                                  final String? cleanOrigImg =
+                                      originalImage.isNotEmpty ? originalImage : null;
                                   final newPostId = await GamerSocialService().createRepost(
                                     originalPostId: postId,
                                     originalAuthorId: postUserId,
                                     originalAuthorUsername: originalAuthorName,
                                     originalAuthorAvatar: originalAuthorAvatar,
                                     originalContent: originalContent,
-                                    originalImageUrl: originalImage,
+                                    originalImageUrl: cleanOrigImg,
                                     originalGame: originalGame,
                                     quoteText: quoteText,
                                   );
 
                                   if (newPostId.isNotEmpty && mounted) {
-                                    final newRepostItem = {
+                                    final newRepostItem = <String, dynamic>{
                                       'id': newPostId,
                                       'user_id': currentUserId,
                                       'username': currentUsername,
                                       'display_name': currentUsername,
                                       'user_avatar': currentAvatarUrl,
                                       'content': quoteText,
-                                      'image_url': originalImage,
-                                      'media_url': originalImage,
+                                      'image_url': null,
+                                      'media_url': null,
                                       'game': originalGame,
                                       'likes_count': 0,
                                       'comments_count': 0,
@@ -1240,7 +1304,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                       'original_author_username': originalAuthorName,
                                       'original_author_avatar': originalAuthorAvatar,
                                       'original_content': originalContent,
-                                      'original_image_url': originalImage,
+                                      'original_image_url': cleanOrigImg,
                                     };
                                     setState(() {
                                       posts.insert(0, newRepostItem);
@@ -1559,6 +1623,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     File? selectedImage;
     bool isPosting = false;
 
+    void clearModalComposerState() {
+      selectedImage = null;
+      textController.clear();
+    }
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1618,7 +1687,20 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      IconButton(
+                        icon: Icon(
+                          Icons.close_rounded,
+                          color: ThemeService.textSecondary,
+                        ),
+                        tooltip: 'cancel'.tr(),
+                        onPressed: isPosting
+                            ? null
+                            : () {
+                                clearModalComposerState();
+                                Navigator.pop(sheetCtx);
+                              },
+                      ),
+                      const SizedBox(width: 4),
                       ElevatedButton(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF1877F2),
@@ -1633,7 +1715,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                             ? null
                             : () async {
                                 final text = textController.text.trim();
-                                if (text.isEmpty && selectedImage == null) return;
+                                final File? imageToUpload = selectedImage;
+                                if (text.isEmpty && imageToUpload == null) return;
 
                                 if (currentUserId.isEmpty || !_uuidRegex.hasMatch(currentUserId)) {
                                   ScaffoldMessenger.of(context).showSnackBar(
@@ -1650,23 +1733,28 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                 try {
                                   String? uploadedImageUrl;
 
-                                  if (selectedImage != null) {
-                                    uploadedImageUrl = await R2StorageService().uploadImage(
-                                      file: selectedImage!,
+                                  if (imageToUpload != null) {
+                                    final rawUploaded = await R2StorageService().uploadImage(
+                                      file: imageToUpload,
                                       userId: currentUserId,
                                     );
 
-                                    if (uploadedImageUrl == null || uploadedImageUrl.isEmpty) {
+                                    if (rawUploaded.trim().isEmpty) {
                                       throw Exception('Image upload failed: Empty URL returned');
                                     }
+                                    uploadedImageUrl = rawUploaded.trim();
+                                  } else {
+                                    uploadedImageUrl = null;
                                   }
 
                                   final nowIso = DateTime.now().toUtc().toIso8601String();
-                                  final insertPayload = {
+                                  final insertPayload = <String, dynamic>{
                                     'content': text,
                                     'user_id': currentUserId,
                                     'username': currentUsername,
                                     'image_url': uploadedImageUrl,
+                                    'media_url': uploadedImageUrl,
+                                    'video_url': null,
                                     'likes_count': 0,
                                     'comments_count': 0,
                                     'created_at': nowIso,
@@ -1680,11 +1768,23 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
                                   final Map<String, dynamic> newPost =
                                       insertedRecord != null
-                                          ? Map<String, dynamic>.from(insertedRecord)
-                                          : {
+                                          ? _sanitizeCommunityPostMap({
+                                              ...Map<String, dynamic>.from(insertedRecord),
+                                              'image_url': uploadedImageUrl,
+                                              'media_url': uploadedImageUrl,
+                                              'is_steam_news': false,
+                                            })
+                                          : _sanitizeCommunityPostMap({
                                               ...insertPayload,
                                               'id': 'temp_${DateTime.now().millisecondsSinceEpoch}',
-                                            };
+                                              'is_steam_news': false,
+                                            });
+
+                                  // Immediately clear composer state so subsequent posts never inherit stale media
+                                  clearModalComposerState();
+
+                                  ProfileService().invalidateCache(currentUserId);
+                                  GamerSocialService().invalidateFeedCache();
 
                                   if (sheetCtx.mounted) {
                                     Navigator.pop(sheetCtx);
@@ -1699,7 +1799,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                         'username': currentUsername,
                                         'avatar_url': currentAvatarUrl,
                                       };
+                                      _globalCachedFeed = List<Map<String, dynamic>>.from(posts);
+                                      _globalFeedCacheTime = DateTime.now();
                                     });
+
+                                    try {
+                                      final prefs = await SharedPreferences.getInstance();
+                                      await prefs.setString(_feedCachePrefsKey, jsonEncode(posts));
+                                    } catch (_) {}
 
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
@@ -1812,7 +1919,9 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      clearModalComposerState();
+    });
   }
 
   Widget _buildTournamentAnnouncementBanner() {
@@ -2250,7 +2359,16 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                       final String? origAuthorName = post['original_author_username']?.toString();
                       final String? origAuthorAvatar = post['original_author_avatar']?.toString();
                       final String? origContent = post['original_content']?.toString();
-                      final String? origImage = post['original_image_url']?.toString();
+                      final String? rawOrigImage = post['original_image_url']?.toString().trim();
+                      final bool isOrigSteamNews = post['original_author_id']?.toString() == 'system_steam' ||
+                          (post['repost_of_id']?.toString().startsWith('steam_') ?? false);
+                      final String? origImage = (rawOrigImage != null &&
+                              rawOrigImage.isNotEmpty &&
+                              rawOrigImage.toLowerCase() != 'null' &&
+                              (rawOrigImage.startsWith('http://') || rawOrigImage.startsWith('https://')) &&
+                              (isOrigSteamNews || !isFallbackGameArtUrl(rawOrigImage)))
+                          ? rawOrigImage
+                          : null;
 
                       return Card(
                         key: ValueKey('feed_card_$postId'),

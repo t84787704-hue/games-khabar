@@ -31,14 +31,30 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedImage = null;
+    _textController.clear();
     final user = _authService.currentGamer;
     if (user != null && GamerTheme.favoriteGames.contains(user.favoriteGame)) {
       _selectedGame = user.favoriteGame;
     }
   }
 
+  void _clearComposerState() {
+    _textController.clear();
+    _selectedImage = null;
+  }
+
+  void _handleCancel() {
+    _clearComposerState();
+    if (mounted) {
+      setState(() {});
+      Navigator.of(context).pop(false);
+    }
+  }
+
   @override
   void dispose() {
+    _selectedImage = null;
     _textController.dispose();
     super.dispose();
   }
@@ -78,7 +94,9 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
 
   Future<void> _publishPost() async {
     final text = _textController.text.trim();
-    if (text.isEmpty && _selectedImage == null) {
+    final File? imageToUpload = _selectedImage;
+
+    if (text.isEmpty && imageToUpload == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('err_write_something'.tr()),
@@ -128,14 +146,17 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
           : _selectedGame;
 
       String? uploadedImageUrl;
-      if (_selectedImage != null) {
-        uploadedImageUrl = await R2StorageService().uploadImage(
-          file: _selectedImage!,
+      if (imageToUpload != null) {
+        final rawUploaded = await R2StorageService().uploadImage(
+          file: imageToUpload,
           userId: postUuid,
         );
-        if (uploadedImageUrl == null || uploadedImageUrl.isEmpty) {
+        if (rawUploaded.trim().isEmpty) {
           throw Exception('Image upload failed. Please try again.');
         }
+        uploadedImageUrl = rawUploaded.trim();
+      } else {
+        uploadedImageUrl = null;
       }
 
       await _socialService.createPost(
@@ -148,6 +169,9 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
         imageUrl: uploadedImageUrl,
         mediaUrl: uploadedImageUrl,
       );
+
+      // Clear all selected images, media URLs, and composer state immediately after submission
+      _clearComposerState();
 
       // Invalidate ProfileService cache and sync posts_count in users table & auth state
       ProfileService().invalidateCache(effectiveUid);
@@ -211,18 +235,24 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
       builder: (context, _, __) {
-        return Scaffold(
-          backgroundColor: ThemeService.bg,
-          appBar: AppBar(
-            backgroundColor: ThemeService.appBarBg,
-            elevation: ThemeService.isDarkMode ? 0 : 1,
-            leading: IconButton(
-              icon: Icon(
-                Icons.arrow_back_rounded,
-                color: ThemeService.textPrimary,
+        return PopScope(
+          onPopInvoked: (didPop) {
+            if (didPop) {
+              _clearComposerState();
+            }
+          },
+          child: Scaffold(
+            backgroundColor: ThemeService.bg,
+            appBar: AppBar(
+              backgroundColor: ThemeService.appBarBg,
+              elevation: ThemeService.isDarkMode ? 0 : 1,
+              leading: IconButton(
+                icon: Icon(
+                  Icons.arrow_back_rounded,
+                  color: ThemeService.textPrimary,
+                ),
+                onPressed: _handleCancel,
               ),
-              onPressed: () => Navigator.of(context).pop(false),
-            ),
             title: Text(
               'create_post_title'.tr(),
               style: TextStyle(
@@ -492,6 +522,7 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
               ),
             ),
           ),
+        ),
         );
       },
     );

@@ -137,20 +137,30 @@ class _PostCardState extends State<PostCard> {
           : (widget.post?.gameTag ?? widget.post?.game ?? 'Gaming').toString());
 
   String? get imageUrl {
+    if (repostType == 'quote') return null;
     final direct = (widget.post is GamerPost)
         ? (widget.post as GamerPost).imageUrl
         : (widget.post is Map
             ? (widget.post['imageUrl'] ?? widget.post['image_url'] ?? widget.post['media_url'])?.toString()
             : widget.post?.imageUrl?.toString());
-    if (direct != null && direct.isNotEmpty) return direct;
-    return originalImageUrl;
+    final cleanDirect = GamerPost.sanitizePostMediaUrl(direct);
+    if (cleanDirect != null) return cleanDirect;
+    if (isRepost && repostType != 'quote') {
+      return originalImageUrl;
+    }
+    return null;
   }
 
-  String? get videoUrl => (widget.post is GamerPost)
-      ? (widget.post as GamerPost).videoUrl
-      : (widget.post is Map
-          ? (widget.post['videoUrl'] ?? widget.post['video_url'] ?? widget.post['mediaUrl'] ?? widget.post['media_url'] ?? widget.post['video'])?.toString()
-          : (widget.post?.videoUrl ?? widget.post?.mediaUrl ?? widget.post?.video)?.toString());
+  String? get videoUrl => GamerPost.sanitizePostMediaUrl(
+        (widget.post is GamerPost)
+            ? (widget.post as GamerPost).videoUrl
+            : (widget.post is Map
+                ? (widget.post['videoUrl'] ??
+                        widget.post['video_url'] ??
+                        widget.post['video'])
+                    ?.toString()
+                : (widget.post?.videoUrl ?? widget.post?.video)?.toString()),
+      );
 
   int get likesCount => (widget.post is GamerPost)
       ? (widget.post as GamerPost).likesCount
@@ -212,11 +222,13 @@ class _PostCardState extends State<PostCard> {
           ? (widget.post['original_content'] ?? widget.post['originalContent'])?.toString()
           : widget.post?.originalContent?.toString());
 
-  String? get originalImageUrl => (widget.post is GamerPost)
-      ? (widget.post as GamerPost).originalImageUrl
-      : (widget.post is Map
-          ? (widget.post['original_image_url'] ?? widget.post['originalImageUrl'])?.toString()
-          : widget.post?.originalImageUrl?.toString());
+  String? get originalImageUrl => GamerPost.sanitizePostMediaUrl(
+        (widget.post is GamerPost)
+            ? (widget.post as GamerPost).originalImageUrl
+            : (widget.post is Map
+                ? (widget.post['original_image_url'] ?? widget.post['originalImageUrl'])?.toString()
+                : widget.post?.originalImageUrl?.toString()),
+      );
 
   DateTime? get createdAt => (widget.post is GamerPost)
       ? (widget.post as GamerPost).createdAt

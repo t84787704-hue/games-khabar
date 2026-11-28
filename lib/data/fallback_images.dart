@@ -221,6 +221,21 @@ bool isCategoryDefaultImage(String? url) {
   return false;
 }
 
+/// Checks if [url] is one of the static game fallback/pool banners from [gameFallbackImages] or [gameCategoryPools].
+bool isFallbackGameArtUrl(String? url) {
+  if (url == null || url.trim().isEmpty) return false;
+  final clean = url.trim();
+  for (final fallback in gameFallbackImages.values) {
+    if (clean == fallback) return true;
+  }
+  for (final pool in gameCategoryPools.values) {
+    for (final item in pool) {
+      if (clean == item) return true;
+    }
+  }
+  return false;
+}
+
 /// Checks if an image URL is invalid, empty, or a generic placeholder
 /// (such as Google News "G" logo, gstatic, googleusercontent, favicons, or tracking pixels).
 bool isBadNewsImage(String? url) {
@@ -281,8 +296,8 @@ String getGameFallbackImage({
     }
   }
 
-  // 2. Check category matching if title didn't match
-  if (matchedKey == 'DEFAULT') {
+  // 2. Check category matching if title didn't match (only when cleanCat is non-empty!)
+  if (matchedKey == 'DEFAULT' && cleanCat.isNotEmpty) {
     for (final key in gameCategoryPools.keys) {
       if (key == 'DEFAULT') continue;
       if (cleanCat.contains(key) || key.contains(cleanCat)) {
