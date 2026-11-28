@@ -2,6 +2,8 @@
 // EXACT DIFF:
 // - Override post author avatar with live GamerAuthService().currentGamer?.photoUrl
 //   or widget.user.photoUrl so posts always show the latest updated profile picture
+// - Add `Add Post` button inside empty Posts state when `isOwnProfile == true`
+// - Support `refreshVersion`, `onAddPostTap`, and `onPostsCountChanged` for live refresh
 // ═══════════════════════════════════════════════════════════════════════════════
 import 'package:flutter/material.dart';
 import '../constants/gamer_theme.dart';
@@ -10,17 +12,24 @@ import '../models/gamer_user_model.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/block_service.dart';
 import '../services/profile_service.dart';
+import '../services/theme_service.dart';
 import '../widgets/post_card.dart';
 
 /// PostsTab displays all posts for a user profile.
 class PostsTab extends StatefulWidget {
   final GamerUser user;
   final bool isOwnProfile;
+  final int refreshVersion;
+  final VoidCallback? onAddPostTap;
+  final ValueChanged<int>? onPostsCountChanged;
 
   const PostsTab({
     super.key,
     required this.user,
     required this.isOwnProfile,
+    this.refreshVersion = 0,
+    this.onAddPostTap,
+    this.onPostsCountChanged,
   });
 
   @override
@@ -60,6 +69,10 @@ class _PostsTabState extends State<PostsTab>
       _currentPage = 0;
       _hasMore = true;
       _loadInitialPosts(forceRefresh: false);
+    } else if (oldWidget.refreshVersion != widget.refreshVersion) {
+      _currentPage = 0;
+      _hasMore = true;
+      _loadInitialPosts(forceRefresh: true);
     }
   }
 
@@ -89,6 +102,9 @@ class _PostsTabState extends State<PostsTab>
 
   Future<void> _loadInitialPosts({bool forceRefresh = false}) async {
     if (!mounted) return;
+    if (forceRefresh) {
+      _profileService.invalidateCache(widget.user.uid);
+    }
     setState(() {
       _isLoading = _posts.isEmpty;
       _currentPage = 0;
@@ -107,6 +123,7 @@ class _PostsTabState extends State<PostsTab>
       _isLoading = false;
       _hasMore = fetched.length >= _pageSize;
     });
+    widget.onPostsCountChanged?.call(fetched.length);
   }
 
   Future<void> _loadMorePosts() async {
@@ -134,6 +151,7 @@ class _PostsTabState extends State<PostsTab>
       _hasMore = fetched.length >= _pageSize;
       _isLoadingMore = false;
     });
+    widget.onPostsCountChanged?.call(_posts.length);
   }
 
   @override
@@ -142,7 +160,7 @@ class _PostsTabState extends State<PostsTab>
 
     if (_isLoading) {
       return const Center(
-        child: CircularProgressIndicator(color: GamerTheme.accentBlue),
+        child: CircularProgressIndicator(color: Color(0xFF1877F2)),
       );
     }
 
@@ -162,26 +180,63 @@ class _PostsTabState extends State<PostsTab>
         onRefresh: () => _loadInitialPosts(forceRefresh: true),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 24),
           children: [
-            const SizedBox(height: 80),
-            const Icon(Icons.post_add_rounded,
-                color: GamerTheme.textMuted, size: 48),
-            const SizedBox(height: 10),
+            const SizedBox(height: 64),
+            Icon(
+              Icons.post_add_rounded,
+              color: ThemeService.textSecondary.withOpacity(0.75),
+              size: 48,
+            ),
+            const SizedBox(height: 12),
             Text(
               widget.isOwnProfile
                   ? 'You haven\'t posted anything yet.'
                   : '@${widget.user.username} hasn\'t posted yet.',
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                  color: GamerTheme.textGray, fontSize: 14),
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-            const SizedBox(height: 4),
-            const Text(
+            const SizedBox(height: 6),
+            Text(
               'Share gameplay updates and squad room codes!',
               textAlign: TextAlign.center,
               style: TextStyle(
-                  color: GamerTheme.textMuted, fontSize: 12),
+                color: ThemeService.textSecondary.withOpacity(0.8),
+                fontSize: 12.5,
+              ),
             ),
+            if (widget.isOwnProfile && widget.onAddPostTap != null) ...[
+              const SizedBox(height: 20),
+              Center(
+                child: ElevatedButton.icon(
+                  onPressed: widget.onAddPostTap,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1877F2),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 22,
+                      vertical: 12,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  icon: const Icon(Icons.add_box_rounded, size: 19),
+                  label: const Text(
+                    'Add Post',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       );

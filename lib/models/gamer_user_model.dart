@@ -205,6 +205,8 @@ class GamerUser {
   final bool isFollowersPublic;
   final bool isBioPublic;
   final bool isGamePublic;
+  final bool isOnline;
+  final DateTime? lastSeen;
 
   const GamerUser({
     required this.uid,
@@ -274,6 +276,8 @@ class GamerUser {
     this.isFollowersPublic = true,
     this.isBioPublic = true,
     this.isGamePublic = true,
+    this.isOnline = false,
+    this.lastSeen,
   });
 
   bool get isPendingVerification =>
@@ -511,6 +515,14 @@ class GamerUser {
     }
 
     final DateTime? created = parseDate(data['createdAt'] ?? data['created_at']);
+    final DateTime? parsedLastSeen = parseDate(
+      data['last_seen'] ??
+          data['lastSeen'] ??
+          data['last_active'] ??
+          data['lastActive'] ??
+          data['updated_at'] ??
+          data['updatedAt'],
+    );
     final DateTime? appliedAt = parseDate(data['verificationAppliedAt'] ?? data['verification_applied_at']);
     final DateTime? bannedTimestamp = parseDate(data['bannedAt'] ?? data['banned_at']);
     final DateTime? parsedDob = parseDate(
@@ -790,6 +802,8 @@ class GamerUser {
           (data['is_followers_public'] ?? data['show_followers']) != false,
       isBioPublic: data['is_bio_public'] != false,
       isGamePublic: data['is_game_public'] != false,
+      isOnline: parseBoolFlag(data['is_online']) || parseBoolFlag(data['isOnline']),
+      lastSeen: parsedLastSeen,
     );
   }
 
@@ -892,6 +906,8 @@ class GamerUser {
       'is_followers_public': isFollowersPublic,
       'is_bio_public': isBioPublic,
       'is_game_public': isGamePublic,
+      'is_online': isOnline,
+      if (lastSeen != null) 'last_seen': lastSeen!.toUtc().toIso8601String(),
     };
   }
 
@@ -962,6 +978,8 @@ class GamerUser {
     bool? isFollowersPublic,
     bool? isBioPublic,
     bool? isGamePublic,
+    bool? isOnline,
+    DateTime? lastSeen,
   }) {
     return GamerUser(
       uid: uid ?? this.uid,
@@ -1033,6 +1051,8 @@ class GamerUser {
       isFollowersPublic: isFollowersPublic ?? this.isFollowersPublic,
       isBioPublic: isBioPublic ?? this.isBioPublic,
       isGamePublic: isGamePublic ?? this.isGamePublic,
+      isOnline: isOnline ?? this.isOnline,
+      lastSeen: lastSeen ?? this.lastSeen,
     );
   }
 }

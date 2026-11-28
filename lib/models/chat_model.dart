@@ -15,10 +15,14 @@ class ChatMessage {
   final String receiverId;
   final String conversationId;
   final String message;
+  final String messageType;
   final DateTime createdAt;
   final bool isRead;
+  final DateTime? seenAt;
   final String? imageUrl;
   final String? mediaUrl;
+  final String? audioUrl;
+  final int? audioDurationSec;
 
   /// Map of emoji -> list of userIds (or single userId) who reacted with that emoji,
   /// normalized here as `Map<String, List<String>>` (emoji -> list of userIds).
@@ -37,22 +41,34 @@ class ChatMessage {
     this.receiverId = '',
     this.conversationId = '',
     this.message = '',
+    String? messageType,
+    String? type,
     required this.createdAt,
     this.isRead = false,
+    this.seenAt,
     this.imageUrl,
     this.mediaUrl,
+    this.audioUrl,
+    this.audioDurationSec,
     this.reactions = const {},
     this.replyToId,
     this.replyToText,
     this.replyToSenderId,
     this.replyToSenderName,
     this.replyToImageUrl,
-  });
+  }) : messageType = (type != null && type.isNotEmpty)
+            ? type
+            : ((messageType != null && messageType.isNotEmpty)
+                ? messageType
+                : 'text');
 
   String get text => message;
   String get content => message;
+  String get type => messageType;
   DateTime get timestamp => createdAt;
   DateTime get time => createdAt;
+  bool get isSeen => isRead || seenAt != null;
+  int get audioDurationSeconds => audioDurationSec ?? 0;
 
   bool get isReply =>
       (replyToId != null && replyToId!.trim().isNotEmpty) ||
@@ -65,16 +81,54 @@ class ChatMessage {
   /// Resolves the image URL for an image message whether stored in `image_url`, `media_url`,
   /// or directly in `message` when `message_type == 'image'`.
   String get resolvedImageUrl {
+    if (messageType.toLowerCase() == 'audio') return '';
     final img = (imageUrl ?? '').trim();
     if (img.isNotEmpty && img.toLowerCase() != 'null') return img;
     final media = (mediaUrl ?? '').trim();
-    if (media.isNotEmpty && media.toLowerCase() != 'null') return media;
+    if (media.isNotEmpty &&
+        media.toLowerCase() != 'null' &&
+        !_looksLikeAudioUrl(media)) {
+      return media;
+    }
     final msg = message.trim();
     if (_looksLikeImageUrl(msg)) return msg;
     return '';
   }
 
   bool get hasImage => resolvedImageUrl.isNotEmpty;
+
+  /// Resolves the audio URL for a voice message whether stored in `audio_url`, `media_url`,
+  /// or directly in `message` when `type == 'audio'` / `message_type == 'audio'`.
+  String get resolvedAudioUrl {
+    final aud = (audioUrl ?? '').trim();
+    if (aud.isNotEmpty && aud.toLowerCase() != 'null') return aud;
+    final media = (mediaUrl ?? '').trim();
+    if (media.isNotEmpty &&
+        media.toLowerCase() != 'null' &&
+        (messageType.toLowerCase() == 'audio' || _looksLikeAudioUrl(media))) {
+      return media;
+    }
+    final msg = message.trim();
+    if ((messageType.toLowerCase() == 'audio' &&
+            (msg.startsWith('http://') || msg.startsWith('https://'))) ||
+        _looksLikeAudioUrl(msg)) {
+      return msg;
+    }
+    return '';
+  }
+
+  bool get hasAudio =>
+      resolvedAudioUrl.isNotEmpty || messageType.toLowerCase() == 'audio';
+  bool get isAudio => hasAudio;
+  bool get isVoiceMessage => hasAudio;
+
+  /// Formats `audioDurationSec` as `M:SS` (e.g. `0:09` or `1:24`).
+  String get formattedAudioDuration {
+    final totalSeconds = (audioDurationSec ?? 0) < 0 ? 0 : (audioDurationSec ?? 0);
+    final minutes = totalSeconds ~/ 60;
+    final seconds = totalSeconds % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
 
   static bool _looksLikeImageUrl(String value) {
     final trimmed = value.trim();
@@ -83,6 +137,7 @@ class ChatMessage {
     if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
       return false;
     }
+    if (_looksLikeAudioUrl(lower)) return false;
     if (lower.contains('/storage/v1/object/public/') ||
         lower.contains('/chat_images/') ||
         lower.endsWith('.jpg') ||
@@ -91,6 +146,32 @@ class ChatMessage {
         lower.endsWith('.webp') ||
         lower.endsWith('.gif') ||
         RegExp(r'\.(jpg|jpeg|png|webp|gif)(\?.*)?$', caseSensitive: false)
+            .hasMatch(lower)) {
+      return true;
+    }
+    return false;
+  }
+
+  static bool _looksLikeAudioUrl(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return false;
+    final lower = trimmed.toLowerCase();
+    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+      return false;
+    }
+    if (lower.contains('/voice-messages/') ||
+        lower.contains('/voice_messages/') ||
+        lower.contains('/chat_audio/') ||
+        lower.endsWith('.m4a') ||
+        lower.endsWith('.aac') ||
+        lower.endsWith('.mp3') ||
+        lower.endsWith('.wav') ||
+        lower.endsWith('.ogg') ||
+        lower.endsWith('.oga') ||
+        lower.endsWith('.opus') ||
+        lower.endsWith('.webm') ||
+        RegExp(r'\.(m4a|aac|mp3|wav|ogg|oga|opus|webm)(\?.*)?$',
+                caseSensitive: false)
             .hasMatch(lower)) {
       return true;
     }
@@ -126,11 +207,14 @@ class ChatMessage {
     return {'cleanMessage': cleanText, 'meta': null};
   }
 
-  /// Encodes reply/reaction/image metadata into a compact suffix appended to `cleanMessage`
-  /// so databases without dedicated `reactions` or `reply_to_*` columns still persist them.
+  /// Encodes reply/reaction/image/audio metadata into a compact suffix appended to `cleanMessage`
+  /// so databases without dedicated `reactions`, `reply_to_*`, or `audio_*` columns still persist them.
   static String encodeMessageWithMetadata({
     required String cleanMessage,
+    String? messageType,
     String? imageUrl,
+    String? audioUrl,
+    int? audioDurationSec,
     Map<String, List<String>>? reactions,
     String? replyToId,
     String? replyToText,
@@ -139,8 +223,19 @@ class ChatMessage {
     String? replyToImageUrl,
   }) {
     final meta = <String, dynamic>{};
+    if (messageType != null &&
+        messageType.trim().isNotEmpty &&
+        messageType.trim().toLowerCase() != 'text') {
+      meta['type'] = messageType.trim().toLowerCase();
+    }
     if (imageUrl != null && imageUrl.trim().isNotEmpty) {
       meta['img'] = imageUrl.trim();
+    }
+    if (audioUrl != null && audioUrl.trim().isNotEmpty) {
+      meta['aud'] = audioUrl.trim();
+    }
+    if (audioDurationSec != null && audioDurationSec >= 0) {
+      meta['aud_dur'] = audioDurationSec;
     }
     if (replyToId != null && replyToId.trim().isNotEmpty) {
       meta['r_id'] = replyToId.trim();
@@ -229,25 +324,74 @@ class ChatMessage {
     final Map<String, dynamic>? embeddedMeta =
         decodedPayload['meta'] as Map<String, dynamic>?;
 
-    final msgType = (map['message_type'] ?? map['messageType'] ?? 'text')
+    final rawType = (map['type'] ??
+            map['message_type'] ??
+            map['messageType'] ??
+            embeddedMeta?['type'] ??
+            '')
         .toString()
         .trim()
         .toLowerCase();
 
+    String? audUrl = map['audio_url']?.toString() ??
+        map['audioUrl']?.toString() ??
+        embeddedMeta?['aud']?.toString();
     String? imgUrl = map['image_url']?.toString() ??
         map['imageUrl']?.toString() ??
         embeddedMeta?['img']?.toString();
     String? medUrl = map['media_url']?.toString() ?? map['mediaUrl']?.toString();
 
-    if ((imgUrl == null || imgUrl.trim().isEmpty || imgUrl == 'null') &&
+    if (audUrl == null || audUrl.trim().isEmpty || audUrl == 'null') {
+      if ((rawType == 'audio' &&
+              (rawMsg.trim().startsWith('http://') ||
+                  rawMsg.trim().startsWith('https://'))) ||
+          _looksLikeAudioUrl(rawMsg)) {
+        audUrl = rawMsg.trim();
+      } else if (medUrl != null &&
+          medUrl.trim().isNotEmpty &&
+          medUrl != 'null' &&
+          (rawType == 'audio' || _looksLikeAudioUrl(medUrl))) {
+        audUrl = medUrl.trim();
+      }
+    }
+
+    final rawAudioDur = map['audio_duration_sec'] ??
+        map['audioDurationSec'] ??
+        map['audio_duration'] ??
+        map['audioDuration'] ??
+        map['duration_sec'] ??
+        embeddedMeta?['aud_dur'];
+    int? parsedAudioDurationSec;
+    if (rawAudioDur is num) {
+      parsedAudioDurationSec = rawAudioDur.toInt();
+    } else if (rawAudioDur != null) {
+      parsedAudioDurationSec = int.tryParse(rawAudioDur.toString().trim());
+    }
+
+    final bool hasResolvedAudio =
+        (audUrl != null && audUrl != 'null' && audUrl.trim().isNotEmpty) ||
+            rawType == 'audio';
+
+    if (!hasResolvedAudio &&
+        (imgUrl == null || imgUrl.trim().isEmpty || imgUrl == 'null') &&
         (medUrl == null || medUrl.trim().isEmpty || medUrl == 'null')) {
-      if ((msgType == 'image' &&
+      if ((rawType == 'image' &&
               (rawMsg.trim().startsWith('http://') ||
                   rawMsg.trim().startsWith('https://'))) ||
           _looksLikeImageUrl(rawMsg)) {
         imgUrl = rawMsg.trim();
       }
     }
+
+    final bool hasResolvedImage = !hasResolvedAudio &&
+        ((imgUrl != null && imgUrl != 'null' && imgUrl.trim().isNotEmpty) ||
+            rawType == 'image');
+
+    final String effectiveMessageType = hasResolvedAudio
+        ? 'audio'
+        : (hasResolvedImage
+            ? 'image'
+            : (rawType.isNotEmpty ? rawType : 'text'));
 
     // Parse reactions from native `reactions` column or embedded metadata
     Map<String, List<String>> parsedReactions = parseReactionsMap(map['reactions']);
@@ -279,6 +423,19 @@ class ChatMessage {
             embeddedMeta?['r_img'])
         ?.toString();
 
+    final rawSeenAt = map['seen_at'] ??
+        map['seenAt'] ??
+        map['read_at'] ??
+        map['readAt'] ??
+        embeddedMeta?['seen_at'];
+    final DateTime? parsedSeenAt =
+        (rawSeenAt != null && rawSeenAt.toString().trim().isNotEmpty && rawSeenAt.toString() != 'null')
+            ? _parseDate(rawSeenAt)
+            : null;
+    final bool parsedIsRead = map['is_read'] == true ||
+        map['isRead'] == true ||
+        parsedSeenAt != null;
+
     return ChatMessage(
       id: map['id']?.toString() ?? '',
       senderId: map['sender_id']?.toString() ??
@@ -291,16 +448,22 @@ class ChatMessage {
           map['conversationId']?.toString() ??
           '',
       message: rawMsg,
+      messageType: effectiveMessageType,
       createdAt: _parseDate(
         map['created_at'] ?? map['createdAt'] ?? map['timestamp'],
       ),
-      isRead: map['is_read'] == true || map['isRead'] == true,
+      isRead: parsedIsRead,
+      seenAt: parsedSeenAt,
       imageUrl: (imgUrl != null && imgUrl != 'null' && imgUrl.trim().isNotEmpty)
           ? imgUrl.trim()
           : null,
       mediaUrl: (medUrl != null && medUrl != 'null' && medUrl.trim().isNotEmpty)
           ? medUrl.trim()
           : null,
+      audioUrl: (audUrl != null && audUrl != 'null' && audUrl.trim().isNotEmpty)
+          ? audUrl.trim()
+          : null,
+      audioDurationSec: parsedAudioDurationSec,
       reactions: parsedReactions,
       replyToId: (replyId != null && replyId != 'null' && replyId.trim().isNotEmpty)
           ? replyId.trim()
@@ -337,12 +500,17 @@ class ChatMessage {
       if (conversationId.isNotEmpty) 'conversation_id': conversationId,
       'message': message,
       'text': message,
+      'type': messageType,
+      'message_type': messageType,
       'created_at': createdAt.toUtc().toIso8601String(),
       'timestamp': createdAt.toUtc().toIso8601String(),
       'is_read': isRead,
       'isRead': isRead,
+      if (seenAt != null) 'seen_at': seenAt!.toUtc().toIso8601String(),
       if (imageUrl != null) 'image_url': imageUrl,
       if (mediaUrl != null) 'media_url': mediaUrl,
+      if (audioUrl != null) 'audio_url': audioUrl,
+      if (audioDurationSec != null) 'audio_duration_sec': audioDurationSec,
       if (reactions.isNotEmpty) 'reactions': reactions,
       if (replyToId != null) 'reply_to_id': replyToId,
       if (replyToText != null) 'reply_to_text': replyToText,
@@ -358,10 +526,15 @@ class ChatMessage {
     String? receiverId,
     String? conversationId,
     String? message,
+    String? messageType,
+    String? type,
     DateTime? createdAt,
     bool? isRead,
+    DateTime? seenAt,
     String? imageUrl,
     String? mediaUrl,
+    String? audioUrl,
+    int? audioDurationSec,
     Map<String, List<String>>? reactions,
     String? replyToId,
     String? replyToText,
@@ -375,10 +548,14 @@ class ChatMessage {
       receiverId: receiverId ?? this.receiverId,
       conversationId: conversationId ?? this.conversationId,
       message: message ?? this.message,
+      messageType: type ?? messageType ?? this.messageType,
       createdAt: createdAt ?? this.createdAt,
       isRead: isRead ?? this.isRead,
+      seenAt: seenAt ?? this.seenAt,
       imageUrl: imageUrl ?? this.imageUrl,
       mediaUrl: mediaUrl ?? this.mediaUrl,
+      audioUrl: audioUrl ?? this.audioUrl,
+      audioDurationSec: audioDurationSec ?? this.audioDurationSec,
       reactions: reactions ?? this.reactions,
       replyToId: replyToId ?? this.replyToId,
       replyToText: replyToText ?? this.replyToText,

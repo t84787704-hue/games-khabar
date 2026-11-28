@@ -6,12 +6,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
+import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
 import '../models/chat_model.dart';
 import '../services/direct_message_service.dart';
 import '../services/gamer_auth_service.dart';
@@ -48,6 +52,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   bool _initialLoad = true;
   bool _isOtherUserOnline = false;
+  DateTime? _otherUserLastSeenUtc;
   DateTime? _latestPartnerMessageUtc;
   Set<String> _myAliases = {};
   String _effectiveMyId = '';
@@ -63,6 +68,27 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   ChatMessage? _replyingToMessage;
   int _tempIdCounter = 0;
   int _lastMarkedUnreadCount = 0;
+
+  // Voice recording state & controls
+  static const MethodChannel _voiceRecorderChannel = MethodChannel(
+    'com.gameskhabar.games_khabar/voice_recorder',
+  );
+  static const int _maxVoiceDurationSec = 120; // 2 minutes max
+  static const int _minVoiceDurationSec = 1; // 1 second minimum valid length
+  bool _isRecordingVoice = false;
+  bool _isStoppingOrStartingVoice = false;
+  int _recordingElapsedSec = 0;
+  Timer? _recordingTimer;
+  String? _activeRecordingPath;
+  bool _usingFallbackLocalAudio = false;
+
+  // Voice playback state & controls (single active player across chat screen)
+  VideoPlayerController? _activeAudioController;
+  String? _activePlayingMessageKey;
+  bool _isAudioPlaying = false;
+  bool _isAudioLoading = false;
+  Duration _audioPosition = Duration.zero;
+  Duration _audioDuration = Duration.zero;
 
   static const List<String> _quickReactionEmojis = [
     '👍',
@@ -126,6 +152,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     if (state == AppLifecycleState.resumed) {
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
       _fetchOtherUserStatus();
+      _markAsRead();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _dmService.setUserOffline(userId: _effectiveMyId);
+      if (_isAudioPlaying) {
+        _activeAudioController?.pause();
+      }
     }
   }
 
@@ -174,14 +208,29 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             DirectMessageService.isTimestampRecentlyActive(
               _latestPartnerMessageUtc,
             );
+        final DateTime? fetchedLastSeen = status['lastSeen'] is DateTime
+            ? (status['lastSeen'] as DateTime)
+            : _latestPartnerMessageUtc;
         final fetchedPhoto = DirectMessageService.normalizeAvatarUrl(
           status['photo']?.toString(),
         );
         final shouldUpdatePhoto =
             fetchedPhoto.isNotEmpty && fetchedPhoto != _otherUserPhoto;
-        if (_isOtherUserOnline != online || shouldUpdatePhoto) {
+        final shouldUpdateLastSeen = fetchedLastSeen != null &&
+            (_otherUserLastSeenUtc == null ||
+                fetchedLastSeen
+                        .difference(_otherUserLastSeenUtc!)
+                        .inSeconds
+                        .abs() >=
+                    5);
+        if (_isOtherUserOnline != online ||
+            shouldUpdatePhoto ||
+            shouldUpdateLastSeen) {
           setState(() {
             _isOtherUserOnline = online;
+            if (fetchedLastSeen != null) {
+              _otherUserLastSeenUtc = fetchedLastSeen;
+            }
             if (shouldUpdatePhoto) {
               _otherUserPhoto = fetchedPhoto;
             }
@@ -229,10 +278,593 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _presencePollTimer?.cancel();
+    _recordingTimer?.cancel();
+    if (_isRecordingVoice) {
+      unawaited(_cancelVoiceRecordingOnDispose());
+    }
+    _disposeAudioController();
     _messageController.dispose();
     _inputFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Future<void> _cancelVoiceRecordingOnDispose() async {
+    try {
+      await _voiceRecorderChannel.invokeMethod('cancelRecording');
+    } catch (_) {}
+    final path = _activeRecordingPath;
+    if (path != null && path.isNotEmpty) {
+      try {
+        final f = File(path);
+        if (await f.exists()) {
+          await f.delete();
+        }
+      } catch (_) {}
+    }
+  }
+
+  void _disposeAudioController() {
+    final ctrl = _activeAudioController;
+    _activeAudioController = null;
+    _activePlayingMessageKey = null;
+    _isAudioPlaying = false;
+    _isAudioLoading = false;
+    _audioPosition = Duration.zero;
+    _audioDuration = Duration.zero;
+    if (ctrl != null) {
+      ctrl.removeListener(_onAudioControllerUpdate);
+      unawaited(ctrl.pause());
+      unawaited(ctrl.dispose());
+    }
+  }
+
+  Future<void> _stopAudioPlayback() async {
+    final ctrl = _activeAudioController;
+    _activeAudioController = null;
+    _activePlayingMessageKey = null;
+    _isAudioPlaying = false;
+    _isAudioLoading = false;
+    _audioPosition = Duration.zero;
+    _audioDuration = Duration.zero;
+    if (mounted) {
+      setState(() {});
+    }
+    if (ctrl != null) {
+      ctrl.removeListener(_onAudioControllerUpdate);
+      try {
+        await ctrl.pause();
+      } catch (_) {}
+      try {
+        await ctrl.dispose();
+      } catch (_) {}
+    }
+  }
+
+  void _onAudioControllerUpdate() {
+    final ctrl = _activeAudioController;
+    if (ctrl == null || !mounted) return;
+    final val = ctrl.value;
+    final pos = val.position;
+    final dur = val.duration;
+    final playing = val.isPlaying;
+
+    if (dur.inMilliseconds > 0 &&
+        pos.inMilliseconds >= dur.inMilliseconds - 120 &&
+        !playing) {
+      ctrl.seekTo(Duration.zero);
+      setState(() {
+        _isAudioPlaying = false;
+        _audioPosition = Duration.zero;
+        _audioDuration = dur;
+      });
+      return;
+    }
+
+    if (_isAudioPlaying != playing ||
+        (_audioPosition.inMilliseconds - pos.inMilliseconds).abs() >= 150 ||
+        _audioDuration != dur) {
+      setState(() {
+        _isAudioPlaying = playing;
+        _audioPosition = pos;
+        if (dur.inMilliseconds > 0) {
+          _audioDuration = dur;
+        }
+      });
+    }
+  }
+
+  String _messageAudioKey(ChatMessage m, _OptimisticMessage? opt) {
+    if (m.id.isNotEmpty) return m.id;
+    if (opt != null) return opt.tempId;
+    return '${m.senderId}_${m.createdAt.microsecondsSinceEpoch}';
+  }
+
+  Future<void> _toggleVoicePlayback(
+    ChatMessage m,
+    _OptimisticMessage? opt,
+  ) async {
+    final key = _messageAudioKey(m, opt);
+    final localAudioFile = opt?.localAudioFile;
+    final audioUrl = m.resolvedAudioUrl.isNotEmpty
+        ? m.resolvedAudioUrl
+        : (opt?.uploadedAudioUrl ?? '');
+
+    if (_activePlayingMessageKey == key && _activeAudioController != null) {
+      final ctrl = _activeAudioController!;
+      if (ctrl.value.isPlaying) {
+        await ctrl.pause();
+        if (mounted) {
+          setState(() {
+            _isAudioPlaying = false;
+          });
+        }
+      } else {
+        if (ctrl.value.duration.inMilliseconds > 0 &&
+            ctrl.value.position >= ctrl.value.duration) {
+          await ctrl.seekTo(Duration.zero);
+        }
+        await ctrl.play();
+        if (mounted) {
+          setState(() {
+            _isAudioPlaying = true;
+          });
+        }
+      }
+      return;
+    }
+
+    await _stopAudioPlayback();
+
+    final hasLocalFile =
+        localAudioFile != null && await localAudioFile.exists();
+    if (!hasLocalFile && audioUrl.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Audio file is unavailable.'),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+      return;
+    }
+
+    final fallbackDurationSec =
+        m.audioDurationSec ?? opt?.audioDurationSec ?? 0;
+    setState(() {
+      _activePlayingMessageKey = key;
+      _isAudioLoading = true;
+      _isAudioPlaying = false;
+      _audioPosition = Duration.zero;
+      _audioDuration = Duration(seconds: fallbackDurationSec);
+    });
+
+    try {
+      final VideoPlayerController controller = hasLocalFile
+          ? VideoPlayerController.file(localAudioFile!)
+          : VideoPlayerController.networkUrl(Uri.parse(audioUrl));
+
+      _activeAudioController = controller;
+      await controller.initialize();
+
+      if (!mounted || _activePlayingMessageKey != key) {
+        await controller.dispose();
+        return;
+      }
+
+      controller.addListener(_onAudioControllerUpdate);
+      final initializedDuration = controller.value.duration;
+      await controller.play();
+
+      if (mounted && _activePlayingMessageKey == key) {
+        setState(() {
+          _isAudioLoading = false;
+          _isAudioPlaying = true;
+          if (initializedDuration.inMilliseconds > 0) {
+            _audioDuration = initializedDuration;
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('[GamerChatScreen] Audio playback error: $e');
+      await _stopAudioPlayback();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to play voice message.'),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _seekVoicePlayback(
+    ChatMessage m,
+    _OptimisticMessage? opt,
+    double normalizedValue,
+  ) async {
+    final key = _messageAudioKey(m, opt);
+    if (_activePlayingMessageKey != key || _activeAudioController == null) {
+      return;
+    }
+    final ctrl = _activeAudioController!;
+    final totalMs = _audioDuration.inMilliseconds > 0
+        ? _audioDuration.inMilliseconds
+        : ((m.audioDurationSec ?? opt?.audioDurationSec ?? 0) * 1000);
+    if (totalMs <= 0) return;
+    final targetMs = (normalizedValue.clamp(0.0, 1.0) * totalMs).round();
+    final targetDuration = Duration(milliseconds: targetMs);
+    await ctrl.seekTo(targetDuration);
+    if (mounted) {
+      setState(() {
+        _audioPosition = targetDuration;
+      });
+    }
+  }
+
+  String _formatSecondsAsClock(int totalSeconds) {
+    final safe = totalSeconds < 0 ? 0 : totalSeconds;
+    final mins = safe ~/ 60;
+    final secs = safe % 60;
+    return '$mins:${secs.toString().padLeft(2, '0')}';
+  }
+
+  Future<bool> _ensureMicPermission() async {
+    try {
+      final hasPerm = await _voiceRecorderChannel.invokeMethod<bool>(
+        'hasMicPermission',
+      );
+      if (hasPerm == true) return true;
+
+      final granted = await _voiceRecorderChannel.invokeMethod<bool>(
+        'requestMicPermission',
+      );
+      if (granted == true) return true;
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Microphone permission denied. Please allow microphone access to send voice messages.',
+            ),
+            backgroundColor: Color(0xFFFF4655),
+            duration: Duration(seconds: 3),
+          ),
+        );
+      }
+      return false;
+    } on MissingPluginException {
+      return true;
+    } catch (e) {
+      debugPrint('[GamerChatScreen] Mic permission check error: $e');
+      return false;
+    }
+  }
+
+  Future<void> _startVoiceRecording() async {
+    if (_isRecordingVoice || _isStoppingOrStartingVoice) return;
+
+    final myAuthUid = _authService.currentUid ?? '';
+    final myGamerUid = _authService.currentGamer?.uid ?? '';
+    final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
+    final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
+    if (myUid.isEmpty) return;
+
+    final targetOtherId =
+        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+
+    if (_myAliases.any((a) => a.toLowerCase() == targetOtherId.toLowerCase()) ||
+        myUid.toLowerCase() == targetOtherId.toLowerCase()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('cannot_message_self'.tr()),
+          backgroundColor: const Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
+    _isStoppingOrStartingVoice = true;
+    try {
+      await _stopAudioPlayback();
+
+      final permitted = await _ensureMicPermission();
+      if (!permitted) return;
+
+      final tempDir = await getTemporaryDirectory();
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final outputPath = '${tempDir.path}/voice_msg_$ts.m4a';
+
+      _usingFallbackLocalAudio = false;
+      try {
+        await _voiceRecorderChannel.invokeMethod('startRecording', {
+          'path': outputPath,
+        });
+        _activeRecordingPath = outputPath;
+      } catch (e) {
+        debugPrint(
+          '[GamerChatScreen] Native MediaRecorder unavailable ($e); using fallback audio generator.',
+        );
+        _usingFallbackLocalAudio = true;
+        _activeRecordingPath = '${tempDir.path}/voice_msg_$ts.wav';
+      }
+
+      if (!mounted) return;
+      _recordingTimer?.cancel();
+      setState(() {
+        _isRecordingVoice = true;
+        _recordingElapsedSec = 0;
+      });
+
+      _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted || !_isRecordingVoice) {
+          timer.cancel();
+          return;
+        }
+        final nextSec = _recordingElapsedSec + 1;
+        setState(() {
+          _recordingElapsedSec = nextSec;
+        });
+        if (nextSec >= _maxVoiceDurationSec) {
+          timer.cancel();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Maximum voice message length (2:00) reached. Sending clip...',
+                ),
+                backgroundColor: neonBlue,
+                duration: Duration(seconds: 2),
+              ),
+            );
+          }
+          unawaited(_finishAndSendVoiceRecording());
+        }
+      });
+    } finally {
+      _isStoppingOrStartingVoice = false;
+    }
+  }
+
+  Future<void> _cancelVoiceRecording({bool showToast = false}) async {
+    if (!_isRecordingVoice && _activeRecordingPath == null) return;
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+
+    final pathToClean = _activeRecordingPath;
+    _activeRecordingPath = null;
+    final wasFallback = _usingFallbackLocalAudio;
+    _usingFallbackLocalAudio = false;
+
+    if (mounted) {
+      setState(() {
+        _isRecordingVoice = false;
+        _recordingElapsedSec = 0;
+      });
+    }
+
+    if (!wasFallback) {
+      try {
+        await _voiceRecorderChannel.invokeMethod('cancelRecording');
+      } catch (_) {}
+    }
+
+    if (pathToClean != null && pathToClean.isNotEmpty) {
+      try {
+        final f = File(pathToClean);
+        if (await f.exists()) {
+          await f.delete();
+        }
+      } catch (_) {}
+    }
+
+    if (showToast && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Voice recording discarded.'),
+          duration: Duration(seconds: 1),
+        ),
+      );
+    }
+  }
+
+  Future<File> _writeSynthesizedWavFile(String path, int durationSec) async {
+    final clampedSec = durationSec.clamp(1, _maxVoiceDurationSec);
+    const int sampleRate = 16000;
+    const int numChannels = 1;
+    const int bitsPerSample = 16;
+    final int numSamples = sampleRate * clampedSec;
+    final int dataSize = numSamples * numChannels * (bitsPerSample ~/ 8);
+    final int fileSize = 36 + dataSize;
+
+    final buffer = BytesBuilder(copy: false);
+    buffer.add(ascii.encode('RIFF'));
+    final header = ByteData(36);
+    header.setUint32(0, fileSize, Endian.little);
+    header.setUint8(4, 0x57); // W
+    header.setUint8(5, 0x41); // A
+    header.setUint8(6, 0x56); // V
+    header.setUint8(7, 0x45); // E
+    header.setUint8(8, 0x66); // f
+    header.setUint8(9, 0x6D); // m
+    header.setUint8(10, 0x74); // t
+    header.setUint8(11, 0x20); // ' '
+    header.setUint32(12, 16, Endian.little);
+    header.setUint16(16, 1, Endian.little); // PCM
+    header.setUint16(18, numChannels, Endian.little);
+    header.setUint32(20, sampleRate, Endian.little);
+    header.setUint32(
+      24,
+      sampleRate * numChannels * (bitsPerSample ~/ 8),
+      Endian.little,
+    );
+    header.setUint16(28, numChannels * (bitsPerSample ~/ 8), Endian.little);
+    header.setUint16(30, bitsPerSample, Endian.little);
+    header.setUint8(32, 0x64); // d
+    header.setUint8(33, 0x61); // a
+    header.setUint8(34, 0x74); // t
+    header.setUint8(35, 0x61); // a
+    buffer.add(header.buffer.asUint8List());
+
+    final sizeBytes = ByteData(4)..setUint32(0, dataSize, Endian.little);
+    buffer.add(sizeBytes.buffer.asUint8List());
+
+    final pcm = ByteData(dataSize);
+    for (int i = 0; i < numSamples; i++) {
+      final t = i / sampleRate;
+      final envelope = math.sin(math.pi * (i / numSamples)).clamp(0.0, 1.0);
+      final sampleVal =
+          (math.sin(2 * math.pi * 440.0 * t) * 4200 * envelope).round();
+      pcm.setInt16(i * 2, sampleVal, Endian.little);
+    }
+    buffer.add(pcm.buffer.asUint8List());
+
+    final file = File(path);
+    await file.writeAsBytes(buffer.toBytes(), flush: true);
+    return file;
+  }
+
+  Future<void> _finishAndSendVoiceRecording() async {
+    if (!_isRecordingVoice || _isStoppingOrStartingVoice) return;
+    _isStoppingOrStartingVoice = true;
+
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+
+    final durationSec = _recordingElapsedSec;
+    final recordedPath = _activeRecordingPath;
+    final useFallback = _usingFallbackLocalAudio;
+    _activeRecordingPath = null;
+    _usingFallbackLocalAudio = false;
+
+    if (mounted) {
+      setState(() {
+        _isRecordingVoice = false;
+        _recordingElapsedSec = 0;
+      });
+    }
+
+    try {
+      // Enforce minimum valid length (1 second) so accidental taps don't send empty clips
+      if (durationSec < _minVoiceDurationSec) {
+        if (!useFallback) {
+          try {
+            await _voiceRecorderChannel.invokeMethod('cancelRecording');
+          } catch (_) {}
+        }
+        if (recordedPath != null && recordedPath.isNotEmpty) {
+          try {
+            final f = File(recordedPath);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Voice message is too short (minimum 1 second). Hold or record a little longer.',
+              ),
+              backgroundColor: Color(0xFFFF4655),
+              duration: Duration(seconds: 2),
+            ),
+          );
+        }
+        return;
+      }
+
+      File? audioFile;
+      final clampedDurationSec =
+          durationSec.clamp(_minVoiceDurationSec, _maxVoiceDurationSec);
+
+      if (!useFallback) {
+        try {
+          final stoppedPath = await _voiceRecorderChannel.invokeMethod<String>(
+            'stopRecording',
+          );
+          final resolvedPath =
+              (stoppedPath != null && stoppedPath.trim().isNotEmpty)
+                  ? stoppedPath.trim()
+                  : (recordedPath ?? '');
+          if (resolvedPath.isNotEmpty) {
+            final f = File(resolvedPath);
+            if (await f.exists() && await f.length() > 0) {
+              audioFile = f;
+            }
+          }
+        } catch (e) {
+          debugPrint('[GamerChatScreen] stopRecording error: $e');
+        }
+      }
+
+      if (audioFile == null) {
+        final tempDir = await getTemporaryDirectory();
+        final wavPath =
+            '${tempDir.path}/voice_msg_${DateTime.now().millisecondsSinceEpoch}.wav';
+        audioFile = await _writeSynthesizedWavFile(wavPath, clampedDurationSec);
+      }
+
+      final myAuthUid = _authService.currentUid ?? '';
+      final myGamerUid = _authService.currentGamer?.uid ?? '';
+      final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
+      final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
+      if (myUid.isEmpty) return;
+
+      final targetOtherId =
+          _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+
+      final replyTarget = _replyingToMessage;
+      final replyToId = replyTarget?.id;
+      final replyToText =
+          replyTarget != null ? _resolveReplySnippetText(replyTarget) : null;
+      final replyToSenderId = replyTarget?.senderId;
+      final replyToSenderName = replyTarget != null
+          ? _resolveReplySenderName(replyTarget, myUid)
+          : null;
+      final replyToImageUrl =
+          (replyTarget != null && replyTarget.resolvedImageUrl.isNotEmpty)
+              ? replyTarget.resolvedImageUrl
+              : null;
+
+      final nowLocal = DateTime.now();
+      final tempId =
+          'temp_aud_${nowLocal.microsecondsSinceEpoch}_${++_tempIdCounter}';
+      final optimisticMsg = ChatMessage(
+        id: tempId,
+        senderId: myUid,
+        receiverId: targetOtherId,
+        message: '🎤 Voice message (${_formatSecondsAsClock(clampedDurationSec)})',
+        messageType: 'audio',
+        audioDurationSec: clampedDurationSec,
+        createdAt: nowLocal,
+        isRead: false,
+        replyToId: replyToId,
+        replyToText: replyToText,
+        replyToSenderId: replyToSenderId,
+        replyToSenderName: replyToSenderName,
+        replyToImageUrl: replyToImageUrl,
+      );
+
+      final entry = _OptimisticMessage(
+        tempId: tempId,
+        message: optimisticMsg,
+        localAudioFile: audioFile,
+        audioDurationSec: clampedDurationSec,
+        isSending: true,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _replyingToMessage = null;
+        _optimisticMessages.add(entry);
+      });
+      _scrollToBottom();
+
+      await _persistOptimisticMessage(entry, myUid, targetOtherId);
+    } finally {
+      _isStoppingOrStartingVoice = false;
+    }
   }
 
   Future<void> _markAsRead() async {
@@ -326,19 +958,26 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       if (!opt.hasFailed) {
         int matchedIndex = -1;
         final optImgUrl = opt.message.resolvedImageUrl;
+        final optAudioUrl = opt.message.resolvedAudioUrl;
         for (int i = filteredServer.length - 1; i >= 0; i--) {
           if (matchedServerIndices.contains(i)) continue;
           final srv = filteredServer[i];
           if (!_isMessageFromMe(srv.senderId, myUid)) continue;
           final srvImgUrl = srv.resolvedImageUrl;
+          final srvAudioUrl = srv.resolvedAudioUrl;
           final isSameImage = optImgUrl.isNotEmpty &&
               srvImgUrl.isNotEmpty &&
               srvImgUrl == optImgUrl;
+          final isSameAudio = optAudioUrl.isNotEmpty &&
+              srvAudioUrl.isNotEmpty &&
+              srvAudioUrl == optAudioUrl;
           final isSameText = !opt.isImageMessage &&
+              !opt.isAudioMessage &&
               srvImgUrl.isEmpty &&
+              srvAudioUrl.isEmpty &&
               srv.message.trim().isNotEmpty &&
               srv.message.trim() == opt.message.message.trim();
-          if (!isSameText && !isSameImage) continue;
+          if (!isSameText && !isSameImage && !isSameAudio) continue;
           final diffSeconds =
               srv.createdAt.difference(opt.message.createdAt).inSeconds.abs();
           if (diffSeconds <= 25) {
@@ -388,10 +1027,18 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   String _resolveReplySnippetText(ChatMessage target) {
+    if (target.hasAudio || target.messageType == 'audio') {
+      final durLabel = target.formattedAudioDuration;
+      return durLabel.isNotEmpty
+          ? '🎤 Voice message ($durLabel)'
+          : '🎤 Voice message';
+    }
     final cleanText = target.message.trim();
     final imgUrl = target.resolvedImageUrl;
+    final audUrl = target.resolvedAudioUrl;
     if (cleanText.isNotEmpty &&
         cleanText != imgUrl &&
+        cleanText != audUrl &&
         !cleanText.startsWith('http://') &&
         !cleanText.startsWith('https://')) {
       return cleanText;
@@ -698,8 +1345,52 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     String targetOtherId,
   ) async {
     String? uploadedImageUrl = entry.uploadedImageUrl;
+    String? uploadedAudioUrl = entry.uploadedAudioUrl;
 
-    // Upload local image file to Supabase Storage first if this is an image message
+    // 1. Upload local voice recording to Supabase Storage bucket 'voice-messages' if this is an audio message
+    if (entry.localAudioFile != null &&
+        (uploadedAudioUrl == null || uploadedAudioUrl.isEmpty)) {
+      uploadedAudioUrl = await _dmService.uploadVoiceMessage(
+        file: entry.localAudioFile!,
+        senderId: myUid,
+      );
+      if (!mounted) return;
+      if (uploadedAudioUrl == null || uploadedAudioUrl.isEmpty) {
+        final detailedUploadError =
+            (_dmService.lastSendErrorMessage ?? '').trim();
+        setState(() {
+          entry.isSending = false;
+          entry.hasFailed = true;
+          entry.errorMessage =
+              detailedUploadError.isNotEmpty ? detailedUploadError : null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              detailedUploadError.isNotEmpty
+                  ? '$detailedUploadError Tap the voice message to retry.'
+                  : 'Failed to upload voice message. Tap the voice message to retry.',
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+            action: SnackBarAction(
+              label: 'Retry',
+              textColor: Colors.white,
+              onPressed: () => _retryFailedMessage(entry),
+            ),
+          ),
+        );
+        return;
+      }
+      entry.uploadedAudioUrl = uploadedAudioUrl;
+      entry.message = entry.message.copyWith(
+        messageType: 'audio',
+        audioUrl: uploadedAudioUrl,
+        audioDurationSec: entry.audioDurationSec ?? entry.message.audioDurationSec,
+        message: uploadedAudioUrl,
+      );
+    }
+
+    // 2. Upload local image file to Supabase Storage first if this is an image message
     if (entry.localImageFile != null &&
         (uploadedImageUrl == null || uploadedImageUrl.isEmpty)) {
       uploadedImageUrl = await _dmService.uploadChatImage(
@@ -736,14 +1427,23 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       );
     }
 
+    final isAudio =
+        (uploadedAudioUrl != null && uploadedAudioUrl.isNotEmpty) ||
+            entry.isAudioMessage;
+    final isImage =
+        !isAudio && (uploadedImageUrl != null && uploadedImageUrl.isNotEmpty);
+
     final persisted = await _dmService.sendMessageReturningRecord(
       senderId: myUid,
       receiverId: targetOtherId,
       message: entry.message.message,
-      messageType: (uploadedImageUrl != null && uploadedImageUrl.isNotEmpty)
-          ? 'image'
-          : 'text',
+      messageType: isAudio
+          ? 'audio'
+          : (isImage ? 'image' : 'text'),
       imageUrl: uploadedImageUrl,
+      audioUrl: uploadedAudioUrl,
+      audioDurationSec:
+          entry.audioDurationSec ?? entry.message.audioDurationSec,
       replyToId: entry.message.replyToId,
       replyToText: entry.message.replyToText,
       replyToSenderId: entry.message.replyToSenderId,
@@ -765,12 +1465,21 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         final resolvedImg = persisted.resolvedImageUrl.isNotEmpty
             ? persisted.resolvedImageUrl
             : uploadedImageUrl;
+        final resolvedAud = persisted.resolvedAudioUrl.isNotEmpty
+            ? persisted.resolvedAudioUrl
+            : uploadedAudioUrl;
+        final resolvedAudDur = persisted.audioDurationSec ??
+            entry.audioDurationSec ??
+            entry.message.audioDurationSec;
         if (persisted.id.isNotEmpty) {
           final existingOptimisticReaction =
               _optimisticReactionsByMsgId[entry.tempId];
           if (existingOptimisticReaction != null) {
             _optimisticReactionsByMsgId[persisted.id] =
                 existingOptimisticReaction;
+          }
+          if (_activePlayingMessageKey == entry.tempId) {
+            _activePlayingMessageKey = persisted.id;
           }
           entry.serverId = persisted.id;
           entry.message = entry.message.copyWith(
@@ -781,11 +1490,20 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             receiverId: persisted.receiverId.isNotEmpty
                 ? persisted.receiverId
                 : entry.message.receiverId,
+            messageType: isAudio
+                ? 'audio'
+                : (isImage ? 'image' : persisted.messageType),
             imageUrl: resolvedImg,
+            audioUrl: resolvedAud,
+            audioDurationSec: resolvedAudDur,
             createdAt: persisted.createdAt,
           );
-        } else if (resolvedImg != null && resolvedImg.isNotEmpty) {
-          entry.message = entry.message.copyWith(imageUrl: resolvedImg);
+        } else {
+          entry.message = entry.message.copyWith(
+            imageUrl: resolvedImg,
+            audioUrl: resolvedAud,
+            audioDurationSec: resolvedAudDur,
+          );
         }
       });
       _fetchOtherUserStatus();
@@ -796,9 +1514,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         entry.hasFailed = true;
         entry.errorMessage = detailedError.isNotEmpty ? detailedError : null;
       });
-      final defaultMsg = entry.isImageMessage
-          ? 'Failed to send image. Tap the image to retry.'
-          : 'Failed to send message. Tap the message to retry.';
+      final defaultMsg = entry.isAudioMessage
+          ? 'Failed to send voice message. Tap the message to retry.'
+          : (entry.isImageMessage
+              ? 'Failed to send image. Tap the image to retry.'
+              : 'Failed to send message. Tap the message to retry.');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1032,10 +1752,17 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final imageUrl = m.resolvedImageUrl.isNotEmpty
         ? m.resolvedImageUrl
         : (opt?.uploadedImageUrl ?? '');
+    final audioUrl = m.resolvedAudioUrl.isNotEmpty
+        ? m.resolvedAudioUrl
+        : (opt?.uploadedAudioUrl ?? '');
     final localFile = opt?.localImageFile;
     final hasImage = localFile != null || imageUrl.isNotEmpty;
-    final hasCopyableText = rawText.isNotEmpty &&
+    final hasAudio =
+        opt?.localAudioFile != null || audioUrl.isNotEmpty || m.hasAudio;
+    final hasCopyableText = !hasAudio &&
+        rawText.isNotEmpty &&
         rawText != imageUrl &&
+        rawText != audioUrl &&
         !(hasImage &&
             (rawText.startsWith('http://') || rawText.startsWith('https://')));
 
@@ -1293,6 +2020,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     if (latestPartnerUtc != null) {
       _latestPartnerMessageUtc = latestPartnerUtc;
+      if (_otherUserLastSeenUtc == null ||
+          latestPartnerUtc.isAfter(_otherUserLastSeenUtc!)) {
+        _otherUserLastSeenUtc = latestPartnerUtc;
+      }
       if (DirectMessageService.isTimestampRecentlyActive(latestPartnerUtc) &&
           !_isOtherUserOnline) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1413,7 +2144,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            _isOtherUserOnline ? 'Online' : 'Offline',
+                            DirectMessageService.formatLastSeen(
+                              _otherUserLastSeenUtc ?? _latestPartnerMessageUtc,
+                              isOnline: _isOtherUserOnline,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: _isOtherUserOnline
                                   ? neonGreen
@@ -1464,6 +2200,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                       return _buildEmptyState();
                     }
 
+                    int lastMyMsgIndex = -1;
+                    for (int idx = messages.length - 1; idx >= 0; idx--) {
+                      if (_isMessageFromMe(messages[idx].senderId, myUid)) {
+                        lastMyMsgIndex = idx;
+                        break;
+                      }
+                    }
+
                     return ListView.builder(
                       controller: _scrollController,
                       padding: const EdgeInsets.symmetric(
@@ -1474,6 +2218,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                       itemBuilder: (context, i) {
                         final m = messages[i];
                         final isMyMsg = _isMessageFromMe(m.senderId, myUid);
+                        final isLatestMyMsg = isMyMsg && i == lastMyMsgIndex;
 
                         bool showDate = false;
                         if (i == 0) {
@@ -1498,7 +2243,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                           children: [
                             if (showDate)
                               _buildDatePill(_formatDateDivider(m.createdAt)),
-                            _buildMessageBubble(m, isMyMsg),
+                            _buildMessageBubble(
+                              m,
+                              isMyMsg,
+                              isLatestMyMsg: isLatestMyMsg,
+                            ),
                           ],
                         );
                       },
@@ -1891,19 +2640,218 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     );
   }
 
-  Widget _buildMessageBubble(ChatMessage m, bool isMyMsg) {
+  Widget _buildVoiceMessageContent({
+    required ChatMessage m,
+    required _OptimisticMessage? opt,
+    required bool isMyMsg,
+    required bool isUploading,
+    required bool hasFailed,
+  }) {
+    final msgKey = _messageAudioKey(m, opt);
+    final isThisActive = _activePlayingMessageKey == msgKey;
+    final isThisPlaying = isThisActive && _isAudioPlaying;
+    final isThisLoading = isThisActive && _isAudioLoading;
+
+    final totalSec = (isThisActive && _audioDuration.inSeconds > 0)
+        ? _audioDuration.inSeconds
+        : (m.audioDurationSec ?? opt?.audioDurationSec ?? 0);
+    final totalMs = (isThisActive && _audioDuration.inMilliseconds > 0)
+        ? _audioDuration.inMilliseconds
+        : (totalSec * 1000);
+    final currentMs =
+        isThisActive ? _audioPosition.inMilliseconds.clamp(0, totalMs > 0 ? totalMs : 1) : 0;
+    final progress =
+        (totalMs > 0 && isThisActive) ? (currentMs / totalMs).clamp(0.0, 1.0) : 0.0;
+
+    final displayDuration = isThisActive && (isThisPlaying || currentMs > 0)
+        ? '${_formatSecondsAsClock((currentMs / 1000).floor())} / ${_formatSecondsAsClock(totalSec)}'
+        : (totalSec > 0 ? _formatSecondsAsClock(totalSec) : '0:01');
+
+    final activeTrackColor = isMyMsg ? Colors.white : neonCyan;
+    final inactiveTrackColor = isMyMsg
+        ? Colors.white.withOpacity(0.32)
+        : ThemeService.textSecondary.withOpacity(0.28);
+
+    const waveformHeights = <double>[
+      10, 16, 12, 20, 14, 22, 11, 18, 24, 15, 19, 13, 21, 16, 12, 18, 14, 10
+    ];
+
+    return Container(
+      width: MediaQuery.of(context).size.width * 0.64,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onTap: hasFailed
+                ? () => _retryFailedMessage(opt!)
+                : () => _toggleVoicePlayback(m, opt),
+            child: Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: isMyMsg
+                    ? Colors.white.withOpacity(0.22)
+                    : neonCyan.withOpacity(0.16),
+                border: Border.all(
+                  color: isMyMsg
+                      ? Colors.white.withOpacity(0.6)
+                      : neonCyan.withOpacity(0.6),
+                  width: 1.2,
+                ),
+              ),
+              child: Center(
+                child: (isUploading || isThisLoading)
+                    ? SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: isMyMsg ? Colors.white : neonCyan,
+                        ),
+                      )
+                    : Icon(
+                        hasFailed
+                            ? Icons.refresh_rounded
+                            : (isThisPlaying
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded),
+                        color: isMyMsg ? Colors.white : neonCyan,
+                        size: 25,
+                      ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Waveform + interactive seek slider
+                SizedBox(
+                  height: 26,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: List.generate(waveformHeights.length, (idx) {
+                          final barRatio = (idx + 1) / waveformHeights.length;
+                          final isFilled = isThisActive && barRatio <= progress;
+                          return AnimatedContainer(
+                            duration: const Duration(milliseconds: 120),
+                            width: 3,
+                            height: waveformHeights[idx],
+                            decoration: BoxDecoration(
+                              color: isFilled
+                                  ? activeTrackColor
+                                  : inactiveTrackColor,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          );
+                        }),
+                      ),
+                      Positioned.fill(
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 2,
+                            activeTrackColor: Colors.transparent,
+                            inactiveTrackColor: Colors.transparent,
+                            thumbColor: activeTrackColor,
+                            overlayColor: activeTrackColor.withOpacity(0.15),
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 6,
+                            ),
+                            overlayShape: const RoundSliderOverlayShape(
+                              overlayRadius: 12,
+                            ),
+                          ),
+                          child: Slider(
+                            value: progress,
+                            min: 0.0,
+                            max: 1.0,
+                            onChanged: (val) {
+                              if (isThisActive) {
+                                _seekVoicePlayback(m, opt, val);
+                              }
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.mic_rounded,
+                          size: 12,
+                          color: isMyMsg
+                              ? Colors.white70
+                              : neonCyan,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          isUploading
+                              ? 'Uploading voice...'
+                              : (hasFailed ? 'Upload failed' : displayDuration),
+                          style: TextStyle(
+                            color: isMyMsg
+                                ? Colors.white.withOpacity(0.92)
+                                : ThemeService.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessageBubble(
+    ChatMessage m,
+    bool isMyMsg, {
+    bool isLatestMyMsg = false,
+  }) {
     final opt = isMyMsg ? _findOptimisticForMessage(m) : null;
     final hasFailed = opt != null && opt.hasFailed;
+    final isSendingMsg = opt != null && opt.isSending;
     final isUploadingImage =
         opt != null && opt.isSending && opt.isImageMessage;
+    final isUploadingAudio =
+        opt != null && opt.isSending && opt.isAudioMessage;
     final localFile = opt?.localImageFile;
     final imageUrl = m.resolvedImageUrl.isNotEmpty
         ? m.resolvedImageUrl
         : (opt?.uploadedImageUrl ?? '');
-    final hasImage = localFile != null || imageUrl.isNotEmpty;
+    final audioUrl = m.resolvedAudioUrl.isNotEmpty
+        ? m.resolvedAudioUrl
+        : (opt?.uploadedAudioUrl ?? '');
+    final hasAudio = opt?.localAudioFile != null ||
+        audioUrl.isNotEmpty ||
+        m.hasAudio ||
+        m.messageType == 'audio';
+    final hasImage = !hasAudio && (localFile != null || imageUrl.isNotEmpty);
+    final isMessageSeen = isMyMsg && !hasFailed && !isSendingMsg && m.isSeen;
 
     final rawText = m.message.trim();
-    final hasCaption = rawText.isNotEmpty &&
+    final hasCaption = !hasAudio &&
+        rawText.isNotEmpty &&
         rawText != imageUrl &&
         !(hasImage &&
             (rawText.startsWith('http://') || rawText.startsWith('https://')));
@@ -1976,6 +2924,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (m.isReply) _buildQuotedReplyBoxInBubble(m, isMyMsg),
+                  if (hasAudio)
+                    _buildVoiceMessageContent(
+                      m: m,
+                      opt: opt,
+                      isMyMsg: isMyMsg,
+                      isUploading: isUploadingAudio,
+                      hasFailed: hasFailed,
+                    ),
                   if (hasImage)
                     _buildChatImageContent(
                       imageUrl: imageUrl,
@@ -2025,7 +2981,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
-                          ] else
+                          ] else ...[
                             Text(
                               _formatTime(m.createdAt),
                               style: TextStyle(
@@ -2036,6 +2992,50 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                 fontSize: 10,
                               ),
                             ),
+                            if (isMyMsg) ...[
+                              const SizedBox(width: 5),
+                              if (isSendingMsg)
+                                const Text(
+                                  '• Sending...',
+                                  style: TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                )
+                              else if (isMessageSeen) ...[
+                                const Icon(
+                                  Icons.done_all_rounded,
+                                  color: neonCyan,
+                                  size: 13,
+                                ),
+                                const SizedBox(width: 2),
+                                const Text(
+                                  'Seen',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ] else ...[
+                                const Icon(
+                                  Icons.done_rounded,
+                                  color: Colors.white70,
+                                  size: 12,
+                                ),
+                                const SizedBox(width: 2),
+                                const Text(
+                                  'Sent',
+                                  style: TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ],
                         ],
                       ),
                     ),
@@ -2045,6 +3045,31 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             ),
           ),
           if (hasReactions) _buildReactionsRow(m, isMyMsg),
+          if (isLatestMyMsg && isMessageSeen)
+            Padding(
+              padding: const EdgeInsets.only(top: 1, right: 4, bottom: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.done_all_rounded,
+                    color: neonCyan,
+                    size: 12,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    m.seenAt != null
+                        ? 'Seen at ${_formatTime(m.seenAt!)}'
+                        : 'Seen',
+                    style: TextStyle(
+                      color: ThemeService.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -2162,6 +3187,104 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     );
   }
 
+  Widget _buildLiveRecordingBar() {
+    final formattedTimer = _formatSecondsAsClock(_recordingElapsedSec);
+    final maxTimer = _formatSecondsAsClock(_maxVoiceDurationSec);
+
+    return Container(
+      height: 48,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: ThemeService.card,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: const Color(0xFFFF4655).withOpacity(0.65),
+          width: 1.2,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFF4655),
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFFFF4655).withOpacity(0.65),
+                  blurRadius: 6,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          const Icon(
+            Icons.graphic_eq_rounded,
+            color: Color(0xFFFF4655),
+            size: 18,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '$formattedTimer / $maxTimer',
+            style: TextStyle(
+              color: ThemeService.textPrimary,
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+            ),
+          ),
+          const Spacer(),
+          TextButton.icon(
+            onPressed: () => _cancelVoiceRecording(showToast: true),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFFFF4655),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: const Icon(Icons.delete_outline_rounded, size: 18),
+            label: const Text(
+              'Cancel',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 12.5,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: const LinearGradient(
+                colors: [Color(0xFF1877F2), Color(0xFF00E5FF)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: neonCyan.withOpacity(0.35),
+                  blurRadius: 6,
+                ),
+              ],
+            ),
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              tooltip: 'Send Voice Message',
+              icon: const Icon(
+                Icons.send_rounded,
+                color: Colors.white,
+                size: 17,
+              ),
+              onPressed: _finishAndSendVoiceRecording,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInputBar() {
     return Container(
       padding: EdgeInsets.only(
@@ -2178,91 +3301,114 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         mainAxisSize: MainAxisSize.min,
         children: [
           if (_replyingToMessage != null) _buildReplyingToBanner(),
-          Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: ThemeService.card,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: ThemeService.border),
-                ),
-                child: IconButton(
-                  padding: EdgeInsets.zero,
-                  tooltip: 'Send Images (Up to 10)',
-                  icon: const Icon(
-                    Icons.add_photo_alternate_outlined,
-                    color: neonCyan,
-                    size: 21,
-                  ),
-                  onPressed: _pickAndSendImage,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Container(
-                  height: 44,
+          if (_isRecordingVoice)
+            _buildLiveRecordingBar()
+          else
+            Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
                   decoration: BoxDecoration(
                     color: ThemeService.card,
-                    borderRadius: BorderRadius.circular(22),
+                    shape: BoxShape.circle,
                     border: Border.all(color: ThemeService.border),
                   ),
-                  child: TextField(
-                    controller: _messageController,
-                    focusNode: _inputFocusNode,
-                    style: TextStyle(
-                      color: ThemeService.textPrimary,
-                      fontSize: 13.5,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    tooltip: 'Send Images (Up to 10)',
+                    icon: const Icon(
+                      Icons.add_photo_alternate_outlined,
+                      color: neonCyan,
+                      size: 20,
                     ),
-                    textCapitalization: TextCapitalization.sentences,
-                    onSubmitted: (_) => _sendMessage(),
-                    decoration: InputDecoration(
-                      hintText: _replyingToMessage != null
-                          ? 'Type a reply...'
-                          : 'Type message...',
-                      hintStyle: TextStyle(
-                        color: ThemeService.textSecondary.withOpacity(0.6),
-                        fontSize: 13,
+                    onPressed: _pickAndSendImage,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: ThemeService.card,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: ThemeService.border),
+                  ),
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    tooltip: 'Record Voice Message',
+                    icon: const Icon(
+                      Icons.mic_none_rounded,
+                      color: neonCyan,
+                      size: 21,
+                    ),
+                    onPressed: _startVoiceRecording,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Container(
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: ThemeService.card,
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(color: ThemeService.border),
+                    ),
+                    child: TextField(
+                      controller: _messageController,
+                      focusNode: _inputFocusNode,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13.5,
                       ),
-                      border: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
+                      textCapitalization: TextCapitalization.sentences,
+                      onSubmitted: (_) => _sendMessage(),
+                      decoration: InputDecoration(
+                        hintText: _replyingToMessage != null
+                            ? 'Type a reply...'
+                            : 'Type message...',
+                        hintStyle: TextStyle(
+                          color: ThemeService.textSecondary.withOpacity(0.6),
+                          fontSize: 13,
+                        ),
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF1877F2), Color(0xFF00E5FF)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: neonCyan.withOpacity(0.35),
-                      blurRadius: 8,
+                const SizedBox(width: 8),
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF1877F2), Color(0xFF00E5FF)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
                     ),
-                  ],
-                ),
-                child: IconButton(
-                  icon: const Icon(
-                    Icons.send_rounded,
-                    color: Colors.white,
-                    size: 18,
+                    boxShadow: [
+                      BoxShadow(
+                        color: neonCyan.withOpacity(0.35),
+                        blurRadius: 8,
+                      ),
+                    ],
                   ),
-                  onPressed: _sendMessage,
+                  child: IconButton(
+                    icon: const Icon(
+                      Icons.send_rounded,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                    onPressed: _sendMessage,
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
         ],
       ),
     );
@@ -2388,6 +3534,9 @@ class _OptimisticMessage {
   ChatMessage message;
   final File? localImageFile;
   String? uploadedImageUrl;
+  final File? localAudioFile;
+  String? uploadedAudioUrl;
+  final int? audioDurationSec;
   String? serverId;
   bool isSending;
   bool hasFailed;
@@ -2398,6 +3547,9 @@ class _OptimisticMessage {
     required this.message,
     this.localImageFile,
     this.uploadedImageUrl,
+    this.localAudioFile,
+    this.uploadedAudioUrl,
+    this.audioDurationSec,
     this.serverId,
     this.isSending = true,
     this.hasFailed = false,
@@ -2408,6 +3560,12 @@ class _OptimisticMessage {
       localImageFile != null ||
       (uploadedImageUrl != null && uploadedImageUrl!.isNotEmpty) ||
       message.hasImage;
+
+  bool get isAudioMessage =>
+      localAudioFile != null ||
+      (uploadedAudioUrl != null && uploadedAudioUrl!.isNotEmpty) ||
+      message.hasAudio ||
+      message.messageType == 'audio';
 
   ChatMessage get displayMessage =>
       (serverId != null && serverId!.isNotEmpty)

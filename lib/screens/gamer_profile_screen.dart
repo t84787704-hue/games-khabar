@@ -27,8 +27,10 @@ import '../services/app_share_service.dart';
 import '../widgets/gamer_avatar.dart';
 import '../widgets/early_bird_banner_widget.dart';
 import '../services/block_service.dart';
+import '../services/profile_service.dart';
 import '../widgets/posts_tab.dart';
 import 'create_gamer_id_screen.dart';
+import 'create_post_screen.dart';
 import 'followers_following_screen.dart';
 import 'gamer_auth_screen.dart';
 import 'gamer_chat_screen.dart';
@@ -61,6 +63,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   int _matchesPlayed = 0;
   int _matchesWon = 0;
   int _tournamentsJoined = 0;
+  int _postsRefreshVersion = 0;
+  int? _livePostsCount;
 
   bool get _isOwnProfile {
     final rawTarget = widget.userId?.trim() ?? '';
@@ -119,6 +123,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         _matchesPlayed = 0;
         _matchesWon = 0;
         _tournamentsJoined = 0;
+        _livePostsCount = null;
       });
       _checkBlockStatus();
       _prefetchCurrentUser();
@@ -628,9 +633,34 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       game: game,
       rank: rankStr,
       squadCount: liveSquadCount,
-      postsCount: user.postsCount,
+      postsCount: _livePostsCount ?? user.postsCount,
       bio: bioStr,
     );
+  }
+
+  Future<void> _openCreatePostAndRefresh(GamerUser user) async {
+    if (!_isOwnProfile) return;
+    final created = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => const CreatePostScreen(),
+      ),
+    );
+    if (!mounted) return;
+    if (created == true) {
+      ProfileService().invalidateCache(user.uid);
+      final currentAuthUid = _authService.currentUid ?? '';
+      if (currentAuthUid.isNotEmpty) {
+        ProfileService().invalidateCache(currentAuthUid);
+      }
+      _tabController.animateTo(0);
+      setState(() {
+        final nextCount = (_livePostsCount ?? user.postsCount) + 1;
+        _livePostsCount = nextCount;
+        _cachedUser = _cachedUser?.copyWith(postsCount: nextCount);
+        _postsRefreshVersion++;
+      });
+      await _refreshSilently();
+    }
   }
 
   void _copyToClipboard({
@@ -1462,7 +1492,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                             MainAxisAlignment.spaceAround,
                                         children: [
                                           _buildStatColumn(
-                                            '${user.postsCount}',
+                                            '${_livePostsCount != null && _livePostsCount! > user.postsCount ? _livePostsCount! : user.postsCount}',
                                             'posts'.tr(),
                                             () {
                                               _tabController.animateTo(0);
@@ -1540,16 +1570,20 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                 padding:
                                                     const EdgeInsets.symmetric(
                                                   vertical: 12,
+                                                  horizontal: 10,
                                                 ),
                                               ),
                                               icon: const Icon(
                                                 Icons.edit_rounded,
-                                                size: 18,
+                                                size: 17,
                                               ),
                                               label: Text(
                                                 'btn_edit_profile'.tr(),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: const TextStyle(
                                                   fontWeight: FontWeight.bold,
+                                                  fontSize: 13,
                                                 ),
                                               ),
                                               onPressed: () async {
@@ -1565,6 +1599,49 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                 );
                                                 _refreshSilently();
                                               },
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: OutlinedButton.icon(
+                                              style: OutlinedButton.styleFrom(
+                                                backgroundColor:
+                                                    const Color(0xFF1877F2)
+                                                        .withOpacity(0.1),
+                                                foregroundColor:
+                                                    const Color(0xFF1877F2),
+                                                side: BorderSide(
+                                                  color: const Color(0xFF1877F2)
+                                                      .withOpacity(0.55),
+                                                ),
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  vertical: 12,
+                                                  horizontal: 10,
+                                                ),
+                                              ),
+                                              icon: const Icon(
+                                                Icons.add_box_rounded,
+                                                size: 18,
+                                                color: Color(0xFF1877F2),
+                                              ),
+                                              label: const Text(
+                                                'Add Post',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                              onPressed: () =>
+                                                  _openCreatePostAndRefresh(
+                                                user,
+                                              ),
                                             ),
                                           ),
                                           const SizedBox(width: 8),
@@ -1584,18 +1661,19 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                               padding:
                                                   const EdgeInsets.symmetric(
                                                 vertical: 12,
-                                                horizontal: 14,
+                                                horizontal: 12,
                                               ),
                                             ),
                                             icon: Icon(
                                               Icons.share_rounded,
-                                              size: 18,
+                                              size: 17,
                                               color: ThemeService.textSecondary,
                                             ),
                                             label: Text(
                                               'share'.tr(),
                                               style: const TextStyle(
                                                 fontWeight: FontWeight.bold,
+                                                fontSize: 13,
                                               ),
                                             ),
                                             onPressed: () =>
@@ -1776,7 +1854,33 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                 body: TabBarView(
                   controller: _tabController,
                   children: [
-                    PostsTab(user: user, isOwnProfile: isMe),
+                    PostsTab(
+                      user: user,
+                      isOwnProfile: isMe,
+                      refreshVersion: _postsRefreshVersion,
+                      onAddPostTap: isMe
+                          ? () => _openCreatePostAndRefresh(user)
+                          : null,
+                      onPostsCountChanged: (loadedCount) {
+                        if (!mounted) return;
+                        if (_livePostsCount != loadedCount ||
+                            (_cachedUser != null &&
+                                loadedCount > _cachedUser!.postsCount)) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted) return;
+                            setState(() {
+                              _livePostsCount = loadedCount;
+                              if (_cachedUser != null &&
+                                  loadedCount > _cachedUser!.postsCount) {
+                                _cachedUser = _cachedUser!.copyWith(
+                                  postsCount: loadedCount,
+                                );
+                              }
+                            });
+                          });
+                        }
+                      },
+                    ),
                     SingleChildScrollView(
                       padding: const EdgeInsets.all(16),
                       child: Column(
