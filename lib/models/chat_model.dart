@@ -56,9 +56,9 @@ class ChatMessage {
     this.replyToSenderId,
     this.replyToSenderName,
     this.replyToImageUrl,
-  }) : messageType = (type != null && type.isNotEmpty)
+  }) : messageType = (type != null && type != '')
             ? type
-            : ((messageType != null && messageType.isNotEmpty)
+            : ((messageType != null && messageType != '')
                 ? messageType
                 : 'text');
 
