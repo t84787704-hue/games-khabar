@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../models/team_match_model.dart';
 import '../models/team_ranking_model.dart';
+import 'challenge_service.dart';
 import 'supabase_service.dart';
 
 class TeamMatchService {
@@ -55,6 +56,18 @@ class TeamMatchService {
     String entryFee = 'Free',
   }) async {
     try {
+      if (team2LeaderId.trim().isNotEmpty) {
+        final allowed =
+            await ChallengeService().canUserReceiveChallenges(team2LeaderId);
+        if (!allowed) {
+          return {
+            'success': false,
+            'error':
+                'This player has disabled challenge requests in their privacy settings.',
+          };
+        }
+      }
+
       final existingActive = await getActiveMatchBetweenTeams(team1Id, team2Id);
       if (existingActive != null) {
         return {

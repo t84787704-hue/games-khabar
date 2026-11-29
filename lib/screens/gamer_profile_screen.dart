@@ -12,7 +12,9 @@ import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:intl/intl.dart';
 import '../constants/gamer_theme.dart';
+import '../models/challenge_model.dart';
 import '../models/gamer_user_model.dart';
+import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
 import '../controllers/social_profile_controller.dart';
 import '../services/gamer_auth_service.dart';
@@ -55,6 +57,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
   bool _isBlockedByMe = false;
   bool _isBlockedByThem = false;
+  bool _isViewerInOwnerSquad = false;
 
   GamerUser? _cachedUser;
   bool _initialFetchDone = false;
@@ -120,6 +123,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         _initialFetchDone = false;
         _isBlockedByMe = false;
         _isBlockedByThem = false;
+        _isViewerInOwnerSquad = false;
         _matchesPlayed = 0;
         _matchesWon = 0;
         _tournamentsJoined = 0;
@@ -158,9 +162,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     if (uid.isEmpty) return;
     try {
       final user = await _fetchGamerFromSupabase(uid);
+      bool inSquad = _isViewerInOwnerSquad;
+      if (user != null && !_isOwnProfile && currentUid.isNotEmpty) {
+        inSquad = await _checkViewerInOwnerSquad(currentUid, user.uid);
+      }
       if (user != null && mounted) {
         setState(() {
           _cachedUser = user;
+          _isViewerInOwnerSquad = inSquad;
         });
         unawaited(_fetchMatchSummaryStats(user.uid));
         if (_socialController.targetUid.isEmpty) {
@@ -210,9 +219,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     }
 
     final user = await _fetchGamerFromSupabase(uid);
+    bool inSquad = false;
+    if (user != null && !_isOwnProfile && currentUid.isNotEmpty) {
+      inSquad = await _checkViewerInOwnerSquad(currentUid, user.uid);
+    }
     if (!mounted) return;
     setState(() {
       _cachedUser = user;
+      _isViewerInOwnerSquad = inSquad;
       _initialFetchDone = true;
     });
     if (user != null) {
@@ -461,18 +475,31 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         final resolvedId = (row['id'] ?? row['uid'] ?? cleanId).toString();
         var gamer = GamerUser.fromMap(row, resolvedId);
 
-        // Enrich missing avatar or display name from public.profiles if available
-        if ((gamer.photoUrl.isEmpty ||
-                gamer.displayName.isEmpty ||
-                gamer.displayName == 'Gamer') &&
-            uuidRegex.hasMatch(resolvedId)) {
+        // Always fetch authoritative privacy settings & profile fields from public.profiles
+        if (uuidRegex.hasMatch(resolvedId)) {
           try {
             final profRow = await SupabaseService.client
                 .from('profiles')
-                .select('username, display_name, avatar_url')
+                .select()
                 .eq('id', resolvedId)
                 .maybeSingle();
             if (profRow != null) {
+              bool parsePriv(dynamic val, {required bool defaultVal}) {
+                if (val == null) return defaultVal;
+                if (val is bool) return val;
+                if (val is num) return val != 0;
+                if (val is String) {
+                  final s = val.trim().toLowerCase();
+                  if (s == 'true' || s == '1' || s == 't' || s == 'yes') {
+                    return true;
+                  }
+                  if (s == 'false' || s == '0' || s == 'f' || s == 'no') {
+                    return false;
+                  }
+                }
+                return defaultVal;
+              }
+
               final profAvatar = DirectMessageService.normalizeAvatarUrl(
                 profRow['avatar_url']?.toString(),
               );
@@ -482,8 +509,35 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                       .trim();
               final profUsername =
                   (profRow['username'] ?? '').toString().trim();
+
+              final nextIsPrivate = parsePriv(
+                profRow['is_private'],
+                defaultVal: gamer.isPrivate,
+              );
+              final nextShowUid = parsePriv(
+                profRow['show_game_uid'],
+                defaultVal: gamer.showGameUid,
+              );
+              final nextShowStats = parsePriv(
+                profRow['show_match_stats'],
+                defaultVal: gamer.showMatchStats,
+              );
+              final nextShowSquad = parsePriv(
+                profRow['show_squad'] ?? profRow['show_followers'],
+                defaultVal: gamer.showSquad,
+              );
+              final nextShowAllies = parsePriv(
+                profRow['show_allies'] ?? profRow['show_following'],
+                defaultVal: gamer.showAllies,
+              );
+              final nextAllowChallenges = parsePriv(
+                profRow['allow_challenges'],
+                defaultVal: gamer.allowChallenges,
+              );
+
               gamer = gamer.copyWith(
-                photoUrl: gamer.photoUrl.isNotEmpty ? gamer.photoUrl : profAvatar,
+                photoUrl:
+                    gamer.photoUrl.isNotEmpty ? gamer.photoUrl : profAvatar,
                 displayName: (gamer.displayName.isNotEmpty &&
                         gamer.displayName != 'Gamer')
                     ? gamer.displayName
@@ -491,6 +545,15 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                 username: gamer.username.isNotEmpty
                     ? gamer.username
                     : profUsername,
+                isPrivate: nextIsPrivate,
+                showGameUid: nextShowUid,
+                showMatchStats: nextShowStats,
+                showSquad: nextShowSquad,
+                showAllies: nextShowAllies,
+                allowChallenges: nextAllowChallenges,
+                isUidPublic: nextShowUid,
+                isFollowersPublic: nextShowSquad,
+                isFollowingPublic: nextShowAllies,
               );
             }
           } catch (_) {}
@@ -529,6 +592,461 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       debugPrint('[GamerProfile] Fetch error: $e');
     }
     return null;
+  }
+
+  /// Checks `squad_members` table to determine if [viewerUid] is in [ownerUid]'s squad.
+  Future<bool> _checkViewerInOwnerSquad(
+    String viewerUid,
+    String ownerUid,
+  ) async {
+    final cleanViewer = viewerUid.trim();
+    final cleanOwner = ownerUid.trim();
+    if (cleanViewer.isEmpty || cleanOwner.isEmpty) return false;
+
+    final viewerUuid = GamerSocialService.stringToUuid(cleanViewer).toLowerCase();
+    final ownerUuid = GamerSocialService.stringToUuid(cleanOwner).toLowerCase();
+    final viewerKeys = <String>{
+      cleanViewer.toLowerCase(),
+      viewerUuid,
+    };
+    final ownerKeys = <String>{
+      cleanOwner.toLowerCase(),
+      ownerUuid,
+    };
+    if (viewerKeys.intersection(ownerKeys).isNotEmpty) return true;
+
+    try {
+      List<dynamic> rows = const [];
+      try {
+        rows = await SupabaseService.client
+            .from('squad_members')
+            .select()
+            .or(
+              'user_id.eq.$viewerUuid,user_id.eq.$ownerUuid,user_id.eq.$cleanViewer,user_id.eq.$cleanOwner',
+            );
+      } catch (_) {
+        rows = await SupabaseService.client
+            .from('squad_members')
+            .select()
+            .limit(200);
+      }
+
+      final viewerSquadIds = <String>{};
+      final ownerSquadIds = <String>{};
+
+      for (final raw in rows) {
+        if (raw is! Map) continue;
+        final row = Map<String, dynamic>.from(raw);
+        final values = row.values
+            .where((v) => v != null)
+            .map((v) => v.toString().trim().toLowerCase())
+            .where((s) => s.isNotEmpty)
+            .toSet();
+
+        // Direct row linking owner and viewer (e.g. squad_owner_id + member_id / user_id)
+        if (values.intersection(viewerKeys).isNotEmpty &&
+            values.intersection(ownerKeys).isNotEmpty) {
+          return true;
+        }
+
+        final rowUserId = (row['user_id'] ??
+                row['member_id'] ??
+                row['player_id'] ??
+                row['follower_id'] ??
+                '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        final rowOwnerId = (row['owner_id'] ??
+                row['squad_owner_id'] ??
+                row['leader_id'] ??
+                row['following_id'] ??
+                '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        final rowSquadId =
+            (row['squad_id'] ?? row['team_id'] ?? '').toString().trim().toLowerCase();
+
+        if (viewerKeys.contains(rowUserId) && ownerKeys.contains(rowOwnerId)) {
+          return true;
+        }
+        if (viewerKeys.contains(rowUserId) && ownerKeys.contains(rowSquadId)) {
+          return true;
+        }
+        if (rowSquadId.isNotEmpty) {
+          if (viewerKeys.contains(rowUserId)) {
+            viewerSquadIds.add(rowSquadId);
+          }
+          if (ownerKeys.contains(rowUserId) || ownerKeys.contains(rowOwnerId)) {
+            ownerSquadIds.add(rowSquadId);
+          }
+        }
+      }
+
+      if (viewerSquadIds.intersection(ownerSquadIds).isNotEmpty) {
+        return true;
+      }
+
+      if (viewerSquadIds.isNotEmpty) {
+        try {
+          final leaderTeams = await SupabaseService.client
+              .from('teams')
+              .select('id, team_id')
+              .or('leader_id.eq.$ownerUuid,leader_id.eq.$cleanOwner');
+          for (final t in (leaderTeams as List)) {
+            if (t is! Map) continue;
+            final tid = (t['id'] ?? '').toString().trim().toLowerCase();
+            final tcode = (t['team_id'] ?? '').toString().trim().toLowerCase();
+            if (viewerSquadIds.contains(tid) ||
+                (tcode.isNotEmpty && viewerSquadIds.contains(tcode))) {
+              return true;
+            }
+          }
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('[GamerProfile] squad_members check note: $e');
+    }
+
+    return false;
+  }
+
+  Future<void> _handleSendPlayerChallenge(
+    GamerUser targetUser,
+    String currentUid,
+  ) async {
+    if (currentUid.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('login_required_prompt'.tr()),
+          action: SnackBarAction(
+            label: 'btn_login'.tr(),
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const GamerAuthScreen()),
+              );
+            },
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (!targetUser.allowChallenges) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This player has disabled challenge requests in their privacy settings.',
+          ),
+          backgroundColor: Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
+    final canReceive =
+        await ChallengeService().canUserReceiveChallenges(targetUser.uid);
+    if (!canReceive) {
+      if (!mounted) return;
+      setState(() {
+        _cachedUser = _cachedUser?.copyWith(allowChallenges: false);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This player has disabled challenge requests in their privacy settings.',
+          ),
+          backgroundColor: Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+
+    final currentGamer = _authService.currentGamer;
+    final List<String> games = ['BGMI', 'Free Fire', 'PUBG Mobile', 'COD Mobile'];
+    final List<String> modes = [
+      'TDM 1v1 Warehouse',
+      'Classic 1v1',
+      'Custom Room 1v1',
+    ];
+    final List<String> weaponRules = [
+      'M416 Only',
+      'All Weapons',
+      'Sniper / AWM Only',
+    ];
+
+    String selectedGame = games.contains(targetUser.favoriteGame)
+        ? targetUser.favoriteGame
+        : games.first;
+    String selectedMode = modes.first;
+    String selectedWeapon = weaponRules.first;
+    bool isSending = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final targetDisplayName = targetUser.displayName.isNotEmpty
+              ? targetUser.displayName
+              : targetUser.username;
+          return Container(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            decoration: BoxDecoration(
+              color: ThemeService.card,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(20)),
+              border: Border.all(color: ThemeService.border),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: ThemeService.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF8A00).withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.sports_mma_rounded,
+                        color: Color(0xFFFF8A00),
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'send_challenge'.tr(),
+                            style: TextStyle(
+                              color: ThemeService.textPrimary,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                            ),
+                          ),
+                          Text(
+                            'Challenge @$targetDisplayName to a 1v1 match',
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Game',
+                  style: TextStyle(
+                    color: ThemeService.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: games.map((g) {
+                    final selected = selectedGame == g;
+                    return ChoiceChip(
+                      label: Text(g),
+                      selected: selected,
+                      selectedColor: const Color(0xFF1877F2),
+                      backgroundColor: ThemeService.cardSecondary,
+                      labelStyle: TextStyle(
+                        color:
+                            selected ? Colors.white : ThemeService.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                      onSelected: isSending
+                          ? null
+                          : (_) => setSheetState(() => selectedGame = g),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Mode',
+                  style: TextStyle(
+                    color: ThemeService.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: modes.map((m) {
+                    final selected = selectedMode == m;
+                    return ChoiceChip(
+                      label: Text(m),
+                      selected: selected,
+                      selectedColor: const Color(0xFF1877F2),
+                      backgroundColor: ThemeService.cardSecondary,
+                      labelStyle: TextStyle(
+                        color:
+                            selected ? Colors.white : ThemeService.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                      onSelected: isSending
+                          ? null
+                          : (_) => setSheetState(() => selectedMode = m),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Weapon Rule',
+                  style: TextStyle(
+                    color: ThemeService.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: weaponRules.map((w) {
+                    final selected = selectedWeapon == w;
+                    return ChoiceChip(
+                      label: Text(w),
+                      selected: selected,
+                      selectedColor: const Color(0xFF1877F2),
+                      backgroundColor: ThemeService.cardSecondary,
+                      labelStyle: TextStyle(
+                        color:
+                            selected ? Colors.white : ThemeService.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                      onSelected: isSending
+                          ? null
+                          : (_) => setSheetState(() => selectedWeapon = w),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF1877F2),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: isSending
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.sports_mma_rounded, size: 18),
+                    label: Text(
+                      isSending ? 'Sending...' : 'send_challenge'.tr(),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                    onPressed: isSending
+                        ? null
+                        : () async {
+                            setSheetState(() => isSending = true);
+                            try {
+                              final challengerName = (currentGamer != null &&
+                                      currentGamer.displayName.isNotEmpty)
+                                  ? currentGamer.displayName
+                                  : (currentGamer?.username ?? 'Challenger');
+                              final challenge = GamerChallenge(
+                                id: '',
+                                challengerId: currentUid,
+                                challengerName: challengerName,
+                                challengerAvatar: currentGamer?.photoUrl ?? '',
+                                challengedId: targetUser.uid,
+                                challengedName: targetDisplayName,
+                                challengedAvatar: targetUser.photoUrl,
+                                game: selectedGame,
+                                mode: selectedMode,
+                                weaponRule: selectedWeapon,
+                              );
+                              await ChallengeService().sendChallenge(challenge);
+                              if (ctx.mounted) {
+                                Navigator.pop(ctx);
+                              }
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Challenge sent to $targetDisplayName!',
+                                    ),
+                                    backgroundColor: const Color(0xFF00FF88),
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setSheetState(() => isSending = false);
+                              }
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      e.toString().replaceFirst(
+                                            'Exception: ',
+                                            '',
+                                          ),
+                                    ),
+                                    backgroundColor: const Color(0xFFFF4655),
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _handleToggleAlly(String currentUid) async {
@@ -1093,6 +1611,47 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     );
   }
 
+  Widget _buildPrivateProfileLockedCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: ThemeService.card,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: const Color(0xFFFF8A00).withOpacity(0.45),
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFF8A00).withOpacity(0.14),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.lock_rounded,
+              color: Color(0xFFFF8A00),
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Private Profile — Only squad members can view details',
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentUid = _authService.currentUid ?? '';
@@ -1252,6 +1811,18 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
             }
 
             final user = _cachedUser!;
+            final bool isLockedPrivate =
+                !isMe && user.isPrivate && !_isViewerInOwnerSquad;
+            final bool canShowGameUid =
+                isMe || (!isLockedPrivate && user.showGameUid);
+            final bool canShowMatchStats =
+                isMe || (!isLockedPrivate && user.showMatchStats);
+            final bool canShowSquad =
+                isMe || (!isLockedPrivate && user.showSquad);
+            final bool canShowAllies =
+                isMe || (!isLockedPrivate && user.showAllies);
+            final bool canAllowChallenges = isMe || user.allowChallenges;
+
             final gameEmoji = GamerTheme.gameEmojis[user.favoriteGame] ?? '🎮';
             final referralCode = CoinWalletService().getReferralCode(user.uid);
             final userRank = (user.selectedRank.isNotEmpty &&
@@ -1458,6 +2029,11 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               },
                             ),
 
+                            if (isLockedPrivate) ...[
+                              const SizedBox(height: 14),
+                              _buildPrivateProfileLockedCard(),
+                            ],
+
                             const SizedBox(height: 14),
 
                             ListenableBuilder(
@@ -1498,58 +2074,68 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                               _tabController.animateTo(0);
                                             },
                                           ),
-                                          Container(
-                                            height: 24,
-                                            width: 1,
-                                            color: ThemeService.border,
-                                          ),
-                                          _buildStatColumn(
-                                            '$liveSquadCount',
-                                            'squad'.tr(),
-                                            () async {
-                                              await Navigator.of(context).push(
-                                                MaterialPageRoute(
-                                                  builder: (_) =>
-                                                      SquadAlliesScreen(
-                                                    userId: user.uid,
-                                                    displayName:
-                                                        user.displayName,
-                                                    initialTabIndex: 0,
+                                          if (canShowSquad) ...[
+                                            Container(
+                                              height: 24,
+                                              width: 1,
+                                              color: ThemeService.border,
+                                            ),
+                                            _buildStatColumn(
+                                              '$liveSquadCount',
+                                              'squad'.tr(),
+                                              () async {
+                                                await Navigator.of(context)
+                                                    .push(
+                                                  MaterialPageRoute(
+                                                    builder: (_) =>
+                                                        SquadAlliesScreen(
+                                                      userId: user.uid,
+                                                      displayName:
+                                                          user.displayName,
+                                                      initialTabIndex: 0,
+                                                      showSquad: canShowSquad,
+                                                      showAllies: canShowAllies,
+                                                    ),
                                                   ),
-                                                ),
-                                              );
-                                              await _socialController.refresh(
-                                                currentUid: currentUid,
-                                              );
-                                              _refreshSilently();
-                                            },
-                                          ),
-                                          Container(
-                                            height: 24,
-                                            width: 1,
-                                            color: ThemeService.border,
-                                          ),
-                                          _buildStatColumn(
-                                            '$liveAlliesCount',
-                                            'allies'.tr(),
-                                            () async {
-                                              await Navigator.of(context).push(
-                                                MaterialPageRoute(
-                                                  builder: (_) =>
-                                                      SquadAlliesScreen(
-                                                    userId: user.uid,
-                                                    displayName:
-                                                        user.displayName,
-                                                    initialTabIndex: 1,
+                                                );
+                                                await _socialController.refresh(
+                                                  currentUid: currentUid,
+                                                );
+                                                _refreshSilently();
+                                              },
+                                            ),
+                                          ],
+                                          if (canShowAllies) ...[
+                                            Container(
+                                              height: 24,
+                                              width: 1,
+                                              color: ThemeService.border,
+                                            ),
+                                            _buildStatColumn(
+                                              '$liveAlliesCount',
+                                              'allies'.tr(),
+                                              () async {
+                                                await Navigator.of(context)
+                                                    .push(
+                                                  MaterialPageRoute(
+                                                    builder: (_) =>
+                                                        SquadAlliesScreen(
+                                                      userId: user.uid,
+                                                      displayName:
+                                                          user.displayName,
+                                                      initialTabIndex: 1,
+                                                      showSquad: canShowSquad,
+                                                      showAllies: canShowAllies,
+                                                    ),
                                                   ),
-                                                ),
-                                              );
-                                              await _socialController.refresh(
-                                                currentUid: currentUid,
-                                              );
-                                              _refreshSilently();
-                                            },
-                                          ),
+                                                );
+                                                await _socialController.refresh(
+                                                  currentUid: currentUid,
+                                                );
+                                                _refreshSilently();
+                                              },
+                                            ),
+                                          ],
                                         ],
                                       ),
                                     ),
@@ -1702,6 +2288,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                 padding:
                                                     const EdgeInsets.symmetric(
                                                   vertical: 12,
+                                                  horizontal: 6,
                                                 ),
                                               ),
                                               icon: isToggling
@@ -1729,8 +2316,11 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                 isAllied
                                                     ? 'btn_allied'.tr()
                                                     : 'btn_add_ally'.tr(),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: const TextStyle(
                                                   fontWeight: FontWeight.bold,
+                                                  fontSize: 12.5,
                                                 ),
                                               ),
                                               onPressed: isToggling
@@ -1759,19 +2349,22 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                 padding:
                                                     const EdgeInsets.symmetric(
                                                   vertical: 12,
-                                                  horizontal: 12,
+                                                  horizontal: 6,
                                                 ),
                                               ),
                                               icon: const Icon(
                                                 Icons
                                                     .chat_bubble_outline_rounded,
-                                                size: 18,
+                                                size: 17,
                                                 color: Color(0xFF00E5FF),
                                               ),
                                               label: const Text(
                                                 'Message',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
                                                   fontWeight: FontWeight.bold,
+                                                  fontSize: 12.5,
                                                 ),
                                               ),
                                               onPressed: () =>
@@ -1781,6 +2374,53 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                               ),
                                             ),
                                           ),
+                                          if (canAllowChallenges) ...[
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: OutlinedButton.icon(
+                                                style: OutlinedButton.styleFrom(
+                                                  backgroundColor:
+                                                      ThemeService.cardSecondary,
+                                                  foregroundColor:
+                                                      ThemeService.textPrimary,
+                                                  side: BorderSide(
+                                                    color:
+                                                        const Color(0xFFFF8A00)
+                                                            .withOpacity(0.5),
+                                                  ),
+                                                  shape: RoundedRectangleBorder(
+                                                    borderRadius:
+                                                        BorderRadius.circular(8),
+                                                  ),
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    vertical: 12,
+                                                    horizontal: 6,
+                                                  ),
+                                                ),
+                                                icon: const Icon(
+                                                  Icons.sports_kabaddi_rounded,
+                                                  size: 17,
+                                                  color: Color(0xFFFF8A00),
+                                                ),
+                                                label: const Text(
+                                                  'Challenge',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.bold,
+                                                    fontSize: 12.5,
+                                                  ),
+                                                ),
+                                                onPressed: () =>
+                                                    _handleSendPlayerChallenge(
+                                                  user,
+                                                  currentUid,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                           const SizedBox(width: 8),
                                           OutlinedButton(
                                             style: OutlinedButton.styleFrom(
@@ -1885,8 +2525,13 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                       padding: const EdgeInsets.all(16),
                       child: Column(
                         children: [
+                          if (isLockedPrivate) ...[
+                            _buildPrivateProfileLockedCard(),
+                            const SizedBox(height: 12),
+                          ],
+
                           // 0. Tournament & Match Summary Stats Card
-                          _buildMatchStatsSummaryCard(),
+                          if (canShowMatchStats) _buildMatchStatsSummaryCard(),
 
                           // 1. Main Game & Claimed Rank (Public)
                           _buildAboutTile(
@@ -1920,31 +2565,13 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                           ),
 
                           // 2. Game UID with copy confirmation feedback
-                          _buildAboutTile(
-                            icon: Icons.badge_outlined,
-                            iconColor: const Color(0xFF00FF88),
-                            title: 'game_uid_label'.tr(),
-                            subtitle: gameUidDisplay,
-                            onTap: () {
-                              _copyToClipboard(
-                                value: gameUidCopyValue,
-                                feedbackMessage:
-                                    'Game UID copied: $gameUidCopyValue',
-                                backgroundColor: const Color(0xFF00FF88),
-                              );
-                            },
-                            trailing: IconButton(
-                              icon: Icon(
-                                Icons.copy_rounded,
-                                size: 18,
-                                color: hasValidGameUid
-                                    ? const Color(0xFF00FF88)
-                                    : ThemeService.textSecondary,
-                              ),
-                              tooltip: hasValidGameUid
-                                  ? 'Copy Game UID'
-                                  : 'Game UID not set',
-                              onPressed: () {
+                          if (canShowGameUid)
+                            _buildAboutTile(
+                              icon: Icons.badge_outlined,
+                              iconColor: const Color(0xFF00FF88),
+                              title: 'game_uid_label'.tr(),
+                              subtitle: gameUidDisplay,
+                              onTap: () {
                                 _copyToClipboard(
                                   value: gameUidCopyValue,
                                   feedbackMessage:
@@ -1952,8 +2579,27 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                   backgroundColor: const Color(0xFF00FF88),
                                 );
                               },
+                              trailing: IconButton(
+                                icon: Icon(
+                                  Icons.copy_rounded,
+                                  size: 18,
+                                  color: hasValidGameUid
+                                      ? const Color(0xFF00FF88)
+                                      : ThemeService.textSecondary,
+                                ),
+                                tooltip: hasValidGameUid
+                                    ? 'Copy Game UID'
+                                    : 'Game UID not set',
+                                onPressed: () {
+                                  _copyToClipboard(
+                                    value: gameUidCopyValue,
+                                    feedbackMessage:
+                                        'Game UID copied: $gameUidCopyValue',
+                                    backgroundColor: const Color(0xFF00FF88),
+                                  );
+                                },
+                              ),
                             ),
-                          ),
 
                           // 3. G-Coins Balance & 4. Esports Team Eligibility
                           ValueListenableBuilder<int>(

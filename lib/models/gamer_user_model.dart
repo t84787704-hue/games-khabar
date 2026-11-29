@@ -197,6 +197,12 @@ class GamerUser {
   // ═══════════════════════════════════════════════════════════
   // PRIVACY FIELDS — Play Store ready
   // ═══════════════════════════════════════════════════════════
+  final bool isPrivate;
+  final bool showGameUid;
+  final bool showMatchStats;
+  final bool showSquad;
+  final bool showAllies;
+  final bool allowChallenges;
   final bool isRankPublic;
   final bool isUidPublic;
   final bool isCoinsPublic;
@@ -268,6 +274,12 @@ class GamerUser {
     this.leaderboardSpotlightUntil,
     this.referredBy = '',
     // Privacy defaults
+    this.isPrivate = false,
+    this.showGameUid = true,
+    this.showMatchStats = true,
+    this.showSquad = true,
+    this.showAllies = true,
+    this.allowChallenges = true,
     this.isRankPublic = true,
     this.isUidPublic = false,
     this.isCoinsPublic = false,
@@ -792,14 +804,57 @@ class GamerUser {
       leaderboardSpotlightUntil: spotlightExpires,
       referredBy: (data['referred_by'] ?? data['referredBy'] ?? '').toString(),
       // Privacy fields
+      isPrivate: parseBoolFlag(
+        data['is_private'] ??
+            data['isPrivate'] ??
+            (data['privacy_settings'] is Map
+                ? data['privacy_settings']['is_private']
+                : null),
+      ),
+      showGameUid: (data['show_game_uid'] ??
+              data['showGameUid'] ??
+              (data['privacy_settings'] is Map
+                  ? data['privacy_settings']['show_game_uid']
+                  : null)) !=
+          false,
+      showMatchStats: (data['show_match_stats'] ??
+              data['showMatchStats'] ??
+              (data['privacy_settings'] is Map
+                  ? data['privacy_settings']['show_match_stats']
+                  : null)) !=
+          false,
+      showSquad: (data['show_squad'] ??
+              data['showSquad'] ??
+              (data['privacy_settings'] is Map
+                  ? (data['privacy_settings']['show_squad'] ??
+                      data['privacy_settings']['show_followers'])
+                  : null) ??
+              data['show_followers'] ??
+              data['is_followers_public']) !=
+          false,
+      showAllies: (data['show_allies'] ??
+              data['showAllies'] ??
+              (data['privacy_settings'] is Map
+                  ? (data['privacy_settings']['show_allies'] ??
+                      data['privacy_settings']['show_following'])
+                  : null) ??
+              data['show_following'] ??
+              data['is_following_public']) !=
+          false,
+      allowChallenges: (data['allow_challenges'] ??
+              data['allowChallenges'] ??
+              (data['privacy_settings'] is Map
+                  ? data['privacy_settings']['allow_challenges']
+                  : null)) !=
+          false,
       isRankPublic: data['is_rank_public'] != false,
-      isUidPublic: data['is_uid_public'] == true,
+      isUidPublic: (data['show_game_uid'] ?? data['is_uid_public']) == true,
       isCoinsPublic: data['is_coins_public'] == true,
       isMemberSincePublic: data['is_member_since_public'] == true,
       isFollowingPublic:
-          (data['is_following_public'] ?? data['show_following']) != false,
+          (data['show_allies'] ?? data['is_following_public'] ?? data['show_following']) != false,
       isFollowersPublic:
-          (data['is_followers_public'] ?? data['show_followers']) != false,
+          (data['show_squad'] ?? data['is_followers_public'] ?? data['show_followers']) != false,
       isBioPublic: data['is_bio_public'] != false,
       isGamePublic: data['is_game_public'] != false,
       isOnline: parseBoolFlag(data['is_online']) || parseBoolFlag(data['isOnline']),
@@ -898,6 +953,14 @@ class GamerUser {
       'createdAt': (createdAt ?? DateTime.now()).toIso8601String(),
       'updatedAt': DateTime.now().toIso8601String(),
       // Privacy fields
+      'is_private': isPrivate,
+      'show_game_uid': showGameUid,
+      'show_match_stats': showMatchStats,
+      'show_squad': showSquad,
+      'show_allies': showAllies,
+      'allow_challenges': allowChallenges,
+      'show_followers': showSquad,
+      'show_following': showAllies,
       'is_rank_public': isRankPublic,
       'is_uid_public': isUidPublic,
       'is_coins_public': isCoinsPublic,
@@ -970,6 +1033,12 @@ class GamerUser {
     DateTime? vipTournamentPassUntil,
     DateTime? leaderboardSpotlightUntil,
     String? referredBy,
+    bool? isPrivate,
+    bool? showGameUid,
+    bool? showMatchStats,
+    bool? showSquad,
+    bool? showAllies,
+    bool? allowChallenges,
     bool? isRankPublic,
     bool? isUidPublic,
     bool? isCoinsPublic,
@@ -1043,6 +1112,12 @@ class GamerUser {
       leaderboardSpotlightUntil:
           leaderboardSpotlightUntil ?? this.leaderboardSpotlightUntil,
       referredBy: referredBy ?? this.referredBy,
+      isPrivate: isPrivate ?? this.isPrivate,
+      showGameUid: showGameUid ?? this.showGameUid,
+      showMatchStats: showMatchStats ?? this.showMatchStats,
+      showSquad: showSquad ?? this.showSquad,
+      showAllies: showAllies ?? this.showAllies,
+      allowChallenges: allowChallenges ?? this.allowChallenges,
       isRankPublic: isRankPublic ?? this.isRankPublic,
       isUidPublic: isUidPublic ?? this.isUidPublic,
       isCoinsPublic: isCoinsPublic ?? this.isCoinsPublic,

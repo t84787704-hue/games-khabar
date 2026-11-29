@@ -9,11 +9,84 @@ class ChallengeService {
   factory ChallengeService() => _instance;
   ChallengeService._internal();
 
+  bool _parseAllowChallenges(dynamic val) {
+    if (val == null) return true;
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    if (val is String) {
+      final s = val.trim().toLowerCase();
+      if (s == 'false' || s == '0' || s == 'f' || s == 'no') return false;
+      if (s == 'true' || s == '1' || s == 't' || s == 'yes') return true;
+    }
+    return true;
+  }
+
+  /// Checks `profiles.allow_challenges` (and `users.allow_challenges` fallback)
+  /// for [targetUserId]. Returns `false` if the target user has disabled challenges.
+  Future<bool> canUserReceiveChallenges(String targetUserId) async {
+    final cleanId = targetUserId.trim();
+    if (cleanId.isEmpty) return true;
+    final targetUuid = SupabaseService.toUuid(cleanId);
+
+    try {
+      Map<String, dynamic>? profRow;
+      try {
+        profRow = await SupabaseService.client
+            .from('profiles')
+            .select('allow_challenges')
+            .eq('id', targetUuid)
+            .maybeSingle();
+      } catch (_) {
+        profRow = await SupabaseService.client
+            .from('profiles')
+            .select()
+            .eq('id', targetUuid)
+            .maybeSingle();
+      }
+
+      if (profRow != null && profRow.containsKey('allow_challenges')) {
+        return _parseAllowChallenges(profRow['allow_challenges']);
+      }
+    } catch (e) {
+      debugPrint('[ChallengeService] profiles allow_challenges check note: $e');
+    }
+
+    try {
+      final userRow = await SupabaseService.client
+          .from('users')
+          .select()
+          .or('id.eq.$targetUuid,uid.eq.$cleanId')
+          .maybeSingle();
+      if (userRow != null) {
+        if (userRow.containsKey('allow_challenges')) {
+          return _parseAllowChallenges(userRow['allow_challenges']);
+        }
+        if (userRow['privacy_settings'] is Map) {
+          final priv = Map<String, dynamic>.from(userRow['privacy_settings']);
+          if (priv.containsKey('allow_challenges')) {
+            return _parseAllowChallenges(priv['allow_challenges']);
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[ChallengeService] users allow_challenges check note: $e');
+    }
+
+    return true;
+  }
+
   /// Send a 1v1 player challenge using the `player_challenges` table.
   Future<void> sendChallenge(GamerChallenge challenge) async {
     try {
       final challengerUuid = SupabaseService.toUuid(challenge.challengerId);
       final challengedUuid = SupabaseService.toUuid(challenge.challengedId);
+
+      final allowed = await canUserReceiveChallenges(challenge.challengedId);
+      if (!allowed) {
+        throw Exception(
+          'This player has disabled challenge requests in their privacy settings.',
+        );
+      }
 
       final inserted = await SupabaseService.client
           .from('player_challenges')

@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import '../models/team_model.dart';
 import '../services/team_service.dart';
 import '../services/supabase_service.dart';
+import '../services/challenge_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../screens/team_profile_screen.dart';
 import '../screens/private_match_room_screen.dart';
@@ -346,6 +347,24 @@ class _TeamCardState extends State<TeamCard> {
         ),
       );
       return;
+    }
+
+    if (widget.team.leaderId.trim().isNotEmpty) {
+      final canReceive = await ChallengeService()
+          .canUserReceiveChallenges(widget.team.leaderId);
+      if (!canReceive) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'This player has disabled challenge requests in their privacy settings.',
+              ),
+              backgroundColor: Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
     }
 
     final myTeams = await _teamService.getUserTeams(currentUid);

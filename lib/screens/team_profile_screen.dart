@@ -7,6 +7,7 @@ import '../models/team_model.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/team_service.dart';
 import '../services/supabase_service.dart';
+import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
 import '../widgets/send_team_match_challenge_dialog.dart';
 import '../widgets/end_match_dialog.dart';
@@ -504,6 +505,24 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
   }
 
   Future<void> _handleChallenge(TeamModel opponentTeam, String currentUid) async {
+    if (opponentTeam.leaderId.trim().isNotEmpty) {
+      final canReceive = await ChallengeService()
+          .canUserReceiveChallenges(opponentTeam.leaderId);
+      if (!canReceive) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'This player has disabled challenge requests in their privacy settings.',
+              ),
+              backgroundColor: Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+    }
+
     final myTeams = await _teamService.getUserTeams(currentUid);
     final myLeaderTeams = myTeams.where((t) => t.isLeader(currentUid)).toList();
 

@@ -15,12 +15,16 @@ class SquadAlliesScreen extends StatefulWidget {
   final String userId;
   final String displayName;
   final int initialTabIndex; // 0 = Squad, 1 = Allies
+  final bool showSquad;
+  final bool showAllies;
 
   const SquadAlliesScreen({
     super.key,
     required this.userId,
     required this.displayName,
     this.initialTabIndex = 0,
+    this.showSquad = true,
+    this.showAllies = true,
   });
 
   @override
@@ -82,9 +86,19 @@ class _SquadAlliesScreenState extends State<SquadAlliesScreen>
     });
 
     final currentUid = _authService.currentUid ?? '';
+    final isOwnProfile = currentUid.isNotEmpty &&
+        SupabaseService.toUuid(currentUid).toLowerCase() ==
+            SupabaseService.toUuid(widget.userId).toLowerCase();
+    final canFetchSquad = isOwnProfile || widget.showSquad;
+    final canFetchAllies = isOwnProfile || widget.showAllies;
+
     final results = await Future.wait<List<GamerUser>>([
-      _socialService.getSquadMembers(widget.userId),
-      _socialService.getAllies(widget.userId),
+      canFetchSquad
+          ? _socialService.getSquadMembers(widget.userId)
+          : Future.value(const <GamerUser>[]),
+      canFetchAllies
+          ? _socialService.getAllies(widget.userId)
+          : Future.value(const <GamerUser>[]),
     ]);
     final squadMembers = results[0];
     final allies = results[1];

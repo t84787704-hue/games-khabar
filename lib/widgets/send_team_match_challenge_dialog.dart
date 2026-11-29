@@ -196,17 +196,19 @@ class _SendTeamMatchChallengeDialogState extends State<SendTeamMatchChallengeDia
       entryFee: 'free_label'.tr(),
     );
 
-    // Also insert directly into Supabase challenges table
-    try {
-      await SupabaseService.client.from('challenges').insert({
-        'from_team_id': fromUuid,
-        'to_team_id': toUuid,
-        'from_team_name': myTeam.name,
-        'to_team_name': widget.opponentTeam.name,
-        'status': 'pending',
-      });
-    } catch (e) {
-      debugPrint('[SendChallengeDialog] Supabase insert note: $e');
+    // Also insert directly into Supabase challenges table only if challenge is allowed & succeeded
+    if (result['success'] == true) {
+      try {
+        await SupabaseService.client.from('challenges').insert({
+          'from_team_id': fromUuid,
+          'to_team_id': toUuid,
+          'from_team_name': myTeam.name,
+          'to_team_name': widget.opponentTeam.name,
+          'status': 'pending',
+        });
+      } catch (e) {
+        debugPrint('[SendChallengeDialog] Supabase insert note: $e');
+      }
     }
 
     setState(() => _isSending = false);

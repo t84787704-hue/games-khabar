@@ -158,19 +158,59 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  bool _parsePrivacyBool(dynamic val, {required bool defaultValue}) {
+    if (val == null) return defaultValue;
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    if (val is String) {
+      final s = val.trim().toLowerCase();
+      if (s == 'true' || s == '1' || s == 't' || s == 'yes') return true;
+      if (s == 'false' || s == '0' || s == 'f' || s == 'no') return false;
+    }
+    return defaultValue;
+  }
+
   void _showPrivacySettingsSheet() {
-    final user = SupabaseService.client.auth.currentUser;
-    final meta = user?.userMetadata ?? {};
+    final currentUser = SupabaseService.client.auth.currentUser;
+    final String currentUserId =
+        currentUser?.id ?? (GamerAuthService().currentUid ?? '');
+    final meta = currentUser?.userMetadata ?? {};
     final privacy = (meta['privacy_settings'] is Map)
         ? Map<String, dynamic>.from(meta['privacy_settings'])
         : <String, dynamic>{};
+    final currentGamer = GamerAuthService().currentGamer;
 
-    bool isPrivate = privacy['is_private'] == true;
-    bool showUid = privacy['show_game_uid'] ?? true;
-    bool showStats = privacy['show_match_stats'] ?? true;
-    bool allowChallenges = privacy['allow_challenges'] ?? true;
-    bool showSquad = privacy['show_followers'] ?? true;
-    bool showAllies = privacy['show_following'] ?? true;
+    bool isPrivate = _parsePrivacyBool(
+      privacy['is_private'] ?? currentGamer?.isPrivate,
+      defaultValue: false,
+    );
+    bool showUid = _parsePrivacyBool(
+      privacy['show_game_uid'] ?? currentGamer?.showGameUid,
+      defaultValue: true,
+    );
+    bool showStats = _parsePrivacyBool(
+      privacy['show_match_stats'] ?? currentGamer?.showMatchStats,
+      defaultValue: true,
+    );
+    bool showSquad = _parsePrivacyBool(
+      privacy['show_squad'] ??
+          privacy['show_followers'] ??
+          currentGamer?.showSquad,
+      defaultValue: true,
+    );
+    bool showAllies = _parsePrivacyBool(
+      privacy['show_allies'] ??
+          privacy['show_following'] ??
+          currentGamer?.showAllies,
+      defaultValue: true,
+    );
+    bool allowChallenges = _parsePrivacyBool(
+      privacy['allow_challenges'] ?? currentGamer?.allowChallenges,
+      defaultValue: true,
+    );
+
+    bool isSaving = false;
+    bool didFetchInitial = false;
 
     showModalBottomSheet(
       context: context,
@@ -178,6 +218,73 @@ class _ProfileScreenState extends State<ProfileScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
+          if (!didFetchInitial) {
+            didFetchInitial = true;
+            Future<void>(() async {
+              if (currentUserId.isEmpty) return;
+              try {
+                Map<String, dynamic>? row;
+                try {
+                  row = await SupabaseService.client
+                      .from('profiles')
+                      .select(
+                        'is_private, show_game_uid, show_match_stats, show_squad, show_allies, allow_challenges',
+                      )
+                      .eq('id', currentUserId)
+                      .maybeSingle();
+                } catch (_) {
+                  row = await SupabaseService.client
+                      .from('profiles')
+                      .select()
+                      .eq('id', currentUserId)
+                      .maybeSingle();
+                }
+
+                if (row == null) {
+                  try {
+                    row = await SupabaseService.client
+                        .from('users')
+                        .select()
+                        .or('id.eq.$currentUserId,uid.eq.$currentUserId')
+                        .maybeSingle();
+                  } catch (_) {}
+                }
+
+                if (row != null && sheetCtx.mounted) {
+                  setSheetState(() {
+                    isPrivate = _parsePrivacyBool(
+                      row!['is_private'],
+                      defaultValue: isPrivate,
+                    );
+                    showUid = _parsePrivacyBool(
+                      row['show_game_uid'],
+                      defaultValue: showUid,
+                    );
+                    showStats = _parsePrivacyBool(
+                      row['show_match_stats'],
+                      defaultValue: showStats,
+                    );
+                    showSquad = _parsePrivacyBool(
+                      row['show_squad'] ?? row['show_followers'],
+                      defaultValue: showSquad,
+                    );
+                    showAllies = _parsePrivacyBool(
+                      row['show_allies'] ?? row['show_following'],
+                      defaultValue: showAllies,
+                    );
+                    allowChallenges = _parsePrivacyBool(
+                      row['allow_challenges'],
+                      defaultValue: allowChallenges,
+                    );
+                  });
+                }
+              } catch (e) {
+                debugPrint(
+                    '[ProfileScreen] Error fetching privacy settings: $e');
+              }
+            });
+          }
+
           return Container(
             constraints: BoxConstraints(
               maxHeight: MediaQuery.of(context).size.height * 0.88,
@@ -185,7 +292,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
             decoration: BoxDecoration(
               color: ThemeService.card,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(20)),
               border: Border.all(color: ThemeService.border),
             ),
             child: SingleChildScrollView(
@@ -212,7 +320,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           color: const Color(0xFF1877F2).withOpacity(0.15),
                           borderRadius: BorderRadius.circular(10),
                         ),
-                        child: const Icon(Icons.lock_rounded, color: Color(0xFF1877F2), size: 22),
+                        child: const Icon(Icons.lock_rounded,
+                            color: Color(0xFF1877F2), size: 22),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -229,7 +338,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             ),
                             Text(
                               'privacy_settings_sub'.tr(),
-                              style: TextStyle(color: ThemeService.textSecondary, fontSize: 12),
+                              style: TextStyle(
+                                  color: ThemeService.textSecondary,
+                                  fontSize: 12),
                             ),
                           ],
                         ),
@@ -244,14 +355,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     activeColor: const Color(0xFF1877F2),
                     title: Text(
                       'private_profile'.tr(),
-                      style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
                     ),
                     subtitle: Text(
                       'private_profile_sub'.tr(),
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11.5),
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
                     ),
                     value: isPrivate,
-                    onChanged: (val) => setSheetState(() => isPrivate = val),
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setSheetState(() => isPrivate = val),
                   ),
                   Divider(color: ThemeService.border, height: 1),
 
@@ -260,14 +377,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     activeColor: const Color(0xFF1877F2),
                     title: Text(
                       'show_game_uid'.tr(),
-                      style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
                     ),
                     subtitle: Text(
                       'show_game_uid_sub'.tr(),
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11.5),
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
                     ),
                     value: showUid,
-                    onChanged: (val) => setSheetState(() => showUid = val),
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setSheetState(() => showUid = val),
                   ),
                   Divider(color: ThemeService.border, height: 1),
 
@@ -276,14 +399,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     activeColor: const Color(0xFF1877F2),
                     title: Text(
                       'show_match_stats'.tr(),
-                      style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
                     ),
                     subtitle: Text(
                       'show_match_stats_sub'.tr(),
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11.5),
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
                     ),
                     value: showStats,
-                    onChanged: (val) => setSheetState(() => showStats = val),
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setSheetState(() => showStats = val),
                   ),
                   Divider(color: borderDark, height: 1),
 
@@ -292,14 +421,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     activeColor: const Color(0xFF1877F2),
                     title: Text(
                       'show_squad'.tr(),
-                      style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
                     ),
                     subtitle: Text(
                       'show_squad_sub'.tr(),
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11.5),
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
                     ),
                     value: showSquad,
-                    onChanged: (val) => setSheetState(() => showSquad = val),
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setSheetState(() => showSquad = val),
                   ),
                   Divider(color: borderDark, height: 1),
 
@@ -308,14 +443,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     activeColor: const Color(0xFF1877F2),
                     title: Text(
                       'show_allies'.tr(),
-                      style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
                     ),
                     subtitle: Text(
                       'show_allies_sub'.tr(),
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11.5),
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
                     ),
                     value: showAllies,
-                    onChanged: (val) => setSheetState(() => showAllies = val),
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setSheetState(() => showAllies = val),
                   ),
                   Divider(color: borderDark, height: 1),
 
@@ -324,14 +465,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     activeColor: const Color(0xFF1877F2),
                     title: Text(
                       'allow_challenges'.tr(),
-                      style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
                     ),
                     subtitle: Text(
                       'allow_challenges_sub'.tr(),
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11.5),
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
                     ),
                     value: allowChallenges,
-                    onChanged: (val) => setSheetState(() => allowChallenges = val),
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setSheetState(() => allowChallenges = val),
                   ),
                   const SizedBox(height: 18),
 
@@ -342,53 +489,140 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         backgroundColor: const Color(0xFF1877F2),
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
                       ),
-                      onPressed: () async {
-                        Navigator.pop(ctx);
-                        final updated = {
-                          'is_private': isPrivate,
-                          'show_game_uid': showUid,
-                          'show_match_stats': showStats,
-                          'allow_challenges': allowChallenges,
-                          'show_followers': showSquad,
-                          'show_following': showAllies,
-                        };
-                        try {
-                          await SupabaseService.client.auth.updateUser(
-                            UserAttributes(
-                              data: {
-                                ...meta,
-                                'privacy_settings': updated,
-                              },
-                            ),
-                          );
-                          final curUid = user?.id;
-                          if (curUid != null) {
-                            await SupabaseService.client.from('users').update({
-                              'is_private': isPrivate,
-                              'show_followers': showSquad,
-                              'show_following': showAllies,
-                            }).or('id.eq.$curUid,uid.eq.$curUid');
-                          }
-                        } catch (e) {
-                          debugPrint('Error updating privacy settings: $e');
-                        }
+                      onPressed: isSaving
+                          ? null
+                          : () async {
+                              setSheetState(() => isSaving = true);
+                              final profileColumns = <String, dynamic>{
+                                'is_private': isPrivate,
+                                'show_game_uid': showUid,
+                                'show_match_stats': showStats,
+                                'show_squad': showSquad,
+                                'show_allies': showAllies,
+                                'allow_challenges': allowChallenges,
+                              };
+                              final metaUpdated = <String, dynamic>{
+                                ...profileColumns,
+                                'show_followers': showSquad,
+                                'show_following': showAllies,
+                              };
 
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('privacy_settings_updated'.tr()),
-                              backgroundColor: const Color(0xFF00FF88),
-                              behavior: SnackBarBehavior.floating,
+                              try {
+                                if (currentUserId.isNotEmpty) {
+                                  final updatedRows = await SupabaseService
+                                      .client
+                                      .from('profiles')
+                                      .update(profileColumns)
+                                      .eq('id', currentUserId)
+                                      .select('id');
+                                  if ((updatedRows as List).isEmpty) {
+                                    await SupabaseService.client
+                                        .from('profiles')
+                                        .upsert({
+                                      'id': currentUserId,
+                                      ...profileColumns,
+                                    });
+                                  }
+
+                                  // Mirror to users table best-effort if columns exist
+                                  try {
+                                    await SupabaseService.client
+                                        .from('users')
+                                        .update({
+                                      ...profileColumns,
+                                      'show_followers': showSquad,
+                                      'show_following': showAllies,
+                                    }).or(
+                                            'id.eq.$currentUserId,uid.eq.$currentUserId');
+                                  } catch (_) {
+                                    try {
+                                      await SupabaseService.client
+                                          .from('users')
+                                          .update({
+                                        'is_private': isPrivate,
+                                        'show_followers': showSquad,
+                                        'show_following': showAllies,
+                                      }).or(
+                                              'id.eq.$currentUserId,uid.eq.$currentUserId');
+                                    } catch (_) {}
+                                  }
+                                }
+
+                                try {
+                                  await SupabaseService.client.auth.updateUser(
+                                    UserAttributes(
+                                      data: {
+                                        ...meta,
+                                        'privacy_settings': metaUpdated,
+                                      },
+                                    ),
+                                  );
+                                } catch (_) {}
+
+                                final existingGamer =
+                                    GamerAuthService().currentGamer;
+                                if (existingGamer != null) {
+                                  GamerAuthService().currentGamerNotifier.value =
+                                      existingGamer.copyWith(
+                                    isPrivate: isPrivate,
+                                    showGameUid: showUid,
+                                    showMatchStats: showStats,
+                                    showSquad: showSquad,
+                                    showAllies: showAllies,
+                                    allowChallenges: allowChallenges,
+                                    isFollowersPublic: showSquad,
+                                    isFollowingPublic: showAllies,
+                                  );
+                                }
+
+                                if (sheetCtx.mounted) {
+                                  Navigator.pop(sheetCtx);
+                                }
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                          'privacy_settings_updated'.tr()),
+                                      backgroundColor: const Color(0xFF00FF88),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                debugPrint(
+                                    'Error updating privacy settings: $e');
+                                if (sheetCtx.mounted) {
+                                  setSheetState(() => isSaving = false);
+                                }
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                          'Failed to save privacy settings: $e'),
+                                      backgroundColor: const Color(0xFFFF4655),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                      child: isSaving
+                          ? const SizedBox(
+                              height: 18,
+                              width: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Text(
+                              'save_settings'.tr(),
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 14),
                             ),
-                          );
-                        }
-                      },
-                      child: Text(
-                        'save_settings'.tr(),
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                      ),
                     ),
                   ),
                 ],
