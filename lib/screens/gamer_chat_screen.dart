@@ -61,7 +61,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   Stream<List<ChatMessage>>? _chatStream;
   Timer? _presencePollTimer;
 
-  // Optimistic messages, locally deleted message IDs, reply target & reaction overrides
   final List<_OptimisticMessage> _optimisticMessages = [];
   final Set<String> _deletedMessageIds = {};
   final Map<String, Map<String, List<String>>> _optimisticReactionsByMsgId = {};
@@ -69,12 +68,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   int _tempIdCounter = 0;
   int _lastMarkedUnreadCount = 0;
 
-  // Voice recording state & controls
   static const MethodChannel _voiceRecorderChannel = MethodChannel(
     'com.gameskhabar.games_khabar/voice_recorder',
   );
-  static const int _maxVoiceDurationSec = 120; // 2 minutes max
-  static const int _minVoiceDurationSec = 1; // 1 second minimum valid length
+  static const int _maxVoiceDurationSec = 120;
+  static const int _minVoiceDurationSec = 1;
   bool _isRecordingVoice = false;
   bool _isStoppingOrStartingVoice = false;
   int _recordingElapsedSec = 0;
@@ -82,7 +80,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   String? _activeRecordingPath;
   bool _usingFallbackLocalAudio = false;
 
-  // Voice playback state & controls (single active player across chat screen)
   VideoPlayerController? _activeAudioController;
   String? _activePlayingMessageKey;
   bool _isAudioPlaying = false;
@@ -91,32 +88,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   Duration _audioDuration = Duration.zero;
 
   static const List<String> _quickReactionEmojis = [
-    '👍',
-    '❤️',
-    '😂',
-    '🔥',
-    '😢',
-    '🙏',
+    '👍', '❤️', '😂', '🔥', '😢', '🙏',
   ];
   static const List<String> _extendedReactionEmojis = [
-    '👍',
-    '❤️',
-    '😂',
-    '🔥',
-    '😢',
-    '🙏',
-    '😮',
-    '🎉',
-    '💯',
-    '👏',
-    '🎮',
-    '🏆',
-    '⚡',
-    '😎',
-    '🤝',
-    '🫡',
-    '💀',
-    '👑',
+    '👍', '❤️', '😂', '🔥', '😢', '🙏', '😮', '🎉', '💯',
+    '👏', '🎮', '🏆', '⚡', '😎', '🤝', '🫡', '💀', '👑',
   ];
 
   static const Color neonBlue = Color(0xFF1877F2);
@@ -131,7 +107,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final myGamerUid = _authService.currentGamer?.uid ?? '';
     _effectiveMyId = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
     _effectiveOtherId = widget.otherUserId;
-    _otherUserPhoto = DirectMessageService.normalizeAvatarUrl(widget.otherUserPhoto);
+    _otherUserPhoto =
+        DirectMessageService.normalizeAvatarUrl(widget.otherUserPhoto);
     _chatStream = _dmService.getMessagesStream(
       userId1: _effectiveMyId,
       userId2: _effectiveOtherId,
@@ -178,12 +155,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     if (resolved.isNotEmpty) {
       targetUserId = resolved;
       if (mounted && _effectiveOtherId != resolved) {
-        setState(() {
-          _effectiveOtherId = resolved;
-        });
+        setState(() => _effectiveOtherId = resolved);
       }
     }
-
     if (!mounted) return;
     await Navigator.push(
       context,
@@ -195,9 +169,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   Future<void> _fetchOtherUserStatus() async {
     try {
-      final targetId = _effectiveOtherId.isNotEmpty
-          ? _effectiveOtherId
-          : widget.otherUserId;
+      final targetId =
+          _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
       final status = await _dmService.fetchUserPresenceStatus(
         targetId,
         latestMessageUtc: _latestPartnerMessageUtc,
@@ -251,9 +224,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final otherTableId = await _dmService.ensureUserRecordLinked(
         widget.otherUserId,
         fallbackDisplayName: widget.otherUserName,
-        fallbackPhotoUrl: _otherUserPhoto.isNotEmpty
-            ? _otherUserPhoto
-            : widget.otherUserPhoto,
+        fallbackPhotoUrl:
+            _otherUserPhoto.isNotEmpty ? _otherUserPhoto : widget.otherUserPhoto,
       );
       if (mounted) {
         setState(() {
@@ -297,9 +269,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     if (path != null && path.isNotEmpty) {
       try {
         final f = File(path);
-        if (await f.exists()) {
-          await f.delete();
-        }
+        if (await f.exists()) await f.delete();
       } catch (_) {}
     }
   }
@@ -327,9 +297,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     _isAudioLoading = false;
     _audioPosition = Duration.zero;
     _audioDuration = Duration.zero;
-    if (mounted) {
-      setState(() {});
-    }
+    if (mounted) setState(() {});
     if (ctrl != null) {
       ctrl.removeListener(_onAudioControllerUpdate);
       try {
@@ -394,22 +362,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final ctrl = _activeAudioController!;
       if (ctrl.value.isPlaying) {
         await ctrl.pause();
-        if (mounted) {
-          setState(() {
-            _isAudioPlaying = false;
-          });
-        }
+        if (mounted) setState(() => _isAudioPlaying = false);
       } else {
         if (ctrl.value.duration.inMilliseconds > 0 &&
             ctrl.value.position >= ctrl.value.duration) {
           await ctrl.seekTo(Duration.zero);
         }
         await ctrl.play();
-        if (mounted) {
-          setState(() {
-            _isAudioPlaying = true;
-          });
-        }
+        if (mounted) setState(() => _isAudioPlaying = true);
       }
       return;
     }
@@ -497,11 +457,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final targetMs = (normalizedValue.clamp(0.0, 1.0) * totalMs).round();
     final targetDuration = Duration(milliseconds: targetMs);
     await ctrl.seekTo(targetDuration);
-    if (mounted) {
-      setState(() {
-        _audioPosition = targetDuration;
-      });
-    }
+    if (mounted) setState(() => _audioPosition = targetDuration);
   }
 
   String _formatSecondsAsClock(int totalSeconds) {
@@ -604,9 +560,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           return;
         }
         final nextSec = _recordingElapsedSec + 1;
-        setState(() {
-          _recordingElapsedSec = nextSec;
-        });
+        setState(() => _recordingElapsedSec = nextSec);
         if (nextSec >= _maxVoiceDurationSec) {
           timer.cancel();
           if (mounted) {
@@ -654,9 +608,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     if (pathToClean != null && pathToClean.isNotEmpty) {
       try {
         final f = File(pathToClean);
-        if (await f.exists()) {
-          await f.delete();
-        }
+        if (await f.exists()) await f.delete();
       } catch (_) {}
     }
 
@@ -683,16 +635,16 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     buffer.add(ascii.encode('RIFF'));
     final header = ByteData(36);
     header.setUint32(0, fileSize, Endian.little);
-    header.setUint8(4, 0x57); // W
-    header.setUint8(5, 0x41); // A
-    header.setUint8(6, 0x56); // V
-    header.setUint8(7, 0x45); // E
-    header.setUint8(8, 0x66); // f
-    header.setUint8(9, 0x6D); // m
-    header.setUint8(10, 0x74); // t
-    header.setUint8(11, 0x20); // ' '
+    header.setUint8(4, 0x57);
+    header.setUint8(5, 0x41);
+    header.setUint8(6, 0x56);
+    header.setUint8(7, 0x45);
+    header.setUint8(8, 0x66);
+    header.setUint8(9, 0x6D);
+    header.setUint8(10, 0x74);
+    header.setUint8(11, 0x20);
     header.setUint32(12, 16, Endian.little);
-    header.setUint16(16, 1, Endian.little); // PCM
+    header.setUint16(16, 1, Endian.little);
     header.setUint16(18, numChannels, Endian.little);
     header.setUint32(20, sampleRate, Endian.little);
     header.setUint32(
@@ -702,10 +654,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     );
     header.setUint16(28, numChannels * (bitsPerSample ~/ 8), Endian.little);
     header.setUint16(30, bitsPerSample, Endian.little);
-    header.setUint8(32, 0x64); // d
-    header.setUint8(33, 0x61); // a
-    header.setUint8(34, 0x74); // t
-    header.setUint8(35, 0x61); // a
+    header.setUint8(32, 0x64);
+    header.setUint8(33, 0x61);
+    header.setUint8(34, 0x74);
+    header.setUint8(35, 0x61);
     buffer.add(header.buffer.asUint8List());
 
     final sizeBytes = ByteData(4)..setUint32(0, dataSize, Endian.little);
@@ -747,7 +699,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     }
 
     try {
-      // Enforce minimum valid length (1 second) so accidental taps don't send empty clips
       if (durationSec < _minVoiceDurationSec) {
         if (!useFallback) {
           try {
@@ -876,9 +827,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     if (myUid.isEmpty) return;
     await _dmService.markAsRead(
       currentUserId: myUid,
-      otherUserId: _effectiveOtherId.isNotEmpty
-          ? _effectiveOtherId
-          : widget.otherUserId,
+      otherUserId:
+          _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId,
     );
   }
 
@@ -913,8 +863,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     return msg.copyWith(reactions: override);
   }
 
-  /// Combines server stream messages with pending/confirmed/failed optimistic messages,
-  /// deduplicating any optimistic item that has already arrived in the server snapshot.
+  String _normalizeMediaUrlForMatch(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return '';
+    final qIdx = trimmed.indexOf('?');
+    return qIdx > 0 ? trimmed.substring(0, qIdx) : trimmed;
+  }
+
   List<ChatMessage> _mergeMessagesWithOptimistic(
     List<ChatMessage> serverMessages,
     String myUid,
@@ -935,7 +890,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       }
     }
 
-    // Track which server messages have already matched an optimistic message without a serverId
     final matchedServerIndices = <int>{};
     final remainingOptimistic = <ChatMessage>[];
 
@@ -946,31 +900,50 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         continue;
       }
 
-      // 1. Direct match by confirmed Supabase row ID
       if (opt.serverId != null &&
           opt.serverId!.isNotEmpty &&
           serverIds.contains(opt.serverId!.toLowerCase())) {
+        if (_activePlayingMessageKey == opt.tempId) {
+          _activePlayingMessageKey = opt.serverId;
+        }
         _optimisticMessages.removeWhere((item) => item.tempId == opt.tempId);
         continue;
       }
 
-      // 2. Heuristic match when server poll arrives before or without select() ID
       if (!opt.hasFailed) {
         int matchedIndex = -1;
-        final optImgUrl = opt.message.resolvedImageUrl;
-        final optAudioUrl = opt.message.resolvedAudioUrl;
+        final optImgUrl = _normalizeMediaUrlForMatch(
+          opt.message.resolvedImageUrl.isNotEmpty
+              ? opt.message.resolvedImageUrl
+              : (opt.uploadedImageUrl ?? ''),
+        );
+        final optAudioUrl = _normalizeMediaUrlForMatch(
+          opt.message.resolvedAudioUrl.isNotEmpty
+              ? opt.message.resolvedAudioUrl
+              : (opt.uploadedAudioUrl ?? ''),
+        );
+        final optAudioDur =
+            opt.audioDurationSec ?? opt.message.audioDurationSec;
+
         for (int i = filteredServer.length - 1; i >= 0; i--) {
           if (matchedServerIndices.contains(i)) continue;
           final srv = filteredServer[i];
           if (!_isMessageFromMe(srv.senderId, myUid)) continue;
-          final srvImgUrl = srv.resolvedImageUrl;
-          final srvAudioUrl = srv.resolvedAudioUrl;
+          final srvImgUrl = _normalizeMediaUrlForMatch(srv.resolvedImageUrl);
+          final srvAudioUrl = _normalizeMediaUrlForMatch(srv.resolvedAudioUrl);
+
           final isSameImage = optImgUrl.isNotEmpty &&
               srvImgUrl.isNotEmpty &&
               srvImgUrl == optImgUrl;
-          final isSameAudio = optAudioUrl.isNotEmpty &&
+          final isSameAudioByUrl = optAudioUrl.isNotEmpty &&
               srvAudioUrl.isNotEmpty &&
               srvAudioUrl == optAudioUrl;
+          final isSameAudioByMeta = opt.isAudioMessage &&
+              (srv.hasAudio || srv.messageType == 'audio') &&
+              (optAudioDur == null ||
+                  srv.audioDurationSec == null ||
+                  srv.audioDurationSec == optAudioDur);
+          final isSameAudio = isSameAudioByUrl || isSameAudioByMeta;
           final isSameText = !opt.isImageMessage &&
               !opt.isAudioMessage &&
               srvImgUrl.isEmpty &&
@@ -980,12 +953,17 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           if (!isSameText && !isSameImage && !isSameAudio) continue;
           final diffSeconds =
               srv.createdAt.difference(opt.message.createdAt).inSeconds.abs();
-          if (diffSeconds <= 25) {
+          if (diffSeconds <= 45) {
             matchedIndex = i;
             break;
           }
         }
         if (matchedIndex != -1) {
+          final matchedSrv = filteredServer[matchedIndex];
+          if (matchedSrv.id.isNotEmpty &&
+              _activePlayingMessageKey == opt.tempId) {
+            _activePlayingMessageKey = matchedSrv.id;
+          }
           matchedServerIndices.add(matchedIndex);
           _optimisticMessages.removeWhere((item) => item.tempId == opt.tempId);
           continue;
@@ -1002,8 +980,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final combined = <ChatMessage>[
       ...filteredServer,
       ...remainingOptimistic,
-    ];
-    combined.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     return combined;
   }
 
@@ -1020,9 +997,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   String _resolveReplySenderName(ChatMessage target, String myUid) {
-    if (_isMessageFromMe(target.senderId, myUid)) {
-      return 'You';
-    }
+    if (_isMessageFromMe(target.senderId, myUid)) return 'You';
     return widget.otherUserName;
   }
 
@@ -1043,24 +1018,18 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         !cleanText.startsWith('https://')) {
       return cleanText;
     }
-    if (target.hasImage) {
-      return '📷 Photo';
-    }
+    if (target.hasImage) return '📷 Photo';
     return cleanText;
   }
 
   void _startReplyToMessage(ChatMessage m) {
-    setState(() {
-      _replyingToMessage = m;
-    });
+    setState(() => _replyingToMessage = m);
     _inputFocusNode.requestFocus();
   }
 
   void _cancelReply() {
     if (_replyingToMessage == null) return;
-    setState(() {
-      _replyingToMessage = null;
-    });
+    setState(() => _replyingToMessage = null);
   }
 
   Future<void> _toggleReaction(ChatMessage m, String emoji) async {
@@ -1185,7 +1154,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       message: optimisticMsg,
     );
 
-    // 1. Immediately clear input & reply state, append optimistic bubble, and scroll to bottom
     _messageController.clear();
     setState(() {
       _replyingToMessage = null;
@@ -1193,11 +1161,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     });
     _scrollToBottom();
 
-    // 2. Persist to Supabase in the background
     await _persistOptimisticMessage(entry, myUid, targetOtherId);
   }
 
-  /// Allows picking and sending up to 10 images at once from the gallery.
   Future<void> _pickAndSendImage() async {
     final myAuthUid = _authService.currentUid ?? '';
     final myGamerUid = _authService.currentGamer?.uid ?? '';
@@ -1232,9 +1198,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           imageQuality: 82,
           maxWidth: 1600,
         );
-        if (single != null) {
-          pickedList = [single];
-        }
+        if (single != null) pickedList = [single];
       }
 
       if (pickedList.isEmpty) return;
@@ -1257,16 +1221,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final validFiles = <File>[];
       for (final xfile in pickedList) {
         final f = File(xfile.path);
-        if (await f.exists()) {
-          validFiles.add(f);
-        }
+        if (await f.exists()) validFiles.add(f);
       }
       if (validFiles.isEmpty) return;
 
       final captionText = _messageController.text.trim();
-      if (captionText.isNotEmpty) {
-        _messageController.clear();
-      }
+      if (captionText.isNotEmpty) _messageController.clear();
 
       final replyTarget = _replyingToMessage;
       final replyToId = replyTarget?.id;
@@ -1320,7 +1280,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       });
       _scrollToBottom();
 
-      // Upload and persist all selected images concurrently (up to 10)
       await Future.wait(
         batchEntries.map(
           (entry) => _persistOptimisticMessage(entry, myUid, targetOtherId),
@@ -1344,189 +1303,229 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     String myUid,
     String targetOtherId,
   ) async {
-    String? uploadedImageUrl = entry.uploadedImageUrl;
-    String? uploadedAudioUrl = entry.uploadedAudioUrl;
+    try {
+      String? uploadedImageUrl = entry.uploadedImageUrl;
+      String? uploadedAudioUrl = entry.uploadedAudioUrl;
 
-    // 1. Upload local voice recording to Supabase Storage bucket 'voice-messages' if this is an audio message
-    if (entry.localAudioFile != null &&
-        (uploadedAudioUrl == null || uploadedAudioUrl.isEmpty)) {
-      uploadedAudioUrl = await _dmService.uploadVoiceMessage(
-        file: entry.localAudioFile!,
-        senderId: myUid,
-      );
-      if (!mounted) return;
-      if (uploadedAudioUrl == null || uploadedAudioUrl.isEmpty) {
-        final detailedUploadError =
-            (_dmService.lastSendErrorMessage ?? '').trim();
-        setState(() {
-          entry.isSending = false;
-          entry.hasFailed = true;
-          entry.errorMessage =
-              detailedUploadError.isNotEmpty ? detailedUploadError : null;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              detailedUploadError.isNotEmpty
-                  ? '$detailedUploadError Tap the voice message to retry.'
-                  : 'Failed to upload voice message. Tap the voice message to retry.',
-            ),
-            backgroundColor: const Color(0xFFFF4655),
-            action: SnackBarAction(
-              label: 'Retry',
-              textColor: Colors.white,
-              onPressed: () => _retryFailedMessage(entry),
-            ),
-          ),
+      // 1. Upload local voice recording to Supabase Storage bucket 'voice-messages' if this is an audio message
+      if (entry.localAudioFile != null &&
+          (uploadedAudioUrl == null || uploadedAudioUrl.trim().isEmpty)) {
+        uploadedAudioUrl = await _dmService.uploadVoiceMessage(
+          file: entry.localAudioFile!,
+          senderId: myUid,
         );
-        return;
-      }
-      entry.uploadedAudioUrl = uploadedAudioUrl;
-      entry.message = entry.message.copyWith(
-        messageType: 'audio',
-        audioUrl: uploadedAudioUrl,
-        audioDurationSec: entry.audioDurationSec ?? entry.message.audioDurationSec,
-        message: uploadedAudioUrl,
-      );
-    }
-
-    // 2. Upload local image file to Supabase Storage first if this is an image message
-    if (entry.localImageFile != null &&
-        (uploadedImageUrl == null || uploadedImageUrl.isEmpty)) {
-      uploadedImageUrl = await _dmService.uploadChatImage(
-        file: entry.localImageFile!,
-        senderId: myUid,
-      );
-      if (!mounted) return;
-      if (uploadedImageUrl == null || uploadedImageUrl.isEmpty) {
-        setState(() {
-          entry.isSending = false;
-          entry.hasFailed = true;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text(
-              'Failed to upload image. Tap the image to retry.',
+        if (!mounted) return;
+        final cleanResolvedAudioUrl = (uploadedAudioUrl ?? '').trim();
+        if (cleanResolvedAudioUrl.isEmpty) {
+          final detailedUploadError =
+              (_dmService.lastSendErrorMessage ?? '').trim();
+          final exactErr = detailedUploadError.isNotEmpty
+              ? detailedUploadError
+              : 'Failed to upload voice file or resolve URL from voice-messages.';
+          debugPrint('[GamerChatScreen] Voice upload/URL error: $exactErr');
+          setState(() {
+            entry.isSending = false;
+            entry.hasFailed = true;
+            entry.errorMessage = exactErr;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('$exactErr Tap to retry.'),
+              backgroundColor: const Color(0xFFFF4655),
+              duration: const Duration(seconds: 5),
+              action: SnackBarAction(
+                label: 'Retry',
+                textColor: Colors.white,
+                onPressed: () => _retryFailedMessage(entry),
+              ),
             ),
-            backgroundColor: const Color(0xFFFF4655),
-            action: SnackBarAction(
-              label: 'Retry',
-              textColor: Colors.white,
-              onPressed: () => _retryFailedMessage(entry),
-            ),
-          ),
-        );
-        return;
-      }
-      entry.uploadedImageUrl = uploadedImageUrl;
-      entry.message = entry.message.copyWith(
-        imageUrl: uploadedImageUrl,
-        message: entry.message.message.trim().isNotEmpty
-            ? entry.message.message.trim()
-            : uploadedImageUrl,
-      );
-    }
-
-    final isAudio =
-        (uploadedAudioUrl != null && uploadedAudioUrl.isNotEmpty) ||
-            entry.isAudioMessage;
-    final isImage =
-        !isAudio && (uploadedImageUrl != null && uploadedImageUrl.isNotEmpty);
-
-    final persisted = await _dmService.sendMessageReturningRecord(
-      senderId: myUid,
-      receiverId: targetOtherId,
-      message: entry.message.message,
-      messageType: isAudio
-          ? 'audio'
-          : (isImage ? 'image' : 'text'),
-      imageUrl: uploadedImageUrl,
-      audioUrl: uploadedAudioUrl,
-      audioDurationSec:
-          entry.audioDurationSec ?? entry.message.audioDurationSec,
-      replyToId: entry.message.replyToId,
-      replyToText: entry.message.replyToText,
-      replyToSenderId: entry.message.replyToSenderId,
-      replyToSenderName: entry.message.replyToSenderName,
-      replyToImageUrl: entry.message.replyToImageUrl,
-      clientCreatedAt: entry.message.createdAt,
-      receiverDisplayName: widget.otherUserName,
-      receiverPhotoUrl:
-          _otherUserPhoto.isNotEmpty ? _otherUserPhoto : widget.otherUserPhoto,
-    );
-
-    if (!mounted) return;
-
-    if (persisted != null) {
-      setState(() {
-        entry.isSending = false;
-        entry.hasFailed = false;
-        entry.errorMessage = null;
-        final resolvedImg = persisted.resolvedImageUrl.isNotEmpty
-            ? persisted.resolvedImageUrl
-            : uploadedImageUrl;
-        final resolvedAud = persisted.resolvedAudioUrl.isNotEmpty
-            ? persisted.resolvedAudioUrl
-            : uploadedAudioUrl;
-        final resolvedAudDur = persisted.audioDurationSec ??
-            entry.audioDurationSec ??
-            entry.message.audioDurationSec;
-        if (persisted.id.isNotEmpty) {
-          final existingOptimisticReaction =
-              _optimisticReactionsByMsgId[entry.tempId];
-          if (existingOptimisticReaction != null) {
-            _optimisticReactionsByMsgId[persisted.id] =
-                existingOptimisticReaction;
-          }
-          if (_activePlayingMessageKey == entry.tempId) {
-            _activePlayingMessageKey = persisted.id;
-          }
-          entry.serverId = persisted.id;
-          entry.message = entry.message.copyWith(
-            id: persisted.id,
-            senderId: persisted.senderId.isNotEmpty
-                ? persisted.senderId
-                : entry.message.senderId,
-            receiverId: persisted.receiverId.isNotEmpty
-                ? persisted.receiverId
-                : entry.message.receiverId,
-            messageType: isAudio
-                ? 'audio'
-                : (isImage ? 'image' : persisted.messageType),
-            imageUrl: resolvedImg,
-            audioUrl: resolvedAud,
-            audioDurationSec: resolvedAudDur,
-            createdAt: persisted.createdAt,
           );
-        } else {
-          entry.message = entry.message.copyWith(
-            imageUrl: resolvedImg,
-            audioUrl: resolvedAud,
-            audioDurationSec: resolvedAudDur,
-          );
+          return;
         }
-      });
-      _fetchOtherUserStatus();
-    } else {
-      final detailedError = (_dmService.lastSendErrorMessage ?? '').trim();
+
+        uploadedAudioUrl = cleanResolvedAudioUrl;
+        setState(() {
+          entry.uploadedAudioUrl = cleanResolvedAudioUrl;
+          entry.message = entry.message.copyWith(
+            messageType: 'audio',
+            audioUrl: cleanResolvedAudioUrl,
+            audioDurationSec:
+                entry.audioDurationSec ?? entry.message.audioDurationSec,
+            message: entry.message.message.trim().isNotEmpty
+                ? entry.message.message.trim()
+                : '🎤 Voice message',
+          );
+        });
+      }
+
+      // 2. Upload local image file to Supabase Storage first if this is an image message
+      if (entry.localImageFile != null &&
+          (uploadedImageUrl == null || uploadedImageUrl.trim().isEmpty)) {
+        uploadedImageUrl = await _dmService.uploadChatImage(
+          file: entry.localImageFile!,
+          senderId: myUid,
+        );
+        if (!mounted) return;
+        if (uploadedImageUrl == null || uploadedImageUrl.trim().isEmpty) {
+          final detailedImgErr =
+              (_dmService.lastSendErrorMessage ?? '').trim();
+          final exactImgErr = detailedImgErr.isNotEmpty
+              ? detailedImgErr
+              : 'Failed to upload image.';
+          debugPrint('[GamerChatScreen] Image upload error: $exactImgErr');
+          setState(() {
+            entry.isSending = false;
+            entry.hasFailed = true;
+            entry.errorMessage = exactImgErr;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('$exactImgErr Tap the image to retry.'),
+              backgroundColor: const Color(0xFFFF4655),
+              action: SnackBarAction(
+                label: 'Retry',
+                textColor: Colors.white,
+                onPressed: () => _retryFailedMessage(entry),
+              ),
+            ),
+          );
+          return;
+        }
+        uploadedImageUrl = uploadedImageUrl.trim();
+        setState(() {
+          entry.uploadedImageUrl = uploadedImageUrl;
+          entry.message = entry.message.copyWith(
+            imageUrl: uploadedImageUrl,
+            message: entry.message.message.trim().isNotEmpty
+                ? entry.message.message.trim()
+                : uploadedImageUrl,
+          );
+        });
+      }
+
+      final isAudio =
+          (uploadedAudioUrl != null && uploadedAudioUrl.isNotEmpty) ||
+              entry.isAudioMessage;
+      final isImage =
+          !isAudio && (uploadedImageUrl != null && uploadedImageUrl.isNotEmpty);
+
+      final persisted = await _dmService.sendMessageReturningRecord(
+        senderId: myUid,
+        receiverId: targetOtherId,
+        message: entry.message.message,
+        messageType: isAudio ? 'audio' : (isImage ? 'image' : 'text'),
+        type: isAudio ? 'audio' : (isImage ? 'image' : 'text'),
+        imageUrl: uploadedImageUrl,
+        audioUrl: uploadedAudioUrl,
+        audioDurationSec:
+            entry.audioDurationSec ?? entry.message.audioDurationSec,
+        replyToId: entry.message.replyToId,
+        replyToText: entry.message.replyToText,
+        replyToSenderId: entry.message.replyToSenderId,
+        replyToSenderName: entry.message.replyToSenderName,
+        replyToImageUrl: entry.message.replyToImageUrl,
+        clientCreatedAt: entry.message.createdAt,
+        receiverDisplayName: widget.otherUserName,
+        receiverPhotoUrl:
+            _otherUserPhoto.isNotEmpty ? _otherUserPhoto : widget.otherUserPhoto,
+      );
+
+      if (!mounted) return;
+
+      if (persisted != null) {
+        setState(() {
+          entry.isSending = false;
+          entry.hasFailed = false;
+          entry.errorMessage = null;
+          final resolvedImg = persisted.resolvedImageUrl.isNotEmpty
+              ? persisted.resolvedImageUrl
+              : uploadedImageUrl;
+          final resolvedAud = persisted.resolvedAudioUrl.isNotEmpty
+              ? persisted.resolvedAudioUrl
+              : uploadedAudioUrl;
+          final resolvedAudDur = persisted.audioDurationSec ??
+              entry.audioDurationSec ??
+              entry.message.audioDurationSec;
+          if (persisted.id.isNotEmpty) {
+            final existingOptimisticReaction =
+                _optimisticReactionsByMsgId[entry.tempId];
+            if (existingOptimisticReaction != null) {
+              _optimisticReactionsByMsgId[persisted.id] =
+                  existingOptimisticReaction;
+            }
+            if (_activePlayingMessageKey == entry.tempId) {
+              _activePlayingMessageKey = persisted.id;
+            }
+            entry.serverId = persisted.id;
+            entry.message = entry.message.copyWith(
+              id: persisted.id,
+              senderId: persisted.senderId.isNotEmpty
+                  ? persisted.senderId
+                  : entry.message.senderId,
+              receiverId: persisted.receiverId.isNotEmpty
+                  ? persisted.receiverId
+                  : entry.message.receiverId,
+              messageType: isAudio
+                  ? 'audio'
+                  : (isImage ? 'image' : persisted.messageType),
+              imageUrl: resolvedImg,
+              audioUrl: resolvedAud,
+              audioDurationSec: resolvedAudDur,
+              createdAt: persisted.createdAt,
+            );
+          } else {
+            entry.message = entry.message.copyWith(
+              messageType: isAudio
+                  ? 'audio'
+                  : (isImage ? 'image' : entry.message.messageType),
+              imageUrl: resolvedImg,
+              audioUrl: resolvedAud,
+              audioDurationSec: resolvedAudDur,
+            );
+          }
+        });
+        _fetchOtherUserStatus();
+      } else {
+        final detailedError = (_dmService.lastSendErrorMessage ?? '').trim();
+        final exactErr = detailedError.isNotEmpty
+            ? detailedError
+            : (entry.isAudioMessage
+                ? 'Failed to insert voice message into public.messages.'
+                : 'Failed to send message.');
+        debugPrint('[GamerChatScreen] Message DB insert error: $exactErr');
+        setState(() {
+          entry.isSending = false;
+          entry.hasFailed = true;
+          entry.errorMessage = exactErr;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$exactErr Tap the message to retry.'),
+            backgroundColor: const Color(0xFFFF4655),
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: 'Retry',
+              textColor: Colors.white,
+              onPressed: () => _retryFailedMessage(entry),
+            ),
+          ),
+        );
+      }
+    } catch (e, st) {
+      final exactErr = 'Unexpected error: $e';
+      debugPrint(
+          '[GamerChatScreen] _persistOptimisticMessage exception: $e\n$st');
+      if (!mounted) return;
       setState(() {
         entry.isSending = false;
         entry.hasFailed = true;
-        entry.errorMessage = detailedError.isNotEmpty ? detailedError : null;
+        entry.errorMessage = exactErr;
       });
-      final defaultMsg = entry.isAudioMessage
-          ? 'Failed to send voice message. Tap the message to retry.'
-          : (entry.isImageMessage
-              ? 'Failed to send image. Tap the image to retry.'
-              : 'Failed to send message. Tap the message to retry.');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            detailedError.isNotEmpty
-                ? '$detailedError Tap the message to retry.'
-                : defaultMsg,
-          ),
+          content: Text('$exactErr Tap the message to retry.'),
           backgroundColor: const Color(0xFFFF4655),
+          duration: const Duration(seconds: 5),
           action: SnackBarAction(
             label: 'Retry',
             textColor: Colors.white,
@@ -1582,7 +1581,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Cancel', style: TextStyle(color: ThemeService.textSecondary)),
+            child: Text('Cancel',
+                style: TextStyle(color: ThemeService.textSecondary)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -1590,7 +1590,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text('Delete',
+                style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -1603,9 +1604,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final opt = _findOptimisticForMessage(message);
 
       setState(() {
-        if (msgId.isNotEmpty) {
-          _deletedMessageIds.add(msgId);
-        }
+        if (msgId.isNotEmpty) _deletedMessageIds.add(msgId);
         if (opt != null) {
           _deletedMessageIds.add(opt.tempId);
           if (opt.serverId != null && opt.serverId!.isNotEmpty) {
@@ -1731,10 +1730,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                           width: isSelected ? 1.5 : 1,
                         ),
                       ),
-                      child: Text(
-                        emoji,
-                        style: const TextStyle(fontSize: 23),
-                      ),
+                      child: Text(emoji, style: const TextStyle(fontSize: 23)),
                     ),
                   );
                 }).toList(),
@@ -1787,7 +1783,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 ),
               ),
             ),
-            // Quick Emoji Reaction Bar
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
               child: Container(
@@ -1820,10 +1815,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                 ? Border.all(color: neonCyan, width: 1.2)
                                 : null,
                           ),
-                          child: Text(
-                            emoji,
-                            style: const TextStyle(fontSize: 22),
-                          ),
+                          child:
+                              Text(emoji, style: const TextStyle(fontSize: 22)),
                         ),
                       );
                     }),
@@ -1882,8 +1875,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               ),
             if (hasImage)
               ListTile(
-                leading:
-                    const Icon(Icons.fullscreen_rounded, color: neonCyan),
+                leading: const Icon(Icons.fullscreen_rounded, color: neonCyan),
                 title: Text(
                   'View Full Image',
                   style: TextStyle(
@@ -1945,16 +1937,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     );
   }
 
-  String _formatTime(DateTime dt) {
-    return DateFormat('hh:mm a').format(dt);
-  }
+  String _formatTime(DateTime dt) => DateFormat('hh:mm a').format(dt);
 
   String _formatDateDivider(DateTime dt) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final msgDay = DateTime(dt.year, dt.month, dt.day);
     final diff = today.difference(msgDay).inDays;
-
     if (diff == 0) return 'Today';
     if (diff == 1) return 'Yesterday';
     return DateFormat('dd MMMM yyyy').format(dt);
@@ -1971,7 +1960,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           border: Border.all(color: ThemeService.border),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(ThemeService.isDarkMode ? 0.3 : 0.05),
+              color: Colors.black
+                  .withOpacity(ThemeService.isDarkMode ? 0.3 : 0.05),
               blurRadius: 4,
             ),
           ],
@@ -2004,9 +1994,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           sLower == SupabaseService.toUuid(myUid).toLowerCase();
       if (!isMyMsg) {
         latestPartnerUtc ??= m.createdAt.toUtc();
-        if (!m.isRead) {
-          unreadPartnerCount++;
-        }
+        if (!m.isRead) unreadPartnerCount++;
       }
     }
 
@@ -2028,9 +2016,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           !_isOtherUserOnline) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && !_isOtherUserOnline) {
-            setState(() {
-              _isOtherUserOnline = true;
-            });
+            setState(() => _isOtherUserOnline = true);
           }
         });
       }
@@ -2053,7 +2039,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             backgroundColor: ThemeService.appBarBg,
             elevation: 0,
             leading: IconButton(
-              icon: Icon(Icons.arrow_back, color: ThemeService.textPrimary, size: 22),
+              icon: Icon(Icons.arrow_back,
+                  color: ThemeService.textPrimary, size: 22),
               onPressed: () => Navigator.pop(context),
             ),
             titleSpacing: 0,
@@ -2309,10 +2296,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     );
   }
 
-  void _openFullScreenImageViewer({
-    String? imageUrl,
-    File? localFile,
-  }) {
+  void _openFullScreenImageViewer({String? imageUrl, File? localFile}) {
     final cleanUrl = (imageUrl ?? '').trim();
     if (cleanUrl.isEmpty && localFile == null) return;
 
@@ -2448,11 +2432,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 child: const Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(
-                      Icons.refresh_rounded,
-                      color: Colors.white,
-                      size: 32,
-                    ),
+                    Icon(Icons.refresh_rounded, color: Colors.white, size: 32),
                     SizedBox(height: 4),
                     Text(
                       'Tap to retry upload',
@@ -2487,10 +2467,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           const SizedBox(height: 6),
           Text(
             'Unable to load image',
-            style: TextStyle(
-              color: ThemeService.textSecondary,
-              fontSize: 11.5,
-            ),
+            style: TextStyle(color: ThemeService.textSecondary, fontSize: 11.5),
           ),
         ],
       ),
@@ -2501,15 +2478,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final senderLabel = (m.replyToSenderName ?? '').trim().isNotEmpty
         ? m.replyToSenderName!.trim()
         : ((m.replyToSenderId != null &&
-                _isMessageFromMe(
-                  m.replyToSenderId!,
-                  _effectiveMyId,
-                ))
+                _isMessageFromMe(m.replyToSenderId!, _effectiveMyId))
             ? 'You'
             : widget.otherUserName);
     final snippet = (m.replyToText ?? '').trim().isNotEmpty
         ? m.replyToText!.trim()
-        : ((m.replyToImageUrl ?? '').trim().isNotEmpty ? '📷 Photo' : 'Message');
+        : ((m.replyToImageUrl ?? '').trim().isNotEmpty
+            ? '📷 Photo'
+            : 'Message');
     final replyImg = (m.replyToImageUrl ?? '').trim();
 
     return Container(
@@ -2521,10 +2497,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             : ThemeService.cardSecondary.withOpacity(0.9),
         borderRadius: BorderRadius.circular(10),
         border: Border(
-          left: BorderSide(
-            color: isMyMsg ? neonCyan : neonBlue,
-            width: 3,
-          ),
+          left: BorderSide(color: isMyMsg ? neonCyan : neonBlue, width: 3),
         ),
       ),
       child: Row(
@@ -2614,18 +2587,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    emoji,
-                    style: const TextStyle(fontSize: 13),
-                  ),
+                  Text(emoji, style: const TextStyle(fontSize: 13)),
                   if (count > 1) ...[
                     const SizedBox(width: 4),
                     Text(
                       '$count',
                       style: TextStyle(
-                        color: iReacted
-                            ? Colors.white
-                            : ThemeService.textSecondary,
+                        color:
+                            iReacted ? Colors.white : ThemeService.textSecondary,
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                       ),
@@ -2658,10 +2627,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final totalMs = (isThisActive && _audioDuration.inMilliseconds > 0)
         ? _audioDuration.inMilliseconds
         : (totalSec * 1000);
-    final currentMs =
-        isThisActive ? _audioPosition.inMilliseconds.clamp(0, totalMs > 0 ? totalMs : 1) : 0;
-    final progress =
-        (totalMs > 0 && isThisActive) ? (currentMs / totalMs).clamp(0.0, 1.0) : 0.0;
+    final currentMs = isThisActive
+        ? _audioPosition.inMilliseconds.clamp(0, totalMs > 0 ? totalMs : 1)
+        : 0;
+    final progress = (totalMs > 0 && isThisActive)
+        ? (currentMs / totalMs).clamp(0.0, 1.0)
+        : 0.0;
 
     final displayDuration = isThisActive && (isThisPlaying || currentMs > 0)
         ? '${_formatSecondsAsClock((currentMs / 1000).floor())} / ${_formatSecondsAsClock(totalSec)}'
@@ -2729,7 +2700,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Waveform + interactive seek slider
                 SizedBox(
                   height: 26,
                   child: Stack(
@@ -2746,9 +2716,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                             width: 3,
                             height: waveformHeights[idx],
                             decoration: BoxDecoration(
-                              color: isFilled
-                                  ? activeTrackColor
-                                  : inactiveTrackColor,
+                              color:
+                                  isFilled ? activeTrackColor : inactiveTrackColor,
                               borderRadius: BorderRadius.circular(2),
                             ),
                           );
@@ -2794,15 +2763,15 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                         Icon(
                           Icons.mic_rounded,
                           size: 12,
-                          color: isMyMsg
-                              ? Colors.white70
-                              : neonCyan,
+                          color: isMyMsg ? Colors.white70 : neonCyan,
                         ),
                         const SizedBox(width: 4),
                         Text(
                           isUploading
-                              ? 'Uploading voice...'
-                              : (hasFailed ? 'Upload failed' : displayDuration),
+                              ? ((opt?.uploadedAudioUrl ?? '').trim().isNotEmpty
+                                  ? 'Saving voice...'
+                                  : 'Uploading voice...')
+                              : (hasFailed ? 'Send failed' : displayDuration),
                           style: TextStyle(
                             color: isMyMsg
                                 ? Colors.white.withOpacity(0.92)
@@ -2973,12 +2942,18 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                               size: 12,
                             ),
                             const SizedBox(width: 4),
-                            const Text(
-                              'Failed • Tap to retry',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
+                            Flexible(
+                              child: Text(
+                                (opt.errorMessage ?? '').trim().isNotEmpty
+                                    ? '${opt.errorMessage!.trim()} • Tap to retry'
+                                    : 'Failed • Tap to retry',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ),
                           ] else ...[
@@ -3111,11 +3086,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             ),
           ),
           const SizedBox(width: 10),
-          const Icon(
-            Icons.reply_rounded,
-            color: neonCyan,
-            size: 18,
-          ),
+          const Icon(Icons.reply_rounded, color: neonCyan, size: 18),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -3245,10 +3216,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             icon: const Icon(Icons.delete_outline_rounded, size: 18),
             label: const Text(
               'Cancel',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 12.5,
-              ),
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
             ),
           ),
           const SizedBox(width: 6),
@@ -3295,7 +3263,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       ),
       decoration: BoxDecoration(
         color: ThemeService.bg,
-        border: Border(top: BorderSide(color: ThemeService.border, width: 0.8)),
+        border:
+            Border(top: BorderSide(color: ThemeService.border, width: 0.8)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -3424,7 +3393,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final presetId =
           normalized.replaceFirst('preset:', '').trim().toLowerCase();
       IconData iconData = Icons.sports_esports_rounded;
-      List<Color> gradientColors = const [Color(0xFF1E3A8A), Color(0xFF00E5FF)];
+      List<Color> gradientColors = const [
+        Color(0xFF1E3A8A),
+        Color(0xFF00E5FF)
+      ];
 
       switch (presetId) {
         case 'helmet':
@@ -3466,11 +3438,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           ),
         ),
         child: Center(
-          child: Icon(
-            iconData,
-            color: Colors.white,
-            size: size * 0.52,
-          ),
+          child: Icon(iconData, color: Colors.white, size: size * 0.52),
         ),
       );
     }
@@ -3568,7 +3536,7 @@ class _OptimisticMessage {
       message.messageType == 'audio';
 
   ChatMessage get displayMessage =>
-      (serverId != null && serverId!.isNotEmpty)
+      (serverId != null && serverId!.isNotEmpty && message.id != serverId)
           ? message.copyWith(id: serverId)
           : message;
 }

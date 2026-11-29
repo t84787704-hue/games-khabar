@@ -4,33 +4,33 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
-import 'dart:io';
 import 'dart:convert';
-import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:flutter/services.dart';
-import 'package:easy_localization/easy_localization.dart' hide TextDirection;
-import 'package:share_plus/share_plus.dart';
-import 'package:image_picker/image_picker.dart';
+import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
-import '../services/supabase_service.dart';
-import '../services/r2_storage_service.dart';
-import 'gamer_profile_screen.dart';
-import 'user_search_screen.dart';
-import '../services/notification_service.dart';
-import '../services/profile_service.dart';
-import 'notifications_screen.dart';
-import '../widgets/gamer_avatar.dart';
-import '../services/theme_service.dart';
+import 'package:easy_localization/easy_localization.dart' hide TextDirection;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'news_detail_screen.dart';
-import '../widgets/urdu_news_content.dart';
 import '../data/fallback_images.dart';
 import '../services/app_share_service.dart';
 import '../services/gamer_social_service.dart';
-import '../services/news_image_resolver.dart';
 import '../services/language_service.dart';
+import '../services/news_image_resolver.dart';
+import '../services/notification_service.dart';
+import '../services/profile_service.dart';
+import '../services/r2_storage_service.dart';
+import '../services/supabase_service.dart';
+import '../services/theme_service.dart';
 import '../services/translation_service.dart';
+import '../widgets/gamer_avatar.dart';
+import '../widgets/urdu_news_content.dart';
+import 'gamer_profile_screen.dart';
+import 'news_detail_screen.dart';
+import 'notifications_screen.dart';
+import 'user_search_screen.dart';
 
 class GamerFeedScreen extends StatefulWidget {
   const GamerFeedScreen({super.key});
@@ -51,11 +51,9 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   String currentUsername = 'user_gamer'.tr();
   String currentAvatarUrl = '';
 
-  // Static in-memory cache for high traffic & zero redundant backend queries
   static List<Map<String, dynamic>>? _globalCachedFeed;
   static DateTime? _globalFeedCacheTime;
 
-  // Announcement Banner Data
   Map<String, dynamic>? _announcement;
   Timer? _timeAgoRefreshTimer;
   Timer? _thirtyMinAutoFeedTimer;
@@ -101,25 +99,20 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     _timeAgoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
     });
-    // Every 30 minutes, auto-sync and refresh the feed including all 14 app games
     _thirtyMinAutoFeedTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       _runThirtyMinuteAutoFeedCycle();
     });
   }
 
   void _onSocialFeedRefreshed() {
-    if (mounted) {
-      _loadFeed(isPullToRefresh: true);
-    }
+    if (mounted) _loadFeed(isPullToRefresh: true);
   }
 
   Future<void> _runThirtyMinuteAutoFeedCycle() async {
     if (!mounted) return;
     try {
       await SupabaseService.syncAll14AppGamesNewsInBackground(force: true);
-      if (mounted) {
-        await _loadFeed(isPullToRefresh: true);
-      }
+      if (mounted) await _loadFeed(isPullToRefresh: true);
     } catch (e) {
       debugPrint('[30m-AutoFeed] Background cycle error: $e');
     }
@@ -128,7 +121,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   Future<void> _loadCachedFeedFromDisk() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      // Purge legacy v2 cache that could contain fallback images on community posts
       await prefs.remove('cached_feed_posts_v2');
       final jsonStr = prefs.getString(_feedCachePrefsKey);
       if (jsonStr != null && jsonStr.isNotEmpty) {
@@ -160,16 +152,13 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     final content = (item['content'] ?? item['description'] ?? '').toString();
     final cat = (item['category'] ?? '').toString();
 
-    if (type == 'weekly_team_reward' ||
+    return type == 'weekly_team_reward' ||
         title.contains('Weekly #1 Team') ||
         titleUr.contains('ہفتہ وار #1 ٹیم') ||
         content.contains('Weekly #1 Team') ||
         content.contains('ہفتہ وار #1 ٹیم') ||
         title.contains('notif_gaming_news_fallback') ||
-        cat.contains('notif_gaming_news_fallback')) {
-      return true;
-    }
-    return false;
+        cat.contains('notif_gaming_news_fallback');
   }
 
   @override
@@ -182,17 +171,12 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   void _onNewsImageResolved() {
-    if (mounted) {
-      setState(() {});
-    }
+    if (mounted) setState(() {});
   }
 
   Future<void> _initScreen() async {
     await _loadCurrentUserInfo();
-    await Future.wait([
-      _loadFeed(),
-      _loadAnnouncement(),
-    ]);
+    await Future.wait([_loadFeed(), _loadAnnouncement()]);
   }
 
   Future<void> _loadAnnouncement() async {
@@ -202,19 +186,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           .select()
           .eq('id', 'home_banner')
           .maybeSingle();
-
-      if (mounted) {
-        setState(() {
-          _announcement = res;
-        });
-      }
+      if (mounted) setState(() => _announcement = res);
     } catch (e) {
       debugPrint('Error fetching announcement banner: $e');
     }
   }
 
   void _openImagePreview(BuildContext context, String imageUrl) {
-    if (imageUrl.isEmpty) return;
+    if (imageUrl.trim().isEmpty) return;
     showDialog(
       context: context,
       barrierColor: Colors.black.withOpacity(0.92),
@@ -316,8 +295,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             ? ''
             : rawField.toString().trim();
 
-    // For user/community posts: ONLY return the post's own genuine uploaded image URL.
-    // Never resolve via NewsImageResolver and never attach a fallback game banner!
+    // Strict check for user/community posts: NEVER attach default/fallback game images.
     if (!isSteamNews) {
       if (post['repost_type']?.toString() == 'quote') {
         return '';
@@ -332,7 +310,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
     final sourceUrl = (post['source_url'] ?? post['url'] ?? '').toString().trim();
 
-    // Check if NewsImageResolver has resolved or pre-seeded the genuine article image
     final resolved = NewsImageResolver.resolveDirect(
       rawUrl,
       sourceUrl: sourceUrl,
@@ -354,16 +331,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       return rawUrl;
     }
 
-    final cat = (post['category'] ?? '').toString();
-    final title = (post['title'] ?? '').toString();
-    final desc = (post['description'] ?? post['content'] ?? '').toString();
-    final docId = (post['id'] ?? '').toString();
-
     return getGameFallbackImage(
-      category: cat,
-      title: title,
-      content: desc,
-      docId: docId,
+      category: (post['category'] ?? '').toString(),
+      title: (post['title'] ?? '').toString(),
+      content: (post['description'] ?? post['content'] ?? '').toString(),
+      docId: (post['id'] ?? '').toString(),
     );
   }
 
@@ -376,7 +348,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
       if (sbId != null && sbId.isNotEmpty && _uuidRegex.hasMatch(sbId)) {
         currentUserId = sbId;
-
         try {
           final res = await SupabaseService.client
               .from('users')
@@ -384,10 +355,9 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               .eq('id', sbId)
               .maybeSingle();
           if (res != null) {
-            currentUsername =
-                (res['username'] ?? '').toString().isNotEmpty
-                    ? res['username'].toString()
-                    : 'user_gamer'.tr();
+            currentUsername = (res['username'] ?? '').toString().isNotEmpty
+                ? res['username'].toString()
+                : 'user_gamer'.tr();
             currentAvatarUrl = (res['avatar_url'] ?? '').toString();
           }
         } catch (_) {}
@@ -443,14 +413,15 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   Future<void> _loadFeed({bool isPullToRefresh = false}) async {
-    if (mounted && posts.isEmpty && !isPullToRefresh) setState(() => isLoading = true);
+    if (mounted && posts.isEmpty && !isPullToRefresh) {
+      setState(() => isLoading = true);
+    }
 
     if (currentUserId.isEmpty) {
       await _loadCurrentUserInfo();
     }
 
     try {
-      // 1. Fetch Community Posts & Steam News (including all 14 app games) in parallel
       final postsFuture = SupabaseService.client
           .from('posts')
           .select('*')
@@ -505,7 +476,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             .replaceAll('notif_gaming_fallback', '')
             .trim();
 
-        // Strip leading duplicate title if rawDesc starts with title
         if (title.isNotEmpty &&
             rawDesc.toLowerCase().startsWith(title.toLowerCase()) &&
             rawDesc.length > title.length + 15) {
@@ -549,7 +519,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             ? 'steam_${news['id'].toString().trim()}'
             : 'steam_${(sourceUrl.isNotEmpty ? sourceUrl : title).hashCode.abs()}';
 
-        // Resolve genuine image directly from source website or NewsImageResolver
         final rawImg = (news['imageUrl'] ?? news['image_url'] ?? '').toString().trim();
         final realResolvedImg = NewsImageResolver.resolveDirect(
           rawImg,
@@ -601,8 +570,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         };
       }).toList();
 
-      // Combine community posts and interleaved gaming news (general + all 14 app games)
-      // while preserving the balanced order of formattedSteamNews.
       fetchedPosts.sort((a, b) {
         final dateA = DateTime.tryParse(a['created_at']?.toString() ?? '') ?? DateTime(2000);
         final dateB = DateTime.tryParse(b['created_at']?.toString() ?? '') ?? DateTime(2000);
@@ -614,7 +581,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       int pIdx = 0;
       int nIdx = 0;
 
-      // Place brand-new community posts from the last 12 hours at the top
       while (pIdx < fetchedPosts.length) {
         final postDate = DateTime.tryParse(fetchedPosts[pIdx]['created_at']?.toString() ?? '') ?? DateTime(2000);
         if (postDate.isAfter(recentCutoff)) {
@@ -624,7 +590,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         }
       }
 
-      // Interleave remaining community posts with the 14-games + general news stream
       while (nIdx < formattedSteamNews.length || pIdx < fetchedPosts.length) {
         for (int k = 0; k < 3 && nIdx < formattedSteamNews.length; k++) {
           combinedFeed.add(formattedSteamNews[nIdx++]);
@@ -689,11 +654,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         }
       }
 
-      // Also mark reposts authored by current user
       for (final p in combinedFeed) {
         if ((p['is_repost'] == true || p['repost_of_id'] != null) &&
             (p['user_id']?.toString() == currentUserId ||
-             p['user_id']?.toString() == SupabaseService.toUuid(currentUserId))) {
+                p['user_id']?.toString() == SupabaseService.toUuid(currentUserId))) {
           final origId = p['repost_of_id']?.toString();
           if (origId != null && origId.isNotEmpty) {
             repostedPostIds.add(origId);
@@ -718,7 +682,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       }
     } catch (e) {
       debugPrint('Feed error: $e');
-      // Fallback to disk cache if network/Supabase fails
       try {
         final prefs = await SharedPreferences.getInstance();
         final jsonStr = prefs.getString(_feedCachePrefsKey);
@@ -765,7 +728,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   void _openUserProfile(String userId, String username) {
-    if (userId == 'system_steam') return; // Do not open profile for system news
+    if (userId == 'system_steam') return;
     if (userId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('user_not_found'.tr())),
@@ -773,14 +736,12 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       return;
     }
     Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => GamerProfileScreen(userId: userId),
-      ),
+      MaterialPageRoute(builder: (_) => GamerProfileScreen(userId: userId)),
     );
   }
 
   Future<void> _handleLike(Map<String, dynamic> post) async {
-    if (post['is_steam_news'] == true) return; // Disable likes for steam news if needed
+    if (post['is_steam_news'] == true) return;
 
     final postId = post['id']?.toString() ?? '';
     if (postId.isEmpty) return;
@@ -800,7 +761,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     final updatedLikes = isLiked
         ? (currentLikes > 0 ? currentLikes - 1 : 0)
         : currentLikes + 1;
-
     final previousLikes = currentLikes;
 
     setState(() {
@@ -813,7 +773,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     });
 
     bool success = false;
-
     try {
       if (isLiked) {
         await SupabaseService.client
@@ -841,41 +800,33 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       } catch (e) {
         debugPrint('Posts likes_count update error: $e');
       }
-    } else {
-      if (mounted) {
-        setState(() {
-          if (isLiked) {
-            likedPostIds.add(postId);
-          } else {
-            likedPostIds.remove(postId);
-          }
-          post['likes_count'] = previousLikes;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('err_could_not_update_like'.tr()),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+    } else if (mounted) {
+      setState(() {
+        if (isLiked) {
+          likedPostIds.add(postId);
+        } else {
+          likedPostIds.remove(postId);
+        }
+        post['likes_count'] = previousLikes;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('err_could_not_update_like'.tr()),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
   }
 
   Future<void> _handleShare(Map<String, dynamic> post) async {
     final bool isSteamNews = post['is_steam_news'] == true;
-
     try {
       if (isSteamNews) {
-        final title = (post['title'] ?? 'Gaming News').toString();
-        final rawDesc = (post['description'] ?? post['short_description'] ?? post['content'] ?? '').toString();
-        final sourceUrl = (post['source_url'] ?? '').toString();
-        final game = (post['game_name'] ?? post['category'] ?? 'Gaming').toString();
-
         await AppShareService.shareNews(
-          title: title,
-          description: rawDesc,
-          gameName: game,
-          sourceUrl: sourceUrl,
+          title: (post['title'] ?? 'Gaming News').toString(),
+          description: (post['description'] ?? post['short_description'] ?? post['content'] ?? '').toString(),
+          gameName: (post['game_name'] ?? post['category'] ?? 'Gaming').toString(),
+          sourceUrl: (post['source_url'] ?? '').toString(),
         );
       } else {
         final content = (post['content'] ?? '').toString();
@@ -937,7 +888,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              if (isReposted) ...[
+              if (isReposted)
                 ListTile(
                   leading: Container(
                     padding: const EdgeInsets.all(8),
@@ -959,8 +910,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     Navigator.pop(ctx);
                     _handleUndoRepost(post);
                   },
-                ),
-              ] else ...[
+                )
+              else
                 ListTile(
                   leading: Container(
                     padding: const EdgeInsets.all(8),
@@ -983,7 +934,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     _handleInstantRepost(post);
                   },
                 ),
-              ],
               const Divider(height: 1),
               ListTile(
                 leading: Container(
@@ -1130,9 +1080,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           'original_content': originalContent,
           'original_image_url': cleanOrigImg,
         };
-        setState(() {
-          posts.insert(0, newRepostItem);
-        });
+        setState(() => posts.insert(0, newRepostItem));
       }
     } catch (e) {
       debugPrint('[Feed] Instant repost error: $e');
@@ -1146,10 +1094,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     setState(() {
       repostedPostIds.remove(postId);
       final curCount = (post['reposts_count'] as num?)?.toInt() ?? (post['shares_count'] as num?)?.toInt() ?? 0;
-      if (curCount > 0) {
-        post['reposts_count'] = curCount - 1;
-      }
-      posts.removeWhere((p) => (p['is_repost'] == true && p['repost_of_id']?.toString() == postId && p['user_id']?.toString() == currentUserId));
+      if (curCount > 0) post['reposts_count'] = curCount - 1;
+      posts.removeWhere((p) =>
+          p['is_repost'] == true &&
+          p['repost_of_id']?.toString() == postId &&
+          p['user_id']?.toString() == currentUserId);
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1250,7 +1199,9 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
                                 setState(() {
                                   repostedPostIds.add(postId);
-                                  final curCount = (post['reposts_count'] as num?)?.toInt() ?? (post['shares_count'] as num?)?.toInt() ?? 0;
+                                  final curCount = (post['reposts_count'] as num?)?.toInt() ??
+                                      (post['shares_count'] as num?)?.toInt() ??
+                                      0;
                                   post['reposts_count'] = curCount + 1;
                                 });
 
@@ -1306,9 +1257,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                       'original_content': originalContent,
                                       'original_image_url': cleanOrigImg,
                                     };
-                                    setState(() {
-                                      posts.insert(0, newRepostItem);
-                                    });
+                                    setState(() => posts.insert(0, newRepostItem));
                                   }
                                 } catch (e) {
                                   debugPrint('[Feed] Quote repost error: $e');
@@ -1320,10 +1269,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                 height: 14,
                                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
                               )
-                            : const Text(
-                                'Repost',
-                                style: TextStyle(fontWeight: FontWeight.bold),
-                              ),
+                            : const Text('Repost', style: TextStyle(fontWeight: FontWeight.bold)),
                       ),
                     ],
                   ),
@@ -1423,7 +1369,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   void _showComments(String postId, {bool isSteamNews = false}) {
-    if (isSteamNews) return; // Comments disabled for steam news
+    if (isSteamNews) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1440,9 +1386,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       if (newCount is int && mounted) {
         setState(() {
           final idx = posts.indexWhere((p) => p['id'].toString() == postId);
-          if (idx != -1) {
-            posts[idx]['comments_count'] = newCount;
-          }
+          if (idx != -1) posts[idx]['comments_count'] = newCount;
         });
       }
     });
@@ -1471,7 +1415,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () => Navigator.pop(c, true),
-            child: Text('btn_report'.tr(), style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            child: Text('btn_report'.tr(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -1485,9 +1429,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         'reporter_username': currentUsername,
         'target_type': 'post',
         'target_id': postId,
-        'target_content': postContent.length > 200
-            ? postContent.substring(0, 200)
-            : postContent,
+        'target_content': postContent.length > 200 ? postContent.substring(0, 200) : postContent,
         'reason': 'reported_by_user'.tr(),
         'status': 'pending',
         'created_at': DateTime.now().toIso8601String(),
@@ -1515,7 +1457,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   void _showPostOptions(BuildContext context, String postId, String ownerId, {bool isSteamNews = false}) {
-    if (isSteamNews) return; // No options for system steam news
+    if (isSteamNews) return;
     final isMyPost = ownerId == currentUserId;
 
     showModalBottomSheet(
@@ -1538,7 +1480,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            if (isMyPost) ...[
+            if (isMyPost)
               ListTile(
                 leading: const Icon(Icons.delete_outline, color: Colors.red),
                 title: Text(
@@ -1553,7 +1495,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                       backgroundColor: ThemeService.card,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                       title: Text('Delete Post', style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold)),
-                      content: Text('Are you sure you want to delete this post? This action cannot be undone.', style: TextStyle(color: ThemeService.textSecondary)),
+                      content: Text(
+                        'Are you sure you want to delete this post? This action cannot be undone.',
+                        style: TextStyle(color: ThemeService.textSecondary),
+                      ),
                       actions: [
                         TextButton(
                           onPressed: () => Navigator.pop(c, false),
@@ -1562,7 +1507,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                         ElevatedButton(
                           style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
                           onPressed: () => Navigator.pop(c, true),
-                          child: Text('delete'.tr(), style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                          child: Text('delete'.tr(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                         ),
                       ],
                     ),
@@ -1579,9 +1524,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                       await SupabaseService.client.from('posts').delete().eq('id', postId);
 
                       if (mounted) {
-                        setState(() {
-                          posts.removeWhere((p) => p['id'].toString() == postId);
-                        });
+                        setState(() => posts.removeWhere((p) => p['id'].toString() == postId));
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(content: Text('msg_post_deleted'.tr()), backgroundColor: Colors.green),
                         );
@@ -1595,8 +1538,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     }
                   }
                 },
-              ),
-            ] else ...[
+              )
+            else
               ListTile(
                 leading: Icon(Icons.flag_outlined, color: ThemeService.textSecondary),
                 title: Text('btn_report_post'.tr(), style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.w600)),
@@ -1610,7 +1553,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                   _reportPost(postId, content, ownerId);
                 },
               ),
-            ],
             const SizedBox(height: 12),
           ],
         ),
@@ -1647,9 +1589,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                 imageQuality: 85,
               );
               if (picked != null) {
-                setSheetState(() {
-                  selectedImage = File(picked.path);
-                });
+                setSheetState(() => selectedImage = File(picked.path));
               }
             } catch (e) {
               debugPrint('Error picking image: $e');
@@ -1688,10 +1628,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                         ),
                       ),
                       IconButton(
-                        icon: Icon(
-                          Icons.close_rounded,
-                          color: ThemeService.textSecondary,
-                        ),
+                        icon: Icon(Icons.close_rounded, color: ThemeService.textSecondary),
                         tooltip: 'cancel'.tr(),
                         onPressed: isPosting
                             ? null
@@ -1706,9 +1643,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                           backgroundColor: const Color(0xFF1877F2),
                           foregroundColor: Colors.white,
                           elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                         ),
                         onPressed: isPosting
@@ -1732,13 +1667,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
                                 try {
                                   String? uploadedImageUrl;
-
                                   if (imageToUpload != null) {
                                     final rawUploaded = await R2StorageService().uploadImage(
                                       file: imageToUpload,
                                       userId: currentUserId,
                                     );
-
                                     if (rawUploaded.trim().isEmpty) {
                                       throw Exception('Image upload failed: Empty URL returned');
                                     }
@@ -1766,29 +1699,25 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                       .select()
                                       .maybeSingle();
 
-                                  final Map<String, dynamic> newPost =
-                                      insertedRecord != null
-                                          ? _sanitizeCommunityPostMap({
-                                              ...Map<String, dynamic>.from(insertedRecord),
-                                              'image_url': uploadedImageUrl,
-                                              'media_url': uploadedImageUrl,
-                                              'is_steam_news': false,
-                                            })
-                                          : _sanitizeCommunityPostMap({
-                                              ...insertPayload,
-                                              'id': 'temp_${DateTime.now().millisecondsSinceEpoch}',
-                                              'is_steam_news': false,
-                                            });
+                                  final Map<String, dynamic> newPost = insertedRecord != null
+                                      ? _sanitizeCommunityPostMap({
+                                          ...Map<String, dynamic>.from(insertedRecord),
+                                          'image_url': uploadedImageUrl,
+                                          'media_url': uploadedImageUrl,
+                                          'is_steam_news': false,
+                                        })
+                                      : _sanitizeCommunityPostMap({
+                                          ...insertPayload,
+                                          'id': 'temp_${DateTime.now().millisecondsSinceEpoch}',
+                                          'is_steam_news': false,
+                                        });
 
-                                  // Immediately clear composer state so subsequent posts never inherit stale media
                                   clearModalComposerState();
 
                                   ProfileService().invalidateCache(currentUserId);
                                   GamerSocialService().invalidateFeedCache();
 
-                                  if (sheetCtx.mounted) {
-                                    Navigator.pop(sheetCtx);
-                                  }
+                                  if (sheetCtx.mounted) Navigator.pop(sheetCtx);
 
                                   if (mounted) {
                                     setState(() {
@@ -1834,10 +1763,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                             ? const SizedBox(
                                 width: 16,
                                 height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                               )
                             : Text('btn_post'.tr(), style: const TextStyle(fontWeight: FontWeight.bold)),
                       ),
@@ -1919,20 +1845,16 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           );
         },
       ),
-    ).whenComplete(() {
-      clearModalComposerState();
-    });
+    ).whenComplete(clearModalComposerState);
   }
 
   Widget _buildTournamentAnnouncementBanner() {
-    if (_announcement == null) return const SizedBox.shrink();
-
-    final bool isActive = _announcement!['is_active'] == true;
-    if (!isActive) return const SizedBox.shrink();
+    if (_announcement == null || _announcement!['is_active'] != true) {
+      return const SizedBox.shrink();
+    }
 
     final title = (_announcement!['title'] ?? 'Upcoming Tournament!').toString();
     final message = (_announcement!['message'] ?? '').toString();
-
     if (title.isEmpty && message.isEmpty) return const SizedBox.shrink();
 
     return Container(
@@ -1948,10 +1870,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: const Color(0xFF00FF88).withOpacity(0.5),
-          width: 1.2,
-        ),
+        border: Border.all(color: const Color(0xFF00FF88).withOpacity(0.5), width: 1.2),
         boxShadow: [
           BoxShadow(
             color: const Color(0xFF00FF88).withOpacity(0.08),
@@ -1969,56 +1888,40 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               color: const Color(0xFF00FF88).withOpacity(0.2),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: const Icon(
-              Icons.campaign_rounded,
-              color: Color(0xFF00FF88),
-              size: 24,
-            ),
+            child: const Icon(Icons.campaign_rounded, color: Color(0xFF00FF88), size: 24),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFD700).withOpacity(0.2),
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(color: const Color(0xFFFFD700).withOpacity(0.6)),
-                      ),
-                      child: const Text(
-                        'ANNOUNCEMENT 🏆',
-                        style: TextStyle(
-                          color: Color(0xFFFFD700),
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFD700).withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(color: const Color(0xFFFFD700).withOpacity(0.6)),
+                  ),
+                  child: const Text(
+                    'ANNOUNCEMENT 🏆',
+                    style: TextStyle(
+                      color: Color(0xFFFFD700),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
                     ),
-                  ],
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   title,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
                 ),
                 if (message.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
                     message,
-                    style: TextStyle(
-                      color: Colors.white.withOpacity(0.85),
-                      fontSize: 13,
-                      height: 1.3,
-                    ),
+                    style: TextStyle(color: Colors.white.withOpacity(0.85), fontSize: 13, height: 1.3),
                   ),
                 ],
               ],
@@ -2037,7 +1940,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     } else if (raw is String) {
       final s = raw.trim();
       if (s.isEmpty) return 'time_just_now'.tr();
-
       final parsed = DateTime.tryParse(s);
       if (parsed != null) {
         if (!s.endsWith('Z') && !s.contains('+') && !RegExp(r'T\d{2}:\d{2}:\d{2}.*-').hasMatch(s)) {
@@ -2053,10 +1955,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     final now = DateTime.now();
     var diff = now.difference(dt);
 
-    // Intelligently correct timestamps that appear in the future.
-    // This happens when DateTime.now().toIso8601String() was stored into Postgres timestamptz
-    // without 'Z', causing Postgres to treat local time as UTC, which shifts dt forward by
-    // the local timezone offset (e.g. +5 hours in Pakistan).
     if (diff.isNegative) {
       final tzOffset = now.timeZoneOffset;
       if (tzOffset.inMinutes > 0 && diff.inMinutes <= -5) {
@@ -2067,8 +1965,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           diff = candidateDiff.isNegative ? Duration.zero : candidateDiff;
         }
       }
-
-      // If still slightly negative (e.g. clock skew between device and server):
       if (diff.isNegative) {
         if (diff.inSeconds >= -180) {
           return 'time_just_now'.tr();
@@ -2092,11 +1988,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         HapticFeedback.lightImpact();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Row(
+            content: const Row(
               children: [
-                const Icon(Icons.check_circle_rounded, color: Color(0xFF00FF88), size: 18),
-                const SizedBox(width: 10),
-                const Expanded(
+                Icon(Icons.check_circle_rounded, color: Color(0xFF00FF88), size: 18),
+                SizedBox(width: 10),
+                Expanded(
                   child: Text(
                     'Latest gaming updates fetched! 🎮',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
@@ -2137,29 +2033,17 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               color: const Color(0xFF1877F2).withOpacity(0.12),
               shape: BoxShape.circle,
             ),
-            child: const Icon(
-              Icons.sports_esports_rounded,
-              color: Color(0xFF1877F2),
-              size: 40,
-            ),
+            child: const Icon(Icons.sports_esports_rounded, color: Color(0xFF1877F2), size: 40),
           ),
           const SizedBox(height: 16),
           Text(
             'No Gaming Updates Yet',
-            style: TextStyle(
-              color: ThemeService.textPrimary,
-              fontWeight: FontWeight.w900,
-              fontSize: 16,
-            ),
+            style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.w900, fontSize: 16),
           ),
           const SizedBox(height: 6),
           Text(
             'Pull down to refresh or check back soon for fresh tournament and game news!',
-            style: TextStyle(
-              color: ThemeService.textSecondary,
-              fontSize: 13,
-              height: 1.4,
-            ),
+            style: TextStyle(color: ThemeService.textSecondary, fontSize: 13, height: 1.4),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 16),
@@ -2170,9 +2054,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF1877F2),
               foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
             ),
           ),
@@ -2201,14 +2083,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             ),
             actions: [
               IconButton(
-                icon: const Icon(Icons.search_rounded,
-                    color: Color(0xFF1877F2), size: 26),
+                icon: const Icon(Icons.search_rounded, color: Color(0xFF1877F2), size: 26),
                 tooltip: 'tooltip_search_gamers'.tr(),
                 onPressed: () {
                   Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const UserSearchScreen(),
-                    ),
+                    MaterialPageRoute(builder: (_) => const UserSearchScreen()),
                   );
                 },
               ),
@@ -2236,9 +2115,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     ),
                     onPressed: () {
                       Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const NotificationsScreen(),
-                        ),
+                        MaterialPageRoute(builder: (_) => const NotificationsScreen()),
                       );
                     },
                   );
@@ -2260,9 +2137,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                       SizedBox(
                         height: MediaQuery.of(context).size.height * 0.6,
                         child: const Center(
-                          child: CircularProgressIndicator(
-                            color: Color(0xFF1877F2),
-                          ),
+                          child: CircularProgressIndicator(color: Color(0xFF1877F2)),
                         ),
                       ),
                     ],
@@ -2271,9 +2146,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                     itemCount: posts.isEmpty ? 3 : posts.length + 2,
                     itemBuilder: (context, index) {
-                      if (index == 0) {
-                        return _buildTournamentAnnouncementBanner();
-                      }
+                      if (index == 0) return _buildTournamentAnnouncementBanner();
 
                       if (index == 1) {
                         return InkWell(
@@ -2319,27 +2192,25 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                         );
                       }
 
-                      if (posts.isEmpty) {
-                        return _buildEmptyFeedState();
-                      }
+                      if (posts.isEmpty) return _buildEmptyFeedState();
 
                       final post = posts[index - 2];
                       final postUserId = post['user_id']?.toString() ?? '';
                       final userProfile = userProfiles[postUserId];
                       final bool isSteamNews = post['is_steam_news'] == true;
 
-                      final username = isSteamNews 
+                      final username = isSteamNews
                           ? (post['username'] ?? 'Steam Gaming News 🎮')
                           : (userProfile?['username'] ?? post['username'] ?? 'user_gamer'.tr());
-                      
+
                       final avatarUrl = isSteamNews
                           ? ''
                           : (userProfile?['avatar_url'] ?? post['user_avatar'] ?? '').toString();
-                      
+
                       final postId = post['id']?.toString() ?? '';
                       final isLiked = likedPostIds.contains(postId);
-                      
-                      final imageUrl = _resolvePostImage(post);
+
+                      final String imageUrl = _resolvePostImage(post).trim();
                       final content = (post['content'] ?? '').toString();
                       final likesCount = post['likes_count'] ?? 0;
                       final int commentsCount = (post['comments_count'] is num)
@@ -2447,7 +2318,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                         ),
                                         child: const Text(
                                           'OFFICIAL NEWS',
-                                          style: TextStyle(color: Color(0xFF00FF88), fontSize: 9, fontWeight: FontWeight.bold),
+                                          style: TextStyle(
+                                            color: Color(0xFF00FF88),
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         ),
                                       ),
                                   ],
@@ -2463,10 +2338,15 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                   ? null
                                   : IconButton(
                                       icon: Icon(Icons.more_horiz, color: ThemeService.textSecondary),
-                                      onPressed: () => _showPostOptions(context, postId, postUserId, isSteamNews: isSteamNews),
+                                      onPressed: () => _showPostOptions(
+                                        context,
+                                        postId,
+                                        postUserId,
+                                        isSteamNews: isSteamNews,
+                                      ),
                                     ),
                             ),
-                            if (isSteamNews && (post['title'] ?? '').toString().isNotEmpty) ...[
+                            if (isSteamNews && (post['title'] ?? '').toString().isNotEmpty)
                               UrduNewsContent(
                                 key: ValueKey('urdu_news_$postId'),
                                 newsId: postId,
@@ -2475,8 +2355,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                 titleUr: post['title_ur']?.toString(),
                                 descriptionUr: post['description_ur']?.toString(),
                                 onTap: () => _openNewsDetail(post),
-                              ),
-                            ] else if (content.isNotEmpty)
+                              )
+                            else if (content.isNotEmpty)
                               Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                                 child: Text(
@@ -2583,23 +2463,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                               fit: BoxFit.cover,
                                               width: double.infinity,
                                             )
-                                          : Container(
-                                              height: 180,
-                                              color: ThemeService.cardSecondary,
-                                              child: Center(
-                                                child: Column(
-                                                  mainAxisAlignment: MainAxisAlignment.center,
-                                                  children: [
-                                                    const Icon(Icons.broken_image_rounded, color: Colors.white38, size: 36),
-                                                    const SizedBox(height: 6),
-                                                    Text(
-                                                      'Image loading error',
-                                                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
+                                          : const SizedBox.shrink(),
                                     ),
                                   ),
                                 ),
@@ -2617,7 +2481,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                           color: isSteamNews ? const Color(0xFF00FF88) : const Color(0xFF1877F2),
                                           shape: BoxShape.circle,
                                         ),
-                                        child: Icon(isSteamNews ? Icons.local_fire_department : Icons.thumb_up, size: 11, color: isSteamNews ? Colors.black : Colors.white),
+                                        child: Icon(
+                                          isSteamNews ? Icons.local_fire_department : Icons.thumb_up,
+                                          size: 11,
+                                          color: isSteamNews ? Colors.black : Colors.white,
+                                        ),
                                       ),
                                       const SizedBox(width: 6),
                                       Text(
@@ -2652,7 +2520,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                             Divider(height: 1, color: ThemeService.border),
                             Row(
                               children: [
-                                if (isSteamNews) ...[
+                                if (isSteamNews)
                                   Expanded(
                                     child: InkWell(
                                       onTap: () => _openNewsDetail(post),
@@ -2675,8 +2543,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ] else ...[
+                                  )
+                                else ...[
                                   Expanded(
                                     child: InkWell(
                                       onTap: () => _handleLike(post),
@@ -2966,7 +2834,7 @@ class _CommentSheetState extends State<CommentSheet> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () => Navigator.pop(c, true),
-            child: Text('btn_report'.tr(), style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            child: Text('btn_report'.tr(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -2980,9 +2848,7 @@ class _CommentSheetState extends State<CommentSheet> {
         'reporter_username': widget.currentUsername,
         'target_type': 'comment',
         'target_id': commentId,
-        'target_content': commentContent.length > 200
-            ? commentContent.substring(0, 200)
-            : commentContent,
+        'target_content': commentContent.length > 200 ? commentContent.substring(0, 200) : commentContent,
         'reason': 'reported_by_user'.tr(),
         'status': 'pending',
         'created_at': DateTime.now().toIso8601String(),
@@ -3012,9 +2878,7 @@ class _CommentSheetState extends State<CommentSheet> {
   void _openCommentUserProfile(String userId) {
     if (userId.isEmpty) return;
     Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => GamerProfileScreen(userId: userId),
-      ),
+      MaterialPageRoute(builder: (_) => GamerProfileScreen(userId: userId)),
     );
   }
 
@@ -3039,7 +2903,7 @@ class _CommentSheetState extends State<CommentSheet> {
               ),
             ),
             const SizedBox(height: 8),
-            if (isMyComment) ...[
+            if (isMyComment)
               ListTile(
                 leading: const Icon(Icons.delete_outline, color: Colors.red),
                 title: Text(
@@ -3051,10 +2915,7 @@ class _CommentSheetState extends State<CommentSheet> {
                   final commentId = (comment['id'] ?? '').toString();
                   if (commentId.isEmpty) return;
                   try {
-                    await SupabaseService.client
-                        .from('comments')
-                        .delete()
-                        .eq('id', commentId);
+                    await SupabaseService.client.from('comments').delete().eq('id', commentId);
                     await _loadComments();
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -3065,8 +2926,8 @@ class _CommentSheetState extends State<CommentSheet> {
                     debugPrint('[Comment] Delete error: $e');
                   }
                 },
-              ),
-            ] else ...[
+              )
+            else
               ListTile(
                 leading: Icon(Icons.flag_outlined, color: ThemeService.textSecondary),
                 title: Text('btn_report_comment'.tr(), style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.w600)),
@@ -3077,7 +2938,6 @@ class _CommentSheetState extends State<CommentSheet> {
                   _reportComment(commentId, commentContent);
                 },
               ),
-            ],
             const SizedBox(height: 12),
           ],
         ),
@@ -3093,9 +2953,7 @@ class _CommentSheetState extends State<CommentSheet> {
         return Container(
           color: ThemeService.card,
           child: Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(context).viewInsets.bottom,
-            ),
+            padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
             child: SizedBox(
               height: 500,
               child: Column(

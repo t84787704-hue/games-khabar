@@ -22,77 +22,52 @@ class DirectMessageService {
   static final Map<String, String> _resolvedUuidCache = {};
   DateTime? _lastPresenceUpdateUtc;
 
-  /// Reactive unread direct message count notifier observed by the bottom navigation Messages tab.
   static final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
-
   static final RegExp _uuidRegex = RegExp(
       r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
 
-  /// Primary Supabase Storage bucket for voice message recordings.
   static const String voiceMessagesBucket = 'voice-messages';
-
-  /// Window in minutes within which a user's `last_seen` UTC timestamp is considered Online.
   static const int onlineWindowMinutes = 2;
 
-  /// Formats a user's online/last-seen status for display in chat headers and profile views.
-  static String formatLastSeen(
-    DateTime? lastSeenUtc, {
-    bool isOnline = false,
-  }) {
+  String? lastSendErrorMessage;
+
+  static String formatLastSeen(DateTime? lastSeenUtc, {bool isOnline = false}) {
     if (isOnline) return 'Online';
     if (lastSeenUtc == null) return 'Offline';
-
     final local = lastSeenUtc.toLocal();
     final now = DateTime.now();
     final diff = now.difference(local);
-
-    if (diff.inSeconds < 60 && diff.inSeconds >= -300) {
-      return 'Last seen just now';
-    }
+    if (diff.inSeconds < 60 && diff.inSeconds >= -300) return 'Last seen just now';
     if (diff.inMinutes >= 1 && diff.inMinutes < 60) {
       return 'Last seen ${diff.inMinutes}m ago';
     }
-
     final today = DateTime(now.year, now.month, now.day);
     final seenDay = DateTime(local.year, local.month, local.day);
     final dayDiff = today.difference(seenDay).inDays;
     final timeStr = DateFormat('hh:mm a').format(local);
-
-    if (dayDiff == 0) {
-      return 'Last seen today at $timeStr';
-    }
-    if (dayDiff == 1) {
-      return 'Last seen yesterday at $timeStr';
-    }
+    if (dayDiff == 0) return 'Last seen today at $timeStr';
+    if (dayDiff == 1) return 'Last seen yesterday at $timeStr';
     if (dayDiff > 1 && dayDiff < 7) {
-      final weekday = DateFormat('EEE').format(local);
-      return 'Last seen $weekday at $timeStr';
+      return 'Last seen ${DateFormat('EEE').format(local)} at $timeStr';
     }
     if (local.year == now.year) {
-      final dateStr = DateFormat('dd MMM').format(local);
-      return 'Last seen $dateStr at $timeStr';
+      return 'Last seen ${DateFormat('dd MMM').format(local)} at $timeStr';
     }
-    final fullDateStr = DateFormat('dd MMM yyyy').format(local);
-    return 'Last seen $fullDateStr';
+    return 'Last seen ${DateFormat('dd MMM yyyy').format(local)}';
   }
 
-  /// Normalizes any avatar URL, preset string, data URI, or relative Supabase storage path.
   static String normalizeAvatarUrl(String? raw) {
     final trimmed = (raw ?? '').trim();
     if (trimmed.isEmpty) return '';
     final lower = trimmed.toLowerCase();
-    if (lower == 'null' || lower == 'undefined' || lower == 'none') {
-      return '';
-    }
+    if (lower == 'null' || lower == 'undefined' || lower == 'none') return '';
     if (lower.startsWith('http://') ||
         lower.startsWith('https://') ||
         lower.startsWith('preset:') ||
         lower.startsWith('data:image')) {
       return trimmed;
     }
-    if (trimmed.startsWith('//')) {
-      return 'https:$trimmed';
-    }
+    if (trimmed.startsWith('//')) return 'https:$trimmed';
     if (trimmed.startsWith('/storage/v1/object/public/')) {
       return '${SupabaseService.supabaseUrl}$trimmed';
     }
@@ -112,7 +87,6 @@ class DirectMessageService {
     }
   }
 
-  /// Extracts the first valid non-empty avatar URL from a `users` or `profiles` row.
   static String extractAvatarFromMap(Map<String, dynamic>? row) {
     if (row == null) return '';
     const avatarKeys = [
@@ -129,31 +103,24 @@ class DirectMessageService {
     ];
     for (final key in avatarKeys) {
       final normalized = normalizeAvatarUrl(row[key]?.toString());
-      if (normalized.isNotEmpty) {
-        return normalized;
-      }
+      if (normalized.isNotEmpty) return normalized;
     }
     for (final metaKey in ['user_metadata', 'raw_user_meta_data']) {
       final meta = row[metaKey];
       if (meta is Map) {
         for (final key in avatarKeys) {
           final normalized = normalizeAvatarUrl(meta[key]?.toString());
-          if (normalized.isNotEmpty) {
-            return normalized;
-          }
+          if (normalized.isNotEmpty) return normalized;
         }
       }
     }
     return '';
   }
 
-  /// Parses a timestamp from Supabase (with or without timezone suffix) into UTC.
   static DateTime? parseToUtc(dynamic raw) {
     if (raw == null) return null;
     if (raw is DateTime) return raw.toUtc();
-    if (raw is int) {
-      return DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true);
-    }
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true);
     final str = raw.toString().trim();
     if (str.isEmpty) return null;
     final hasTz = str.endsWith('Z') ||
@@ -163,20 +130,16 @@ class DirectMessageService {
     return (DateTime.tryParse(normalized) ?? DateTime.tryParse(str))?.toUtc();
   }
 
-  /// Checks if a UTC timestamp is within the recent activity window (default 5 minutes).
   static bool isTimestampRecentlyActive(
     DateTime? timestampUtc, {
     int windowMinutes = onlineWindowMinutes,
   }) {
     if (timestampUtc == null) return false;
-    final nowUtc = DateTime.now().toUtc();
-    final diffSeconds = nowUtc.difference(timestampUtc.toUtc()).inSeconds;
-    // Allow up to 5 minutes in the past and up to 5 minutes clock skew
+    final diffSeconds =
+        DateTime.now().toUtc().difference(timestampUtc.toUtc()).inSeconds;
     return diffSeconds >= -300 && diffSeconds <= (windowMinutes * 60);
   }
 
-  /// Evaluates whether a user row from `users` / `profiles` represents an Online user,
-  /// comparing `last_seen` (and fallback `updated_at` / latest message timestamp) in UTC.
   static bool evaluateOnlineStatus(
     Map<String, dynamic>? row, {
     DateTime? latestActivityUtc,
@@ -184,48 +147,35 @@ class DirectMessageService {
   }) {
     final bool explicitlyOffline =
         row != null && (row['is_online'] == false || row['isOnline'] == false);
-
     if (explicitlyOffline) {
       if (latestActivityUtc != null) {
-        final nowUtc = DateTime.now().toUtc();
-        final diffSec = nowUtc.difference(latestActivityUtc.toUtc()).inSeconds;
-        if (diffSec >= -60 && diffSec <= 35) {
-          return true;
-        }
+        final diffSec =
+            DateTime.now().toUtc().difference(latestActivityUtc.toUtc()).inSeconds;
+        if (diffSec >= -60 && diffSec <= 35) return true;
       }
       return false;
     }
-
     if (isTimestampRecentlyActive(latestActivityUtc, windowMinutes: windowMinutes)) {
       return true;
     }
     if (row == null) return false;
-
     final lastSeenUtc = parseToUtc(
       row['last_seen'] ?? row['lastSeen'] ?? row['last_active'] ?? row['lastActive'],
     );
     if (lastSeenUtc != null) {
       return isTimestampRecentlyActive(lastSeenUtc, windowMinutes: windowMinutes);
     }
-
     final updatedAtUtc = parseToUtc(row['updated_at'] ?? row['updatedAt']);
     if (updatedAtUtc != null &&
         isTimestampRecentlyActive(updatedAtUtc, windowMinutes: windowMinutes)) {
       return true;
     }
-
-    if (row['is_online'] == true || row['isOnline'] == true) {
-      return true;
-    }
-
+    if (row['is_online'] == true || row['isOnline'] == true) return true;
     return false;
   }
 
-  /// Marks the user as offline and records their `last_seen` UTC timestamp when the app
-  /// goes to the background or closes.
   Future<void> setUserOffline({String? userId}) async {
-    final nowUtc = DateTime.now().toUtc();
-    final nowIso = nowUtc.toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     final authUid = _client.auth.currentUser?.id ?? '';
     final gamerUid = GamerAuthService().currentGamer?.uid ?? '';
     final rawUid = (userId != null && userId.trim().isNotEmpty)
@@ -270,11 +220,8 @@ class DirectMessageService {
         });
       }
       if (!updatedUsers) {
-        await tryUpdateTable('users', {
-          'updated_at': nowIso,
-        });
+        await tryUpdateTable('users', {'updated_at': nowIso});
       }
-
       try {
         await tryUpdateTable('profiles', {
           'is_online': false,
@@ -287,19 +234,13 @@ class DirectMessageService {
     }
   }
 
-  /// Updates the current user's activity timestamp (`last_seen`, `updated_at`, `is_online`)
-  /// in UTC across `users` (and `profiles` if present).
-  Future<void> updateUserPresence({
-    String? userId,
-    bool force = false,
-  }) async {
+  Future<void> updateUserPresence({String? userId, bool force = false}) async {
     final nowUtc = DateTime.now().toUtc();
     if (!force &&
         _lastPresenceUpdateUtc != null &&
         nowUtc.difference(_lastPresenceUpdateUtc!).inSeconds < 20) {
       return;
     }
-
     final authUid = _client.auth.currentUser?.id ?? '';
     final gamerUid = GamerAuthService().currentGamer?.uid ?? '';
     final rawUid = (userId != null && userId.trim().isNotEmpty)
@@ -339,27 +280,20 @@ class DirectMessageService {
         }
       }
 
-      // 1. Try updating users table with last_seen, is_online, updated_at
       bool updatedUsers = await tryUpdateTable('users', {
         'last_seen': nowIso,
         'is_online': true,
         'updated_at': nowIso,
       });
-
       if (!updatedUsers) {
         updatedUsers = await tryUpdateTable('users', {
           'last_seen': nowIso,
           'updated_at': nowIso,
         });
       }
-
       if (!updatedUsers) {
-        await tryUpdateTable('users', {
-          'updated_at': nowIso,
-        });
+        await tryUpdateTable('users', {'updated_at': nowIso});
       }
-
-      // 2. Best-effort update on profiles table if it exists in the Supabase schema
       try {
         await tryUpdateTable('profiles', {
           'last_seen': nowIso,
@@ -372,7 +306,6 @@ class DirectMessageService {
     }
   }
 
-  /// Fetches the latest presence status (`isOnline`, `game`, `lastSeen`) for a chat partner.
   Future<Map<String, dynamic>> fetchUserPresenceStatus(
     String otherUserId, {
     DateTime? latestMessageUtc,
@@ -384,10 +317,7 @@ class DirectMessageService {
 
     Map<String, dynamic>? userRow;
     final canonicalId = await resolveToTableId(clean);
-    final lookupIds = <String>{
-      if (canonicalId.isNotEmpty) canonicalId,
-      clean,
-    };
+    final lookupIds = <String>{if (canonicalId.isNotEmpty) canonicalId, clean};
 
     for (final candidate in lookupIds) {
       final isUuid = _uuidRegex.hasMatch(candidate);
@@ -414,11 +344,9 @@ class DirectMessageService {
 
     String photo = extractAvatarFromMap(userRow);
 
-    // Fallback or avatar enrichment from `profiles` table
     if (userRow == null || photo.isEmpty) {
       for (final candidate in lookupIds) {
-        final isUuid = _uuidRegex.hasMatch(candidate);
-        if (isUuid) {
+        if (_uuidRegex.hasMatch(candidate)) {
           try {
             final profRow = await _client
                 .from('profiles')
@@ -427,9 +355,7 @@ class DirectMessageService {
                 .maybeSingle();
             if (profRow != null) {
               userRow ??= profRow;
-              if (photo.isEmpty) {
-                photo = extractAvatarFromMap(profRow);
-              }
+              if (photo.isEmpty) photo = extractAvatarFromMap(profRow);
             }
           } catch (_) {}
         }
@@ -438,8 +364,6 @@ class DirectMessageService {
     }
 
     DateTime? recentPartnerActivityUtc = latestMessageUtc;
-
-    // Also check latest message sent by this user in direct_messages
     if (recentPartnerActivityUtc == null) {
       try {
         final queryId = canonicalId.isNotEmpty && _uuidRegex.hasMatch(canonicalId)
@@ -493,8 +417,6 @@ class DirectMessageService {
     };
   }
 
-  /// Searches registered app users (`users` and `profiles`) by display name, username,
-  /// game ID, or user ID (`id` / `uid`) so they can be messaged directly from Direct Messages.
   Future<List<GamerUser>> searchRegisteredUsers(
     String query, {
     String? currentUserId,
@@ -534,7 +456,6 @@ class DirectMessageService {
         final canonicalId = rowId.isNotEmpty ? rowId : rowUid;
         if (canonicalId.isEmpty) continue;
 
-        // Exclude current logged-in user
         if (myAliases.any((a) =>
             a.toLowerCase() == canonicalId.toLowerCase() ||
             (rowId.isNotEmpty && a.toLowerCase() == rowId.toLowerCase()) ||
@@ -571,7 +492,6 @@ class DirectMessageService {
       }
     }
 
-    // 1. Primary server-side search on `users` table
     try {
       final orParts = <String>[
         'username.ilike.%$cleanQuery%',
@@ -587,7 +507,6 @@ class DirectMessageService {
           .limit(25);
       collectRows(rows as List);
     } catch (_) {
-      // Fallback if uid or game_id is not a text column in a custom schema
       try {
         final orParts = <String>[
           'username.ilike.%$cleanQuery%',
@@ -603,7 +522,6 @@ class DirectMessageService {
       } catch (_) {}
     }
 
-    // 2. Fallback / additional search for partial UUID `id` or custom columns on `users`
     if (matchedById.length < 10) {
       try {
         final recentUsers = await _client
@@ -616,7 +534,8 @@ class DirectMessageService {
           final idStr = (raw['id'] ?? '').toString().toLowerCase();
           final uidStr = (raw['uid'] ?? '').toString().toLowerCase();
           final uname = (raw['username'] ?? '').toString().toLowerCase();
-          final dname = (raw['display_name'] ?? raw['displayName'] ?? '').toString().toLowerCase();
+          final dname =
+              (raw['display_name'] ?? raw['displayName'] ?? '').toString().toLowerCase();
           final gid = (raw['game_id'] ?? raw['gameId'] ?? '').toString().toLowerCase();
           return dname.contains(cleanQuery) ||
               uname.contains(cleanQuery) ||
@@ -628,7 +547,6 @@ class DirectMessageService {
       } catch (_) {}
     }
 
-    // 3. Best-effort check on `profiles` table if present
     try {
       final orParts = <String>[
         'username.ilike.%$cleanQuery%',
@@ -646,11 +564,6 @@ class DirectMessageService {
     return matchedById.values.toList();
   }
 
-  /// Holds the most recent human-readable error message when sending a direct message fails.
-  String? lastSendErrorMessage;
-
-  /// Resolves any user identifier (auth.uid, users.uid, users.id, profiles.id, or username)
-  /// to the canonical UUID `id` from the `users` or `profiles` table.
   Future<String> resolveToTableId(String idOrUid) async {
     final clean = idOrUid.trim();
     if (clean.isEmpty) return '';
@@ -662,7 +575,6 @@ class DirectMessageService {
 
     try {
       Map<String, dynamic>? row;
-      // 1. If clean matches UUID format, check `users` primary key `id` first
       if (isUuid) {
         try {
           row = await _client
@@ -672,8 +584,6 @@ class DirectMessageService {
               .maybeSingle();
         } catch (_) {}
       }
-
-      // 2. If not found by `id`, check `users` by `uid` (text column)
       if (row == null) {
         try {
           row = await _client
@@ -683,8 +593,6 @@ class DirectMessageService {
               .maybeSingle();
         } catch (_) {}
       }
-
-      // 3. If not found in `users`, check `profiles` by `id` (or `username` if non-UUID)
       if (row == null) {
         if (isUuid) {
           try {
@@ -695,7 +603,6 @@ class DirectMessageService {
                 .maybeSingle();
             if (profRow != null && profRow['id'] != null) {
               row = Map<String, dynamic>.from(profRow);
-              // Automatically link/sync this unlinked profile into `public.users`
               unawaited(_syncProfileRowToUsersTable(row));
             }
           } catch (_) {}
@@ -715,7 +622,6 @@ class DirectMessageService {
         }
       }
 
-      // 4. Return canonical UUID `id` from table
       if (row != null && row['id'] != null) {
         final tableId = row['id'].toString().trim();
         if (tableId.isNotEmpty) {
@@ -731,7 +637,6 @@ class DirectMessageService {
       debugPrint('[DMS] resolveToTableId error: $e');
     }
 
-    // 5. Fallback: if already a valid UUID format, use it; else convert via toUuid
     if (isUuid) {
       final res = clean.toLowerCase();
       _resolvedUuidCache[clean] = res;
@@ -742,9 +647,6 @@ class DirectMessageService {
     return fallback;
   }
 
-  /// Ensures that a user who exists only in `public.profiles` (or auth) has a corresponding
-  /// linked row in `public.users` so foreign-key constraints on `direct_messages` and
-  /// `GamerProfileScreen` lookups never fail.
   Future<void> _syncProfileRowToUsersTable(Map<String, dynamic> profileRow) async {
     final rawId = (profileRow['id'] ?? profileRow['uid'] ?? '').toString().trim();
     if (rawId.isEmpty || !_uuidRegex.hasMatch(rawId)) return;
@@ -764,9 +666,8 @@ class DirectMessageService {
           .toString()
           .trim();
       final shortId = rawId.length >= 8 ? rawId.substring(0, 8) : rawId;
-      final cleanUsername = rawUsername.isNotEmpty
-          ? rawUsername
-          : 'user_$shortId';
+      final cleanUsername =
+          rawUsername.isNotEmpty ? rawUsername : 'user_$shortId';
       final cleanDisplayName =
           rawDisplayName.isNotEmpty ? rawDisplayName : cleanUsername;
       final rawEmail = (profileRow['email'] ?? '').toString().trim();
@@ -798,8 +699,6 @@ class DirectMessageService {
     }
   }
 
-  /// Ensures a recipient/sender user ID is present in `public.users` before inserting
-  /// a direct message (hydrating from `public.profiles` if the user hasn't completed Gamer ID setup yet).
   Future<String> ensureUserRecordLinked(
     String userId, {
     String? fallbackDisplayName,
@@ -817,11 +716,8 @@ class DirectMessageService {
           .select('id')
           .eq('id', candidateId)
           .maybeSingle();
-      if (userRow != null) {
-        return candidateId;
-      }
+      if (userRow != null) return candidateId;
 
-      // Check `profiles` table for this UUID
       Map<String, dynamic>? profRow;
       try {
         profRow = await _client
@@ -836,7 +732,6 @@ class DirectMessageService {
         return candidateId;
       }
 
-      // If we have a fallback display name (e.g., from a chat header or search result), create a minimal linked row
       if (fallbackDisplayName != null && fallbackDisplayName.trim().isNotEmpty) {
         final shortId =
             candidateId.length >= 8 ? candidateId.substring(0, 8) : candidateId;
@@ -855,7 +750,6 @@ class DirectMessageService {
     return candidateId;
   }
 
-  /// Collects all valid identifier representations for a user (canonical UUID, auth uid, toUuid).
   Future<Set<String>> getUserAliases(String idOrUid) async {
     final clean = idOrUid.trim();
     if (clean.isEmpty) return {};
@@ -924,7 +818,6 @@ class DirectMessageService {
       }
     } catch (_) {}
 
-    // Also include current auth user id if it corresponds to this user
     try {
       final currentAuthId = _client.auth.currentUser?.id;
       if (currentAuthId != null && currentAuthId.isNotEmpty) {
@@ -940,44 +833,30 @@ class DirectMessageService {
     return aliases;
   }
 
-  /// Uploads a chat image file to Supabase Storage and returns its public URL.
   Future<String?> uploadChatImage({
     required File file,
     required String senderId,
   }) async {
     try {
       if (!await file.exists()) return null;
-      final cleanSender = senderId.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
-      final folder = cleanSender.isNotEmpty ? 'chat_images/$cleanSender' : 'chat_images';
+      final cleanSender =
+          senderId.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+      final folder =
+          cleanSender.isNotEmpty ? 'chat_images/$cleanSender' : 'chat_images';
 
-      // 1. Primary upload to `posts` bucket (public media bucket)
-      final url = await SupabaseService.uploadFile(
-        file: file,
-        folder: folder,
-        bucket: SupabaseService.bucketPosts,
-      );
-      if (url != null && url.trim().isNotEmpty) {
-        return url.trim();
-      }
-
-      // 2. Fallback upload to `avatars` bucket
-      final fallbackAvatarUrl = await SupabaseService.uploadFile(
-        file: file,
-        folder: folder,
-        bucket: SupabaseService.bucketAvatars,
-      );
-      if (fallbackAvatarUrl != null && fallbackAvatarUrl.trim().isNotEmpty) {
-        return fallbackAvatarUrl.trim();
-      }
-
-      // 3. Fallback upload to `screenshots` bucket
-      final fallbackScreenUrl = await SupabaseService.uploadFile(
-        file: file,
-        folder: folder,
-        bucket: SupabaseService.bucketScreenshots,
-      );
-      if (fallbackScreenUrl != null && fallbackScreenUrl.trim().isNotEmpty) {
-        return fallbackScreenUrl.trim();
+      for (final bucket in [
+        SupabaseService.bucketPosts,
+        SupabaseService.bucketAvatars,
+        SupabaseService.bucketScreenshots,
+      ]) {
+        final url = await SupabaseService.uploadFile(
+          file: file,
+          folder: folder,
+          bucket: bucket,
+        );
+        if (url != null && url.trim().isNotEmpty) {
+          return url.trim();
+        }
       }
     } catch (e) {
       debugPrint('[DMS] uploadChatImage error: $e');
@@ -985,7 +864,6 @@ class DirectMessageService {
     return null;
   }
 
-  /// Resolves the appropriate audio MIME type for a voice recording file extension.
   static String _resolveAudioMimeType(String extension) {
     switch (extension.trim().toLowerCase()) {
       case 'm4a':
@@ -1010,18 +888,95 @@ class DirectMessageService {
     }
   }
 
-  /// Uploads a recorded voice message file to Supabase Storage bucket `voice-messages`
-  /// (with fallback to `posts` / `avatars` if `voice-messages` is not yet provisioned)
-  /// and returns its public URL.
+  String _extractExactErrorDetails(Object error, {String? stage}) {
+    String details = '';
+    if (error is PostgrestException) {
+      final parts = <String>[
+        if (error.message.trim().isNotEmpty) error.message.trim(),
+        if ((error.code ?? '').toString().trim().isNotEmpty) 'code: ${error.code}',
+        if ((error.details ?? '').toString().trim().isNotEmpty &&
+            error.details.toString().trim() != 'null')
+          'details: ${error.details}',
+        if ((error.hint ?? '').toString().trim().isNotEmpty &&
+            error.hint.toString().trim() != 'null')
+          'hint: ${error.hint}',
+      ];
+      details = parts.join(' | ');
+    } else if (error is StorageException) {
+      final parts = <String>[
+        if (error.message.trim().isNotEmpty) error.message.trim(),
+        if ((error.statusCode ?? '').toString().trim().isNotEmpty &&
+            error.statusCode.toString().trim() != 'null')
+          'status: ${error.statusCode}',
+      ];
+      details = parts.join(' | ');
+    } else {
+      details = error.toString().trim();
+    }
+    if (details.isEmpty) details = 'Unknown Supabase error';
+    final prefix =
+        (stage != null && stage.trim().isNotEmpty) ? '[${stage.trim()}] ' : '';
+    debugPrint('[DMS] $prefix$details');
+    return details;
+  }
+
+  Future<String?> _resolveAndValidateStorageUrl({
+    required String bucket,
+    required String storagePath,
+  }) async {
+    try {
+      final rawPublicUrl =
+          _client.storage.from(bucket).getPublicUrl(storagePath).trim();
+      if (rawPublicUrl.isNotEmpty &&
+          (rawPublicUrl.startsWith('http://') ||
+              rawPublicUrl.startsWith('https://'))) {
+        final uri = Uri.tryParse(rawPublicUrl);
+        if (uri != null && uri.host.isNotEmpty) return rawPublicUrl;
+      }
+    } catch (e) {
+      _extractExactErrorDetails(e, stage: 'getPublicUrl($bucket/$storagePath)');
+    }
+
+    try {
+      final signedUrl = await _client.storage
+          .from(bucket)
+          .createSignedUrl(storagePath, 60 * 60 * 24 * 365);
+      final cleanSigned = signedUrl.trim();
+      if (cleanSigned.isNotEmpty &&
+          (cleanSigned.startsWith('http://') ||
+              cleanSigned.startsWith('https://'))) {
+        return cleanSigned;
+      }
+    } catch (e) {
+      _extractExactErrorDetails(
+          e, stage: 'createSignedUrl($bucket/$storagePath)');
+    }
+
+    final constructed =
+        '${SupabaseService.supabaseUrl}/storage/v1/object/public/$bucket/$storagePath';
+    final uri = Uri.tryParse(constructed);
+    if (uri != null && uri.host.isNotEmpty) return constructed;
+    return null;
+  }
+
   Future<String?> uploadVoiceMessage({
     required File file,
     required String senderId,
     String? customFileName,
   }) async {
+    lastSendErrorMessage = null;
     try {
-      if (!await file.exists()) return null;
+      if (!await file.exists()) {
+        lastSendErrorMessage = 'Voice recording file not found at ${file.path}.';
+        debugPrint('[DMS] uploadVoiceMessage error: $lastSendErrorMessage');
+        return null;
+      }
       final fileBytes = await file.readAsBytes();
-      if (fileBytes.isEmpty) return null;
+      if (fileBytes.isEmpty) {
+        lastSendErrorMessage = 'Voice recording file is empty (0 bytes).';
+        debugPrint('[DMS] uploadVoiceMessage error: $lastSendErrorMessage');
+        return null;
+      }
 
       final rawExt = file.path.contains('.')
           ? file.path.split('.').last.trim().toLowerCase()
@@ -1031,34 +986,41 @@ class DirectMessageService {
       final cleanSender =
           senderId.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName = (customFileName != null && customFileName.trim().isNotEmpty)
-          ? customFileName.trim()
-          : 'voice_${timestamp}_${fileBytes.length}.$ext';
+      final fileName =
+          (customFileName != null && customFileName.trim().isNotEmpty)
+              ? customFileName.trim()
+              : 'voice_${timestamp}_${fileBytes.length}.$ext';
       final storagePath =
           cleanSender.isNotEmpty ? '$cleanSender/$fileName' : fileName;
 
-      // 1. Primary upload to `voice-messages` bucket
+      String? primaryErrorMsg;
+
       try {
         await _client.storage.from(voiceMessagesBucket).uploadBinary(
               storagePath,
               fileBytes,
-              fileOptions: FileOptions(
-                upsert: true,
-                contentType: mimeType,
-              ),
+              fileOptions: FileOptions(upsert: true, contentType: mimeType),
             );
-        final publicUrl = _client.storage
-            .from(voiceMessagesBucket)
-            .getPublicUrl(storagePath);
-        if (publicUrl.trim().isNotEmpty) {
-          return publicUrl.trim();
+        final resolvedUrl = await _resolveAndValidateStorageUrl(
+          bucket: voiceMessagesBucket,
+          storagePath: storagePath,
+        );
+        if (resolvedUrl != null && resolvedUrl.trim().isNotEmpty) {
+          debugPrint(
+              '[DMS] Voice uploaded to $voiceMessagesBucket/$storagePath -> $resolvedUrl');
+          return resolvedUrl.trim();
+        } else {
+          primaryErrorMsg =
+              'Uploaded to $voiceMessagesBucket/$storagePath but failed to resolve public/signed URL.';
+          debugPrint('[DMS] $primaryErrorMsg');
         }
       } catch (primaryErr) {
-        debugPrint(
-            '[DMS] voice-messages bucket upload fallback note: $primaryErr');
+        primaryErrorMsg = _extractExactErrorDetails(
+          primaryErr,
+          stage: 'voice-messages upload ($storagePath)',
+        );
       }
 
-      // 2. Fallback upload to `posts` bucket under `voice-messages/<senderId>/`
       final fallbackPath = 'voice-messages/$storagePath';
       for (final fallbackBucket in [
         SupabaseService.bucketPosts,
@@ -1068,26 +1030,36 @@ class DirectMessageService {
           await _client.storage.from(fallbackBucket).uploadBinary(
                 fallbackPath,
                 fileBytes,
-                fileOptions: FileOptions(
-                  upsert: true,
-                  contentType: mimeType,
-                ),
+                fileOptions: FileOptions(upsert: true, contentType: mimeType),
               );
-          final fallbackUrl = _client.storage
-              .from(fallbackBucket)
-              .getPublicUrl(fallbackPath);
-          if (fallbackUrl.trim().isNotEmpty) {
+          final fallbackUrl = await _resolveAndValidateStorageUrl(
+            bucket: fallbackBucket,
+            storagePath: fallbackPath,
+          );
+          if (fallbackUrl != null && fallbackUrl.trim().isNotEmpty) {
+            debugPrint(
+                '[DMS] Voice uploaded via fallback $fallbackBucket/$fallbackPath -> $fallbackUrl');
             return fallbackUrl.trim();
           }
-        } catch (_) {}
+        } catch (fallbackErr) {
+          _extractExactErrorDetails(
+            fallbackErr,
+            stage: 'fallback upload ($fallbackBucket/$fallbackPath)',
+          );
+        }
       }
+
+      lastSendErrorMessage =
+          primaryErrorMsg != null && primaryErrorMsg.isNotEmpty
+              ? 'Storage upload/URL error: $primaryErrorMsg'
+              : 'Failed to upload voice file or resolve storage URL.';
     } catch (e) {
-      debugPrint('[DMS] uploadVoiceMessage error: $e');
+      final exact = _extractExactErrorDetails(e, stage: 'uploadVoiceMessage');
+      lastSendErrorMessage = 'Voice upload error: $exact';
     }
     return null;
   }
 
-  /// Alias for `uploadVoiceMessage`.
   Future<String?> uploadChatAudio({
     required File file,
     required String senderId,
@@ -1099,34 +1071,34 @@ class DirectMessageService {
         customFileName: customFileName,
       );
 
-  /// Converts a raw Supabase / PostgREST exception into a clear, actionable message.
-  String _describeSupabaseInsertError(Object error) {
-    final raw = error.toString();
-    final lower = raw.toLowerCase();
+  String _describeSupabaseInsertError(Object error, {String? stage}) {
+    final exact = _extractExactErrorDetails(error, stage: stage ?? 'DB Insert');
+    final lower = exact.toLowerCase();
     if (lower.contains('42501') || lower.contains('row-level security')) {
-      return 'Session expired or unauthorized (RLS). Please sign in again.';
+      return 'RLS policy error: $exact';
     }
     if (lower.contains('23503') || lower.contains('foreign key constraint')) {
-      return 'Recipient profile is not linked yet. Please retry.';
+      return 'Foreign key error: $exact';
     }
-    if (lower.contains('22p02') || lower.contains('invalid input syntax for type uuid')) {
-      return 'Invalid recipient user ID format.';
+    if (lower.contains('23514') || lower.contains('check constraint')) {
+      return 'Check constraint error: $exact';
+    }
+    if (lower.contains('22p02') ||
+        lower.contains('invalid input syntax for type uuid')) {
+      return 'Invalid UUID error: $exact';
     }
     if (lower.contains('socketexception') ||
         lower.contains('failed host lookup') ||
         lower.contains('network is unreachable') ||
         lower.contains('clientexception')) {
-      return 'Network connection error. Check your internet and tap to retry.';
+      return 'Network error: $exact';
     }
     if (lower.contains('timeout')) {
-      return 'Request timed out. Tap the message to retry.';
+      return 'Timeout error: $exact';
     }
-    return 'Failed to send message. Tap the message to retry.';
+    return 'Database insert failed: $exact';
   }
 
-  /// Send a message, persist it to Supabase, and return the persisted ChatMessage (or null on failure).
-  /// Supports text, image (`image_url`), voice (`type: 'audio'`, `audio_url`, `audio_duration_sec`),
-  /// and reply-to message references.
   Future<ChatMessage?> sendMessageReturningRecord({
     required String senderId,
     required String receiverId,
@@ -1151,16 +1123,45 @@ class DirectMessageService {
     String cleanAudioUrl = (audioUrl ?? '').trim();
     final cleanMessage = message.trim();
 
+    final requestedTypeRaw =
+        ((type != null && type.trim().isNotEmpty) ? type : messageType)
+            .trim()
+            .toLowerCase();
+
     if (cleanAudioUrl.isEmpty && audioFile != null) {
       final uploadedAudio = await uploadVoiceMessage(
         file: audioFile,
         senderId: senderId,
       );
       if (uploadedAudio == null || uploadedAudio.trim().isEmpty) {
-        lastSendErrorMessage = 'Failed to upload voice message. Tap to retry.';
+        lastSendErrorMessage ??=
+            'Failed to upload voice message or resolve audio URL.';
         return null;
       }
       cleanAudioUrl = uploadedAudio.trim();
+    }
+
+    if (requestedTypeRaw == 'audio' && cleanAudioUrl.isEmpty) {
+      lastSendErrorMessage =
+          'Voice URL resolution failed: audio_url is empty after storage upload.';
+      debugPrint('[DMS] $lastSendErrorMessage');
+      return null;
+    }
+
+    if (cleanAudioUrl.isNotEmpty &&
+        !cleanAudioUrl.startsWith('http://') &&
+        !cleanAudioUrl.startsWith('https://')) {
+      final resolved = await _resolveAndValidateStorageUrl(
+        bucket: voiceMessagesBucket,
+        storagePath: cleanAudioUrl,
+      );
+      if (resolved == null || resolved.isEmpty) {
+        lastSendErrorMessage =
+            'Invalid audio_url resolved from storage: "$cleanAudioUrl".';
+        debugPrint('[DMS] $lastSendErrorMessage');
+        return null;
+      }
+      cleanAudioUrl = resolved;
     }
 
     if (senderId.trim().isEmpty ||
@@ -1168,12 +1169,13 @@ class DirectMessageService {
         (cleanMessage.isEmpty &&
             cleanImageUrl.isEmpty &&
             cleanAudioUrl.isEmpty)) {
-      lastSendErrorMessage = 'Missing sender or recipient ID.';
+      lastSendErrorMessage =
+          'Missing senderId ($senderId), receiverId ($receiverId), or message content.';
+      debugPrint('[DMS] $lastSendErrorMessage');
       return null;
     }
 
     try {
-      // Prefer authenticated Supabase session user ID for sender_id so RLS `auth.uid() = sender_id` always passes
       final authUserId = _client.auth.currentUser?.id?.trim() ?? '';
       final resolvedSender = await ensureUserRecordLinked(
         authUserId.isNotEmpty ? authUserId : senderId,
@@ -1184,21 +1186,22 @@ class DirectMessageService {
         fallbackPhotoUrl: receiverPhotoUrl,
       );
 
-      final senderUuid = (authUserId.isNotEmpty && _uuidRegex.hasMatch(authUserId))
-          ? authUserId
-          : resolvedSender;
+      final senderUuid =
+          (authUserId.isNotEmpty && _uuidRegex.hasMatch(authUserId))
+              ? authUserId
+              : resolvedSender;
       final receiverUuid = resolvedReceiver;
 
       if (senderUuid.isEmpty ||
           receiverUuid.isEmpty ||
           !_uuidRegex.hasMatch(senderUuid) ||
           !_uuidRegex.hasMatch(receiverUuid)) {
-        lastSendErrorMessage = 'Invalid user ID for direct chat.';
-        debugPrint('[DMS] Invalid senderUuid ($senderUuid) or receiverUuid ($receiverUuid)');
+        lastSendErrorMessage =
+            'Invalid sender UUID ($senderUuid) or receiver UUID ($receiverUuid) for chat insert.';
+        debugPrint('[DMS] $lastSendErrorMessage');
         return null;
       }
 
-      // Prevent chatting with self
       if (senderUuid.toLowerCase() == receiverUuid.toLowerCase()) {
         lastSendErrorMessage = 'You cannot send a message to yourself.';
         debugPrint('[DMS] Cannot send message to self');
@@ -1207,23 +1210,23 @@ class DirectMessageService {
 
       final createdUtc = (clientCreatedAt ?? DateTime.now()).toUtc();
       final nowUtcIso = createdUtc.toIso8601String();
-      final requestedType =
-          ((type != null && type.trim().isNotEmpty) ? type : messageType)
-              .trim()
-              .toLowerCase();
-      final effectiveType = cleanAudioUrl.isNotEmpty || requestedType == 'audio'
-          ? 'audio'
-          : (cleanImageUrl.isNotEmpty
-              ? 'image'
-              : (requestedType.isNotEmpty ? requestedType : 'text'));
-      final plainMessageText = cleanMessage.isNotEmpty
-          ? cleanMessage
-          : (cleanAudioUrl.isNotEmpty ? cleanAudioUrl : cleanImageUrl);
+      final effectiveType =
+          cleanAudioUrl.isNotEmpty || requestedTypeRaw == 'audio'
+              ? 'audio'
+              : (cleanImageUrl.isNotEmpty
+                  ? 'image'
+                  : (requestedTypeRaw.isNotEmpty ? requestedTypeRaw : 'text'));
 
-      // Encode reply/image/audio metadata into a zero-width suffix on `message` so it persists
-      // even if optional columns (`reply_to_*`, `image_url`, `audio_url`, `audio_duration_sec`) aren't in the DB table
+      final displayOrFallbackText = (cleanMessage.isNotEmpty &&
+              cleanMessage != cleanAudioUrl &&
+              cleanMessage != cleanImageUrl)
+          ? cleanMessage
+          : (cleanAudioUrl.isNotEmpty
+              ? '🎤 Voice message'
+              : (cleanImageUrl.isNotEmpty ? cleanImageUrl : ''));
+
       final encodedMessageText = ChatMessage.encodeMessageWithMetadata(
-        cleanMessage: plainMessageText,
+        cleanMessage: displayOrFallbackText,
         messageType: effectiveType,
         imageUrl: cleanImageUrl.isNotEmpty ? cleanImageUrl : null,
         audioUrl: cleanAudioUrl.isNotEmpty ? cleanAudioUrl : null,
@@ -1244,12 +1247,7 @@ class DirectMessageService {
         'created_at': nowUtcIso,
       };
 
-      final extendedPayload = <String, dynamic>{
-        ...basePayload,
-        'type': effectiveType,
-        if (cleanImageUrl.isNotEmpty) 'image_url': cleanImageUrl,
-        if (cleanAudioUrl.isNotEmpty) 'audio_url': cleanAudioUrl,
-        if (audioDurationSec != null) 'audio_duration_sec': audioDurationSec,
+      final replyFields = <String, dynamic>{
         if (replyToId != null && replyToId.trim().isNotEmpty)
           'reply_to_id': replyToId.trim(),
         if (replyToText != null && replyToText.trim().isNotEmpty)
@@ -1262,127 +1260,284 @@ class DirectMessageService {
           'reply_to_image_url': replyToImageUrl.trim(),
       };
 
+      final extendedPayload = <String, dynamic>{
+        ...basePayload,
+        'type': effectiveType,
+        if (cleanImageUrl.isNotEmpty) 'image_url': cleanImageUrl,
+        if (cleanAudioUrl.isNotEmpty) 'audio_url': cleanAudioUrl,
+        if (audioDurationSec != null) 'audio_duration_sec': audioDurationSec,
+        ...replyFields,
+      };
+
       Map<String, dynamic>? insertedRow;
       bool inserted = false;
+      Object? lastInsertError;
+      String? lastInsertStage;
 
-      // 1. Try inserting with extended columns if any optional fields are present
-      if (extendedPayload.length > basePayload.length) {
+      Future<bool> tryInsertIntoTable(
+        String tableName,
+        Map<String, dynamic> payload,
+        String stageLabel,
+      ) async {
         try {
           final res = await _client
-              .from('direct_messages')
-              .insert(extendedPayload)
+              .from(tableName)
+              .insert(payload)
               .select()
               .maybeSingle();
           if (res != null) {
             insertedRow = Map<String, dynamic>.from(res);
           }
-          inserted = true;
-        } catch (_) {
-          // Schema may not have all optional columns; fall through
+          debugPrint('[DMS] Insert succeeded ($stageLabel on public.$tableName)');
+          return true;
+        } catch (selectErr) {
+          final errStr = selectErr.toString().toLowerCase();
+          final isSchemaOrConstraintError = errStr.contains('pgrst204') ||
+              errStr.contains('42703') ||
+              errStr.contains('42p01') ||
+              errStr.contains('23514') ||
+              errStr.contains('23502') ||
+              errStr.contains('column') ||
+              errStr.contains('check constraint') ||
+              errStr.contains('relation');
+
+          if (!isSchemaOrConstraintError) {
+            try {
+              await _client.from(tableName).insert(payload);
+              debugPrint(
+                  '[DMS] Insert without select() succeeded ($stageLabel on public.$tableName)');
+              return true;
+            } catch (plainErr) {
+              lastInsertError = plainErr;
+              lastInsertStage = '$stageLabel (public.$tableName)';
+              _extractExactErrorDetails(plainErr, stage: lastInsertStage);
+              return false;
+            }
+          } else {
+            lastInsertError = selectErr;
+            lastInsertStage = '$stageLabel (public.$tableName)';
+            _extractExactErrorDetails(selectErr, stage: lastInsertStage);
+            return false;
+          }
         }
       }
 
-      // 2. If extended failed and this is an audio message, try with `audio_url`, `audio_duration_sec`, and `type` / `message_type`
-      if (!inserted && cleanAudioUrl.isNotEmpty) {
-        final audioPayloads = <Map<String, dynamic>>[
-          {
+      final candidateAttempts = <MapEntry<String, Map<String, dynamic>>>[];
+
+      if (extendedPayload.length > basePayload.length) {
+        candidateAttempts.add(MapEntry('extended', extendedPayload));
+      }
+
+      if (cleanAudioUrl.isNotEmpty) {
+        candidateAttempts.add(
+          MapEntry('audio_full', {
             ...basePayload,
             'type': 'audio',
             'audio_url': cleanAudioUrl,
             if (audioDurationSec != null)
               'audio_duration_sec': audioDurationSec,
-          },
-          {
+          }),
+        );
+        candidateAttempts.add(
+          MapEntry('audio_no_type_col', {
             ...basePayload,
             'audio_url': cleanAudioUrl,
             if (audioDurationSec != null)
               'audio_duration_sec': audioDurationSec,
-          },
-        ];
-        for (final candidatePayload in audioPayloads) {
+          }),
+        );
+        candidateAttempts.add(
+          MapEntry('audio_type_only_col', {
+            'sender_id': senderUuid,
+            'receiver_id': receiverUuid,
+            'message': encodedMessageText,
+            'type': 'audio',
+            'audio_url': cleanAudioUrl,
+            if (audioDurationSec != null)
+              'audio_duration_sec': audioDurationSec,
+            'is_read': false,
+            'created_at': nowUtcIso,
+          }),
+        );
+        candidateAttempts.add(
+          MapEntry('audio_with_text_message_type_and_cols', {
+            ...basePayload,
+            'message_type': 'text',
+            'audio_url': cleanAudioUrl,
+            if (audioDurationSec != null)
+              'audio_duration_sec': audioDurationSec,
+          }),
+        );
+      }
+
+      if (cleanImageUrl.isNotEmpty) {
+        candidateAttempts.add(
+          MapEntry('image_col', {...basePayload, 'image_url': cleanImageUrl}),
+        );
+      }
+
+      candidateAttempts.add(MapEntry('base', basePayload));
+
+      if (effectiveType == 'audio') {
+        candidateAttempts.add(
+          MapEntry('base_text_fallback_for_audio', {
+            ...basePayload,
+            'message_type': 'text',
+          }),
+        );
+      }
+
+      candidateAttempts.add(
+        MapEntry('minimal_message_col', {
+          'sender_id': senderUuid,
+          'receiver_id': receiverUuid,
+          'message': encodedMessageText,
+          'is_read': false,
+          'created_at': nowUtcIso,
+        }),
+      );
+
+      for (final attempt in candidateAttempts) {
+        if (inserted) break;
+        inserted = await tryInsertIntoTable(
+          'direct_messages',
+          attempt.value,
+          attempt.key,
+        );
+      }
+
+      if (!inserted &&
+          lastInsertError != null &&
+          (lastInsertError.toString().toLowerCase().contains('23503') ||
+              lastInsertError
+                  .toString()
+                  .toLowerCase()
+                  .contains('foreign key'))) {
+        await _syncProfileRowToUsersTable({
+          'id': receiverUuid,
+          'uid': receiverUuid,
+          'display_name': receiverDisplayName ?? 'Gamer',
+          if (receiverPhotoUrl != null) 'avatar_url': receiverPhotoUrl,
+        });
+        for (final attempt in candidateAttempts) {
           if (inserted) break;
+          inserted = await tryInsertIntoTable(
+            'direct_messages',
+            attempt.value,
+            '${attempt.key}_after_fk_sync',
+          );
+        }
+      }
+
+      if (!inserted) {
+        final messagesTablePayloads = <MapEntry<String, Map<String, dynamic>>>[
+          if (cleanAudioUrl.isNotEmpty) ...[
+            MapEntry('messages_audio_full', {
+              'sender_id': senderUuid,
+              'receiver_id': receiverUuid,
+              'message': encodedMessageText,
+              'type': 'audio',
+              'message_type': 'audio',
+              'audio_url': cleanAudioUrl,
+              if (audioDurationSec != null)
+                'audio_duration_sec': audioDurationSec,
+              'is_read': false,
+              'created_at': nowUtcIso,
+            }),
+            MapEntry('messages_audio_type', {
+              'sender_id': senderUuid,
+              'receiver_id': receiverUuid,
+              'message': encodedMessageText,
+              'type': 'audio',
+              'audio_url': cleanAudioUrl,
+              if (audioDurationSec != null)
+                'audio_duration_sec': audioDurationSec,
+              'is_read': false,
+              'created_at': nowUtcIso,
+            }),
+            MapEntry('messages_audio_content_col', {
+              'sender_id': senderUuid,
+              'receiver_id': receiverUuid,
+              'content': encodedMessageText,
+              'type': 'audio',
+              'audio_url': cleanAudioUrl,
+              if (audioDurationSec != null)
+                'audio_duration_sec': audioDurationSec,
+              'is_read': false,
+              'created_at': nowUtcIso,
+            }),
+          ],
+          MapEntry('messages_base', basePayload),
+          if (effectiveType == 'audio')
+            MapEntry('messages_text_type_fallback', {
+              ...basePayload,
+              'message_type': 'text',
+            }),
+          MapEntry('messages_minimal', {
+            'sender_id': senderUuid,
+            'receiver_id': receiverUuid,
+            'message': encodedMessageText,
+            'created_at': nowUtcIso,
+          }),
+          MapEntry('messages_content_minimal', {
+            'sender_id': senderUuid,
+            'receiver_id': receiverUuid,
+            'content': encodedMessageText,
+            'created_at': nowUtcIso,
+          }),
+        ];
+
+        for (final attempt in messagesTablePayloads) {
+          if (inserted) break;
+          inserted = await tryInsertIntoTable(
+            'messages',
+            attempt.value,
+            attempt.key,
+          );
+        }
+      }
+
+      if (!inserted) {
+        final errToReport =
+            lastInsertError ?? Exception('All insert attempts failed.');
+        lastSendErrorMessage = _describeSupabaseInsertError(
+          errToReport,
+          stage: lastInsertStage ?? 'public.messages / public.direct_messages',
+        );
+        return null;
+      }
+
+      if (insertedRow == null) {
+        for (final tableName in ['direct_messages', 'messages']) {
           try {
-            final res = await _client
-                .from('direct_messages')
-                .insert(candidatePayload)
+            final fetched = await _client
+                .from(tableName)
                 .select()
+                .eq('sender_id', senderUuid)
+                .eq('receiver_id', receiverUuid)
+                .order('created_at', ascending: false)
+                .limit(1)
                 .maybeSingle();
-            if (res != null) {
-              insertedRow = Map<String, dynamic>.from(res);
+            if (fetched != null) {
+              insertedRow = Map<String, dynamic>.from(fetched);
+              break;
             }
-            inserted = true;
           } catch (_) {}
         }
       }
 
-      // 3. If extended failed and we have an image, try with just `image_url`
-      if (!inserted && cleanImageUrl.isNotEmpty) {
-        final payloadWithImageCol = <String, dynamic>{
-          ...basePayload,
-          'image_url': cleanImageUrl,
-        };
-        try {
-          final res = await _client
-              .from('direct_messages')
-              .insert(payloadWithImageCol)
-              .select()
-              .maybeSingle();
-          if (res != null) {
-            insertedRow = Map<String, dynamic>.from(res);
-          }
-          inserted = true;
-        } catch (_) {}
-      }
-
-      // 4. Standard guaranteed insert using core columns (with embedded metadata in `message`)
-      if (!inserted) {
-        try {
-          final res = await _client
-              .from('direct_messages')
-              .insert(basePayload)
-              .select()
-              .maybeSingle();
-          if (res != null) {
-            insertedRow = Map<String, dynamic>.from(res);
-          }
-          inserted = true;
-        } catch (selectErr) {
-          // Fallback if `.select()` is restricted by RLS policy on return
-          try {
-            await _client.from('direct_messages').insert(basePayload);
-            inserted = true;
-          } catch (insertErr) {
-            // If foreign key constraint failed because receiver row was missing in `users`,
-            // force-sync receiver to `users` and retry once
-            final errStr = insertErr.toString().toLowerCase();
-            if (errStr.contains('23503') || errStr.contains('foreign key')) {
-              await _syncProfileRowToUsersTable({
-                'id': receiverUuid,
-                'uid': receiverUuid,
-                'display_name': receiverDisplayName ?? 'Gamer',
-                if (receiverPhotoUrl != null) 'avatar_url': receiverPhotoUrl,
-              });
-              await _client.from('direct_messages').insert(basePayload);
-              inserted = true;
-            } else {
-              rethrow;
-            }
-          }
-        }
-      }
-
-      // Immediately update sender's presence timestamp in UTC
       unawaited(updateUserPresence(userId: senderUuid, force: true));
 
       if (insertedRow != null) {
-        var parsed = ChatMessage.fromMap(insertedRow);
+        var parsed = ChatMessage.fromMap(insertedRow!);
         if (cleanImageUrl.isNotEmpty && !parsed.hasImage) {
           parsed = parsed.copyWith(
             imageUrl: cleanImageUrl,
             messageType: effectiveType,
           );
         }
-        if (cleanAudioUrl.isNotEmpty && !parsed.hasAudio) {
+        if (cleanAudioUrl.isNotEmpty &&
+            (!parsed.hasAudio || parsed.messageType != 'audio')) {
           parsed = parsed.copyWith(
             audioUrl: cleanAudioUrl,
             audioDurationSec: audioDurationSec ?? parsed.audioDurationSec,
@@ -1408,7 +1563,7 @@ class DirectMessageService {
         id: '',
         senderId: senderUuid,
         receiverId: receiverUuid,
-        message: plainMessageText,
+        message: displayOrFallbackText,
         messageType: effectiveType,
         imageUrl: cleanImageUrl.isNotEmpty ? cleanImageUrl : null,
         audioUrl: cleanAudioUrl.isNotEmpty ? cleanAudioUrl : null,
@@ -1422,14 +1577,15 @@ class DirectMessageService {
         isRead: false,
       );
     } catch (e) {
-      lastSendErrorMessage = _describeSupabaseInsertError(e);
+      lastSendErrorMessage = _describeSupabaseInsertError(
+        e,
+        stage: 'sendMessageReturningRecord',
+      );
       debugPrint('[DMS] sendMessageReturningRecord error: $e');
       return null;
     }
   }
 
-  /// Convenience helper to upload a voice file (if `audioFile` is provided) to the
-  /// `voice-messages` bucket and persist a voice message (`type: 'audio'`, `audio_url`, `audio_duration_sec`).
   Future<ChatMessage?> sendVoiceMessage({
     required String senderId,
     required String receiverId,
@@ -1466,7 +1622,6 @@ class DirectMessageService {
     );
   }
 
-  /// Toggles or sets a user's emoji reaction on a specific message and persists it to Supabase.
   Future<Map<String, List<String>>?> toggleMessageReaction({
     required ChatMessage message,
     required String emoji,
@@ -1488,7 +1643,6 @@ class DirectMessageService {
       myAliases.add(effectiveUid);
       myAliases.add(effectiveUid.toLowerCase());
 
-      // Clone current reactions map
       final updatedReactions = <String, List<String>>{};
       message.reactions.forEach((k, v) {
         updatedReactions[k] = List<String>.from(v);
@@ -1499,7 +1653,6 @@ class DirectMessageService {
         (u) => myAliases.contains(u) || myAliases.contains(u.toLowerCase()),
       );
 
-      // Remove any existing reaction by this user across all emojis (one active reaction per user)
       for (final entry in updatedReactions.entries.toList()) {
         entry.value.removeWhere(
           (u) => myAliases.contains(u) || myAliases.contains(u.toLowerCase()),
@@ -1509,7 +1662,6 @@ class DirectMessageService {
         }
       }
 
-      // If the user tapped a different emoji (or hadn't reacted yet), add it
       if (!alreadyReactedWithSame) {
         updatedReactions.putIfAbsent(cleanEmoji, () => []).add(effectiveUid);
       }
@@ -1523,7 +1675,8 @@ class DirectMessageService {
             : fallbackMediaText,
         messageType: message.messageType,
         imageUrl: message.hasImage ? message.resolvedImageUrl : null,
-        audioUrl: message.hasAudio ? message.resolvedAudioUrl : message.audioUrl,
+        audioUrl:
+            message.hasAudio ? message.resolvedAudioUrl : message.audioUrl,
         audioDurationSec: message.audioDurationSec,
         reactions: updatedReactions,
         replyToId: message.replyToId,
@@ -1534,26 +1687,31 @@ class DirectMessageService {
       );
 
       bool persisted = false;
-      // 1. Try updating both native `reactions` JSONB column and `message`
-      try {
-        await _client
-            .from('direct_messages')
-            .update({
-              'reactions': updatedReactions,
-              'message': encodedMessageText,
-            })
-            .eq('id', msgId);
-        persisted = true;
-      } catch (_) {}
+      for (final tableName in ['direct_messages', 'messages']) {
+        if (persisted) break;
+        try {
+          await _client
+              .from(tableName)
+              .update({
+                'reactions': updatedReactions,
+                'message': encodedMessageText,
+              })
+              .eq('id', msgId);
+          persisted = true;
+        } catch (_) {}
+      }
 
-      // 2. Fallback: update `message` column with embedded metadata
       if (!persisted) {
-        await _client
-            .from('direct_messages')
-            .update({
-              'message': encodedMessageText,
-            })
-            .eq('id', msgId);
+        for (final tableName in ['direct_messages', 'messages']) {
+          try {
+            await _client
+                .from(tableName)
+                .update({'message': encodedMessageText})
+                .eq('id', msgId);
+            persisted = true;
+            break;
+          } catch (_) {}
+        }
       }
 
       return updatedReactions;
@@ -1563,7 +1721,6 @@ class DirectMessageService {
     }
   }
 
-  /// Send a message and update the sender's `last_seen` presence timestamp in UTC.
   Future<bool> sendMessage({
     required String senderId,
     required String receiverId,
@@ -1599,7 +1756,6 @@ class DirectMessageService {
     return record != null;
   }
 
-  /// Stream messages between two users (real-time)
   Stream<List<ChatMessage>> getMessagesStream({
     required String userId1,
     required String userId2,
@@ -1651,15 +1807,51 @@ class DirectMessageService {
       }
       isFetching = true;
       try {
-        final rows = await _client
-            .from('direct_messages')
-            .select()
-            .or(orCondition)
-            .order('created_at', ascending: true);
+        final combinedById = <String, ChatMessage>{};
+        final withoutId = <ChatMessage>[];
 
-        final messages = (rows as List)
-            .map((r) => ChatMessage.fromMap(Map<String, dynamic>.from(r)))
-            .toList();
+        try {
+          final rows = await _client
+              .from('direct_messages')
+              .select()
+              .or(orCondition)
+              .order('created_at', ascending: true);
+
+          for (final r in (rows as List)) {
+            final msg = ChatMessage.fromMap(Map<String, dynamic>.from(r));
+            if (msg.id.isNotEmpty) {
+              combinedById[msg.id] = msg;
+            } else {
+              withoutId.add(msg);
+            }
+          }
+        } catch (e) {
+          debugPrint('[DMS] getMessagesStream direct_messages query note: $e');
+        }
+
+        if (combinedById.isEmpty && withoutId.isEmpty) {
+          try {
+            final fallbackRows = await _client
+                .from('messages')
+                .select()
+                .or(orCondition)
+                .order('created_at', ascending: true);
+            for (final r in (fallbackRows as List)) {
+              final msg = ChatMessage.fromMap(Map<String, dynamic>.from(r));
+              if (msg.id.isNotEmpty) {
+                combinedById[msg.id] = msg;
+              } else {
+                withoutId.add(msg);
+              }
+            }
+          } catch (_) {}
+        }
+
+        final messages = <ChatMessage>[
+          ...combinedById.values,
+          ...withoutId,
+        ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
         if (!Disposing && !controller.isClosed) {
           controller.add(messages);
         }
@@ -1670,8 +1862,6 @@ class DirectMessageService {
       }
     }
 
-    // Subscribe to Supabase Realtime changes on `direct_messages` so new messages
-    // and `is_read` / `seen_at` updates emit immediately.
     try {
       final channelName =
           'dm_chat_${u1.isNotEmpty ? u1 : userId1}_${u2.isNotEmpty ? u2 : userId2}_${DateTime.now().microsecondsSinceEpoch}';
@@ -1684,8 +1874,10 @@ class DirectMessageService {
             callback: (payload) {
               final newRec = payload.newRecord;
               final oldRec = payload.oldRecord;
-              final sId = (newRec['sender_id'] ?? oldRec['sender_id'] ?? '').toString();
-              final rId = (newRec['receiver_id'] ?? oldRec['receiver_id'] ?? '').toString();
+              final sId =
+                  (newRec['sender_id'] ?? oldRec['sender_id'] ?? '').toString();
+              final rId = (newRec['receiver_id'] ?? oldRec['receiver_id'] ?? '')
+                  .toString();
               if (sId.isEmpty && rId.isEmpty) {
                 fetchAndEmit();
                 return;
@@ -1697,9 +1889,7 @@ class DirectMessageService {
                   uuids1.contains(rId) ||
                   uuids2.contains(sId) ||
                   uuids2.contains(rId);
-              if (involvesPair) {
-                fetchAndEmit();
-              }
+              if (involvesPair) fetchAndEmit();
             },
           )
           .subscribe();
@@ -1730,7 +1920,6 @@ class DirectMessageService {
     }
   }
 
-  /// Get all conversations for a user (recent chats)
   Future<List<ChatConversation>> getConversations(String userId) async {
     if (userId.isEmpty) return [];
     try {
@@ -1748,7 +1937,6 @@ class DirectMessageService {
         myAliases.add(currentAuthId.toLowerCase());
       }
 
-      // Only query with valid UUIDs in SQL to prevent PostgreSQL invalid syntax errors
       final queryUuids = myAliases.where((a) => _uuidRegex.hasMatch(a)).toSet();
       if (myCanonicalId.isNotEmpty && _uuidRegex.hasMatch(myCanonicalId)) {
         queryUuids.add(myCanonicalId);
@@ -1782,12 +1970,9 @@ class DirectMessageService {
             myAliases.any((a) => a.toLowerCase() == sender.toLowerCase());
         final otherId = isSenderMe ? receiver : sender;
         if (otherId.isEmpty) continue;
-
-        // Skip self messages
         if (myAliases.any((a) => a.toLowerCase() == otherId.toLowerCase())) {
           continue;
         }
-
         grouped
             .putIfAbsent(otherId, () => [])
             .add(Map<String, dynamic>.from(row));
@@ -1795,7 +1980,8 @@ class DirectMessageService {
 
       final validEntries = grouped.entries.where((entry) {
         final otherRawId = entry.key;
-        return !myAliases.any((a) => a.toLowerCase() == otherRawId.toLowerCase());
+        return !myAliases
+            .any((a) => a.toLowerCase() == otherRawId.toLowerCase());
       }).toList();
 
       final resolvedList = await Future.wait(
@@ -1818,10 +2004,7 @@ class DirectMessageService {
                 !myAliases.any((a) => a.toLowerCase() == s.toLowerCase());
             if (isFromPartner) {
               latestPartnerMsgUtc ??= parseToUtc(m['created_at']);
-              final isRead = m['is_read'] == true;
-              if (!isRead) {
-                unread++;
-              }
+              if (m['is_read'] != true) unread++;
             }
           }
 
@@ -1839,13 +2022,15 @@ class DirectMessageService {
             final rowId = (row['id'] ?? '').toString().trim();
             final rowUid = (row['uid'] ?? '').toString().trim();
             if (rowId.isNotEmpty &&
-                (canonicalOtherId == otherRawId || !_uuidRegex.hasMatch(canonicalOtherId))) {
+                (canonicalOtherId == otherRawId ||
+                    !_uuidRegex.hasMatch(canonicalOtherId))) {
               canonicalOtherId = rowId;
             } else if (rowUid.isNotEmpty && canonicalOtherId.isEmpty) {
               canonicalOtherId = rowUid;
             }
 
-            final rowUsername = (row['username'] ?? row['tag'] ?? '').toString().trim();
+            final rowUsername =
+                (row['username'] ?? row['tag'] ?? '').toString().trim();
             if (username.isEmpty &&
                 rowUsername.isNotEmpty &&
                 rowUsername.toLowerCase() != 'null') {
@@ -1868,14 +2053,10 @@ class DirectMessageService {
                 break;
               }
             }
-            if (name == 'Gamer' && username.isNotEmpty) {
-              name = username;
-            }
+            if (name == 'Gamer' && username.isNotEmpty) name = username;
 
             final rowPhoto = extractAvatarFromMap(row);
-            if (photo.isEmpty && rowPhoto.isNotEmpty) {
-              photo = rowPhoto;
-            }
+            if (photo.isEmpty && rowPhoto.isNotEmpty) photo = rowPhoto;
 
             if (row['is_verified'] == true ||
                 row['isVerified'] == true ||
@@ -1884,7 +2065,14 @@ class DirectMessageService {
             }
 
             if (gameId.isEmpty) {
-              for (final gKey in ['game_uid', 'gameUid', 'game_id', 'gameId', 'gamer_id', 'bgmiUid']) {
+              for (final gKey in [
+                'game_uid',
+                'gameUid',
+                'game_id',
+                'gameId',
+                'gamer_id',
+                'bgmiUid'
+              ]) {
                 final gVal = (row[gKey] ?? '').toString().trim();
                 if (gVal.isNotEmpty &&
                     gVal.toLowerCase() != 'null' &&
@@ -1909,14 +2097,17 @@ class DirectMessageService {
             if (rawGame.isNotEmpty &&
                 rawGame.toLowerCase() != 'null' &&
                 gameTag == 'PUBG') {
-              gameTag = rawGame.toUpperCase().contains('PUBG') ? 'PUBG' : rawGame;
+              gameTag =
+                  rawGame.toUpperCase().contains('PUBG') ? 'PUBG' : rawGame;
             }
 
-            if (evaluateOnlineStatus(row, latestActivityUtc: latestPartnerMsgUtc)) {
+            if (evaluateOnlineStatus(row,
+                latestActivityUtc: latestPartnerMsgUtc)) {
               isOnline = true;
             }
-            final candidateSeen = parseToUtc(row['last_seen'] ?? row['lastSeen']) ??
-                parseToUtc(row['updated_at'] ?? row['updatedAt']);
+            final candidateSeen =
+                parseToUtc(row['last_seen'] ?? row['lastSeen']) ??
+                    parseToUtc(row['updated_at'] ?? row['updatedAt']);
             if (candidateSeen != null &&
                 (lastSeenUtc == null || candidateSeen.isAfter(lastSeenUtc!))) {
               lastSeenUtc = candidateSeen;
@@ -1931,7 +2122,6 @@ class DirectMessageService {
               SupabaseService.toUuid(otherRawId),
             };
 
-            // 1. Check `users` table by `id` and `uid` (fetching multiple rows in case duplicate/synced rows exist)
             for (final candidate in candidateIds) {
               if (_uuidRegex.hasMatch(candidate)) {
                 try {
@@ -1961,7 +2151,6 @@ class DirectMessageService {
               candidateIds.add(canonicalOtherId);
             }
 
-            // 2. Check `profiles` table (`public.profiles`) for `avatar_url` and profile fields
             if (photo.isEmpty || name == 'Gamer') {
               for (final candidate in candidateIds) {
                 if (_uuidRegex.hasMatch(candidate)) {
@@ -1972,7 +2161,9 @@ class DirectMessageService {
                         .eq('id', candidate)
                         .limit(5);
                     for (final r in (profRows as List)) {
-                      if (r is Map) applyProfileRow(Map<String, dynamic>.from(r));
+                      if (r is Map) {
+                        applyProfileRow(Map<String, dynamic>.from(r));
+                      }
                     }
                   } catch (_) {}
                 }
@@ -1980,7 +2171,6 @@ class DirectMessageService {
               }
             }
 
-            // 3. If photo is still empty and we know username or display_name, check `users` and `profiles` by username/display_name
             if (photo.isEmpty && username.isNotEmpty) {
               try {
                 final byUsernameRows = await _client
@@ -2016,8 +2206,8 @@ class DirectMessageService {
                     .limit(5);
                 for (final r in (byDisplayRows as List)) {
                   if (r is Map) {
-                    final map = Map<String, dynamic>.from(r);
-                    final candidatePhoto = extractAvatarFromMap(map);
+                    final candidatePhoto =
+                        extractAvatarFromMap(Map<String, dynamic>.from(r));
                     if (candidatePhoto.isNotEmpty) {
                       photo = candidatePhoto;
                       break;
@@ -2027,7 +2217,6 @@ class DirectMessageService {
               } catch (_) {}
             }
 
-            // 4. Fallback: check `posts` table (`user_avatar`) if user has posted with an avatar
             if (photo.isEmpty) {
               for (final candidate in candidateIds) {
                 if (!_uuidRegex.hasMatch(candidate)) continue;
@@ -2040,7 +2229,8 @@ class DirectMessageService {
                       .limit(5);
                   for (final r in (postRows as List)) {
                     if (r is Map) {
-                      final pAvatar = normalizeAvatarUrl(r['user_avatar']?.toString());
+                      final pAvatar =
+                          normalizeAvatarUrl(r['user_avatar']?.toString());
                       if (pAvatar.isNotEmpty) {
                         photo = pAvatar;
                         break;
@@ -2058,7 +2248,8 @@ class DirectMessageService {
             lastSeenUtc ??= latestPartnerMsgUtc;
           } catch (_) {}
 
-          if (myAliases.any((a) => a.toLowerCase() == canonicalOtherId.toLowerCase())) {
+          if (myAliases
+              .any((a) => a.toLowerCase() == canonicalOtherId.toLowerCase())) {
             return null;
           }
 
@@ -2136,10 +2327,8 @@ class DirectMessageService {
         }
       }
 
-      final List<ChatConversation> conversations = deduplicated.values.toList();
-      conversations.sort((ChatConversation a, ChatConversation b) {
-        return b.lastMessageTime.compareTo(a.lastMessageTime);
-      });
+      final conversations = deduplicated.values.toList()
+        ..sort((a, b) => b.lastMessageTime.compareTo(a.lastMessageTime));
       final totalUnreadFromList = conversations.fold<int>(
         0,
         (sum, item) => sum + item.unreadCount,
@@ -2154,7 +2343,6 @@ class DirectMessageService {
     }
   }
 
-  /// Refreshes the global `unreadCountNotifier` for the current user.
   Future<int> refreshUnreadCount([String? userId]) async {
     final authUid = _client.auth.currentUser?.id ?? '';
     final gamerUid = GamerAuthService().currentGamer?.uid ?? '';
@@ -2162,19 +2350,14 @@ class DirectMessageService {
         ? userId.trim()
         : (gamerUid.isNotEmpty ? gamerUid : authUid);
     if (effectiveUid.isEmpty) {
-      if (unreadCountNotifier.value != 0) {
-        unreadCountNotifier.value = 0;
-      }
+      if (unreadCountNotifier.value != 0) unreadCountNotifier.value = 0;
       return 0;
     }
     final count = await getTotalUnreadCount(effectiveUid);
-    if (unreadCountNotifier.value != count) {
-      unreadCountNotifier.value = count;
-    }
+    if (unreadCountNotifier.value != count) unreadCountNotifier.value = count;
     return count;
   }
 
-  /// Mark all messages from a specific user as read
   Future<void> markAsRead({
     required String currentUserId,
     required String otherUserId,
@@ -2186,39 +2369,43 @@ class DirectMessageService {
       final myAliases = await getUserAliases(currentUserId);
       final otherAliases = await getUserAliases(otherUserId);
       final myUuids = myAliases.where((a) => _uuidRegex.hasMatch(a)).toSet();
-      final otherUuids = otherAliases.where((a) => _uuidRegex.hasMatch(a)).toSet();
+      final otherUuids =
+          otherAliases.where((a) => _uuidRegex.hasMatch(a)).toSet();
 
       final myCanonical = await resolveToTableId(currentUserId);
       final otherCanonical = await resolveToTableId(otherUserId);
-      if (myCanonical.isNotEmpty && _uuidRegex.hasMatch(myCanonical)) myUuids.add(myCanonical);
-      if (otherCanonical.isNotEmpty && _uuidRegex.hasMatch(otherCanonical)) otherUuids.add(otherCanonical);
+      if (myCanonical.isNotEmpty && _uuidRegex.hasMatch(myCanonical)) {
+        myUuids.add(myCanonical);
+      }
+      if (otherCanonical.isNotEmpty && _uuidRegex.hasMatch(otherCanonical)) {
+        otherUuids.add(otherCanonical);
+      }
 
       final nowIso = DateTime.now().toUtc().toIso8601String();
       for (final myId in myUuids) {
         for (final otherId in otherUuids) {
-          bool updatedWithSeenAt = false;
-          try {
-            await _client
-                .from('direct_messages')
-                .update({
-                  'is_read': true,
-                  'seen_at': nowIso,
-                })
-                .eq('sender_id', otherId)
-                .eq('receiver_id', myId)
-                .eq('is_read', false);
-            updatedWithSeenAt = true;
-          } catch (_) {}
-
-          if (!updatedWithSeenAt) {
+          for (final tableName in ['direct_messages', 'messages']) {
+            bool updatedWithSeenAt = false;
             try {
               await _client
-                  .from('direct_messages')
-                  .update({'is_read': true})
+                  .from(tableName)
+                  .update({'is_read': true, 'seen_at': nowIso})
                   .eq('sender_id', otherId)
                   .eq('receiver_id', myId)
                   .eq('is_read', false);
+              updatedWithSeenAt = true;
             } catch (_) {}
+
+            if (!updatedWithSeenAt) {
+              try {
+                await _client
+                    .from(tableName)
+                    .update({'is_read': true})
+                    .eq('sender_id', otherId)
+                    .eq('receiver_id', myId)
+                    .eq('is_read', false);
+              } catch (_) {}
+            }
           }
         }
       }
@@ -2228,7 +2415,6 @@ class DirectMessageService {
     }
   }
 
-  /// Get total unread message count for current user
   Future<int> getTotalUnreadCount(String userId) async {
     if (userId.isEmpty) return 0;
     try {
@@ -2257,9 +2443,7 @@ class DirectMessageService {
           }
         }
       }
-      if (unreadCountNotifier.value != count) {
-        unreadCountNotifier.value = count;
-      }
+      if (unreadCountNotifier.value != count) unreadCountNotifier.value = count;
       return count;
     } catch (e) {
       debugPrint('[DMS] getTotalUnreadCount error: $e');
@@ -2267,7 +2451,6 @@ class DirectMessageService {
     }
   }
 
-  /// Stream total unread count (for badge)
   Stream<int> getUnreadCountStream(String userId) =>
       _getUnreadCountStreamInternal(userId).asBroadcastStream();
 
@@ -2282,13 +2465,14 @@ class DirectMessageService {
     }
   }
 
-  /// Delete a message (only sender can delete)
   Future<void> deleteMessage(String messageId) async {
     if (messageId.isEmpty) return;
-    try {
-      await _client.from('direct_messages').delete().eq('id', messageId);
-    } catch (e) {
-      debugPrint('[DMS] deleteMessage error: $e');
+    for (final tableName in ['direct_messages', 'messages']) {
+      try {
+        await _client.from(tableName).delete().eq('id', messageId);
+      } catch (e) {
+        debugPrint('[DMS] deleteMessage ($tableName) note: $e');
+      }
     }
   }
 }
