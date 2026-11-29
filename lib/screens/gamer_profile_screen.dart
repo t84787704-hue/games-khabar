@@ -40,8 +40,13 @@ import 'profile_screen.dart';
 
 class GamerProfileScreen extends StatefulWidget {
   final String? userId;
+  final GamerUser? initialUser;
 
-  const GamerProfileScreen({super.key, this.userId});
+  const GamerProfileScreen({
+    super.key,
+    this.userId,
+    this.initialUser,
+  });
 
   @override
   State<GamerProfileScreen> createState() => _GamerProfileScreenState();
@@ -72,11 +77,16 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   final ScrollController _profileScrollController = ScrollController();
 
   bool get _isOwnProfile {
-    final rawTarget = widget.userId?.trim() ?? '';
+    final rawTarget = (widget.userId?.trim().isNotEmpty == true)
+        ? widget.userId!.trim()
+        : (widget.initialUser?.uid.trim().isNotEmpty == true
+            ? widget.initialUser!.uid.trim()
+            : (widget.initialUser?.username.trim() ?? ''));
     if (rawTarget.isEmpty) return true;
 
     final currentUid = _authService.currentUid?.trim() ?? '';
     final currentGamerUid = _authService.currentGamer?.uid.trim() ?? '';
+    final currentUsername = _authService.currentGamer?.username.trim() ?? '';
 
     if (currentUid.isNotEmpty) {
       if (currentUid.toLowerCase() == rawTarget.toLowerCase()) return true;
@@ -92,8 +102,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         return true;
       }
     }
-    if (_cachedUser != null && currentUid.isNotEmpty) {
-      if (_cachedUser!.uid.toLowerCase() == currentUid.toLowerCase()) {
+    if (currentUsername.isNotEmpty &&
+        currentUsername.toLowerCase() == rawTarget.toLowerCase()) {
+      return true;
+    }
+    if (_cachedUser != null &&
+        _cachedUser!.uid.trim().isNotEmpty &&
+        currentUid.isNotEmpty) {
+      if (_cachedUser!.uid.trim().toLowerCase() == currentUid.toLowerCase()) {
         return true;
       }
     }
@@ -105,6 +121,10 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
     _tabController.addListener(_handleTabSelection);
+    if (widget.initialUser != null) {
+      _cachedUser = widget.initialUser;
+      _initialFetchDone = true;
+    }
     _checkBlockStatus();
     _prefetchCurrentUser();
 
@@ -120,10 +140,11 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   @override
   void didUpdateWidget(covariant GamerProfileScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.userId != widget.userId) {
+    if (oldWidget.userId != widget.userId ||
+        oldWidget.initialUser?.uid != widget.initialUser?.uid) {
       setState(() {
-        _cachedUser = null;
-        _initialFetchDone = false;
+        _cachedUser = widget.initialUser;
+        _initialFetchDone = widget.initialUser != null;
         _isBlockedByMe = false;
         _isBlockedByThem = false;
         _isViewerInOwnerSquad = false;
@@ -224,15 +245,21 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
   Future<void> _prefetchCurrentUser() async {
     final currentUid = _authService.currentUid ?? '';
+    final fallbackTarget = widget.initialUser != null
+        ? (widget.initialUser!.uid.trim().isNotEmpty
+            ? widget.initialUser!.uid.trim()
+            : widget.initialUser!.username.trim())
+        : '';
     final uid = (widget.userId != null && widget.userId!.trim().isNotEmpty)
         ? widget.userId!.trim()
-        : currentUid;
+        : (fallbackTarget.isNotEmpty ? fallbackTarget : currentUid);
     if (uid.isEmpty) {
       if (mounted) setState(() => _initialFetchDone = true);
       return;
     }
 
-    final user = await _fetchGamerFromSupabase(uid);
+    final fetchedUser = await _fetchGamerFromSupabase(uid);
+    final user = fetchedUser ?? widget.initialUser;
     bool inSquad = false;
     if (user != null && !_isOwnProfile && currentUid.isNotEmpty) {
       inSquad = await _checkViewerInOwnerSquad(currentUid, user.uid);
@@ -244,9 +271,11 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       _initialFetchDone = true;
     });
     if (user != null) {
-      unawaited(_fetchMatchSummaryStats(user.uid));
+      final effectiveTargetId =
+          user.uid.trim().isNotEmpty ? user.uid.trim() : uid;
+      unawaited(_fetchMatchSummaryStats(effectiveTargetId));
       await _socialController.bindProfile(
-        targetUserId: user.uid,
+        targetUserId: effectiveTargetId,
         initialUser: user,
         currentUid: currentUid,
       );
@@ -417,6 +446,17 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
               .from('users')
               .select()
               .eq('uid', cleanId)
+              .maybeSingle();
+        } catch (_) {}
+      }
+
+      if (row == null) {
+        try {
+          row = await SupabaseService.client
+              .from('users')
+              .select()
+              .ilike('username', cleanId)
+              .limit(1)
               .maybeSingle();
         } catch (_) {}
       }

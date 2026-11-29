@@ -319,18 +319,27 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     required String newStatus,
   }) async {
     final String key = _claimKey(claim);
+    if (_processingIds.contains(key)) return;
+    final String currentStatus = _normalizeStatus(claim['status']);
+    if (currentStatus == newStatus.toLowerCase()) return;
+
     final String claimId = (claim['id'] ?? '').toString().trim();
     final String claimCode = (claim['claim_code'] ?? '#RW').toString().trim();
     final String userId = (claim['user_id'] ?? '').toString().trim();
     final String playerUid = (claim['player_uid'] ?? '').toString().trim();
     final String playerIgn = (claim['player_ign'] ?? '').toString().trim();
-    final String gameName = _formatGameName((claim['game_name'] ?? '').toString());
+    final String rawGameName = (claim['game_name'] ?? '').toString().trim();
+    final String gameName = _formatGameName(rawGameName);
+    final String rawWeekKey = (claim['week_key'] ?? '').toString().trim();
+    final String baseWeekKey =
+        rawWeekKey.contains('_r') ? rawWeekKey.split('_r').first : rawWeekKey;
     final String rewardLabel = (claim['reward_label'] ?? '').toString();
     final int shareAmountPkr = (claim['share_amount_pkr'] as num?)?.toInt() ?? 375;
     final String existingNote = (claim['admin_note'] ?? '').toString();
 
     final noteController = TextEditingController(text: existingNote);
     final bool isDelivering = newStatus == 'delivered';
+    bool isConfirming = false;
 
     final String? adminNote = await showDialog<String>(
       context: context,
@@ -551,7 +560,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(ctx, null),
+                onPressed: isConfirming ? null : () => Navigator.pop(ctx, null),
                 child: Text('Cancel', style: TextStyle(color: ThemeService.textSecondary)),
               ),
               ElevatedButton.icon(
@@ -568,9 +577,12 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                   isDelivering ? 'Confirm Delivered' : 'Confirm Reject',
                   style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
                 ),
-                onPressed: isUploadingProof
+                onPressed: (isUploadingProof || isConfirming)
                     ? null
-                    : () => Navigator.pop(ctx, noteController.text.trim()),
+                    : () {
+                        isConfirming = true;
+                        Navigator.pop(ctx, noteController.text.trim());
+                      },
               ),
             ],
           );
@@ -579,6 +591,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     );
 
     if (adminNote == null) return;
+    if (_processingIds.contains(key)) return;
 
     final String finalProofUrl =
         _uploadedProofUrls[key] ?? (claim['proof_image_url'] ?? '').toString().trim();
@@ -621,6 +634,13 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                 ? 'Reward Sent! آپ کا ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ چیک کر لیں۔ (Claim: $claimCode • Game UID: $playerUid)'
                 : 'Your reward claim $claimCode status was updated to $newStatus.${adminNote.isNotEmpty ? ' Note: $adminNote' : ''}',
             type: 'reward_claim_$newStatus',
+            additionalData: {
+              if (claimId.isNotEmpty) 'claim_id': claimId,
+              'claim_code': claimCode,
+              'player_uid': playerUid,
+              if (baseWeekKey.isNotEmpty) 'week_key': baseWeekKey,
+              if (rawGameName.isNotEmpty) 'game_name': rawGameName,
+            },
           );
         } catch (_) {}
       }

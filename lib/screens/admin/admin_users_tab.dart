@@ -9,6 +9,7 @@ import '../../services/supabase_service.dart';
 import '../../services/theme_service.dart';
 import '../../widgets/gamer_avatar.dart';
 import '../../widgets/rank_badge_widget.dart';
+import '../gamer_profile_screen.dart';
 
 class AdminUsersTab extends StatefulWidget {
   const AdminUsersTab({super.key});
@@ -170,6 +171,20 @@ class AdminUsersTabState extends State<AdminUsersTab> {
     }
   }
 
+  void _openUserProfile(GamerUser user) {
+    final targetId = user.uid.trim().isNotEmpty
+        ? user.uid.trim()
+        : user.username.trim();
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => GamerProfileScreen(
+          userId: targetId,
+          initialUser: user,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -286,7 +301,6 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                 itemBuilder: (context, index) {
                   final user = users[index];
                   return Container(
-                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: ThemeService.card,
                       borderRadius: BorderRadius.circular(14),
@@ -295,53 +309,76 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                         width: user.isBanned ? 1.5 : 1.0,
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        GamerAvatar(
-                          photoUrl: user.photoUrl,
-                          displayName: user.displayName,
-                          radius: 20,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _openUserProfile(user),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
                             children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      user.displayName.isNotEmpty ? user.displayName : '@${user.username}',
-                                      style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.w900, fontSize: 14),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
+                              Expanded(
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () => _openUserProfile(user),
+                                  child: Row(
+                                    children: [
+                                      GamerAvatar(
+                                        photoUrl: user.photoUrl,
+                                        displayName: user.displayName,
+                                        radius: 20,
+                                        onTap: () => _openUserProfile(user),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    user.displayName.isNotEmpty ? user.displayName : '@${user.username}',
+                                                    style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.w900, fontSize: 14),
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                                if (user.hasBlueTick) ...[
+                                                  const SizedBox(width: 4),
+                                                  const Icon(Icons.verified, color: Color(0xFF38BDF8), size: 14),
+                                                ],
+                                              ],
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              '@${user.username} • 🪙 ${user.coins} Coins',
+                                              style: const TextStyle(color: Color(0xFFFFD700), fontSize: 11.5, fontWeight: FontWeight.bold),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  if (user.hasBlueTick) ...[
-                                    const SizedBox(width: 4),
-                                    const Icon(Icons.verified, color: Color(0xFF38BDF8), size: 14),
-                                  ],
-                                ],
+                                ),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '@${user.username} • 🪙 ${user.coins} Coins',
-                                style: const TextStyle(color: Color(0xFFFFD700), fontSize: 11.5, fontWeight: FontWeight.bold),
+                              const SizedBox(width: 8),
+                              OutlinedButton.icon(
+                                onPressed: () => _toggleBanUser(user),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: user.isBanned ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
+                                  side: BorderSide(color: user.isBanned ? const Color(0xFF00FF88) : const Color(0xFFFF4655)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                icon: Icon(user.isBanned ? Icons.check_circle_outline : Icons.block_rounded, size: 13),
+                                label: Text(user.isBanned ? 'Unban' : 'Ban', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5)),
                               ),
                             ],
                           ),
                         ),
-                        OutlinedButton.icon(
-                          onPressed: () => _toggleBanUser(user),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: user.isBanned ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
-                            side: BorderSide(color: user.isBanned ? const Color(0xFF00FF88) : const Color(0xFFFF4655)),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                          icon: Icon(user.isBanned ? Icons.check_circle_outline : Icons.block_rounded, size: 13),
-                          label: Text(user.isBanned ? 'Unban' : 'Ban', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5)),
-                        ),
-                      ],
+                      ),
                     ),
                   );
                 },

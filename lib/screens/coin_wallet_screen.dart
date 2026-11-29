@@ -34,6 +34,9 @@ import 'teams_screen.dart';
 class CoinWalletScreen extends StatefulWidget {
   const CoinWalletScreen({super.key});
 
+  static final Set<String> _inFlightClaimDialogLocks = <String>{};
+  static final Set<String> _inFlightClaimSubmissionLocks = <String>{};
+
   static String normalizeGameKeyForClaim(String gameName) {
     if (TeamService.matchesGameName(gameName, 'PUBG Mobile')) {
       return 'pubg_mobile';
@@ -207,68 +210,67 @@ class CoinWalletScreen extends StatefulWidget {
     final String concludedWeekLabel = TeamService.getConcludedWeekRangeLabel();
     final String normalizedGameKey = normalizeGameKeyForClaim(gameName);
     final String consistentRewardLabel = getConsistentRewardLabelForShare(gameName, equalPkrShare);
+    final String targetClaimWeekKey =
+        concludedWeekKey.isNotEmpty ? concludedWeekKey : weekKey;
+    final String targetClaimWeekLabel =
+        concludedWeekLabel.isNotEmpty ? concludedWeekLabel : weekLabel;
 
-    // Check public.reward_claims in Supabase for existing active claim in current or concluded round
-    Map<String, dynamic>? existingClaim;
+    final String dialogLockKey = '${cleanUid.toLowerCase()}|$normalizedGameKey';
+    if (_inFlightClaimDialogLocks.contains(dialogLockKey)) {
+      return;
+    }
+    _inFlightClaimDialogLocks.add(dialogLockKey);
+
     try {
-      final allTeamClaimsRows = await SupabaseService.client
-          .from('reward_claims')
-          .select()
-          .eq('game_name', normalizedGameKey);
-      final List<Map<String, dynamic>> mergedClaims = [
-        ...SupabaseService.cachedRewardClaims,
-        ...allTeamClaimsRows.map((e) => Map<String, dynamic>.from(e)),
-      ];
-      final resetInfo = TeamService.evaluateTeamRewardCycleReset(
-        team: activeTeam,
-        allClaims: mergedClaims,
-        weekKey: weekKey,
-      );
-      final bool hasResetRound = (resetInfo['hasReset'] as bool?) ?? false;
-      final int cutoffUtcMs = (resetInfo['cutoffUtcMs'] as num?)?.toInt() ?? 0;
-
-      final String cleanUuid = SupabaseService.toUuid(cleanUid);
-      final List<Map<String, dynamic>> candidateRows = [];
+      // Check public.reward_claims in Supabase for existing active/delivered claim in current or concluded round
+      Map<String, dynamic>? existingClaim;
       try {
-        final rows = await SupabaseService.client
-            .from('reward_claims')
-            .select()
-            .eq('game_name', normalizedGameKey)
-            .order('created_at', ascending: false);
-        for (final r in rows) {
-          candidateRows.add(Map<String, dynamic>.from(r));
+        final String cleanUuid = SupabaseService.toUuid(cleanUid);
+        final List<Map<String, dynamic>> candidateRows = [];
+        try {
+          final rows = await SupabaseService.client
+              .from('reward_claims')
+              .select()
+              .eq('game_name', normalizedGameKey)
+              .order('created_at', ascending: false);
+          for (final r in rows) {
+            candidateRows.add(Map<String, dynamic>.from(r));
+          }
+        } catch (_) {}
+        for (final cached in SupabaseService.cachedRewardClaims) {
+          candidateRows.add(Map<String, dynamic>.from(cached));
+        }
+
+        for (final row in candidateRows) {
+          final String rowUid = (row['user_id'] ?? '').toString().trim();
+          final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
+          final bool uidMatch = rowUid == cleanUid ||
+              rowUid.toLowerCase() == cleanUid.toLowerCase() ||
+              (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
+          if (!uidMatch) continue;
+          final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
+          if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+          final String rWeek = (row['week_key'] ?? '').toString().trim();
+          final bool matchesTargetWeek = rWeek == targetClaimWeekKey ||
+              rWeek.startsWith('${targetClaimWeekKey}_r');
+          final bool matchesCurrentOrConcluded = matchesTargetWeek ||
+              rWeek == weekKey ||
+              rWeek.startsWith('${weekKey}_r') ||
+              (concludedWeekKey.isNotEmpty &&
+                  (rWeek == concludedWeekKey || rWeek.startsWith('${concludedWeekKey}_r')));
+          if (!matchesCurrentOrConcluded) continue;
+          final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
+          if (rStatus == 'rejected') continue;
+          // Only expire a delivered claim after 24h if it is NOT already for the targetClaimWeekKey
+          if (rStatus == 'delivered' &&
+              !matchesTargetWeek &&
+              TeamService.isDeliveredClaimExpired24h(row)) {
+            continue;
+          }
+          existingClaim = row;
+          break;
         }
       } catch (_) {}
-      for (final cached in SupabaseService.cachedRewardClaims) {
-        candidateRows.add(Map<String, dynamic>.from(cached));
-      }
-
-      for (final row in candidateRows) {
-        final String rowUid = (row['user_id'] ?? '').toString().trim();
-        final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
-        final bool uidMatch = rowUid == cleanUid ||
-            rowUid.toLowerCase() == cleanUid.toLowerCase() ||
-            (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
-        if (!uidMatch) continue;
-        final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-        if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
-        final String rWeek = (row['week_key'] ?? '').toString().trim();
-        final bool matchesCurrentOrConcluded = rWeek == weekKey ||
-            rWeek.startsWith('${weekKey}_r') ||
-            (concludedWeekKey.isNotEmpty &&
-                (rWeek == concludedWeekKey || rWeek.startsWith('${concludedWeekKey}_r')));
-        if (!matchesCurrentOrConcluded) continue;
-        final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
-        if (rStatus == 'rejected') continue;
-        if (rStatus == 'delivered' &&
-            TeamService.isDeliveredClaimExpired24h(row)) {
-          // Delivered claim has expired after 24 hours; do not show or block new round
-          continue;
-        }
-        existingClaim = row;
-        break;
-      }
-    } catch (_) {}
 
     final bool isDark = ThemeService.isDarkMode;
     final Color goldTextColor = isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E);
@@ -475,11 +477,6 @@ class CoinWalletScreen extends StatefulWidget {
       );
       return;
     }
-
-    final String targetClaimWeekKey =
-        concludedWeekKey.isNotEmpty ? concludedWeekKey : weekKey;
-    final String targetClaimWeekLabel =
-        concludedWeekLabel.isNotEmpty ? concludedWeekLabel : weekLabel;
 
     final prefs = await SharedPreferences.getInstance();
     final identity = await resolveLockedProfileGameIdentity(
@@ -698,32 +695,45 @@ class CoinWalletScreen extends StatefulWidget {
     final String ignSuffix = playerGameIgn.isNotEmpty ? ' ($playerGameIgn)' : '';
     final String fullTeamName = '${activeTeam.name} [${activeTeam.tag}]';
 
+    final String submissionLockKey =
+        '${cleanUid.toLowerCase()}|$normalizedGameKey|$targetClaimWeekKey';
+    if (_inFlightClaimSubmissionLocks.contains(submissionLockKey)) {
+      return;
+    }
+    _inFlightClaimSubmissionLocks.add(submissionLockKey);
+
     try {
       final dupRows = await SupabaseService.client
           .from('reward_claims')
-          .select('id, claim_code, status, week_key')
+          .select('id, claim_code, status, week_key, player_uid, player_ign, team_name, reward_label, share_amount_pkr, proof_image_url, created_at, delivered_at')
           .eq('user_id', cleanUid)
           .eq('game_name', normalizedGameKey)
           .order('created_at', ascending: false);
-      Map<String, dynamic>? activePendingDup;
-      bool hasSameWeekRow = false;
+      Map<String, dynamic>? activeOrDeliveredDup;
+      bool hasRejectedSameWeekRow = false;
       for (final rawDup in dupRows) {
         final d = Map<String, dynamic>.from(rawDup);
         final String dWeek = (d['week_key'] ?? '').toString().trim();
-        if (dWeek == targetClaimWeekKey) hasSameWeekRow = true;
         if (dWeek != targetClaimWeekKey && !dWeek.startsWith('${targetClaimWeekKey}_r')) continue;
         final String dStatus = (d['status'] ?? 'pending').toString().trim().toLowerCase();
-        if (dStatus == 'pending' || dStatus == 'processing') {
-          activePendingDup = d;
+        if (dStatus == 'pending' || dStatus == 'processing' || dStatus == 'delivered') {
+          activeOrDeliveredDup = d;
           break;
+        } else if (dStatus == 'rejected' && dWeek == targetClaimWeekKey) {
+          hasRejectedSameWeekRow = true;
         }
       }
-      if (activePendingDup != null) {
+      if (activeOrDeliveredDup != null) {
+        SupabaseService.upsertCachedRewardClaim(activeOrDeliveredDup);
         if (!context.mounted) return;
+        final String dupStatus =
+            (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'You already have an active submitted claim (${activePendingDup['claim_code']}) for $gameName in week $targetClaimWeekKey.',
+              dupStatus == 'delivered'
+                  ? 'Your reward (${activeOrDeliveredDup['claim_code']}) for $gameName in week $targetClaimWeekKey has already been delivered.'
+                  : 'You already have an active submitted claim (${activeOrDeliveredDup['claim_code']}) for $gameName in week $targetClaimWeekKey.',
               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
             ),
             backgroundColor: const Color(0xFFB45309),
@@ -733,7 +743,7 @@ class CoinWalletScreen extends StatefulWidget {
         return;
       }
 
-      final String effectiveWeekKey = hasSameWeekRow
+      final String effectiveWeekKey = hasRejectedSameWeekRow
           ? '${targetClaimWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}'
           : targetClaimWeekKey;
 
@@ -759,14 +769,39 @@ class CoinWalletScreen extends StatefulWidget {
       } catch (insertErr) {
         final errStr = insertErr.toString().toLowerCase();
         if (errStr.contains('23505') || errStr.contains('duplicate') || errStr.contains('unique')) {
-          final fallbackPayload = {
-            ...newClaimPayload,
-            'week_key': '${targetClaimWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}',
-          };
-          insertedRows = await SupabaseService.client
+          final existingRows = await SupabaseService.client
               .from('reward_claims')
-              .insert(fallbackPayload)
-              .select();
+              .select()
+              .eq('user_id', cleanUid)
+              .eq('game_name', normalizedGameKey)
+              .order('created_at', ascending: false)
+              .limit(5);
+          Map<String, dynamic>? matchedExisting;
+          for (final rawRow in existingRows) {
+            final r = Map<String, dynamic>.from(rawRow);
+            final String rWeek = (r['week_key'] ?? '').toString().trim();
+            final String rStatus = (r['status'] ?? 'pending').toString().trim().toLowerCase();
+            if ((rWeek == targetClaimWeekKey || rWeek.startsWith('${targetClaimWeekKey}_r')) &&
+                rStatus != 'rejected') {
+              matchedExisting = r;
+              break;
+            }
+          }
+          if (matchedExisting != null) {
+            SupabaseService.upsertCachedRewardClaim(matchedExisting);
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Claim ${matchedExisting['claim_code']} is already recorded for $gameName ($targetClaimWeekKey).',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+                ),
+                backgroundColor: const Color(0xFFB45309),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+            return;
+          }
         } else {
           rethrow;
         }
@@ -897,15 +932,20 @@ class CoinWalletScreen extends StatefulWidget {
           ],
         ),
       );
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error submitting claim: $e'),
-            backgroundColor: const Color(0xFFFF4655),
-          ),
-        );
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Error submitting claim: $e'),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+      } finally {
+        _inFlightClaimSubmissionLocks.remove(submissionLockKey);
       }
+    } finally {
+      _inFlightClaimDialogLocks.remove(dialogLockKey);
     }
   }
 
@@ -1581,68 +1621,67 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         (stats['concludedWeekRangeLabel'] ?? TeamService.getConcludedWeekRangeLabel()).toString();
     final String normalizedGameKey = _normalizeGameNameForClaim(gameName);
     final String consistentRewardLabel = _getConsistentRewardLabel(gameName, equalPkrShare);
+    final String targetClaimWeekKey =
+        concludedWeekKey.isNotEmpty ? concludedWeekKey : weekKey;
+    final String targetClaimWeekLabel =
+        concludedWeekLabel.isNotEmpty ? concludedWeekLabel : weekLabel;
 
-    // Check public.reward_claims in Supabase for existing active claim in current or concluded round
-    Map<String, dynamic>? existingClaim;
+    final String cleanUid = _userId.trim();
+    final String dialogLockKey = '${cleanUid.toLowerCase()}|$normalizedGameKey';
+    if (CoinWalletScreen._inFlightClaimDialogLocks.contains(dialogLockKey)) {
+      return;
+    }
+    CoinWalletScreen._inFlightClaimDialogLocks.add(dialogLockKey);
+
     try {
-      final allTeamClaimsRows = await SupabaseService.client
-          .from('reward_claims')
-          .select()
-          .eq('game_name', normalizedGameKey);
-      final List<Map<String, dynamic>> mergedClaims = [
-        ...SupabaseService.cachedRewardClaims,
-        ...allTeamClaimsRows.map((e) => Map<String, dynamic>.from(e)),
-      ];
-      final resetInfo = TeamService.evaluateTeamRewardCycleReset(
-        team: activeTeam,
-        allClaims: mergedClaims,
-        weekKey: weekKey,
-      );
-      final bool hasResetRound = (resetInfo['hasReset'] as bool?) ?? false;
-      final int cutoffUtcMs = (resetInfo['cutoffUtcMs'] as num?)?.toInt() ?? 0;
-
-      final String cleanUid = _userId.trim();
-      final String cleanUuid = cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid) : '';
-      final List<Map<String, dynamic>> candidateRows = [];
+      // Check public.reward_claims in Supabase for existing active/delivered claim in current or concluded round
+      Map<String, dynamic>? existingClaim;
       try {
-        final rows = await SupabaseService.client
-            .from('reward_claims')
-            .select()
-            .eq('game_name', normalizedGameKey)
-            .order('created_at', ascending: false);
-        for (final r in rows) {
-          candidateRows.add(Map<String, dynamic>.from(r));
+        final String cleanUuid = cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid) : '';
+        final List<Map<String, dynamic>> candidateRows = [];
+        try {
+          final rows = await SupabaseService.client
+              .from('reward_claims')
+              .select()
+              .eq('game_name', normalizedGameKey)
+              .order('created_at', ascending: false);
+          for (final r in rows) {
+            candidateRows.add(Map<String, dynamic>.from(r));
+          }
+        } catch (_) {}
+        for (final cached in SupabaseService.cachedRewardClaims) {
+          candidateRows.add(Map<String, dynamic>.from(cached));
+        }
+
+        for (final row in candidateRows) {
+          final String rowUid = (row['user_id'] ?? '').toString().trim();
+          final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
+          final bool uidMatch = rowUid == cleanUid ||
+              rowUid.toLowerCase() == cleanUid.toLowerCase() ||
+              (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
+          if (!uidMatch) continue;
+          final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
+          if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+          final String rWeek = (row['week_key'] ?? '').toString().trim();
+          final bool matchesTargetWeek = rWeek == targetClaimWeekKey ||
+              rWeek.startsWith('${targetClaimWeekKey}_r');
+          final bool matchesCurrentOrConcluded = matchesTargetWeek ||
+              rWeek == weekKey ||
+              rWeek.startsWith('${weekKey}_r') ||
+              (concludedWeekKey.isNotEmpty &&
+                  (rWeek == concludedWeekKey || rWeek.startsWith('${concludedWeekKey}_r')));
+          if (!matchesCurrentOrConcluded) continue;
+          final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
+          if (rStatus == 'rejected') continue;
+          if (rStatus == 'delivered' &&
+              !matchesTargetWeek &&
+              TeamService.isDeliveredClaimExpired24h(row)) {
+            continue;
+          }
+          existingClaim = row;
+          break;
         }
       } catch (_) {}
-      for (final cached in SupabaseService.cachedRewardClaims) {
-        candidateRows.add(Map<String, dynamic>.from(cached));
-      }
-
-      for (final row in candidateRows) {
-        final String rowUid = (row['user_id'] ?? '').toString().trim();
-        final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
-        final bool uidMatch = rowUid == cleanUid ||
-            rowUid.toLowerCase() == cleanUid.toLowerCase() ||
-            (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
-        if (!uidMatch) continue;
-        final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-        if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
-        final String rWeek = (row['week_key'] ?? '').toString().trim();
-        final bool matchesCurrentOrConcluded = rWeek == weekKey ||
-            rWeek.startsWith('${weekKey}_r') ||
-            (concludedWeekKey.isNotEmpty &&
-                (rWeek == concludedWeekKey || rWeek.startsWith('${concludedWeekKey}_r')));
-        if (!matchesCurrentOrConcluded) continue;
-        final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
-        if (rStatus == 'rejected') continue;
-        if (rStatus == 'delivered' &&
-            TeamService.isDeliveredClaimExpired24h(row)) {
-          continue;
-        }
-        existingClaim = row;
-        break;
-      }
-    } catch (_) {}
 
     final bool isDark = ThemeService.isDarkMode;
     final Color goldTextColor = isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E);
@@ -1852,23 +1891,17 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       return;
     }
 
-    // Rule 3: Winner-Only & Week-End / Monday Window Redemption
-    if (!isClaimEligible) {
-      _showWinnerOnlyRedemptionDialog(
-        gameName: gameName,
-        hasTeam: true,
-        currentRank: matchesSelectedGame ? weeklyRank : null,
-        activeTeamName: '${activeTeam.name} [${activeTeam.tag}] (${activeTeam.game})',
-      );
-      return;
-    }
+      if (!isClaimEligible) {
+        _showWinnerOnlyRedemptionDialog(
+          gameName: gameName,
+          hasTeam: true,
+          currentRank: matchesSelectedGame ? weeklyRank : null,
+          activeTeamName: '${activeTeam.name} [${activeTeam.tag}] (${activeTeam.game})',
+        );
+        return;
+      }
 
-    final String targetClaimWeekKey =
-        concludedWeekKey.isNotEmpty ? concludedWeekKey : weekKey;
-    final String targetClaimWeekLabel =
-        concludedWeekLabel.isNotEmpty ? concludedWeekLabel : weekLabel;
-
-    final prefs = await SharedPreferences.getInstance();
+      final prefs = await SharedPreferences.getInstance();
     final identity = await CoinWalletScreen.resolveLockedProfileGameIdentity(
       userId: _userId,
       gameName: gameName,
@@ -2085,91 +2118,129 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     final String ignSuffix = playerGameIgn.isNotEmpty ? ' ($playerGameIgn)' : '';
     final String fullTeamName = '${activeTeam.name} [${activeTeam.tag}]';
 
-    try {
-      // Double-check duplicate pending claim right before inserting into public.reward_claims
-      final dupRows = await SupabaseService.client
-          .from('reward_claims')
-          .select('id, claim_code, status, week_key')
-          .eq('user_id', _userId)
-          .eq('game_name', normalizedGameKey)
-          .order('created_at', ascending: false);
-      Map<String, dynamic>? activePendingDup;
-      bool hasSameWeekRow = false;
-      for (final rawDup in dupRows) {
-        final d = Map<String, dynamic>.from(rawDup);
-        final String dWeek = (d['week_key'] ?? '').toString().trim();
-        if (dWeek == targetClaimWeekKey) hasSameWeekRow = true;
-        if (dWeek != targetClaimWeekKey && !dWeek.startsWith('${targetClaimWeekKey}_r')) continue;
-        final String dStatus = (d['status'] ?? 'pending').toString().trim().toLowerCase();
-        if (dStatus == 'pending' || dStatus == 'processing') {
-          activePendingDup = d;
-          break;
-        }
-      }
-      if (activePendingDup != null) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'You already have an active submitted claim (${activePendingDup['claim_code']}) for $gameName in week $targetClaimWeekKey.',
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
-            ),
-            backgroundColor: const Color(0xFFB45309),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      final String submissionLockKey =
+          '${cleanUid.toLowerCase()}|$normalizedGameKey|$targetClaimWeekKey';
+      if (CoinWalletScreen._inFlightClaimSubmissionLocks.contains(submissionLockKey)) {
         return;
       }
+      CoinWalletScreen._inFlightClaimSubmissionLocks.add(submissionLockKey);
 
-      final String effectiveWeekKey = hasSameWeekRow
-          ? '${targetClaimWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}'
-          : targetClaimWeekKey;
-
-      // 1. Insert into public.reward_claims
-      final Map<String, dynamic> newClaimPayload = {
-        'claim_code': claimCode,
-        'user_id': _userId,
-        'team_id': activeTeam.id,
-        'team_name': fullTeamName,
-        'week_key': effectiveWeekKey,
-        'game_name': normalizedGameKey,
-        'player_uid': playerGameUid,
-        'player_ign': playerGameIgn,
-        'reward_label': consistentRewardLabel,
-        'share_amount_pkr': equalPkrShare,
-        'status': 'pending',
-      };
-      List<dynamic> insertedRows = const [];
       try {
-        insertedRows = await SupabaseService.client
+        // Double-check duplicate pending or delivered claim right before inserting into public.reward_claims
+        final dupRows = await SupabaseService.client
             .from('reward_claims')
-            .insert(newClaimPayload)
-            .select();
-      } catch (insertErr) {
-        final errStr = insertErr.toString().toLowerCase();
-        if (errStr.contains('23505') || errStr.contains('duplicate') || errStr.contains('unique')) {
-          final fallbackPayload = {
-            ...newClaimPayload,
-            'week_key': '${targetClaimWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}',
-          };
+            .select('id, claim_code, status, week_key, player_uid, player_ign, team_name, reward_label, share_amount_pkr, proof_image_url, created_at, delivered_at')
+            .eq('user_id', _userId)
+            .eq('game_name', normalizedGameKey)
+            .order('created_at', ascending: false);
+        Map<String, dynamic>? activeOrDeliveredDup;
+        bool hasRejectedSameWeekRow = false;
+        for (final rawDup in dupRows) {
+          final d = Map<String, dynamic>.from(rawDup);
+          final String dWeek = (d['week_key'] ?? '').toString().trim();
+          if (dWeek != targetClaimWeekKey && !dWeek.startsWith('${targetClaimWeekKey}_r')) continue;
+          final String dStatus = (d['status'] ?? 'pending').toString().trim().toLowerCase();
+          if (dStatus == 'pending' || dStatus == 'processing' || dStatus == 'delivered') {
+            activeOrDeliveredDup = d;
+            break;
+          } else if (dStatus == 'rejected' && dWeek == targetClaimWeekKey) {
+            hasRejectedSameWeekRow = true;
+          }
+        }
+        if (activeOrDeliveredDup != null) {
+          SupabaseService.upsertCachedRewardClaim(activeOrDeliveredDup);
+          if (!mounted) return;
+          final String dupStatus =
+              (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                dupStatus == 'delivered'
+                    ? 'Your reward (${activeOrDeliveredDup['claim_code']}) for $gameName in week $targetClaimWeekKey has already been delivered.'
+                    : 'You already have an active submitted claim (${activeOrDeliveredDup['claim_code']}) for $gameName in week $targetClaimWeekKey.',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+              ),
+              backgroundColor: const Color(0xFFB45309),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          return;
+        }
+
+        final String effectiveWeekKey = hasRejectedSameWeekRow
+            ? '${targetClaimWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}'
+            : targetClaimWeekKey;
+
+        // 1. Insert into public.reward_claims
+        final Map<String, dynamic> newClaimPayload = {
+          'claim_code': claimCode,
+          'user_id': _userId,
+          'team_id': activeTeam.id,
+          'team_name': fullTeamName,
+          'week_key': effectiveWeekKey,
+          'game_name': normalizedGameKey,
+          'player_uid': playerGameUid,
+          'player_ign': playerGameIgn,
+          'reward_label': consistentRewardLabel,
+          'share_amount_pkr': equalPkrShare,
+          'status': 'pending',
+        };
+        List<dynamic> insertedRows = const [];
+        try {
           insertedRows = await SupabaseService.client
               .from('reward_claims')
-              .insert(fallbackPayload)
+              .insert(newClaimPayload)
               .select();
-        } else {
-          rethrow;
+        } catch (insertErr) {
+          final errStr = insertErr.toString().toLowerCase();
+          if (errStr.contains('23505') || errStr.contains('duplicate') || errStr.contains('unique')) {
+            final existingRows = await SupabaseService.client
+                .from('reward_claims')
+                .select()
+                .eq('user_id', _userId)
+                .eq('game_name', normalizedGameKey)
+                .order('created_at', ascending: false)
+                .limit(5);
+            Map<String, dynamic>? matchedExisting;
+            for (final rawRow in existingRows) {
+              final r = Map<String, dynamic>.from(rawRow);
+              final String rWeek = (r['week_key'] ?? '').toString().trim();
+              final String rStatus = (r['status'] ?? 'pending').toString().trim().toLowerCase();
+              if ((rWeek == targetClaimWeekKey || rWeek.startsWith('${targetClaimWeekKey}_r')) &&
+                  rStatus != 'rejected') {
+                matchedExisting = r;
+                break;
+              }
+            }
+            if (matchedExisting != null) {
+              SupabaseService.upsertCachedRewardClaim(matchedExisting);
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Claim ${matchedExisting['claim_code']} is already recorded for $gameName ($targetClaimWeekKey).',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+                  ),
+                  backgroundColor: const Color(0xFFB45309),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+              return;
+            }
+          } else {
+            rethrow;
+          }
         }
-      }
-      if (insertedRows.isNotEmpty) {
-        SupabaseService.upsertCachedRewardClaim(
-          Map<String, dynamic>.from(insertedRows.first),
-        );
-      } else {
-        SupabaseService.upsertCachedRewardClaim({
-          ...newClaimPayload,
-          'created_at': DateTime.now().toUtc().toIso8601String(),
-        });
-      }
+        if (insertedRows.isNotEmpty) {
+          SupabaseService.upsertCachedRewardClaim(
+            Map<String, dynamic>.from(insertedRows.first),
+          );
+        } else {
+          SupabaseService.upsertCachedRewardClaim({
+            ...newClaimPayload,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          });
+        }
 
       // 2. Also record in coin_transactions for wallet ledger consistency
       try {
@@ -2371,25 +2442,30 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           ],
         ),
       );
-    } catch (e) {
-      final errStr = e.toString().toLowerCase();
-      if (mounted) {
-        if (errStr.contains('duplicate') || errStr.contains('23505') || errStr.contains('unique')) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'You have already submitted a weekly #1 reward claim for $gameName in week $weekKey.',
+      } catch (e) {
+        final errStr = e.toString().toLowerCase();
+        if (mounted) {
+          if (errStr.contains('duplicate') || errStr.contains('23505') || errStr.contains('unique')) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'You have already submitted a weekly #1 reward claim for $gameName in week $targetClaimWeekKey.',
+                ),
+                backgroundColor: const Color(0xFFFFB800),
+                behavior: SnackBarBehavior.floating,
               ),
-              backgroundColor: const Color(0xFFFFB800),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error submitting claim: $e'), backgroundColor: const Color(0xFFFF4655)),
-          );
+            );
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Error submitting claim: $e'), backgroundColor: const Color(0xFFFF4655)),
+            );
+          }
         }
+      } finally {
+        CoinWalletScreen._inFlightClaimSubmissionLocks.remove(submissionLockKey);
       }
+    } finally {
+      CoinWalletScreen._inFlightClaimDialogLocks.remove(dialogLockKey);
     }
   }
 

@@ -66,8 +66,111 @@ class NotificationService {
   String? _subscribedUserId;
   final Set<String> _seenNotificationIds = {};
   final Set<String> _seenNewsDocumentIds = {};
+  final Set<String> _inFlightNotificationKeys = <String>{};
+  final Set<String> _recentRewardNotificationKeys = <String>{};
+  final Map<String, List<String>> _collapsedDuplicateIdsByPrimaryId =
+      <String, List<String>>{};
   DateTime? _lastGamingNewsAlertTime;
   bool _isProcessingNewsAlert = false;
+
+  static final RegExp _claimCodeRegex = RegExp(r'#RW-[0-9A-Za-z_-]+');
+  static final RegExp _gameUidRegex = RegExp(r'Game UID:\s*([^\)\s•,]+)', caseSensitive: false);
+
+  static String _extractClaimCode(String title, String body, Map<String, dynamic>? data) {
+    final fromData = (data?['claim_code'] ?? data?['claimCode'] ?? '').toString().trim();
+    if (fromData.isNotEmpty) return fromData.toUpperCase();
+    final titleMatch = _claimCodeRegex.firstMatch(title);
+    if (titleMatch != null) return (titleMatch.group(0) ?? '').toUpperCase();
+    final bodyMatch = _claimCodeRegex.firstMatch(body);
+    if (bodyMatch != null) return (bodyMatch.group(0) ?? '').toUpperCase();
+    return '';
+  }
+
+  static String _extractGameUid(String body, Map<String, dynamic>? data) {
+    final fromData = (data?['player_uid'] ?? data?['playerUid'] ?? data?['game_uid'] ?? '')
+        .toString()
+        .trim();
+    if (fromData.isNotEmpty) return fromData.toLowerCase();
+    final match = _gameUidRegex.firstMatch(body);
+    if (match != null) {
+      return (match.group(1) ?? '').trim().toLowerCase();
+    }
+    return '';
+  }
+
+  static bool _isRewardSentNotification({
+    required String type,
+    required String title,
+    required String body,
+  }) {
+    final lowerType = type.trim().toLowerCase();
+    final cleanTitle = title.trim();
+    return lowerType == 'reward_claim_delivered' ||
+        cleanTitle.startsWith('Reward Sent!') ||
+        body.contains('آپ کا ریوارڈ بھیج دیا گیا ہے');
+  }
+
+  static String _utcDayKey(DateTime dt) {
+    final utc = dt.toUtc();
+    final m = utc.month.toString().padLeft(2, '0');
+    final d = utc.day.toString().padLeft(2, '0');
+    return '${utc.year}-$m-$d';
+  }
+
+  /// Deduplicates notifications so multiple near-identical "Reward Sent! 🎁 (#RW-...)"
+  /// notifications for the same user, Game UID, and day/cycle collapse into a single item.
+  List<InAppNotification> deduplicateNotifications(List<InAppNotification> list) {
+    if (list.length <= 1) return list;
+
+    final sorted = List<InAppNotification>.from(list)
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    final Map<String, InAppNotification> primaryByGroupKey = <String, InAppNotification>{};
+    final List<InAppNotification> result = <InAppNotification>[];
+
+    for (final notif in sorted) {
+      final String dayKey = _utcDayKey(notif.createdAt);
+      final String userKey = notif.userId.trim().toLowerCase();
+      final bool isRewardSent = _isRewardSentNotification(
+        type: notif.type,
+        title: notif.title,
+        body: notif.body,
+      );
+
+      String groupKey;
+      if (isRewardSent) {
+        final String gameUid = _extractGameUid(notif.body, notif.data);
+        final String weekKey = (notif.data?['week_key'] ?? '').toString().trim().toLowerCase();
+        final String cyclePart = weekKey.isNotEmpty ? weekKey : dayKey;
+        groupKey = 'reward_sent|$userKey|${gameUid.isNotEmpty ? gameUid : 'default'}|$cyclePart';
+      } else {
+        final String claimCode = _extractClaimCode(notif.title, notif.body, notif.data);
+        if (claimCode.isNotEmpty && notif.type.toLowerCase().startsWith('reward_claim_')) {
+          groupKey = 'reward_claim|$userKey|${notif.type.toLowerCase()}|$claimCode';
+        } else {
+          groupKey =
+              'exact|$userKey|${notif.type.toLowerCase()}|${notif.title.trim()}|${notif.body.trim()}|$dayKey';
+        }
+      }
+
+      final existingPrimary = primaryByGroupKey[groupKey];
+      if (existingPrimary == null) {
+        primaryByGroupKey[groupKey] = notif;
+        _collapsedDuplicateIdsByPrimaryId[notif.id] = <String>[];
+        result.add(notif);
+      } else {
+        final siblings =
+            _collapsedDuplicateIdsByPrimaryId.putIfAbsent(existingPrimary.id, () => <String>[]);
+        if (notif.id.isNotEmpty &&
+            notif.id != existingPrimary.id &&
+            !siblings.contains(notif.id)) {
+          siblings.add(notif.id);
+        }
+      }
+    }
+
+    return result;
+  }
 
   String _trOr(String key, String fallback, {List<String>? args}) {
     try {
@@ -208,8 +311,9 @@ class NotificationService {
           return target == userUuid || target == rawUid;
         });
 
-        final list = filtered.map((r) => InAppNotification.fromMap(r)).toList();
-        list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        final rawList = filtered.map((r) => InAppNotification.fromMap(r)).toList();
+        rawList.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        final list = deduplicateNotifications(rawList);
 
         final unread = list.where((n) => !n.isRead).length;
         unreadCountNotifier.value = unread;
@@ -236,12 +340,14 @@ class NotificationService {
           .from('notifications')
           .stream(primaryKey: ['id'])
           .map((rows) {
-        final unread = rows.where((r) {
+        final userRows = rows.where((r) {
           final target = (r['user_id'] ?? r['userId'] ?? r['recipientUid'] ?? '').toString().toLowerCase();
-          final matchesUser = target == userUuid || target == rawUid;
-          final isRead = r['is_read'] == true || r['isRead'] == true || r['read'] == true;
-          return matchesUser && !isRead;
-        }).length;
+          return target == userUuid || target == rawUid;
+        });
+        final deduped = deduplicateNotifications(
+          userRows.map((r) => InAppNotification.fromMap(r)).toList(),
+        );
+        final unread = deduped.where((n) => !n.isRead).length;
 
         unreadCountNotifier.value = unread;
         return unread;
@@ -344,8 +450,10 @@ class NotificationService {
           return target == userUuid || target == rawUid;
         }).toList();
 
-        final unread = userRows.where((r) =>
-            r['is_read'] != true && r['isRead'] != true && r['read'] != true).length;
+        final dedupedList = deduplicateNotifications(
+          userRows.map((r) => InAppNotification.fromMap(r)).toList(),
+        );
+        final unread = dedupedList.where((n) => !n.isRead).length;
         unreadCountNotifier.value = unread;
 
         if (isFirst) {
@@ -432,20 +540,26 @@ class NotificationService {
       try {
         res = await SupabaseService.client
             .from('notifications')
-            .select('id')
+            .select()
             .eq('user_id', userUuid)
             .eq('is_read', false);
       } catch (_) {
         res = await SupabaseService.client
             .from('notifications')
-            .select('id')
+            .select()
             .eq('user_id', uid)
             .eq('is_read', false);
       }
 
       if (res is List) {
-        unreadCountNotifier.value = res.length;
-        return res.length;
+        final deduped = deduplicateNotifications(
+          res
+              .whereType<Map>()
+              .map((r) => InAppNotification.fromMap(Map<String, dynamic>.from(r)))
+              .toList(),
+        );
+        unreadCountNotifier.value = deduped.length;
+        return deduped.length;
       }
       return unreadCountNotifier.value;
     } catch (e) {
@@ -598,16 +712,22 @@ class NotificationService {
   Future<void> markAsRead(String notificationId) async {
     if (notificationId.isEmpty) return;
     try {
-      try {
-        await SupabaseService.client.from('notifications').update({
-          'is_read': true,
-        }).eq('id', notificationId);
-      } catch (e) {
+      final List<String> idsToMark = <String>[
+        notificationId,
+        ...(_collapsedDuplicateIdsByPrimaryId[notificationId] ?? const <String>[]),
+      ];
+      for (final targetId in idsToMark) {
         try {
           await SupabaseService.client.from('notifications').update({
             'is_read': true,
-          }).eq('id', SupabaseService.toUuid(notificationId));
-        } catch (_) {}
+          }).eq('id', targetId);
+        } catch (e) {
+          try {
+            await SupabaseService.client.from('notifications').update({
+              'is_read': true,
+            }).eq('id', SupabaseService.toUuid(targetId));
+          } catch (_) {}
+        }
       }
 
       if (unreadCountNotifier.value > 0) {
@@ -649,7 +769,15 @@ class NotificationService {
   Future<void> deleteNotification(String notificationId) async {
     if (notificationId.isEmpty) return;
     try {
-      await SupabaseService.client.from('notifications').delete().eq('id', notificationId);
+      final List<String> idsToDelete = <String>[
+        notificationId,
+        ...(_collapsedDuplicateIdsByPrimaryId.remove(notificationId) ?? const <String>[]),
+      ];
+      for (final targetId in idsToDelete) {
+        try {
+          await SupabaseService.client.from('notifications').delete().eq('id', targetId);
+        } catch (_) {}
+      }
       await refreshUnreadCount();
     } catch (e) {
       debugPrint('Error deleting notification: $e');
@@ -699,9 +827,89 @@ class NotificationService {
     String priority = 'normal',
   }) async {
     if (userId.isEmpty) return;
+    final recipientUuid = SupabaseService.toUuid(userId);
+    final String lowerRecipient = recipientUuid.toLowerCase();
+    final String lowerType = type.trim().toLowerCase();
+    final bool isRewardSent = _isRewardSentNotification(
+      type: type,
+      title: title,
+      body: body,
+    );
+    final bool isRewardNotif = isRewardSent ||
+        lowerType.startsWith('reward_claim_') ||
+        lowerType == 'weekly_team_reward';
+
+    final String claimCode = _extractClaimCode(title, body, data);
+    final String gameUid = _extractGameUid(body, data);
+    final String weekKey = (data?['week_key'] ?? '').toString().trim().toLowerCase();
+    final String todayKey = _utcDayKey(DateTime.now());
+
+    String? idempotencyKey;
+    if (isRewardSent) {
+      final String cycleOrDay = weekKey.isNotEmpty ? weekKey : todayKey;
+      idempotencyKey =
+          'reward_sent|$lowerRecipient|${gameUid.isNotEmpty ? gameUid : claimCode}|$cycleOrDay';
+    } else if (isRewardNotif && claimCode.isNotEmpty) {
+      idempotencyKey = 'reward_claim|$lowerRecipient|$lowerType|$claimCode';
+    } else if (lowerType == 'weekly_team_reward') {
+      idempotencyKey = 'weekly_team_reward|$lowerRecipient|${title.trim()}|$todayKey';
+    }
+
+    if (idempotencyKey != null) {
+      if (_inFlightNotificationKeys.contains(idempotencyKey) ||
+          _recentRewardNotificationKeys.contains(idempotencyKey)) {
+        return;
+      }
+      _inFlightNotificationKeys.add(idempotencyKey);
+    }
+
     try {
+      if (isRewardNotif) {
+        try {
+          final existingRows = await SupabaseService.client
+              .from('notifications')
+              .select('id, type, title, body, created_at')
+              .eq('user_id', recipientUuid)
+              .order('created_at', ascending: false)
+              .limit(25);
+          for (final raw in existingRows) {
+            final row = Map<String, dynamic>.from(raw);
+            final String rType = (row['type'] ?? '').toString().trim().toLowerCase();
+            final String rTitle = (row['title'] ?? '').toString().trim();
+            final String rBody = (row['body'] ?? '').toString().trim();
+            final DateTime rCreated = DateTime.tryParse(
+                  (row['created_at'] ?? '').toString(),
+                ) ??
+                DateTime.now();
+            final String rDayKey = _utcDayKey(rCreated);
+
+            if (claimCode.isNotEmpty) {
+              final String rClaimCode = _extractClaimCode(rTitle, rBody, null);
+              if (rClaimCode == claimCode && rType == lowerType) {
+                if (idempotencyKey != null) {
+                  _recentRewardNotificationKeys.add(idempotencyKey);
+                }
+                return;
+              }
+            }
+
+            if (isRewardSent &&
+                _isRewardSentNotification(type: rType, title: rTitle, body: rBody)) {
+              final String rGameUid = _extractGameUid(rBody, null);
+              final bool sameUid =
+                  gameUid.isEmpty || rGameUid.isEmpty || rGameUid == gameUid;
+              if (sameUid && rDayKey == todayKey) {
+                if (idempotencyKey != null) {
+                  _recentRewardNotificationKeys.add(idempotencyKey);
+                }
+                return;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
       final now = DateTime.now().toIso8601String();
-      final recipientUuid = SupabaseService.toUuid(userId);
 
       final Map<String, dynamic> payload = {
         'user_id': recipientUuid,
@@ -727,8 +935,15 @@ class NotificationService {
       }
 
       await SupabaseService.client.from('notifications').insert(payload);
+      if (idempotencyKey != null) {
+        _recentRewardNotificationKeys.add(idempotencyKey);
+      }
     } catch (e) {
       debugPrint('NotificationService sendNotification error: $e');
+    } finally {
+      if (idempotencyKey != null) {
+        _inFlightNotificationKeys.remove(idempotencyKey);
+      }
     }
   }
 

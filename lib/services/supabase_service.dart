@@ -1814,6 +1814,51 @@ class SupabaseService {
     _cacheTimestamps.removeWhere((k, _) => k.startsWith('reward_claims'));
   }
 
+  static List<Map<String, dynamic>> _deduplicateRewardClaims(
+    List<Map<String, dynamic>> claims,
+  ) {
+    if (claims.length <= 1) return claims;
+    final List<Map<String, dynamic>> sorted = List<Map<String, dynamic>>.from(claims);
+    sorted.sort((a, b) {
+      final aStatus = (a['status'] ?? 'pending').toString().trim().toLowerCase();
+      final bStatus = (b['status'] ?? 'pending').toString().trim().toLowerCase();
+      // Prefer delivered over pending/processing when collapsing duplicate claims from the same week
+      final int aRank = aStatus == 'delivered' ? 2 : (aStatus == 'rejected' ? 0 : 1);
+      final int bRank = bStatus == 'delivered' ? 2 : (bStatus == 'rejected' ? 0 : 1);
+      if (aRank != bRank) return bRank.compareTo(aRank);
+      final aTime = (a['created_at'] ?? '').toString();
+      final bTime = (b['created_at'] ?? '').toString();
+      return bTime.compareTo(aTime);
+    });
+
+    final Set<String> seenUserGameWeekKeys = <String>{};
+    final List<Map<String, dynamic>> deduplicated = <Map<String, dynamic>>[];
+
+    for (final item in sorted) {
+      final String status = (item['status'] ?? 'pending').toString().trim().toLowerCase();
+      final String uid = (item['user_id'] ?? '').toString().trim().toLowerCase();
+      final String game = (item['game_name'] ?? '').toString().trim().toLowerCase();
+      final String rawWeek = (item['week_key'] ?? '').toString().trim();
+      final String baseWeek = rawWeek.contains('_r') ? rawWeek.split('_r').first : rawWeek;
+
+      if (status != 'rejected' && uid.isNotEmpty && baseWeek.isNotEmpty) {
+        final String cycleKey = '$uid|$game|$baseWeek';
+        if (seenUserGameWeekKeys.contains(cycleKey)) {
+          continue;
+        }
+        seenUserGameWeekKeys.add(cycleKey);
+      }
+      deduplicated.add(item);
+    }
+
+    deduplicated.sort((a, b) {
+      final aTime = (a['created_at'] ?? '').toString();
+      final bTime = (b['created_at'] ?? '').toString();
+      return bTime.compareTo(aTime);
+    });
+    return deduplicated;
+  }
+
   static Future<List<Map<String, dynamic>>> fetchRewardClaims({
     String? userId,
     int limit = 50,
@@ -1828,9 +1873,9 @@ class SupabaseService {
         final cachedForUser = _cachedRewardClaims
             .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
             .toList();
-        if (cachedForUser.isNotEmpty) return cachedForUser;
+        if (cachedForUser.isNotEmpty) return _deduplicateRewardClaims(cachedForUser);
       } else {
-        return _cachedRewardClaims;
+        return _deduplicateRewardClaims(_cachedRewardClaims);
       }
     }
 
@@ -1845,15 +1890,18 @@ class SupabaseService {
             .limit(effectiveLimit)
             .timeout(const Duration(seconds: 8));
         if (res is List) {
-          final list = res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          final rawList = res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          final list = _deduplicateRewardClaims(rawList);
           for (final item in list) {
             upsertCachedRewardClaim(item);
           }
           _markCacheFresh(cacheKey);
           if (list.isNotEmpty) return list;
-          return _cachedRewardClaims
-              .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
-              .toList();
+          return _deduplicateRewardClaims(
+            _cachedRewardClaims
+                .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
+                .toList(),
+          );
         }
       } else {
         final int effectiveLimit = limit > 100 ? 50 : limit;
@@ -1891,12 +1939,7 @@ class SupabaseService {
           }
         }
 
-        final list = mergedMap.values.toList();
-        list.sort((a, b) {
-          final aTime = (a['created_at'] ?? '').toString();
-          final bTime = (b['created_at'] ?? '').toString();
-          return bTime.compareTo(aTime);
-        });
+        final list = _deduplicateRewardClaims(mergedMap.values.toList());
 
         if (list.isNotEmpty || _cachedRewardClaims.isEmpty) {
           _cachedRewardClaims = list;
@@ -1907,12 +1950,13 @@ class SupabaseService {
     } catch (e) {
       debugPrint('[SupabaseService] fetchRewardClaims primary error: $e');
       try {
-        final fallback = await query(
+        final rawFallback = await query(
           'reward_claims',
           filters: cleanUid.isNotEmpty ? {'user_id': 'eq.$cleanUid'} : null,
           order: 'created_at.desc',
           limit: cleanUid.isNotEmpty ? 25 : 50,
         );
+        final fallback = _deduplicateRewardClaims(rawFallback);
         if (fallback.isNotEmpty) {
           if (cleanUid.isEmpty) {
             _cachedRewardClaims = fallback;
@@ -1928,11 +1972,13 @@ class SupabaseService {
     }
 
     if (cleanUid.isNotEmpty) {
-      return _cachedRewardClaims
-          .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
-          .toList();
+      return _deduplicateRewardClaims(
+        _cachedRewardClaims
+            .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
+            .toList(),
+      );
     }
-    return _cachedRewardClaims;
+    return _deduplicateRewardClaims(_cachedRewardClaims);
   }
 
   // ============================================================

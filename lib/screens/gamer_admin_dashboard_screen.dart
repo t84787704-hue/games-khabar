@@ -29,6 +29,7 @@ import 'admin/admin_team_matches_screen.dart';
 import 'admin/admin_proofs_tabs.dart';
 import 'admin/admin_reports_tab.dart';
 import 'admin/admin_uc_requests_tab.dart';
+import 'gamer_profile_screen.dart';
 import 'tournament_detail_screen.dart';
 
 class GamerAdminDashboardScreen extends StatefulWidget {
@@ -868,6 +869,20 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen>
     );
   }
 
+  void _openUserProfile(GamerUser user) {
+    final targetId = user.uid.trim().isNotEmpty
+        ? user.uid.trim()
+        : user.username.trim();
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => GamerProfileScreen(
+          userId: targetId,
+          initialUser: user,
+        ),
+      ),
+    );
+  }
+
   Widget _buildUserCard(GamerUser user) {
     final joinedDays = user.createdAt != null
         ? DateTime.now().difference(user.createdAt!).inDays
@@ -875,7 +890,6 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen>
     final joinedText = 'Joined $joinedDays days ago';
 
     return Container(
-      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: ThemeService.card,
         borderRadius: BorderRadius.circular(14),
@@ -886,166 +900,182 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen>
           width: user.isBanned ? 1.5 : 1.0,
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              GamerAvatar(
-                photoUrl: user.photoUrl,
-                displayName: user.displayName,
-                radius: 22,
-                borderColor: user.isBanned
-                    ? const Color(0xFFFF4655)
-                    : const Color(0xFFFF8A00),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => _openUserProfile(user),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _openUserProfile(user),
+                  child: Row(
+                    children: [
+                      GamerAvatar(
+                        photoUrl: user.photoUrl,
+                        displayName: user.displayName,
+                        radius: 22,
+                        borderColor: user.isBanned
+                            ? const Color(0xFFFF4655)
+                            : const Color(0xFFFF8A00),
+                        onTap: () => _openUserProfile(user),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    user.displayName.isNotEmpty
+                                        ? user.displayName
+                                        : '@${user.username}',
+                                    style: TextStyle(
+                                      color: ThemeService.textPrimary,
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 15,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (user.hasBlueTick) ...[
+                                  const SizedBox(width: 4),
+                                  const Icon(Icons.verified,
+                                      color: Color(0xFF38BDF8), size: 16),
+                                ],
+                                const SizedBox(width: 6),
+                                RankBadgeWidget(
+                                    badge: user.getRankBadge(),
+                                    size: 14,
+                                    showLabel: true),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Row(
+                              children: [
+                                Text(
+                                  '@${user.username}',
+                                  style: TextStyle(
+                                      color: ThemeService.textSecondary, fontSize: 12),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '•  🪙 ${user.coins} Coins',
+                                  style: const TextStyle(
+                                    color: Color(0xFFFFD700),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Row(
+                              children: [
+                                Text(
+                                  joinedText,
+                                  style: TextStyle(
+                                      color: ThemeService.textSecondary.withOpacity(0.7), fontSize: 11),
+                                ),
+                                if (user.isDemoAccount) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 1.5),
+                                    decoration: BoxDecoration(
+                                      color: ThemeService.cardSecondary,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(
+                                          color: ThemeService.border, width: 0.8),
+                                    ),
+                                    child: Text(
+                                      'DEMO',
+                                      style: TextStyle(
+                                        color: ThemeService.textSecondary,
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                if (user.isBanned) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          const Color(0xFFFF4655).withOpacity(0.2),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border:
+                                          Border.all(color: const Color(0xFFFF4655)),
+                                    ),
+                                    child: const Text(
+                                      'BANNED',
+                                      style: TextStyle(
+                                        color: Color(0xFFFF4655),
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Divider(color: ThemeService.border, height: 1),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            user.displayName.isNotEmpty
-                                ? user.displayName
-                                : '@${user.username}',
-                            style: TextStyle(
-                              color: ThemeService.textPrimary,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 15,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                    OutlinedButton.icon(
+                      onPressed: () => _toggleBanUser(user),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: user.isBanned
+                            ? const Color(0xFF00FF88)
+                            : const Color(0xFFFF4655),
+                        side: BorderSide(
+                          color: user.isBanned
+                              ? const Color(0xFF00FF88)
+                              : const Color(0xFFFF4655),
                         ),
-                        if (user.hasBlueTick) ...[
-                          const SizedBox(width: 4),
-                          const Icon(Icons.verified,
-                              color: Color(0xFF38BDF8), size: 16),
-                        ],
-                        const SizedBox(width: 6),
-                        RankBadgeWidget(
-                            badge: user.getRankBadge(),
-                            size: 14,
-                            showLabel: true),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Row(
-                      children: [
-                        Text(
-                          '@${user.username}',
-                          style: TextStyle(
-                              color: ThemeService.textSecondary, fontSize: 12),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '•  🪙 ${user.coins} Coins',
-                          style: const TextStyle(
-                            color: Color(0xFFFFD700),
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Row(
-                      children: [
-                        Text(
-                          joinedText,
-                          style: TextStyle(
-                              color: ThemeService.textSecondary.withOpacity(0.7), fontSize: 11),
-                        ),
-                        if (user.isDemoAccount) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 1.5),
-                            decoration: BoxDecoration(
-                              color: ThemeService.cardSecondary,
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(
-                                  color: ThemeService.border, width: 0.8),
-                            ),
-                            child: Text(
-                              'DEMO',
-                              style: TextStyle(
-                                color: ThemeService.textSecondary,
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (user.isBanned) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 1),
-                            decoration: BoxDecoration(
-                              color:
-                                  const Color(0xFFFF4655).withOpacity(0.2),
-                              borderRadius: BorderRadius.circular(4),
-                              border:
-                                  Border.all(color: const Color(0xFFFF4655)),
-                            ),
-                            child: const Text(
-                              'BANNED',
-                              style: TextStyle(
-                                color: Color(0xFFFF4655),
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
+                        padding:
+                            const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      icon: Icon(
+                        user.isBanned
+                            ? Icons.check_circle_outline
+                            : Icons.block_rounded,
+                        size: 14,
+                      ),
+                      label: Text(
+                        user.isBanned ? 'Unban' : 'Ban',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 12),
+                      ),
                     ),
                   ],
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 10),
-          Divider(color: ThemeService.border, height: 1),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () => _toggleBanUser(user),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: user.isBanned
-                      ? const Color(0xFF00FF88)
-                      : const Color(0xFFFF4655),
-                  side: BorderSide(
-                    color: user.isBanned
-                        ? const Color(0xFF00FF88)
-                        : const Color(0xFFFF4655),
-                  ),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
-                icon: Icon(
-                  user.isBanned
-                      ? Icons.check_circle_outline
-                      : Icons.block_rounded,
-                  size: 14,
-                ),
-                label: Text(
-                  user.isBanned ? 'Unban' : 'Ban',
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
