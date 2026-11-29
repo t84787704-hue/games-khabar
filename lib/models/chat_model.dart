@@ -140,6 +140,7 @@ class ChatMessage {
     if (_looksLikeAudioUrl(lower)) return false;
     if (lower.contains('/storage/v1/object/public/') ||
         lower.contains('/chat_images/') ||
+        lower.contains('.r2.dev/posts/') ||
         lower.endsWith('.jpg') ||
         lower.endsWith('.jpeg') ||
         lower.endsWith('.png') ||
@@ -371,6 +372,15 @@ class ChatMessage {
     final bool hasResolvedAudio =
         (audUrl != null && audUrl != 'null' && audUrl.trim().isNotEmpty) ||
             rawType == 'audio';
+
+    if (parsedAudioDurationSec == null && hasResolvedAudio) {
+      final durMatch = RegExp(r'\((\d+):(\d{2})\)').firstMatch(rawMsg);
+      if (durMatch != null) {
+        final mins = int.tryParse(durMatch.group(1) ?? '0') ?? 0;
+        final secs = int.tryParse(durMatch.group(2) ?? '0') ?? 0;
+        parsedAudioDurationSec = (mins * 60) + secs;
+      }
+    }
 
     if (!hasResolvedAudio &&
         (imgUrl == null || imgUrl.trim().isEmpty || imgUrl == 'null') &&

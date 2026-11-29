@@ -22,6 +22,8 @@ class PostsTab extends StatefulWidget {
   final int refreshVersion;
   final VoidCallback? onAddPostTap;
   final ValueChanged<int>? onPostsCountChanged;
+  final bool shrinkWrap;
+  final ScrollController? parentScrollController;
 
   const PostsTab({
     super.key,
@@ -30,6 +32,8 @@ class PostsTab extends StatefulWidget {
     this.refreshVersion = 0,
     this.onAddPostTap,
     this.onPostsCountChanged,
+    this.shrinkWrap = false,
+    this.parentScrollController,
   });
 
   @override
@@ -43,7 +47,6 @@ class _PostsTabState extends State<PostsTab>
   final _authService = GamerAuthService();
   final _blockService = BlockService();
   final _profileService = ProfileService();
-  final ScrollController _scrollController = ScrollController();
 
   Set<String> _blockedIds = {};
   List<ProfileFeedItem> _posts = [];
@@ -58,13 +61,17 @@ class _PostsTabState extends State<PostsTab>
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
+    widget.parentScrollController?.addListener(_onParentScroll);
     _initData();
   }
 
   @override
   void didUpdateWidget(covariant PostsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.parentScrollController != widget.parentScrollController) {
+      oldWidget.parentScrollController?.removeListener(_onParentScroll);
+      widget.parentScrollController?.addListener(_onParentScroll);
+    }
     if (oldWidget.user.uid != widget.user.uid) {
       _currentPage = 0;
       _hasMore = true;
@@ -78,18 +85,28 @@ class _PostsTabState extends State<PostsTab>
 
   @override
   void dispose() {
-    _scrollController.removeListener(_onScroll);
-    _scrollController.dispose();
+    widget.parentScrollController?.removeListener(_onParentScroll);
     super.dispose();
   }
 
-  void _onScroll() {
+  void _onParentScroll() {
     if (_isLoading || _isLoadingMore || !_hasMore) return;
-    if (!_scrollController.hasClients) return;
-    final threshold = _scrollController.position.maxScrollExtent - 250;
-    if (_scrollController.position.pixels >= threshold) {
+    final ctrl = widget.parentScrollController;
+    if (ctrl == null || !ctrl.hasClients) return;
+    final pos = ctrl.position;
+    if (pos.pixels >= pos.maxScrollExtent - 250) {
       _loadMorePosts();
     }
+  }
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (_isLoading || _isLoadingMore || !_hasMore) return false;
+    if (notification.metrics.axis == Axis.vertical &&
+        notification.metrics.pixels >=
+            notification.metrics.maxScrollExtent - 250) {
+      _loadMorePosts();
+    }
+    return false;
   }
 
   Future<void> _initData() async {
@@ -154,13 +171,132 @@ class _PostsTabState extends State<PostsTab>
     widget.onPostsCountChanged?.call(_posts.length);
   }
 
+  Widget _buildEmptyPostsContent() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 64),
+          Icon(
+            Icons.post_add_rounded,
+            color: ThemeService.textSecondary.withOpacity(0.75),
+            size: 48,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            widget.isOwnProfile
+                ? 'You haven\'t posted anything yet.'
+                : '@${widget.user.username} hasn\'t posted yet.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: ThemeService.textSecondary,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Share gameplay updates and squad room codes!',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: ThemeService.textSecondary.withOpacity(0.8),
+              fontSize: 12.5,
+            ),
+          ),
+          if (widget.isOwnProfile && widget.onAddPostTap != null) ...[
+            const SizedBox(height: 20),
+            Center(
+              child: ElevatedButton.icon(
+                onPressed: widget.onAddPostTap,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1877F2),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 22,
+                    vertical: 12,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                icon: const Icon(Icons.add_box_rounded, size: 19),
+                label: const Text(
+                  'Add Post',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 64),
+        ],
+      ),
+    );
+  }
+
+  GamerPost _resolveGamerPost(ProfileFeedItem item) {
+    final currentGamer = _authService.currentGamer;
+    final isCurrentUserPost = widget.isOwnProfile ||
+        (currentGamer != null &&
+            (item.userId == currentGamer.uid ||
+                (item.username.isNotEmpty &&
+                    item.username.toLowerCase() ==
+                        currentGamer.username.toLowerCase())));
+
+    final effectiveAvatar = isCurrentUserPost &&
+            (currentGamer?.photoUrl.isNotEmpty == true)
+        ? currentGamer!.photoUrl
+        : (widget.user.photoUrl.isNotEmpty &&
+                (item.userId == widget.user.uid ||
+                    (item.username.isNotEmpty &&
+                        item.username.toLowerCase() ==
+                            widget.user.username.toLowerCase()))
+            ? widget.user.photoUrl
+            : item.userPhoto);
+
+    return (item.originalPost != null)
+        ? item.originalPost!.copyWith(userPhoto: effectiveAvatar)
+        : GamerPost(
+            postId: item.id,
+            userId: item.userId,
+            username: item.username,
+            displayName: item.displayName,
+            userPhoto: effectiveAvatar,
+            text: item.text,
+            imageUrl: item.mediaUrl,
+            gameTag: item.gameTag,
+            likesCount: item.likesCount,
+            commentsCount: item.commentsCount,
+            isVerified: item.isVerified,
+            createdAt: item.createdAt,
+          );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
 
     if (_isLoading) {
-      return const Center(
-        child: CircularProgressIndicator(color: Color(0xFF1877F2)),
+      if (widget.shrinkWrap) {
+        return const Padding(
+          padding: EdgeInsets.symmetric(vertical: 64),
+          child: Center(
+            child: CircularProgressIndicator(color: Color(0xFF1877F2)),
+          ),
+        );
+      }
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: const [
+          SizedBox(height: 80),
+          Center(
+            child: CircularProgressIndicator(color: Color(0xFF1877F2)),
+          ),
+        ],
       );
     }
 
@@ -175,81 +311,28 @@ class _PostsTabState extends State<PostsTab>
     }).toList();
 
     if (items.isEmpty) {
+      if (widget.shrinkWrap) {
+        return _buildEmptyPostsContent();
+      }
       return RefreshIndicator(
         color: GamerTheme.accentGreen,
         onRefresh: () => _loadInitialPosts(forceRefresh: true),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.symmetric(horizontal: 24),
           children: [
-            const SizedBox(height: 64),
-            Icon(
-              Icons.post_add_rounded,
-              color: ThemeService.textSecondary.withOpacity(0.75),
-              size: 48,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              widget.isOwnProfile
-                  ? 'You haven\'t posted anything yet.'
-                  : '@${widget.user.username} hasn\'t posted yet.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: ThemeService.textSecondary,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Share gameplay updates and squad room codes!',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: ThemeService.textSecondary.withOpacity(0.8),
-                fontSize: 12.5,
-              ),
-            ),
-            if (widget.isOwnProfile && widget.onAddPostTap != null) ...[
-              const SizedBox(height: 20),
-              Center(
-                child: ElevatedButton.icon(
-                  onPressed: widget.onAddPostTap,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF1877F2),
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 22,
-                      vertical: 12,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  icon: const Icon(Icons.add_box_rounded, size: 19),
-                  label: const Text(
-                    'Add Post',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            _buildEmptyPostsContent(),
           ],
         ),
       );
     }
 
-    return RefreshIndicator(
-      color: GamerTheme.accentGreen,
-      onRefresh: () => _loadInitialPosts(forceRefresh: true),
-      child: ListView.builder(
-        controller: _scrollController,
-        physics: const AlwaysScrollableScrollPhysics(),
+    if (widget.shrinkWrap) {
+      return ListView.builder(
+        shrinkWrap: true,
+        primary: false,
+        physics: const NeverScrollableScrollPhysics(),
         itemCount: items.length + (_isLoadingMore ? 1 : 0),
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.only(top: 8, bottom: 32),
         itemBuilder: (context, index) {
           if (index >= items.length) {
             return const Padding(
@@ -266,47 +349,40 @@ class _PostsTabState extends State<PostsTab>
               ),
             );
           }
-
-          final item = items[index];
-
-          final currentGamer = _authService.currentGamer;
-          final isCurrentUserPost = widget.isOwnProfile ||
-              (currentGamer != null &&
-                  (item.userId == currentGamer.uid ||
-                      (item.username.isNotEmpty &&
-                          item.username.toLowerCase() ==
-                              currentGamer.username.toLowerCase())));
-
-          final effectiveAvatar = isCurrentUserPost &&
-                  (currentGamer?.photoUrl.isNotEmpty == true)
-              ? currentGamer!.photoUrl
-              : (widget.user.photoUrl.isNotEmpty &&
-                      (item.userId == widget.user.uid ||
-                          (item.username.isNotEmpty &&
-                              item.username.toLowerCase() ==
-                                  widget.user.username.toLowerCase()))
-                  ? widget.user.photoUrl
-                  : item.userPhoto);
-
-          final post = (item.originalPost != null)
-              ? item.originalPost!.copyWith(userPhoto: effectiveAvatar)
-              : GamerPost(
-                  postId: item.id,
-                  userId: item.userId,
-                  username: item.username,
-                  displayName: item.displayName,
-                  userPhoto: effectiveAvatar,
-                  text: item.text,
-                  imageUrl: item.mediaUrl,
-                  gameTag: item.gameTag,
-                  likesCount: item.likesCount,
-                  commentsCount: item.commentsCount,
-                  isVerified: item.isVerified,
-                  createdAt: item.createdAt,
-                );
-
-          return PostCard(post: post);
+          return PostCard(post: _resolveGamerPost(items[index]));
         },
+      );
+    }
+
+    return RefreshIndicator(
+      color: GamerTheme.accentGreen,
+      onRefresh: () => _loadInitialPosts(forceRefresh: true),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: ListView.builder(
+          key: PageStorageKey<String>('profile_posts_list_${widget.user.uid}'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          itemCount: items.length + (_isLoadingMore ? 1 : 0),
+          padding: const EdgeInsets.only(top: 8, bottom: 32),
+          itemBuilder: (context, index) {
+            if (index >= items.length) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(
+                  child: SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: GamerTheme.accentBlue,
+                    ),
+                  ),
+                ),
+              );
+            }
+            return PostCard(post: _resolveGamerPost(items[index]));
+          },
+        ),
       ),
     );
   }

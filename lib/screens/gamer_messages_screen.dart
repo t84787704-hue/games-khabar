@@ -136,6 +136,35 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       return;
     }
 
+    if (!user.allowDirectMessages) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'This gamer has disabled direct messages in their privacy settings.',
+            ),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return;
+    }
+
+    final allowedInDb = await _dmService.canUserReceiveDirectMessages(finalOtherId);
+    if (!allowedInDb) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'This gamer has disabled direct messages in their privacy settings.',
+            ),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return;
+    }
+
     if (!mounted) return;
     await Navigator.push(
       context,
@@ -610,26 +639,28 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                         const SizedBox(width: 4),
                         const Icon(Icons.verified, color: neonCyan, size: 14),
                       ],
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: gameColor.withOpacity(0.18),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          gameTag,
-                          style: TextStyle(
-                            color: gameColor,
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 0.5,
+                      if (u.showMainGameRank) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: gameColor.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            gameTag,
+                            style: TextStyle(
+                              color: gameColor,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.5,
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

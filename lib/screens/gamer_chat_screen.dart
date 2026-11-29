@@ -50,7 +50,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   final _imagePicker = ImagePicker();
 
   bool _initialLoad = true;
+  bool _hasCompletedInitialFetch = false;
+  List<ChatMessage> _loadedServerMessages = [];
   bool _isOtherUserOnline = false;
+  bool _otherUserShowOnlineLastSeen = true;
+  bool _otherUserAllowDirectMessages = true;
   DateTime? _otherUserLastSeenUtc;
   DateTime? _latestPartnerMessageUtc;
   Set<String> _myAliases = {};
@@ -63,6 +67,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   final List<_OptimisticMessage> _optimisticMessages = [];
   final Set<String> _deletedMessageIds = {};
   final Map<String, Map<String, List<String>>> _optimisticReactionsByMsgId = {};
+  final Map<String, File> _localAudioFilesByServerId = {};
+  final Map<String, File> _localImageFilesByServerId = {};
+  final Set<String> _markedUnreadPartnerIds = {};
   ChatMessage? _replyingToMessage;
   int _tempIdCounter = 0;
   int _lastMarkedUnreadCount = 0;
@@ -82,6 +89,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   VideoPlayerController? _activeAudioController;
   String? _activePlayingMessageKey;
+  int _audioPlaybackGeneration = 0;
   bool _isAudioPlaying = false;
   bool _isAudioLoading = false;
   Duration _audioPosition = Duration.zero;
@@ -90,9 +98,32 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   static const List<String> _quickReactionEmojis = [
     '👍', '❤️', '😂', '🔥', '😢', '🙏',
   ];
+  static const Map<String, List<String>> _reactionEmojiCategories = {
+    'Popular': [
+      '👍', '❤️', '😂', '🔥', '😢', '🙏', '😮', '🎉', '💯', '👏', '🙌', '✨',
+    ],
+    'Gaming & Esports': [
+      '🎮', '🏆', '👑', '⚡', '🎯', '🕹️', '⚔️', '🛡️', '💣', '🚀', '💎', '🥇',
+      '🎖️', '🏅', '🔫', '🪂', '🏎️', '🎲',
+    ],
+    'Expressions & Vibes': [
+      '😎', '🤣', '😍', '🤩', '🥳', '🤯', '😤', '😡', '🤬', '😱', '🥶', '🥵',
+      '🤡', '👻', '💀', '☠️', '👽', '🤖', '😈', '🫡', '🤫', '🤔', '🤨', '🙄',
+      '😴', '🥱', '🥴', '🥹',
+    ],
+    'Gestures & Hype': [
+      '🤝', '👊', '✌️', '🤞', '🤟', '🤘', '👌', '🤌', '💪', '🫶', '👀', '🧠',
+      '🫀', '💥', '💫', '⭐', '🌟', '❤️‍🔥', '💔', '💢', '💤', '🐐', '🫡', '🙌',
+    ],
+  };
   static const List<String> _extendedReactionEmojis = [
-    '👍', '❤️', '😂', '🔥', '😢', '🙏', '😮', '🎉', '💯',
-    '👏', '🎮', '🏆', '⚡', '😎', '🤝', '🫡', '💀', '👑',
+    '👍', '❤️', '😂', '🔥', '😢', '🙏', '😮', '🎉', '💯', '👏', '🙌', '✨',
+    '🎮', '🏆', '👑', '⚡', '🎯', '🕹️', '⚔️', '🛡️', '💣', '🚀', '💎', '🥇',
+    '🎖️', '🏅', '🔫', '🪂', '🏎️', '🎲', '😎', '🤣', '😍', '🤩', '🥳', '🤯',
+    '😤', '😡', '🤬', '😱', '🥶', '🥵', '🤡', '👻', '💀', '☠️', '👽', '🤖',
+    '😈', '🫡', '🤫', '🤔', '🤨', '🙄', '😴', '🥱', '🥴', '🥹', '🤝', '👊',
+    '✌️', '🤞', '🤟', '🤘', '👌', '🤌', '💪', '🫶', '👀', '🧠', '🫀', '💥',
+    '💫', '⭐', '🌟', '❤️‍🔥', '💔', '💢', '💤', '🐐',
   ];
 
   static const Color neonBlue = Color(0xFF1877F2);
@@ -109,6 +140,16 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     _effectiveOtherId = widget.otherUserId;
     _otherUserPhoto =
         DirectMessageService.normalizeAvatarUrl(widget.otherUserPhoto);
+    final cached = _dmService.getCachedMessages(
+      userId1: _effectiveMyId,
+      userId2: _effectiveOtherId,
+    );
+    if (cached.isNotEmpty) {
+      _loadedServerMessages = List<ChatMessage>.from(cached);
+      _hasCompletedInitialFetch = true;
+      _initialLoad = false;
+      _scrollToBottom(animate: false);
+    }
     _chatStream = _dmService.getMessagesStream(
       userId1: _effectiveMyId,
       userId2: _effectiveOtherId,
@@ -177,31 +218,44 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       );
 
       if (mounted) {
-        final online = status['isOnline'] == true ||
-            DirectMessageService.isTimestampRecentlyActive(
-              _latestPartnerMessageUtc,
-            );
-        final DateTime? fetchedLastSeen = status['lastSeen'] is DateTime
-            ? (status['lastSeen'] as DateTime)
-            : _latestPartnerMessageUtc;
+        final showOnlineLastSeen = status['showOnlineLastSeen'] != false;
+        final allowDirectMessages = status['allowDirectMessages'] != false;
+        final online = showOnlineLastSeen &&
+            (status['isOnline'] == true ||
+                DirectMessageService.isTimestampRecentlyActive(
+                  _latestPartnerMessageUtc,
+                ));
+        final DateTime? fetchedLastSeen = showOnlineLastSeen
+            ? (status['lastSeen'] is DateTime
+                ? (status['lastSeen'] as DateTime)
+                : _latestPartnerMessageUtc)
+            : null;
         final fetchedPhoto = DirectMessageService.normalizeAvatarUrl(
           status['photo']?.toString(),
         );
         final shouldUpdatePhoto =
             fetchedPhoto.isNotEmpty && fetchedPhoto != _otherUserPhoto;
-        final shouldUpdateLastSeen = fetchedLastSeen != null &&
-            (_otherUserLastSeenUtc == null ||
-                fetchedLastSeen
-                        .difference(_otherUserLastSeenUtc!)
-                        .inSeconds
-                        .abs() >=
-                    5);
+        final shouldUpdateLastSeen = showOnlineLastSeen
+            ? (fetchedLastSeen != null &&
+                (_otherUserLastSeenUtc == null ||
+                    fetchedLastSeen
+                            .difference(_otherUserLastSeenUtc!)
+                            .inSeconds
+                            .abs() >=
+                        5))
+            : (_otherUserLastSeenUtc != null);
         if (_isOtherUserOnline != online ||
+            _otherUserShowOnlineLastSeen != showOnlineLastSeen ||
+            _otherUserAllowDirectMessages != allowDirectMessages ||
             shouldUpdatePhoto ||
             shouldUpdateLastSeen) {
           setState(() {
             _isOtherUserOnline = online;
-            if (fetchedLastSeen != null) {
+            _otherUserShowOnlineLastSeen = showOnlineLastSeen;
+            _otherUserAllowDirectMessages = allowDirectMessages;
+            if (!showOnlineLastSeen) {
+              _otherUserLastSeenUtc = null;
+            } else if (fetchedLastSeen != null) {
               _otherUserLastSeenUtc = fetchedLastSeen;
             }
             if (shouldUpdatePhoto) {
@@ -219,14 +273,24 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
 
     if (sourceUid.isNotEmpty) {
-      final myAliases = await _dmService.getUserAliases(sourceUid);
-      final myTableId = await _dmService.resolveToTableId(sourceUid);
-      final otherTableId = await _dmService.ensureUserRecordLinked(
-        widget.otherUserId,
-        fallbackDisplayName: widget.otherUserName,
-        fallbackPhotoUrl:
-            _otherUserPhoto.isNotEmpty ? _otherUserPhoto : widget.otherUserPhoto,
-      );
+      final prevMyId = _effectiveMyId;
+      final prevOtherId = _effectiveOtherId;
+
+      final results = await Future.wait<dynamic>([
+        _dmService.getUserAliases(sourceUid),
+        _dmService.resolveToTableId(sourceUid),
+        _dmService.ensureUserRecordLinked(
+          widget.otherUserId,
+          fallbackDisplayName: widget.otherUserName,
+          fallbackPhotoUrl:
+              _otherUserPhoto.isNotEmpty ? _otherUserPhoto : widget.otherUserPhoto,
+        ),
+      ]);
+
+      final myAliases = results[0] as Set<String>;
+      final myTableId = (results[1] as String).trim();
+      final otherTableId = (results[2] as String).trim();
+
       if (mounted) {
         setState(() {
           _myAliases = myAliases;
@@ -236,14 +300,43 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             _myAliases.add(myTableId.toLowerCase());
           }
           if (otherTableId.isNotEmpty) _effectiveOtherId = otherTableId;
-          _chatStream = _dmService.getMessagesStream(
-            userId1: _effectiveMyId,
-            userId2: _effectiveOtherId,
-          );
+
+          if (_loadedServerMessages.isEmpty) {
+            final newlyCached = _dmService.getCachedMessages(
+              userId1: _effectiveMyId,
+              userId2: _effectiveOtherId,
+            );
+            if (newlyCached.isNotEmpty) {
+              _loadedServerMessages = List<ChatMessage>.from(newlyCached);
+              _hasCompletedInitialFetch = true;
+            }
+          }
+
+          final idsChanged = _effectiveMyId.toLowerCase() !=
+                  prevMyId.toLowerCase() ||
+              _effectiveOtherId.toLowerCase() != prevOtherId.toLowerCase();
+          if (idsChanged) {
+            _chatStream = _dmService.getMessagesStream(
+              userId1: _effectiveMyId,
+              userId2: _effectiveOtherId,
+            );
+          }
         });
         _fetchOtherUserStatus();
+        unawaited(_markAsRead());
       }
     }
+  }
+
+  @override
+  void deactivate() {
+    if (_isAudioPlaying || _activeAudioController != null) {
+      unawaited(_stopAudioPlayback());
+    }
+    if (_isRecordingVoice) {
+      unawaited(_cancelVoiceRecording());
+    }
+    super.deactivate();
   }
 
   @override
@@ -275,6 +368,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   void _disposeAudioController() {
+    _audioPlaybackGeneration++;
     final ctrl = _activeAudioController;
     _activeAudioController = null;
     _activePlayingMessageKey = null;
@@ -290,6 +384,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   Future<void> _stopAudioPlayback() async {
+    _audioPlaybackGeneration++;
     final ctrl = _activeAudioController;
     _activeAudioController = null;
     _activePlayingMessageKey = null;
@@ -318,6 +413,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final playing = val.isPlaying;
 
     if (dur.inMilliseconds > 0 &&
+        pos.inMilliseconds > 0 &&
         pos.inMilliseconds >= dur.inMilliseconds - 120 &&
         !playing) {
       ctrl.seekTo(Duration.zero);
@@ -330,7 +426,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     }
 
     if (_isAudioPlaying != playing ||
-        (_audioPosition.inMilliseconds - pos.inMilliseconds).abs() >= 150 ||
+        (_audioPosition.inMilliseconds - pos.inMilliseconds).abs() >= 120 ||
         _audioDuration != dur) {
       setState(() {
         _isAudioPlaying = playing;
@@ -353,7 +449,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     _OptimisticMessage? opt,
   ) async {
     final key = _messageAudioKey(m, opt);
-    final localAudioFile = opt?.localAudioFile;
+    final localAudioFile = opt?.localAudioFile ??
+        (m.id.isNotEmpty ? _localAudioFilesByServerId[m.id] : null);
     final audioUrl = m.resolvedAudioUrl.isNotEmpty
         ? m.resolvedAudioUrl
         : (opt?.uploadedAudioUrl ?? '');
@@ -375,51 +472,58 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     }
 
     await _stopAudioPlayback();
+    final int currentGeneration = ++_audioPlaybackGeneration;
 
-      final hasLocalFile = localAudioFile != null &&
-          await localAudioFile.exists() &&
-          await localAudioFile.length() > 0;
-      if (!hasLocalFile && audioUrl.isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Audio file is unavailable.'),
-              backgroundColor: Color(0xFFFF4655),
-            ),
-          );
-        }
+    final hasLocalFile = localAudioFile != null &&
+        await localAudioFile.exists() &&
+        await localAudioFile.length() > 0;
+    if (!hasLocalFile && audioUrl.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Audio file is unavailable.'),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!mounted || currentGeneration != _audioPlaybackGeneration) return;
+
+    final fallbackDurationSec =
+        m.audioDurationSec ?? opt?.audioDurationSec ?? 0;
+    setState(() {
+      _activePlayingMessageKey = key;
+      _isAudioLoading = true;
+      _isAudioPlaying = false;
+      _audioPosition = Duration.zero;
+      _audioDuration = Duration(seconds: fallbackDurationSec);
+    });
+
+    try {
+      final VideoPlayerController controller = hasLocalFile
+          ? VideoPlayerController.file(localAudioFile!)
+          : VideoPlayerController.networkUrl(Uri.parse(audioUrl));
+
+      _activeAudioController = controller;
+      await controller.initialize();
+
+      if (!mounted ||
+          currentGeneration != _audioPlaybackGeneration ||
+          _activePlayingMessageKey != key) {
+        await controller.dispose();
         return;
       }
 
-      final fallbackDurationSec =
-          m.audioDurationSec ?? opt?.audioDurationSec ?? 0;
-      setState(() {
-        _activePlayingMessageKey = key;
-        _isAudioLoading = true;
-        _isAudioPlaying = false;
-        _audioPosition = Duration.zero;
-        _audioDuration = Duration(seconds: fallbackDurationSec);
-      });
+      await controller.setVolume(1.0);
+      controller.addListener(_onAudioControllerUpdate);
+      final initializedDuration = controller.value.duration;
+      await controller.play();
 
-      try {
-        final VideoPlayerController controller = hasLocalFile
-            ? VideoPlayerController.file(localAudioFile!)
-            : VideoPlayerController.networkUrl(Uri.parse(audioUrl));
-
-        _activeAudioController = controller;
-        await controller.initialize();
-        await controller.setVolume(1.0);
-
-        if (!mounted || _activePlayingMessageKey != key) {
-          await controller.dispose();
-          return;
-        }
-
-        controller.addListener(_onAudioControllerUpdate);
-        final initializedDuration = controller.value.duration;
-        await controller.play();
-
-      if (mounted && _activePlayingMessageKey == key) {
+      if (mounted &&
+          currentGeneration == _audioPlaybackGeneration &&
+          _activePlayingMessageKey == key) {
         setState(() {
           _isAudioLoading = false;
           _isAudioPlaying = true;
@@ -430,14 +534,16 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       }
     } catch (e) {
       debugPrint('[GamerChatScreen] Audio playback error: $e');
-      await _stopAudioPlayback();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Unable to play voice message.'),
-            backgroundColor: Color(0xFFFF4655),
-          ),
-        );
+      if (currentGeneration == _audioPlaybackGeneration) {
+        await _stopAudioPlayback();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Unable to play voice message.'),
+              backgroundColor: Color(0xFFFF4655),
+            ),
+          );
+        }
       }
     }
   }
@@ -519,6 +625,18 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         SnackBar(
           content: Text('cannot_message_self'.tr()),
           backgroundColor: const Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
+    if (!_otherUserAllowDirectMessages) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This gamer has disabled direct messages in their privacy settings.',
+          ),
+          backgroundColor: Color(0xFFFF4655),
         ),
       );
       return;
@@ -871,6 +989,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       if (opt.serverId != null &&
           opt.serverId!.isNotEmpty &&
           serverIds.contains(opt.serverId!.toLowerCase())) {
+        if (opt.localAudioFile != null) {
+          _localAudioFilesByServerId[opt.serverId!] = opt.localAudioFile!;
+        }
+        if (opt.localImageFile != null) {
+          _localImageFilesByServerId[opt.serverId!] = opt.localImageFile!;
+        }
         if (_activePlayingMessageKey == opt.tempId) {
           _activePlayingMessageKey = opt.serverId;
         }
@@ -928,9 +1052,20 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         }
         if (matchedIndex != -1) {
           final matchedSrv = filteredServer[matchedIndex];
-          if (matchedSrv.id.isNotEmpty &&
-              _activePlayingMessageKey == opt.tempId) {
-            _activePlayingMessageKey = matchedSrv.id;
+          if (matchedSrv.id.isNotEmpty) {
+            if (opt.localAudioFile != null) {
+              _localAudioFilesByServerId[matchedSrv.id] = opt.localAudioFile!;
+            }
+            if (opt.localImageFile != null) {
+              _localImageFilesByServerId[matchedSrv.id] = opt.localImageFile!;
+            }
+            final existingReaction = _optimisticReactionsByMsgId[opt.tempId];
+            if (existingReaction != null) {
+              _optimisticReactionsByMsgId[matchedSrv.id] = existingReaction;
+            }
+            if (_activePlayingMessageKey == opt.tempId) {
+              _activePlayingMessageKey = matchedSrv.id;
+            }
           }
           matchedServerIndices.add(matchedIndex);
           _optimisticMessages.removeWhere((item) => item.tempId == opt.tempId);
@@ -1087,6 +1222,18 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       return;
     }
 
+    if (!_otherUserAllowDirectMessages) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This gamer has disabled direct messages in their privacy settings.',
+          ),
+          backgroundColor: Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
     final replyTarget = _replyingToMessage;
     final replyToId = replyTarget?.id;
     final replyToText =
@@ -1148,6 +1295,18 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         SnackBar(
           content: Text('cannot_message_self'.tr()),
           backgroundColor: const Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
+    if (!_otherUserAllowDirectMessages) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This gamer has disabled direct messages in their privacy settings.',
+          ),
+          backgroundColor: Color(0xFFFF4655),
         ),
       );
       return;
@@ -1423,6 +1582,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               entry.audioDurationSec ??
               entry.message.audioDurationSec;
           if (persisted.id.isNotEmpty) {
+            if (entry.localAudioFile != null) {
+              _localAudioFilesByServerId[persisted.id] = entry.localAudioFile!;
+            }
+            if (entry.localImageFile != null) {
+              _localImageFilesByServerId[persisted.id] = entry.localImageFile!;
+            }
             final existingOptimisticReaction =
                 _optimisticReactionsByMsgId[entry.tempId];
             if (existingOptimisticReaction != null) {
@@ -1595,24 +1760,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           : (!msgId.startsWith('temp_') ? msgId : '');
 
       if (serverTargetId.isNotEmpty) {
-        bool deleted = false;
-        try {
-          await SupabaseService.client
-              .from('direct_messages')
-              .delete()
-              .eq('id', serverTargetId);
-          deleted = true;
-        } catch (_) {}
-
-        if (!deleted) {
-          try {
-            await SupabaseService.client
-                .from('messages')
-                .delete()
-                .eq('id', serverTargetId);
-            deleted = true;
-          } catch (_) {}
-        }
+        await _dmService.deleteMessage(serverTargetId);
       }
 
       if (mounted) {
@@ -1652,69 +1800,135 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   void _showExtendedEmojiReactionPicker(ChatMessage m) {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: ThemeService.card,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 36,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(
-                  color: ThemeService.border,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              Text(
-                'React with Emoji',
-                style: TextStyle(
-                  color: ThemeService.textPrimary,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 15,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                alignment: WrapAlignment.center,
-                children: _extendedReactionEmojis.map((emoji) {
-                  final isSelected = _hasMyReactionForEmoji(m, emoji);
-                  return InkWell(
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      _toggleReaction(m, emoji);
-                    },
-                    borderRadius: BorderRadius.circular(14),
-                    child: Container(
-                      width: 48,
-                      height: 48,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? neonBlue.withOpacity(0.25)
-                            : ThemeService.cardSecondary,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: isSelected ? neonCyan : ThemeService.border,
-                          width: isSelected ? 1.5 : 1,
+      builder: (ctx) {
+        final maxSheetHeight = MediaQuery.of(ctx).size.height * 0.68;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxSheetHeight),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: ThemeService.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const SizedBox(width: 28),
+                      Text(
+                        'React with Emoji',
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15.5,
                         ),
                       ),
-                      child: Text(emoji, style: const TextStyle(fontSize: 23)),
+                      InkWell(
+                        onTap: () => Navigator.pop(ctx),
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.close_rounded,
+                            color: ThemeService.textSecondary,
+                            size: 20,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: _reactionEmojiCategories.entries.map((entry) {
+                          final categoryTitle = entry.key;
+                          final emojis = entry.value;
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 4,
+                                    bottom: 8,
+                                  ),
+                                  child: Text(
+                                    categoryTitle,
+                                    style: TextStyle(
+                                      color: ThemeService.textSecondary,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12,
+                                      letterSpacing: 0.3,
+                                    ),
+                                  ),
+                                ),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 10,
+                                  children: emojis.map((emoji) {
+                                    final isSelected =
+                                        _hasMyReactionForEmoji(m, emoji);
+                                    return InkWell(
+                                      onTap: () {
+                                        Navigator.pop(ctx);
+                                        _toggleReaction(m, emoji);
+                                      },
+                                      borderRadius: BorderRadius.circular(14),
+                                      child: Container(
+                                        width: 48,
+                                        height: 48,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: isSelected
+                                              ? neonBlue.withOpacity(0.25)
+                                              : ThemeService.cardSecondary,
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          border: Border.all(
+                                            color: isSelected
+                                                ? neonCyan
+                                                : ThemeService.border,
+                                            width: isSelected ? 1.5 : 1,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          emoji,
+                                          style: const TextStyle(fontSize: 23),
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
                     ),
-                  );
-                }).toList(),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1961,6 +2175,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     if (messages.isEmpty) return;
     DateTime? latestPartnerUtc;
     int unreadPartnerCount = 0;
+    bool hasNewUnreadId = false;
     for (int i = messages.length - 1; i >= 0; i--) {
       final m = messages[i];
       final sLower = m.senderId.toLowerCase();
@@ -1970,19 +2185,26 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           sLower == SupabaseService.toUuid(myUid).toLowerCase();
       if (!isMyMsg) {
         latestPartnerUtc ??= m.createdAt.toUtc();
-        if (!m.isRead) unreadPartnerCount++;
+        if (!m.isSeen) {
+          unreadPartnerCount++;
+          if (m.id.isNotEmpty && !_markedUnreadPartnerIds.contains(m.id)) {
+            _markedUnreadPartnerIds.add(m.id);
+            hasNewUnreadId = true;
+          }
+        }
       }
     }
 
-    if (unreadPartnerCount > 0 &&
-        unreadPartnerCount != _lastMarkedUnreadCount) {
+    if ((unreadPartnerCount > 0 &&
+            unreadPartnerCount != _lastMarkedUnreadCount) ||
+        hasNewUnreadId) {
       _lastMarkedUnreadCount = unreadPartnerCount;
       unawaited(_markAsRead());
     } else if (unreadPartnerCount == 0) {
       _lastMarkedUnreadCount = 0;
     }
 
-    if (latestPartnerUtc != null) {
+    if (latestPartnerUtc != null && _otherUserShowOnlineLastSeen) {
       _latestPartnerMessageUtc = latestPartnerUtc;
       if (_otherUserLastSeenUtc == null ||
           latestPartnerUtc.isAfter(_otherUserLastSeenUtc!)) {
@@ -1991,7 +2213,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       if (DirectMessageService.isTimestampRecentlyActive(latestPartnerUtc) &&
           !_isOtherUserOnline) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && !_isOtherUserOnline) {
+          if (mounted && !_isOtherUserOnline && _otherUserShowOnlineLastSeen) {
             setState(() => _isOtherUserOnline = true);
           }
         });
@@ -2051,7 +2273,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                             ),
                           ),
                         ),
-                        if (_isOtherUserOnline)
+                        if (_otherUserShowOnlineLastSeen && _isOtherUserOnline)
                           Positioned(
                             bottom: 0,
                             right: 0,
@@ -2105,22 +2327,25 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                               ],
                             ],
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            DirectMessageService.formatLastSeen(
-                              _otherUserLastSeenUtc ?? _latestPartnerMessageUtc,
-                              isOnline: _isOtherUserOnline,
+                          if (_otherUserShowOnlineLastSeen) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              DirectMessageService.formatLastSeen(
+                                _otherUserLastSeenUtc ??
+                                    _latestPartnerMessageUtc,
+                                isOnline: _isOtherUserOnline,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: _isOtherUserOnline
+                                    ? neonGreen
+                                    : ThemeService.textSecondary,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 11,
+                              ),
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: _isOtherUserOnline
-                                  ? neonGreen
-                                  : ThemeService.textSecondary,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 11,
-                            ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -2135,15 +2360,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 child: StreamBuilder<List<ChatMessage>>(
                   stream: _chatStream,
                   builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting &&
-                        _initialLoad &&
-                        _optimisticMessages.isEmpty) {
-                      return const Center(
-                        child: CircularProgressIndicator(color: neonCyan),
-                      );
+                    if (snapshot.hasData) {
+                      _loadedServerMessages = snapshot.data!;
+                      _hasCompletedInitialFetch = true;
                     }
 
-                    final serverMessages = snapshot.data ?? [];
+                    final serverMessages =
+                        snapshot.data ?? _loadedServerMessages;
                     _checkRecentPartnerActivityFromMessages(
                       serverMessages,
                       myUid,
@@ -2153,10 +2376,23 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                       myUid,
                     );
 
-                    if (_initialLoad &&
-                        (snapshot.hasData || _optimisticMessages.isNotEmpty)) {
+                    // While initial chat history is still loading, never show the empty prompt
+                    final isWaitingInitialHistory = !_hasCompletedInitialFetch ||
+                        (snapshot.connectionState == ConnectionState.waiting &&
+                            _loadedServerMessages.isEmpty &&
+                            !snapshot.hasData);
+
+                    if (isWaitingInitialHistory && messages.isEmpty) {
+                      return const Center(
+                        child: CircularProgressIndicator(color: neonCyan),
+                      );
+                    }
+
+                    if (_initialLoad && messages.isNotEmpty) {
                       _initialLoad = false;
                       _scrollToBottom(animate: false);
+                    } else if (_initialLoad && _hasCompletedInitialFetch) {
+                      _initialLoad = false;
                     }
 
                     if (messages.isEmpty) {
@@ -2744,9 +2980,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                         const SizedBox(width: 4),
                         Text(
                           isUploading
-                              ? ((opt?.uploadedAudioUrl ?? '').trim().isNotEmpty
-                                  ? 'Saving voice...'
-                                  : 'Uploading voice...')
+                              ? 'Sending'
                               : (hasFailed ? 'Send failed' : displayDuration),
                           style: TextStyle(
                             color: isMyMsg
@@ -2780,14 +3014,17 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         opt != null && opt.isSending && opt.isImageMessage;
     final isUploadingAudio =
         opt != null && opt.isSending && opt.isAudioMessage;
-    final localFile = opt?.localImageFile;
+    final localFile = opt?.localImageFile ??
+        (m.id.isNotEmpty ? _localImageFilesByServerId[m.id] : null);
+    final localAudioFile = opt?.localAudioFile ??
+        (m.id.isNotEmpty ? _localAudioFilesByServerId[m.id] : null);
     final imageUrl = m.resolvedImageUrl.isNotEmpty
         ? m.resolvedImageUrl
         : (opt?.uploadedImageUrl ?? '');
     final audioUrl = m.resolvedAudioUrl.isNotEmpty
         ? m.resolvedAudioUrl
         : (opt?.uploadedAudioUrl ?? '');
-    final hasAudio = opt?.localAudioFile != null ||
+    final hasAudio = localAudioFile != null ||
         audioUrl.isNotEmpty ||
         m.hasAudio ||
         m.messageType == 'audio';
@@ -3230,6 +3467,45 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   Widget _buildInputBar() {
+    if (!_otherUserAllowDirectMessages) {
+      return Container(
+        width: double.infinity,
+        padding: EdgeInsets.only(
+          left: 16,
+          right: 16,
+          top: 14,
+          bottom: MediaQuery.of(context).padding.bottom + 14,
+        ),
+        decoration: BoxDecoration(
+          color: ThemeService.card,
+          border:
+              Border(top: BorderSide(color: ThemeService.border, width: 0.8)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(
+              Icons.speaker_notes_off_rounded,
+              color: Color(0xFFFF4655),
+              size: 18,
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'This gamer has disabled direct messages in their privacy settings.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: ThemeService.textSecondary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       padding: EdgeInsets.only(
         left: 14,

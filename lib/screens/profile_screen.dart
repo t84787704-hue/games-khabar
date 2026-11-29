@@ -208,6 +208,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
       privacy['allow_challenges'] ?? currentGamer?.allowChallenges,
       defaultValue: true,
     );
+    bool showGcoinsBalance = _parsePrivacyBool(
+      privacy['show_gcoins_balance'] ?? currentGamer?.showGcoinsBalance,
+      defaultValue: true,
+    );
+    bool showMainGameRank = _parsePrivacyBool(
+      privacy['show_main_game_rank'] ?? currentGamer?.showMainGameRank,
+      defaultValue: true,
+    );
+    bool showOnlineLastSeen = _parsePrivacyBool(
+      privacy['show_online_last_seen'] ?? currentGamer?.showOnlineLastSeen,
+      defaultValue: true,
+    );
+    bool allowDirectMessages = _parsePrivacyBool(
+      privacy['allow_direct_messages'] ?? currentGamer?.allowDirectMessages,
+      defaultValue: true,
+    );
 
     bool isSaving = false;
     bool didFetchInitial = false;
@@ -228,7 +244,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   row = await SupabaseService.client
                       .from('profiles')
                       .select(
-                        'is_private, show_game_uid, show_match_stats, show_squad, show_allies, allow_challenges',
+                        'is_private, show_game_uid, show_match_stats, show_squad, show_allies, allow_challenges, show_gcoins_balance, show_main_game_rank, show_online_last_seen, allow_direct_messages',
                       )
                       .eq('id', currentUserId)
                       .maybeSingle();
@@ -240,41 +256,92 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       .maybeSingle();
                 }
 
-                if (row == null) {
-                  try {
-                    row = await SupabaseService.client
-                        .from('users')
-                        .select()
-                        .or('id.eq.$currentUserId,uid.eq.$currentUserId')
-                        .maybeSingle();
-                  } catch (_) {}
+                Map<String, dynamic>? userRow;
+                try {
+                  userRow = await SupabaseService.client
+                      .from('users')
+                      .select()
+                      .or('id.eq.$currentUserId,uid.eq.$currentUserId')
+                      .maybeSingle();
+                } catch (_) {}
+
+                final rowPriv = (row != null && row['privacy_settings'] is Map)
+                    ? Map<String, dynamic>.from(row['privacy_settings'])
+                    : <String, dynamic>{};
+                final userPriv =
+                    (userRow != null && userRow['privacy_settings'] is Map)
+                        ? Map<String, dynamic>.from(userRow['privacy_settings'])
+                        : <String, dynamic>{};
+
+                dynamic pickKey(String key, [String? altKey]) {
+                  if (row != null && row[key] != null) return row[key];
+                  if (altKey != null && row != null && row[altKey] != null) {
+                    return row[altKey];
+                  }
+                  if (rowPriv[key] != null) return rowPriv[key];
+                  if (altKey != null && rowPriv[altKey] != null) {
+                    return rowPriv[altKey];
+                  }
+                  if (userRow != null && userRow[key] != null) {
+                    return userRow[key];
+                  }
+                  if (altKey != null &&
+                      userRow != null &&
+                      userRow[altKey] != null) {
+                    return userRow[altKey];
+                  }
+                  if (userPriv[key] != null) return userPriv[key];
+                  if (altKey != null && userPriv[altKey] != null) {
+                    return userPriv[altKey];
+                  }
+                  if (privacy[key] != null) return privacy[key];
+                  if (altKey != null && privacy[altKey] != null) {
+                    return privacy[altKey];
+                  }
+                  return null;
                 }
 
-                if (row != null && sheetCtx.mounted) {
+                if ((row != null || userRow != null) && sheetCtx.mounted) {
                   setSheetState(() {
                     isPrivate = _parsePrivacyBool(
-                      row!['is_private'],
+                      pickKey('is_private'),
                       defaultValue: isPrivate,
                     );
                     showUid = _parsePrivacyBool(
-                      row['show_game_uid'],
+                      pickKey('show_game_uid', 'is_uid_public'),
                       defaultValue: showUid,
                     );
                     showStats = _parsePrivacyBool(
-                      row['show_match_stats'],
+                      pickKey('show_match_stats'),
                       defaultValue: showStats,
                     );
                     showSquad = _parsePrivacyBool(
-                      row['show_squad'] ?? row['show_followers'],
+                      pickKey('show_squad', 'show_followers'),
                       defaultValue: showSquad,
                     );
                     showAllies = _parsePrivacyBool(
-                      row['show_allies'] ?? row['show_following'],
+                      pickKey('show_allies', 'show_following'),
                       defaultValue: showAllies,
                     );
                     allowChallenges = _parsePrivacyBool(
-                      row['allow_challenges'],
+                      pickKey('allow_challenges'),
                       defaultValue: allowChallenges,
+                    );
+                    showGcoinsBalance = _parsePrivacyBool(
+                      pickKey('show_gcoins_balance', 'is_coins_public'),
+                      defaultValue: showGcoinsBalance,
+                    );
+                    showMainGameRank = _parsePrivacyBool(
+                      pickKey('show_main_game_rank', 'is_rank_public'),
+                      defaultValue: showMainGameRank,
+                    );
+                    showOnlineLastSeen = _parsePrivacyBool(
+                      pickKey('show_online_last_seen'),
+                      defaultValue: showOnlineLastSeen,
+                    );
+                    allowDirectMessages = _parsePrivacyBool(
+                      pickKey('allow_direct_messages'),
+                      defaultValue: allowDirectMessages,
                     );
                   });
                 }
@@ -414,7 +481,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ? null
                         : (val) => setSheetState(() => showStats = val),
                   ),
-                  Divider(color: borderDark, height: 1),
+                  Divider(color: ThemeService.border, height: 1),
 
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -436,7 +503,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ? null
                         : (val) => setSheetState(() => showSquad = val),
                   ),
-                  Divider(color: borderDark, height: 1),
+                  Divider(color: ThemeService.border, height: 1),
 
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -458,7 +525,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ? null
                         : (val) => setSheetState(() => showAllies = val),
                   ),
-                  Divider(color: borderDark, height: 1),
+                  Divider(color: ThemeService.border, height: 1),
 
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -480,6 +547,96 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ? null
                         : (val) => setSheetState(() => allowChallenges = val),
                   ),
+                  Divider(color: ThemeService.border, height: 1),
+
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFF1877F2),
+                    title: Text(
+                      'Show G-Coins Balance',
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      'Display your G-Coins balance on profile and About tab',
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
+                    ),
+                    value: showGcoinsBalance,
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setSheetState(() => showGcoinsBalance = val),
+                  ),
+                  Divider(color: ThemeService.border, height: 1),
+
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFF1877F2),
+                    title: Text(
+                      'Show Main Game & Rank',
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      'Display your primary game and rank badge on profile',
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
+                    ),
+                    value: showMainGameRank,
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setSheetState(() => showMainGameRank = val),
+                  ),
+                  Divider(color: ThemeService.border, height: 1),
+
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFF1877F2),
+                    title: Text(
+                      'Show Online & Last Seen Status',
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      'Show when you are online or your last seen time',
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
+                    ),
+                    value: showOnlineLastSeen,
+                    onChanged: isSaving
+                        ? null
+                        : (val) =>
+                            setSheetState(() => showOnlineLastSeen = val),
+                  ),
+                  Divider(color: ThemeService.border, height: 1),
+
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFF1877F2),
+                    title: Text(
+                      'Allow Direct Messages',
+                      style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      'Allow other gamers to send you direct messages',
+                      style: TextStyle(
+                          color: ThemeService.textSecondary, fontSize: 11.5),
+                    ),
+                    value: allowDirectMessages,
+                    onChanged: isSaving
+                        ? null
+                        : (val) =>
+                            setSheetState(() => allowDirectMessages = val),
+                  ),
                   const SizedBox(height: 18),
 
                   SizedBox(
@@ -496,7 +653,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ? null
                           : () async {
                               setSheetState(() => isSaving = true);
-                              final profileColumns = <String, dynamic>{
+                              final base6Columns = <String, dynamic>{
                                 'is_private': isPrivate,
                                 'show_game_uid': showUid,
                                 'show_match_stats': showStats,
@@ -504,49 +661,162 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 'show_allies': showAllies,
                                 'allow_challenges': allowChallenges,
                               };
+                              final all10Columns = <String, dynamic>{
+                                ...base6Columns,
+                                'show_gcoins_balance': showGcoinsBalance,
+                                'show_main_game_rank': showMainGameRank,
+                                'show_online_last_seen': showOnlineLastSeen,
+                                'allow_direct_messages': allowDirectMessages,
+                              };
                               final metaUpdated = <String, dynamic>{
-                                ...profileColumns,
+                                ...all10Columns,
                                 'show_followers': showSquad,
                                 'show_following': showAllies,
+                                'is_coins_public': showGcoinsBalance,
+                                'is_rank_public': showMainGameRank,
+                                'is_game_public': showMainGameRank,
+                                'is_uid_public': showUid,
                               };
 
                               try {
                                 if (currentUserId.isNotEmpty) {
-                                  final updatedRows = await SupabaseService
-                                      .client
-                                      .from('profiles')
-                                      .update(profileColumns)
-                                      .eq('id', currentUserId)
-                                      .select('id');
-                                  if ((updatedRows as List).isEmpty) {
-                                    await SupabaseService.client
+                                  // 1. Update public.profiles with all 10 privacy columns (fallback to base 6 + privacy_settings JSON if schema hasn't added the 4 new columns yet)
+                                  bool updatedAll10OnProfiles = false;
+                                  try {
+                                    final updatedRows = await SupabaseService
+                                        .client
                                         .from('profiles')
-                                        .upsert({
-                                      'id': currentUserId,
-                                      ...profileColumns,
-                                    });
+                                        .update(all10Columns)
+                                        .eq('id', currentUserId)
+                                        .select('id');
+                                    if ((updatedRows as List).isEmpty) {
+                                      await SupabaseService.client
+                                          .from('profiles')
+                                          .upsert({
+                                        'id': currentUserId,
+                                        ...all10Columns,
+                                      });
+                                    }
+                                    updatedAll10OnProfiles = true;
+                                  } catch (_) {
+                                    final updatedRows = await SupabaseService
+                                        .client
+                                        .from('profiles')
+                                        .update(base6Columns)
+                                        .eq('id', currentUserId)
+                                        .select('id');
+                                    if ((updatedRows as List).isEmpty) {
+                                      await SupabaseService.client
+                                          .from('profiles')
+                                          .upsert({
+                                        'id': currentUserId,
+                                        ...base6Columns,
+                                      });
+                                    }
+                                    // Best-effort individual column updates on profiles
+                                    for (final entry in <String, dynamic>{
+                                      'show_gcoins_balance': showGcoinsBalance,
+                                      'show_main_game_rank': showMainGameRank,
+                                      'show_online_last_seen':
+                                          showOnlineLastSeen,
+                                      'allow_direct_messages':
+                                          allowDirectMessages,
+                                      'privacy_settings': metaUpdated,
+                                    }.entries) {
+                                      try {
+                                        await SupabaseService.client
+                                            .from('profiles')
+                                            .update({entry.key: entry.value})
+                                            .eq('id', currentUserId);
+                                      } catch (_) {}
+                                    }
                                   }
 
-                                  // Mirror to users table best-effort if columns exist
+                                  if (updatedAll10OnProfiles) {
+                                    try {
+                                      await SupabaseService.client
+                                          .from('profiles')
+                                          .update({
+                                            'privacy_settings': metaUpdated,
+                                          })
+                                          .eq('id', currentUserId);
+                                    } catch (_) {}
+                                  }
+
+                                  // 2. Mirror to public.users table best-effort
                                   try {
                                     await SupabaseService.client
                                         .from('users')
                                         .update({
-                                      ...profileColumns,
+                                      ...all10Columns,
                                       'show_followers': showSquad,
                                       'show_following': showAllies,
+                                      'is_coins_public': showGcoinsBalance,
+                                      'is_rank_public': showMainGameRank,
+                                      'is_game_public': showMainGameRank,
+                                      'is_uid_public': showUid,
+                                      if (!showOnlineLastSeen)
+                                        'is_online': false,
                                     }).or(
                                             'id.eq.$currentUserId,uid.eq.$currentUserId');
                                   } catch (_) {
-                                    try {
-                                      await SupabaseService.client
-                                          .from('users')
-                                          .update({
+                                    for (final payload
+                                        in <Map<String, dynamic>>[
+                                      {
+                                        ...base6Columns,
+                                        'show_followers': showSquad,
+                                        'show_following': showAllies,
+                                      },
+                                      {
                                         'is_private': isPrivate,
                                         'show_followers': showSquad,
                                         'show_following': showAllies,
-                                      }).or(
-                                              'id.eq.$currentUserId,uid.eq.$currentUserId');
+                                      },
+                                      {
+                                        'privacy_settings': metaUpdated,
+                                      },
+                                      {
+                                        'is_coins_public': showGcoinsBalance,
+                                        'is_rank_public': showMainGameRank,
+                                        'is_game_public': showMainGameRank,
+                                        'is_uid_public': showUid,
+                                      },
+                                      {
+                                        'show_gcoins_balance':
+                                            showGcoinsBalance,
+                                        'show_main_game_rank': showMainGameRank,
+                                        'show_online_last_seen':
+                                            showOnlineLastSeen,
+                                        'allow_direct_messages':
+                                            allowDirectMessages,
+                                      },
+                                    ]) {
+                                      try {
+                                        await SupabaseService.client
+                                            .from('users')
+                                            .update(payload)
+                                            .or(
+                                              'id.eq.$currentUserId,uid.eq.$currentUserId',
+                                            );
+                                      } catch (_) {}
+                                    }
+                                  }
+
+                                  // 3. If show_online_last_seen was disabled, immediately set user offline in DB
+                                  if (!showOnlineLastSeen) {
+                                    try {
+                                      await SupabaseService.client
+                                          .from('profiles')
+                                          .update({'is_online': false})
+                                          .eq('id', currentUserId);
+                                    } catch (_) {}
+                                    try {
+                                      await SupabaseService.client
+                                          .from('users')
+                                          .update({'is_online': false})
+                                          .or(
+                                            'id.eq.$currentUserId,uid.eq.$currentUserId',
+                                          );
                                     } catch (_) {}
                                   }
                                 }
@@ -573,8 +843,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     showSquad: showSquad,
                                     showAllies: showAllies,
                                     allowChallenges: allowChallenges,
+                                    showGcoinsBalance: showGcoinsBalance,
+                                    showMainGameRank: showMainGameRank,
+                                    showOnlineLastSeen: showOnlineLastSeen,
+                                    allowDirectMessages: allowDirectMessages,
                                     isFollowersPublic: showSquad,
                                     isFollowingPublic: showAllies,
+                                    isCoinsPublic: showGcoinsBalance,
+                                    isRankPublic: showMainGameRank,
+                                    isGamePublic: showMainGameRank,
+                                    isUidPublic: showUid,
+                                    isOnline: showOnlineLastSeen
+                                        ? existingGamer.isOnline
+                                        : false,
                                   );
                                 }
 

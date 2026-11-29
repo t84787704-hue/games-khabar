@@ -22,6 +22,8 @@ class DirectMessageService {
 
   final _client = SupabaseService.client;
   static final Map<String, String> _resolvedUuidCache = {};
+  static final Map<String, Set<String>> _userAliasesCache = {};
+  static final Map<String, List<ChatMessage>> _conversationMessagesCache = {};
   DateTime? _lastPresenceUpdateUtc;
 
   static final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
@@ -32,6 +34,139 @@ class DirectMessageService {
   static const int onlineWindowMinutes = 2;
 
   String? lastSendErrorMessage;
+
+  static String _normalizeIdForCache(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return '';
+    final resolved = _resolvedUuidCache[clean] ??
+        _resolvedUuidCache[clean.toLowerCase()] ??
+        (_uuidRegex.hasMatch(clean) ? clean : SupabaseService.toUuid(clean));
+    return resolved.trim().toLowerCase();
+  }
+
+  static String _pairCacheKey(String id1, String id2) {
+    final a = id1.trim().toLowerCase();
+    final b = id2.trim().toLowerCase();
+    if (a.isEmpty || b.isEmpty) return '';
+    return a.compareTo(b) <= 0 ? '$a::$b' : '$b::$a';
+  }
+
+  Set<String> _knownUuidsSync(String rawId) {
+    final clean = rawId.trim();
+    if (clean.isEmpty) return {};
+    final set = <String>{};
+    if (_uuidRegex.hasMatch(clean)) {
+      set.add(clean);
+      set.add(clean.toLowerCase());
+    }
+    final deterministic = SupabaseService.toUuid(clean);
+    if (_uuidRegex.hasMatch(deterministic)) {
+      set.add(deterministic);
+      set.add(deterministic.toLowerCase());
+    }
+    final resolved =
+        _resolvedUuidCache[clean] ?? _resolvedUuidCache[clean.toLowerCase()];
+    if (resolved != null && _uuidRegex.hasMatch(resolved)) {
+      set.add(resolved);
+      set.add(resolved.toLowerCase());
+    }
+    final cachedAliases =
+        _userAliasesCache[clean] ?? _userAliasesCache[clean.toLowerCase()];
+    if (cachedAliases != null) {
+      for (final a in cachedAliases) {
+        if (_uuidRegex.hasMatch(a)) {
+          set.add(a);
+          set.add(a.toLowerCase());
+        }
+      }
+    }
+    return set;
+  }
+
+  List<ChatMessage> getCachedMessages({
+    required String userId1,
+    required String userId2,
+  }) {
+    if (userId1.trim().isEmpty || userId2.trim().isEmpty) return const [];
+    final candidates1 = <String>{
+      userId1.trim().toLowerCase(),
+      _normalizeIdForCache(userId1),
+      ..._knownUuidsSync(userId1).map((e) => e.toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+    final candidates2 = <String>{
+      userId2.trim().toLowerCase(),
+      _normalizeIdForCache(userId2),
+      ..._knownUuidsSync(userId2).map((e) => e.toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+
+    List<ChatMessage>? best;
+    for (final c1 in candidates1) {
+      for (final c2 in candidates2) {
+        final key = _pairCacheKey(c1, c2);
+        final cached = _conversationMessagesCache[key];
+        if (cached != null &&
+            cached.isNotEmpty &&
+            (best == null || cached.length > best.length)) {
+          best = cached;
+        }
+      }
+    }
+    return best != null ? List<ChatMessage>.unmodifiable(best) : const [];
+  }
+
+  void cacheMessagesForPair(
+    String userId1,
+    String userId2,
+    List<ChatMessage> messages, {
+    Set<String>? extraIds1,
+    Set<String>? extraIds2,
+  }) {
+    final ids1 = <String>{
+      userId1.trim().toLowerCase(),
+      _normalizeIdForCache(userId1),
+      ..._knownUuidsSync(userId1).map((e) => e.toLowerCase()),
+      if (extraIds1 != null) ...extraIds1.map((e) => e.trim().toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+    final ids2 = <String>{
+      userId2.trim().toLowerCase(),
+      _normalizeIdForCache(userId2),
+      ..._knownUuidsSync(userId2).map((e) => e.toLowerCase()),
+      if (extraIds2 != null) ...extraIds2.map((e) => e.trim().toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+
+    final snapshot = List<ChatMessage>.unmodifiable(messages);
+    for (final c1 in ids1) {
+      for (final c2 in ids2) {
+        if (c1 == c2) continue;
+        final key = _pairCacheKey(c1, c2);
+        if (key.isNotEmpty) {
+          _conversationMessagesCache[key] = snapshot;
+        }
+      }
+    }
+  }
+
+  void _upsertMessageInCache(ChatMessage message) {
+    if (message.senderId.isEmpty || message.receiverId.isEmpty) return;
+    final existing = List<ChatMessage>.from(
+      getCachedMessages(
+        userId1: message.senderId,
+        userId2: message.receiverId,
+      ),
+    );
+    final idx = message.id.isNotEmpty
+        ? existing.indexWhere(
+            (m) => m.id.toLowerCase() == message.id.toLowerCase(),
+          )
+        : -1;
+    if (idx >= 0) {
+      existing[idx] = message;
+    } else {
+      existing.add(message);
+      existing.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    }
+    cacheMessagesForPair(message.senderId, message.receiverId, existing);
+  }
 
   static String formatLastSeen(DateTime? lastSeenUtc, {bool isOnline = false}) {
     if (isOnline) return 'Online';
@@ -142,11 +277,141 @@ class DirectMessageService {
     return diffSeconds >= -300 && diffSeconds <= (windowMinutes * 60);
   }
 
+  static bool parsePrivacyFlag(dynamic val, {required bool defaultValue}) {
+    if (val == null) return defaultValue;
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    if (val is String) {
+      final s = val.trim().toLowerCase();
+      if (s == 'true' || s == '1' || s == 't' || s == 'yes') return true;
+      if (s == 'false' || s == '0' || s == 'f' || s == 'no') return false;
+    }
+    return defaultValue;
+  }
+
+  static bool extractShowOnlineLastSeen(
+    Map<String, dynamic>? row, {
+    bool defaultValue = true,
+  }) {
+    if (row == null) return defaultValue;
+    if (row.containsKey('show_online_last_seen') &&
+        row['show_online_last_seen'] != null) {
+      return parsePrivacyFlag(
+        row['show_online_last_seen'],
+        defaultValue: defaultValue,
+      );
+    }
+    if (row.containsKey('showOnlineLastSeen') &&
+        row['showOnlineLastSeen'] != null) {
+      return parsePrivacyFlag(
+        row['showOnlineLastSeen'],
+        defaultValue: defaultValue,
+      );
+    }
+    if (row['privacy_settings'] is Map) {
+      final priv = Map<String, dynamic>.from(row['privacy_settings']);
+      if (priv.containsKey('show_online_last_seen') &&
+          priv['show_online_last_seen'] != null) {
+        return parsePrivacyFlag(
+          priv['show_online_last_seen'],
+          defaultValue: defaultValue,
+        );
+      }
+    }
+    return defaultValue;
+  }
+
+  static bool extractAllowDirectMessages(
+    Map<String, dynamic>? row, {
+    bool defaultValue = true,
+  }) {
+    if (row == null) return defaultValue;
+    if (row.containsKey('allow_direct_messages') &&
+        row['allow_direct_messages'] != null) {
+      return parsePrivacyFlag(
+        row['allow_direct_messages'],
+        defaultValue: defaultValue,
+      );
+    }
+    if (row.containsKey('allowDirectMessages') &&
+        row['allowDirectMessages'] != null) {
+      return parsePrivacyFlag(
+        row['allowDirectMessages'],
+        defaultValue: defaultValue,
+      );
+    }
+    if (row['privacy_settings'] is Map) {
+      final priv = Map<String, dynamic>.from(row['privacy_settings']);
+      if (priv.containsKey('allow_direct_messages') &&
+          priv['allow_direct_messages'] != null) {
+        return parsePrivacyFlag(
+          priv['allow_direct_messages'],
+          defaultValue: defaultValue,
+        );
+      }
+    }
+    return defaultValue;
+  }
+
+  Future<bool> canUserReceiveDirectMessages(String targetUserId) async {
+    final cleanId = targetUserId.trim();
+    if (cleanId.isEmpty) return true;
+    final canonicalId = await resolveToTableId(cleanId);
+    final targetUuid = SupabaseService.toUuid(
+      canonicalId.isNotEmpty ? canonicalId : cleanId,
+    );
+
+    try {
+      Map<String, dynamic>? profRow;
+      try {
+        profRow = await _client
+            .from('profiles')
+            .select('allow_direct_messages, privacy_settings')
+            .eq('id', targetUuid)
+            .maybeSingle();
+      } catch (_) {
+        profRow = await _client
+            .from('profiles')
+            .select()
+            .eq('id', targetUuid)
+            .maybeSingle();
+      }
+      if (profRow != null &&
+          (profRow.containsKey('allow_direct_messages') ||
+              profRow['privacy_settings'] is Map)) {
+        final hasExplicit = profRow['allow_direct_messages'] != null ||
+            (profRow['privacy_settings'] is Map &&
+                (profRow['privacy_settings'] as Map)
+                        ['allow_direct_messages'] !=
+                    null);
+        if (hasExplicit) {
+          return extractAllowDirectMessages(profRow, defaultValue: true);
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final userRow = await _client
+          .from('users')
+          .select()
+          .or('id.eq.$targetUuid,uid.eq.$cleanId')
+          .maybeSingle();
+      if (userRow != null) {
+        return extractAllowDirectMessages(userRow, defaultValue: true);
+      }
+    } catch (_) {}
+
+    return true;
+  }
+
   static bool evaluateOnlineStatus(
     Map<String, dynamic>? row, {
     DateTime? latestActivityUtc,
     int windowMinutes = onlineWindowMinutes,
   }) {
+    if (!extractShowOnlineLastSeen(row, defaultValue: true)) {
+      return false;
+    }
     final bool explicitlyOffline =
         row != null && (row['is_online'] == false || row['isOnline'] == false);
     if (explicitlyOffline) {
@@ -237,6 +502,20 @@ class DirectMessageService {
   }
 
   Future<void> updateUserPresence({String? userId, bool force = false}) async {
+    final currentGamer = GamerAuthService().currentGamer;
+    final authMeta = _client.auth.currentUser?.userMetadata ?? {};
+    final metaPrivacy = (authMeta['privacy_settings'] is Map)
+        ? Map<String, dynamic>.from(authMeta['privacy_settings'])
+        : <String, dynamic>{};
+    final bool currentShowOnline = parsePrivacyFlag(
+      metaPrivacy['show_online_last_seen'] ?? currentGamer?.showOnlineLastSeen,
+      defaultValue: true,
+    );
+    // Pause/skip broadcasting live online presence when show_online_last_seen is false
+    if (!currentShowOnline) {
+      return;
+    }
+
     final nowUtc = DateTime.now().toUtc();
     if (!force &&
         _lastPresenceUpdateUtc != null &&
@@ -244,7 +523,7 @@ class DirectMessageService {
       return;
     }
     final authUid = _client.auth.currentUser?.id ?? '';
-    final gamerUid = GamerAuthService().currentGamer?.uid ?? '';
+    final gamerUid = currentGamer?.uid ?? '';
     final rawUid = (userId != null && userId.trim().isNotEmpty)
         ? userId.trim()
         : (gamerUid.isNotEmpty ? gamerUid : authUid);
@@ -345,28 +624,37 @@ class DirectMessageService {
     }
 
     String photo = extractAvatarFromMap(userRow);
+    Map<String, dynamic>? profRowMatch;
 
-    if (userRow == null || photo.isEmpty) {
-      for (final candidate in lookupIds) {
-        if (_uuidRegex.hasMatch(candidate)) {
-          try {
-            final profRow = await _client
-                .from('profiles')
-                .select()
-                .eq('id', candidate)
-                .maybeSingle();
-            if (profRow != null) {
-              userRow ??= profRow;
-              if (photo.isEmpty) photo = extractAvatarFromMap(profRow);
-            }
-          } catch (_) {}
-        }
-        if (userRow != null && photo.isNotEmpty) break;
+    for (final candidate in lookupIds) {
+      if (_uuidRegex.hasMatch(candidate)) {
+        try {
+          final profRow = await _client
+              .from('profiles')
+              .select()
+              .eq('id', candidate)
+              .maybeSingle();
+          if (profRow != null) {
+            profRowMatch = Map<String, dynamic>.from(profRow);
+            userRow ??= profRowMatch;
+            if (photo.isEmpty) photo = extractAvatarFromMap(profRowMatch);
+            break;
+          }
+        } catch (_) {}
       }
     }
 
+    final bool showOnlineLastSeen = extractShowOnlineLastSeen(
+      profRowMatch,
+      defaultValue: extractShowOnlineLastSeen(userRow, defaultValue: true),
+    );
+    final bool allowDirectMessages = extractAllowDirectMessages(
+      profRowMatch,
+      defaultValue: extractAllowDirectMessages(userRow, defaultValue: true),
+    );
+
     DateTime? recentPartnerActivityUtc = latestMessageUtc;
-    if (recentPartnerActivityUtc == null) {
+    if (showOnlineLastSeen && recentPartnerActivityUtc == null) {
       try {
         final queryId = canonicalId.isNotEmpty && _uuidRegex.hasMatch(canonicalId)
             ? canonicalId
@@ -386,10 +674,12 @@ class DirectMessageService {
       } catch (_) {}
     }
 
-    final isOnline = evaluateOnlineStatus(
-      userRow,
-      latestActivityUtc: recentPartnerActivityUtc,
-    );
+    final isOnline = showOnlineLastSeen
+        ? evaluateOnlineStatus(
+            userRow,
+            latestActivityUtc: recentPartnerActivityUtc,
+          )
+        : false;
 
     String game = '';
     if (userRow != null) {
@@ -405,17 +695,21 @@ class DirectMessageService {
           .trim();
     }
 
-    final lastSeenUtc = userRow != null
-        ? (parseToUtc(userRow['last_seen'] ?? userRow['lastSeen']) ??
-            parseToUtc(userRow['updated_at'] ?? userRow['updatedAt']) ??
-            recentPartnerActivityUtc)
-        : recentPartnerActivityUtc;
+    final lastSeenUtc = showOnlineLastSeen
+        ? (userRow != null
+            ? (parseToUtc(userRow['last_seen'] ?? userRow['lastSeen']) ??
+                parseToUtc(userRow['updated_at'] ?? userRow['updatedAt']) ??
+                recentPartnerActivityUtc)
+            : recentPartnerActivityUtc)
+        : null;
 
     return {
       'isOnline': isOnline,
       'game': game,
       'lastSeen': lastSeenUtc,
       'photo': photo,
+      'showOnlineLastSeen': showOnlineLastSeen,
+      'allowDirectMessages': allowDirectMessages,
     };
   }
 
@@ -756,6 +1050,22 @@ class DirectMessageService {
     final clean = idOrUid.trim();
     if (clean.isEmpty) return {};
 
+    final cached =
+        _userAliasesCache[clean] ?? _userAliasesCache[clean.toLowerCase()];
+    if (cached != null && cached.isNotEmpty) {
+      final result = Set<String>.from(cached);
+      final currentAuthId = _client.auth.currentUser?.id;
+      if (currentAuthId != null &&
+          currentAuthId.isNotEmpty &&
+          (result.contains(currentAuthId) ||
+              result.contains(currentAuthId.toLowerCase()) ||
+              clean == currentAuthId)) {
+        result.add(currentAuthId);
+        result.add(currentAuthId.toLowerCase());
+      }
+      return result;
+    }
+
     final aliases = <String>{clean, clean.toLowerCase()};
     final isUuid = _uuidRegex.hasMatch(clean);
 
@@ -832,6 +1142,11 @@ class DirectMessageService {
       }
     } catch (_) {}
 
+    for (final a in aliases) {
+      if (a.isNotEmpty) {
+        _userAliasesCache[a] = Set<String>.from(aliases);
+      }
+    }
     return aliases;
   }
 
@@ -1250,6 +1565,15 @@ class DirectMessageService {
         return null;
       }
 
+      // Enforce recipient's allow_direct_messages privacy setting
+      final canReceiveDm = await canUserReceiveDirectMessages(receiverUuid);
+      if (!canReceiveDm) {
+        lastSendErrorMessage =
+            'This gamer has disabled direct messages in their privacy settings.';
+        debugPrint('[DMS] Recipient disabled direct messages ($receiverUuid)');
+        return null;
+      }
+
       final createdUtc = (clientCreatedAt ?? DateTime.now()).toUtc();
       final nowUtcIso = createdUtc.toIso8601String();
       final effectiveType =
@@ -1599,6 +1923,7 @@ class DirectMessageService {
             replyToImageUrl: replyToImageUrl,
           );
         }
+        _upsertMessageInCache(parsed);
         return parsed;
       }
       return ChatMessage(
@@ -1728,9 +2053,9 @@ class DirectMessageService {
         replyToImageUrl: message.replyToImageUrl,
       );
 
-      bool persisted = false;
-      for (final tableName in ['direct_messages', 'messages']) {
-        if (persisted) break;
+      // Persist reaction update across both public.messages and public.direct_messages
+      for (final tableName in ['messages', 'direct_messages']) {
+        bool tableUpdated = false;
         try {
           await _client
               .from(tableName)
@@ -1739,23 +2064,31 @@ class DirectMessageService {
                 'message': encodedMessageText,
               })
               .eq('id', msgId);
-          persisted = true;
+          tableUpdated = true;
         } catch (_) {}
-      }
 
-      if (!persisted) {
-        for (final tableName in ['direct_messages', 'messages']) {
+        if (!tableUpdated) {
           try {
             await _client
                 .from(tableName)
                 .update({'message': encodedMessageText})
                 .eq('id', msgId);
-            persisted = true;
-            break;
+            tableUpdated = true;
+          } catch (_) {}
+        }
+
+        if (!tableUpdated) {
+          try {
+            await _client
+                .from(tableName)
+                .update({'reactions': updatedReactions})
+                .eq('id', msgId);
+            tableUpdated = true;
           } catch (_) {}
         }
       }
 
+      _upsertMessageInCache(message.copyWith(reactions: updatedReactions));
       return updatedReactions;
     } catch (e) {
       debugPrint('[DMS] toggleMessageReaction error: $e');
@@ -1813,38 +2146,66 @@ class DirectMessageService {
       yield [];
       return;
     }
-    final u1 = await resolveToTableId(userId1);
-    final u2 = await resolveToTableId(userId2);
 
-    final aliases1 = await getUserAliases(userId1);
-    final aliases2 = await getUserAliases(userId2);
-
-    final uuids1 = aliases1.where((a) => _uuidRegex.hasMatch(a)).toSet();
-    final uuids2 = aliases2.where((a) => _uuidRegex.hasMatch(a)).toSet();
-    if (u1.isNotEmpty && _uuidRegex.hasMatch(u1)) uuids1.add(u1);
-    if (u2.isNotEmpty && _uuidRegex.hasMatch(u2)) uuids2.add(u2);
-
-    final pairs = <String>[];
-    for (final a1 in uuids1) {
-      for (final a2 in uuids2) {
-        final p1 = 'and(sender_id.eq.$a1,receiver_id.eq.$a2)';
-        final p2 = 'and(sender_id.eq.$a2,receiver_id.eq.$a1)';
-        if (!pairs.contains(p1)) pairs.add(p1);
-        if (!pairs.contains(p2)) pairs.add(p2);
-      }
+    // 1. Immediately emit cached messages if available so the UI renders history on Frame 0
+    final initialCached = getCachedMessages(userId1: userId1, userId2: userId2);
+    if (initialCached.isNotEmpty) {
+      yield initialCached;
     }
-    final orCondition = pairs.isNotEmpty ? pairs.join(',') : '';
+
+    final uuids1 = <String>{
+      ..._knownUuidsSync(userId1)
+          .where((a) => _uuidRegex.hasMatch(a))
+          .map((a) => a.toLowerCase()),
+    };
+    final uuids2 = <String>{
+      ..._knownUuidsSync(userId2)
+          .where((a) => _uuidRegex.hasMatch(a))
+          .map((a) => a.toLowerCase()),
+    };
+
+    String buildOrCondition() {
+      final pairs = <String>[];
+      for (final a1 in uuids1) {
+        for (final a2 in uuids2) {
+          if (a1 == a2) continue;
+          final p1 = 'and(sender_id.eq.$a1,receiver_id.eq.$a2)';
+          final p2 = 'and(sender_id.eq.$a2,receiver_id.eq.$a1)';
+          if (!pairs.contains(p1)) pairs.add(p1);
+          if (!pairs.contains(p2)) pairs.add(p2);
+        }
+      }
+      return pairs.isNotEmpty ? pairs.join(',') : '';
+    }
+
+    String orCondition = buildOrCondition();
 
     final controller = StreamController<List<ChatMessage>>();
     Timer? pollTimer;
     RealtimeChannel? realtimeChannel;
     bool isFetching = false;
-    bool Disposing = false;
+    bool pendingRefetch = false;
+    bool isDisposing = false;
+    bool aliasesResolved = false;
+
+    String normalizeUrlForDedup(String rawUrl) {
+      final t = rawUrl.trim();
+      if (t.isEmpty) return '';
+      final q = t.indexOf('?');
+      return q > 0 ? t.substring(0, q) : t;
+    }
 
     Future<void> fetchAndEmit() async {
-      if (Disposing || controller.isClosed || isFetching) return;
-      if (orCondition.isEmpty) {
-        if (!controller.isClosed) controller.add(const []);
+      if (isDisposing || controller.isClosed) return;
+      if (isFetching) {
+        pendingRefetch = true;
+        return;
+      }
+      final activeCondition = orCondition;
+      if (activeCondition.isEmpty) {
+        if (aliasesResolved && !controller.isClosed) {
+          controller.add(const []);
+        }
         return;
       }
       isFetching = true;
@@ -1852,56 +2213,208 @@ class DirectMessageService {
         final combinedById = <String, ChatMessage>{};
         final withoutId = <ChatMessage>[];
 
-        try {
-          final rows = await _client
-              .from('direct_messages')
-              .select()
-              .or(orCondition)
-              .order('created_at', ascending: true);
-
-          for (final r in (rows as List)) {
-            final msg = ChatMessage.fromMap(Map<String, dynamic>.from(r));
-            if (msg.id.isNotEmpty) {
-              combinedById[msg.id] = msg;
+        void ingestRow(Map<String, dynamic> rawMap) {
+          final msg = ChatMessage.fromMap(rawMap);
+          if (msg.id.isNotEmpty) {
+            final key = msg.id.toLowerCase();
+            final existing = combinedById[key];
+            if (existing == null) {
+              combinedById[key] = msg;
             } else {
-              withoutId.add(msg);
+              combinedById[key] = existing.copyWith(
+                isRead: existing.isRead || msg.isRead,
+                seenAt: existing.seenAt ?? msg.seenAt,
+                audioUrl: existing.resolvedAudioUrl.isNotEmpty
+                    ? existing.resolvedAudioUrl
+                    : msg.resolvedAudioUrl,
+                audioDurationSec:
+                    existing.audioDurationSec ?? msg.audioDurationSec,
+                imageUrl: existing.resolvedImageUrl.isNotEmpty
+                    ? existing.resolvedImageUrl
+                    : msg.resolvedImageUrl,
+                reactions: existing.reactions.isNotEmpty
+                    ? existing.reactions
+                    : msg.reactions,
+              );
             }
+          } else {
+            withoutId.add(msg);
           }
-        } catch (e) {
-          debugPrint('[DMS] getMessagesStream direct_messages query note: $e');
         }
 
-        if (combinedById.isEmpty && withoutId.isEmpty) {
-          try {
-            final fallbackRows = await _client
-                .from('messages')
-                .select()
-                .or(orCondition)
-                .order('created_at', ascending: true);
-            for (final r in (fallbackRows as List)) {
-              final msg = ChatMessage.fromMap(Map<String, dynamic>.from(r));
-              if (msg.id.isNotEmpty) {
-                combinedById[msg.id] = msg;
-              } else {
-                withoutId.add(msg);
+        // Fetch public.messages and public.direct_messages in parallel for instant history loading
+        await Future.wait([
+          () async {
+            try {
+              final msgRows = await _client
+                  .from('messages')
+                  .select()
+                  .or(activeCondition)
+                  .order('created_at', ascending: true);
+              for (final r in (msgRows as List)) {
+                if (r is Map) ingestRow(Map<String, dynamic>.from(r));
               }
+            } catch (_) {}
+          }(),
+          () async {
+            try {
+              final rows = await _client
+                  .from('direct_messages')
+                  .select()
+                  .or(activeCondition)
+                  .order('created_at', ascending: true);
+              for (final r in (rows as List)) {
+                if (r is Map) ingestRow(Map<String, dynamic>.from(r));
+              }
+            } catch (e) {
+              debugPrint(
+                  '[DMS] getMessagesStream direct_messages query note: $e');
             }
-          } catch (_) {}
-        }
+          }(),
+        ]);
 
-        final messages = <ChatMessage>[
+        final rawMessages = <ChatMessage>[
           ...combinedById.values,
           ...withoutId,
         ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
-        if (!Disposing && !controller.isClosed) {
-          controller.add(messages);
+        final deduplicated = <ChatMessage>[];
+        for (final candidate in rawMessages) {
+          final candAudio = normalizeUrlForDedup(candidate.resolvedAudioUrl);
+          final candImg = normalizeUrlForDedup(candidate.resolvedImageUrl);
+          final candText = candidate.message.trim();
+
+          bool isDuplicate = false;
+          for (int i = deduplicated.length - 1; i >= 0; i--) {
+            final prev = deduplicated[i];
+            final diffSec =
+                candidate.createdAt.difference(prev.createdAt).inSeconds.abs();
+            if (diffSec > 5) break;
+            if (prev.senderId.toLowerCase() !=
+                    candidate.senderId.toLowerCase() ||
+                prev.receiverId.toLowerCase() !=
+                    candidate.receiverId.toLowerCase()) {
+              continue;
+            }
+            final prevAudio = normalizeUrlForDedup(prev.resolvedAudioUrl);
+            final prevImg = normalizeUrlForDedup(prev.resolvedImageUrl);
+            final prevText = prev.message.trim();
+
+            final sameAudio = candAudio.isNotEmpty &&
+                prevAudio.isNotEmpty &&
+                candAudio == prevAudio;
+            final sameImg =
+                candImg.isNotEmpty && prevImg.isNotEmpty && candImg == prevImg;
+            final sameText = candAudio.isEmpty &&
+                prevAudio.isEmpty &&
+                candImg.isEmpty &&
+                prevImg.isEmpty &&
+                candText.isNotEmpty &&
+                candText == prevText &&
+                diffSec <= 2;
+
+            if (sameAudio || sameImg || sameText) {
+              deduplicated[i] = prev.copyWith(
+                isRead: prev.isRead || candidate.isRead,
+                seenAt: prev.seenAt ?? candidate.seenAt,
+                reactions: prev.reactions.isNotEmpty
+                    ? prev.reactions
+                    : candidate.reactions,
+              );
+              isDuplicate = true;
+              break;
+            }
+          }
+          if (!isDuplicate) {
+            deduplicated.add(candidate);
+          }
+        }
+
+        if (deduplicated.isNotEmpty || aliasesResolved) {
+          cacheMessagesForPair(
+            userId1,
+            userId2,
+            deduplicated,
+            extraIds1: uuids1,
+            extraIds2: uuids2,
+          );
+          if (!isDisposing && !controller.isClosed) {
+            controller.add(deduplicated);
+          }
         }
       } catch (e) {
         debugPrint('[DMS] getMessagesStream error: $e');
       } finally {
         isFetching = false;
+        if (pendingRefetch && !isDisposing && !controller.isClosed) {
+          pendingRefetch = false;
+          unawaited(fetchAndEmit());
+        }
       }
+    }
+
+    // 2. Kick off the fast immediate fetch right away while resolving full aliases in parallel
+    final initialFastFetchFuture =
+        orCondition.isNotEmpty ? fetchAndEmit() : Future<void>.value();
+
+    final resolutionResults = await Future.wait<dynamic>([
+      resolveToTableId(userId1),
+      resolveToTableId(userId2),
+      getUserAliases(userId1),
+      getUserAliases(userId2),
+    ]);
+
+    final u1 = (resolutionResults[0] as String).trim();
+    final u2 = (resolutionResults[1] as String).trim();
+    final aliases1 = resolutionResults[2] as Set<String>;
+    final aliases2 = resolutionResults[3] as Set<String>;
+
+    final prevCount1 = uuids1.length;
+    final prevCount2 = uuids2.length;
+
+    for (final a in aliases1) {
+      if (_uuidRegex.hasMatch(a)) uuids1.add(a.toLowerCase());
+    }
+    for (final a in aliases2) {
+      if (_uuidRegex.hasMatch(a)) uuids2.add(a.toLowerCase());
+    }
+    if (u1.isNotEmpty && _uuidRegex.hasMatch(u1)) uuids1.add(u1.toLowerCase());
+    if (u2.isNotEmpty && _uuidRegex.hasMatch(u2)) uuids2.add(u2.toLowerCase());
+
+    aliasesResolved = true;
+    final updatedCondition = buildOrCondition();
+    final conditionChanged = updatedCondition != orCondition ||
+        uuids1.length != prevCount1 ||
+        uuids2.length != prevCount2;
+    orCondition = updatedCondition;
+
+    await initialFastFetchFuture;
+    if (conditionChanged ||
+        getCachedMessages(userId1: userId1, userId2: userId2).isEmpty) {
+      await fetchAndEmit();
+    }
+
+    void handleRealtimePayload(PostgresChangePayload payload) {
+      final newRec = payload.newRecord;
+      final oldRec = payload.oldRecord;
+      final sId = (newRec['sender_id'] ?? oldRec['sender_id'] ?? '')
+          .toString()
+          .toLowerCase();
+      final rId = (newRec['receiver_id'] ?? oldRec['receiver_id'] ?? '')
+          .toString()
+          .toLowerCase();
+      if (sId.isEmpty && rId.isEmpty) {
+        fetchAndEmit();
+        return;
+      }
+      final involvesPair =
+          (uuids1.contains(sId) && uuids2.contains(rId)) ||
+          (uuids2.contains(sId) && uuids1.contains(rId)) ||
+          uuids1.contains(sId) ||
+          uuids1.contains(rId) ||
+          uuids2.contains(sId) ||
+          uuids2.contains(rId);
+      if (involvesPair) fetchAndEmit();
     }
 
     try {
@@ -1913,33 +2426,19 @@ class DirectMessageService {
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'direct_messages',
-            callback: (payload) {
-              final newRec = payload.newRecord;
-              final oldRec = payload.oldRecord;
-              final sId =
-                  (newRec['sender_id'] ?? oldRec['sender_id'] ?? '').toString();
-              final rId = (newRec['receiver_id'] ?? oldRec['receiver_id'] ?? '')
-                  .toString();
-              if (sId.isEmpty && rId.isEmpty) {
-                fetchAndEmit();
-                return;
-              }
-              final involvesPair =
-                  (uuids1.contains(sId) && uuids2.contains(rId)) ||
-                  (uuids2.contains(sId) && uuids1.contains(rId)) ||
-                  uuids1.contains(sId) ||
-                  uuids1.contains(rId) ||
-                  uuids2.contains(sId) ||
-                  uuids2.contains(rId);
-              if (involvesPair) fetchAndEmit();
-            },
+            callback: handleRealtimePayload,
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'messages',
+            callback: handleRealtimePayload,
           )
           .subscribe();
     } catch (e) {
       debugPrint('[DMS] Realtime subscription fallback to polling: $e');
     }
 
-    await fetchAndEmit();
     pollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       fetchAndEmit();
     });
@@ -1949,7 +2448,7 @@ class DirectMessageService {
         yield list;
       }
     } finally {
-      Disposing = true;
+      isDisposing = true;
       pollTimer.cancel();
       if (realtimeChannel != null) {
         try {
@@ -1994,14 +2493,67 @@ class DirectMessageService {
       }
       final orFilter = filterList.join(',');
 
-      final rows = await _client
-          .from('direct_messages')
-          .select()
-          .or(orFilter)
-          .order('created_at', ascending: false)
-          .limit(300);
+      final combinedRowsById = <String, Map<String, dynamic>>{};
+      final unkeyedRows = <Map<String, dynamic>>[];
 
-      if (rows.isEmpty) return [];
+      void collectRows(List<dynamic> rawRows) {
+        for (final r in rawRows) {
+          if (r is! Map) continue;
+          final map = Map<String, dynamic>.from(r);
+          final id = (map['id'] ?? '').toString().trim().toLowerCase();
+          if (id.isNotEmpty) {
+            final existing = combinedRowsById[id];
+            if (existing == null) {
+              combinedRowsById[id] = map;
+            } else {
+              if (map['is_read'] == true) existing['is_read'] = true;
+              if (existing['seen_at'] == null && map['seen_at'] != null) {
+                existing['seen_at'] = map['seen_at'];
+              }
+            }
+          } else {
+            unkeyedRows.add(map);
+          }
+        }
+      }
+
+      try {
+        final dmRows = await _client
+            .from('direct_messages')
+            .select()
+            .or(orFilter)
+            .order('created_at', ascending: false)
+            .limit(300);
+        collectRows(dmRows as List);
+      } catch (e) {
+        debugPrint('[DMS] getConversations direct_messages query note: $e');
+      }
+
+      try {
+        final msgRows = await _client
+            .from('messages')
+            .select()
+            .or(orFilter)
+            .order('created_at', ascending: false)
+            .limit(300);
+        collectRows(msgRows as List);
+      } catch (_) {}
+
+      final rows = <Map<String, dynamic>>[
+        ...combinedRowsById.values,
+        ...unkeyedRows,
+      ]..sort((a, b) {
+          final dtA =
+              parseToUtc(a['created_at']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+          final dtB =
+              parseToUtc(b['created_at']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+          return dtB.compareTo(dtA);
+        });
+
+      if (rows.isEmpty) {
+        if (unreadCountNotifier.value != 0) unreadCountNotifier.value = 0;
+        return [];
+      }
 
       final Map<String, List<Map<String, dynamic>>> grouped = {};
       for (final row in rows) {
@@ -2046,7 +2598,10 @@ class DirectMessageService {
                 !myAliases.any((a) => a.toLowerCase() == s.toLowerCase());
             if (isFromPartner) {
               latestPartnerMsgUtc ??= parseToUtc(m['created_at']);
-              if (m['is_read'] != true) unread++;
+              final isReadFlag = m['is_read'] == true ||
+                  (m['seen_at'] != null &&
+                      m['seen_at'].toString().trim().isNotEmpty);
+              if (!isReadFlag) unread++;
             }
           }
 
@@ -2143,16 +2698,23 @@ class DirectMessageService {
                   rawGame.toUpperCase().contains('PUBG') ? 'PUBG' : rawGame;
             }
 
-            if (evaluateOnlineStatus(row,
-                latestActivityUtc: latestPartnerMsgUtc)) {
-              isOnline = true;
-            }
-            final candidateSeen =
-                parseToUtc(row['last_seen'] ?? row['lastSeen']) ??
-                    parseToUtc(row['updated_at'] ?? row['updatedAt']);
-            if (candidateSeen != null &&
-                (lastSeenUtc == null || candidateSeen.isAfter(lastSeenUtc!))) {
-              lastSeenUtc = candidateSeen;
+            final bool rowShowsOnline =
+                extractShowOnlineLastSeen(row, defaultValue: true);
+            if (!rowShowsOnline) {
+              isOnline = false;
+              lastSeenUtc = null;
+            } else {
+              if (evaluateOnlineStatus(row,
+                  latestActivityUtc: latestPartnerMsgUtc)) {
+                isOnline = true;
+              }
+              final candidateSeen =
+                  parseToUtc(row['last_seen'] ?? row['lastSeen']) ??
+                      parseToUtc(row['updated_at'] ?? row['updatedAt']);
+              if (candidateSeen != null &&
+                  (lastSeenUtc == null || candidateSeen.isAfter(lastSeenUtc!))) {
+                lastSeenUtc = candidateSeen;
+              }
             }
           }
 
@@ -2314,6 +2876,24 @@ class DirectMessageService {
               ? 'audio'
               : (isImageLast ? 'image' : lastType);
 
+          final existingCached = getCachedMessages(
+            userId1: myCanonicalId.isNotEmpty ? myCanonicalId : userId,
+            userId2: canonicalOtherId,
+          );
+          if (existingCached.length < msgs.length) {
+            final parsedList = msgs
+                .map((m) => ChatMessage.fromMap(m))
+                .toList()
+              ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+            cacheMessagesForPair(
+              myCanonicalId.isNotEmpty ? myCanonicalId : userId,
+              canonicalOtherId,
+              parsedList,
+              extraIds1: myAliases,
+              extraIds2: {otherRawId, canonicalOtherId},
+            );
+          }
+
           return ChatConversation(
             otherUserId: canonicalOtherId,
             otherUserName: name,
@@ -2422,6 +3002,10 @@ class DirectMessageService {
       if (otherCanonical.isNotEmpty && _uuidRegex.hasMatch(otherCanonical)) {
         otherUuids.add(otherCanonical);
       }
+      if (myUuids.isEmpty) myUuids.add(SupabaseService.toUuid(currentUserId));
+      if (otherUuids.isEmpty) {
+        otherUuids.add(SupabaseService.toUuid(otherUserId));
+      }
 
       final nowIso = DateTime.now().toUtc().toIso8601String();
       for (final myId in myUuids) {
@@ -2462,6 +3046,10 @@ class DirectMessageService {
     try {
       final myAliases = await getUserAliases(userId);
       final myCanonical = await resolveToTableId(userId);
+      if (myCanonical.isNotEmpty) {
+        myAliases.add(myCanonical);
+        myAliases.add(myCanonical.toLowerCase());
+      }
       final myUuids = myAliases.where((a) => _uuidRegex.hasMatch(a)).toSet();
       if (myCanonical.isNotEmpty && _uuidRegex.hasMatch(myCanonical)) {
         myUuids.add(myCanonical);
@@ -2471,20 +3059,46 @@ class DirectMessageService {
       }
       final filterList = myUuids.map((a) => 'receiver_id.eq.$a').join(',');
 
-      final rows = await _client
-          .from('direct_messages')
-          .select('id, sender_id')
-          .or(filterList)
-          .eq('is_read', false);
-      int count = 0;
-      for (final r in (rows as List)) {
-        if (r is Map) {
+      final unreadIds = <String>{};
+      int unkeyedUnreadCount = 0;
+
+      void collectUnread(List<dynamic> rawRows) {
+        for (final r in rawRows) {
+          if (r is! Map) continue;
           final sender = (r['sender_id'] ?? '').toString();
-          if (!myAliases.any((a) => a.toLowerCase() == sender.toLowerCase())) {
-            count++;
+          if (myAliases.any((a) => a.toLowerCase() == sender.toLowerCase())) {
+            continue;
+          }
+          final seenAt = (r['seen_at'] ?? '').toString().trim();
+          if (r['is_read'] == true || seenAt.isNotEmpty) continue;
+          final id = (r['id'] ?? '').toString().trim().toLowerCase();
+          if (id.isNotEmpty) {
+            unreadIds.add(id);
+          } else {
+            unkeyedUnreadCount++;
           }
         }
       }
+
+      try {
+        final dmRows = await _client
+            .from('direct_messages')
+            .select('id, sender_id, is_read')
+            .or(filterList)
+            .eq('is_read', false);
+        collectUnread(dmRows as List);
+      } catch (_) {}
+
+      try {
+        final msgRows = await _client
+            .from('messages')
+            .select('id, sender_id, is_read')
+            .or(filterList)
+            .eq('is_read', false);
+        collectUnread(msgRows as List);
+      } catch (_) {}
+
+      final count = unreadIds.length + unkeyedUnreadCount;
       if (unreadCountNotifier.value != count) unreadCountNotifier.value = count;
       return count;
     } catch (e) {
@@ -2509,6 +3123,15 @@ class DirectMessageService {
 
   Future<void> deleteMessage(String messageId) async {
     if (messageId.isEmpty) return;
+    final lowerId = messageId.trim().toLowerCase();
+    for (final key in _conversationMessagesCache.keys.toList()) {
+      final list = _conversationMessagesCache[key];
+      if (list != null && list.any((m) => m.id.toLowerCase() == lowerId)) {
+        _conversationMessagesCache[key] = List<ChatMessage>.unmodifiable(
+          list.where((m) => m.id.toLowerCase() != lowerId),
+        );
+      }
+    }
     for (final tableName in ['direct_messages', 'messages']) {
       try {
         await _client.from(tableName).delete().eq('id', messageId);

@@ -203,6 +203,10 @@ class GamerUser {
   final bool showSquad;
   final bool showAllies;
   final bool allowChallenges;
+  final bool showGcoinsBalance;
+  final bool showMainGameRank;
+  final bool showOnlineLastSeen;
+  final bool allowDirectMessages;
   final bool isRankPublic;
   final bool isUidPublic;
   final bool isCoinsPublic;
@@ -280,9 +284,13 @@ class GamerUser {
     this.showSquad = true,
     this.showAllies = true,
     this.allowChallenges = true,
+    this.showGcoinsBalance = true,
+    this.showMainGameRank = true,
+    this.showOnlineLastSeen = true,
+    this.allowDirectMessages = true,
     this.isRankPublic = true,
     this.isUidPublic = false,
-    this.isCoinsPublic = false,
+    this.isCoinsPublic = true,
     this.isMemberSincePublic = false,
     this.isFollowingPublic = true,
     this.isFollowersPublic = true,
@@ -847,16 +855,42 @@ class GamerUser {
                   ? data['privacy_settings']['allow_challenges']
                   : null)) !=
           false,
-      isRankPublic: data['is_rank_public'] != false,
-      isUidPublic: (data['show_game_uid'] ?? data['is_uid_public']) == true,
-      isCoinsPublic: data['is_coins_public'] == true,
+      showGcoinsBalance: (data['show_gcoins_balance'] ??
+              data['showGcoinsBalance'] ??
+              (data['privacy_settings'] is Map
+                  ? data['privacy_settings']['show_gcoins_balance']
+                  : null) ??
+              data['is_coins_public']) !=
+          false,
+      showMainGameRank: (data['show_main_game_rank'] ??
+              data['showMainGameRank'] ??
+              (data['privacy_settings'] is Map
+                  ? data['privacy_settings']['show_main_game_rank']
+                  : null) ??
+              data['is_rank_public']) !=
+          false,
+      showOnlineLastSeen: (data['show_online_last_seen'] ??
+              data['showOnlineLastSeen'] ??
+              (data['privacy_settings'] is Map
+                  ? data['privacy_settings']['show_online_last_seen']
+                  : null)) !=
+          false,
+      allowDirectMessages: (data['allow_direct_messages'] ??
+              data['allowDirectMessages'] ??
+              (data['privacy_settings'] is Map
+                  ? data['privacy_settings']['allow_direct_messages']
+                  : null)) !=
+          false,
+      isRankPublic: (data['show_main_game_rank'] ?? data['is_rank_public']) != false,
+      isUidPublic: (data['show_game_uid'] ?? data['is_uid_public']) != false,
+      isCoinsPublic: (data['show_gcoins_balance'] ?? data['is_coins_public']) != false,
       isMemberSincePublic: data['is_member_since_public'] == true,
       isFollowingPublic:
           (data['show_allies'] ?? data['is_following_public'] ?? data['show_following']) != false,
       isFollowersPublic:
           (data['show_squad'] ?? data['is_followers_public'] ?? data['show_followers']) != false,
       isBioPublic: data['is_bio_public'] != false,
-      isGamePublic: data['is_game_public'] != false,
+      isGamePublic: (data['show_main_game_rank'] ?? data['is_game_public']) != false,
       isOnline: parseBoolFlag(data['is_online']) || parseBoolFlag(data['isOnline']),
       lastSeen: parsedLastSeen,
     );
@@ -959,16 +993,20 @@ class GamerUser {
       'show_squad': showSquad,
       'show_allies': showAllies,
       'allow_challenges': allowChallenges,
+      'show_gcoins_balance': showGcoinsBalance,
+      'show_main_game_rank': showMainGameRank,
+      'show_online_last_seen': showOnlineLastSeen,
+      'allow_direct_messages': allowDirectMessages,
       'show_followers': showSquad,
       'show_following': showAllies,
-      'is_rank_public': isRankPublic,
-      'is_uid_public': isUidPublic,
-      'is_coins_public': isCoinsPublic,
+      'is_rank_public': showMainGameRank,
+      'is_uid_public': showGameUid,
+      'is_coins_public': showGcoinsBalance,
       'is_member_since_public': isMemberSincePublic,
       'is_following_public': isFollowingPublic,
       'is_followers_public': isFollowersPublic,
       'is_bio_public': isBioPublic,
-      'is_game_public': isGamePublic,
+      'is_game_public': showMainGameRank,
       'is_online': isOnline,
       if (lastSeen != null) 'last_seen': lastSeen!.toUtc().toIso8601String(),
     };
@@ -1039,6 +1077,10 @@ class GamerUser {
     bool? showSquad,
     bool? showAllies,
     bool? allowChallenges,
+    bool? showGcoinsBalance,
+    bool? showMainGameRank,
+    bool? showOnlineLastSeen,
+    bool? allowDirectMessages,
     bool? isRankPublic,
     bool? isUidPublic,
     bool? isCoinsPublic,
@@ -1118,14 +1160,18 @@ class GamerUser {
       showSquad: showSquad ?? this.showSquad,
       showAllies: showAllies ?? this.showAllies,
       allowChallenges: allowChallenges ?? this.allowChallenges,
-      isRankPublic: isRankPublic ?? this.isRankPublic,
-      isUidPublic: isUidPublic ?? this.isUidPublic,
-      isCoinsPublic: isCoinsPublic ?? this.isCoinsPublic,
+      showGcoinsBalance: showGcoinsBalance ?? this.showGcoinsBalance,
+      showMainGameRank: showMainGameRank ?? this.showMainGameRank,
+      showOnlineLastSeen: showOnlineLastSeen ?? this.showOnlineLastSeen,
+      allowDirectMessages: allowDirectMessages ?? this.allowDirectMessages,
+      isRankPublic: isRankPublic ?? showMainGameRank ?? this.isRankPublic,
+      isUidPublic: isUidPublic ?? showGameUid ?? this.isUidPublic,
+      isCoinsPublic: isCoinsPublic ?? showGcoinsBalance ?? this.isCoinsPublic,
       isMemberSincePublic: isMemberSincePublic ?? this.isMemberSincePublic,
       isFollowingPublic: isFollowingPublic ?? this.isFollowingPublic,
       isFollowersPublic: isFollowersPublic ?? this.isFollowersPublic,
       isBioPublic: isBioPublic ?? this.isBioPublic,
-      isGamePublic: isGamePublic ?? this.isGamePublic,
+      isGamePublic: isGamePublic ?? showMainGameRank ?? this.isGamePublic,
       isOnline: isOnline ?? this.isOnline,
       lastSeen: lastSeen ?? this.lastSeen,
     );

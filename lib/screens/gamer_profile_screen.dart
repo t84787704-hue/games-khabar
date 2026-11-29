@@ -68,6 +68,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   int _tournamentsJoined = 0;
   int _postsRefreshVersion = 0;
   int? _livePostsCount;
+  int _activeTabIndex = 0;
+  final ScrollController _profileScrollController = ScrollController();
 
   bool get _isOwnProfile {
     final rawTarget = widget.userId?.trim() ?? '';
@@ -102,6 +104,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _tabController.addListener(_handleTabSelection);
     _checkBlockStatus();
     _prefetchCurrentUser();
 
@@ -198,13 +201,24 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     }
   }
 
+  void _handleTabSelection() {
+    if (!mounted) return;
+    if (_activeTabIndex != _tabController.index) {
+      setState(() {
+        _activeTabIndex = _tabController.index;
+      });
+    }
+  }
+
   @override
   void dispose() {
     GamerAuthService().currentGamerNotifier.removeListener(_onGamerChanged);
     WalletRepository.instance.gCoinsBalance.removeListener(_onWalletBalanceChanged);
     _refreshTimer?.cancel();
     _socialController.dispose();
+    _tabController.removeListener(_handleTabSelection);
     _tabController.dispose();
+    _profileScrollController.dispose();
     super.dispose();
   }
 
@@ -510,29 +524,61 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
               final profUsername =
                   (profRow['username'] ?? '').toString().trim();
 
+              final profPriv = (profRow['privacy_settings'] is Map)
+                  ? Map<String, dynamic>.from(profRow['privacy_settings'])
+                  : <String, dynamic>{};
+
               final nextIsPrivate = parsePriv(
-                profRow['is_private'],
+                profRow['is_private'] ?? profPriv['is_private'],
                 defaultVal: gamer.isPrivate,
               );
               final nextShowUid = parsePriv(
-                profRow['show_game_uid'],
+                profRow['show_game_uid'] ??
+                    profRow['is_uid_public'] ??
+                    profPriv['show_game_uid'],
                 defaultVal: gamer.showGameUid,
               );
               final nextShowStats = parsePriv(
-                profRow['show_match_stats'],
+                profRow['show_match_stats'] ?? profPriv['show_match_stats'],
                 defaultVal: gamer.showMatchStats,
               );
               final nextShowSquad = parsePriv(
-                profRow['show_squad'] ?? profRow['show_followers'],
+                profRow['show_squad'] ??
+                    profRow['show_followers'] ??
+                    profPriv['show_squad'],
                 defaultVal: gamer.showSquad,
               );
               final nextShowAllies = parsePriv(
-                profRow['show_allies'] ?? profRow['show_following'],
+                profRow['show_allies'] ??
+                    profRow['show_following'] ??
+                    profPriv['show_allies'],
                 defaultVal: gamer.showAllies,
               );
               final nextAllowChallenges = parsePriv(
-                profRow['allow_challenges'],
+                profRow['allow_challenges'] ?? profPriv['allow_challenges'],
                 defaultVal: gamer.allowChallenges,
+              );
+              final nextShowGcoins = parsePriv(
+                profRow['show_gcoins_balance'] ??
+                    profRow['is_coins_public'] ??
+                    profPriv['show_gcoins_balance'],
+                defaultVal: gamer.showGcoinsBalance,
+              );
+              final nextShowMainGameRank = parsePriv(
+                profRow['show_main_game_rank'] ??
+                    profRow['is_rank_public'] ??
+                    profPriv['show_main_game_rank'],
+                defaultVal: gamer.showMainGameRank,
+              );
+              final nextShowOnlineLastSeen = parsePriv(
+                profRow['show_online_last_seen'] ??
+                    profPriv['show_online_last_seen'],
+                defaultVal: gamer.showOnlineLastSeen,
+              );
+              final nextAllowDirectMessages = parsePriv(
+                profRow['allow_direct_messages'] ??
+                    profPriv['allow_direct_messages'],
+                defaultVal: gamer.allowDirectMessages,
               );
 
               gamer = gamer.copyWith(
@@ -551,9 +597,16 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                 showSquad: nextShowSquad,
                 showAllies: nextShowAllies,
                 allowChallenges: nextAllowChallenges,
+                showGcoinsBalance: nextShowGcoins,
+                showMainGameRank: nextShowMainGameRank,
+                showOnlineLastSeen: nextShowOnlineLastSeen,
+                allowDirectMessages: nextAllowDirectMessages,
                 isUidPublic: nextShowUid,
                 isFollowersPublic: nextShowSquad,
                 isFollowingPublic: nextShowAllies,
+                isCoinsPublic: nextShowGcoins,
+                isRankPublic: nextShowMainGameRank,
+                isGamePublic: nextShowMainGameRank,
               );
             }
           } catch (_) {}
@@ -1111,9 +1164,40 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       return;
     }
 
+    if (!user.allowDirectMessages) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This gamer has disabled direct messages in their privacy settings.',
+          ),
+          backgroundColor: Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
     final resolvedTargetId = await _dmService.resolveToTableId(user.uid);
     final finalOtherId =
         resolvedTargetId.isNotEmpty ? resolvedTargetId : user.uid;
+
+    final canReceiveDm =
+        await _dmService.canUserReceiveDirectMessages(finalOtherId);
+    if (!canReceiveDm) {
+      if (!mounted) return;
+      setState(() {
+        _cachedUser = _cachedUser?.copyWith(allowDirectMessages: false);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This gamer has disabled direct messages in their privacy settings.',
+          ),
+          backgroundColor: Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
 
     if (!mounted) return;
     await Navigator.of(context).push(
@@ -1460,7 +1544,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     );
   }
 
-  Widget _buildTeamEligibilityCard(int coins) {
+  Widget _buildTeamEligibilityCard(int coins, {bool showGcoinsBalance = true}) {
     final isLeaderEligible = coins >= 1000;
     final isMemberEligible = coins >= 500;
 
@@ -1524,25 +1608,27 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: badgeColor.withOpacity(0.2),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        '${NumberFormat('#,###').format(coins)} G-Coins',
-                        style: TextStyle(
-                          color: badgeColor,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
+                    if (showGcoinsBalance) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withOpacity(0.2),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '${NumberFormat('#,###').format(coins)} G-Coins',
+                          style: TextStyle(
+                            color: badgeColor,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 2),
@@ -1822,6 +1908,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
             final bool canShowAllies =
                 isMe || (!isLockedPrivate && user.showAllies);
             final bool canAllowChallenges = isMe || user.allowChallenges;
+            final bool canShowGcoinsBalance =
+                isMe || (!isLockedPrivate && user.showGcoinsBalance);
+            final bool canShowMainGameRank =
+                isMe || (!isLockedPrivate && user.showMainGameRank);
+            final bool canShowOnlineLastSeen =
+                isMe || (!isLockedPrivate && user.showOnlineLastSeen);
+            final bool canAllowDirectMessages =
+                isMe || user.allowDirectMessages;
 
             final gameEmoji = GamerTheme.gameEmojis[user.favoriteGame] ?? '🎮';
             final referralCode = CoinWalletService().getReferralCode(user.uid);
@@ -1843,9 +1937,20 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
             return Scaffold(
               backgroundColor: ThemeService.bg,
-              body: NestedScrollView(
-                headerSliverBuilder: (context, innerBoxIsScrolled) {
-                  return [
+              body: RefreshIndicator(
+                color: const Color(0xFF1877F2),
+                onRefresh: () async {
+                  await _refreshSilently();
+                  if (mounted) {
+                    setState(() {
+                      _postsRefreshVersion++;
+                    });
+                  }
+                },
+                child: CustomScrollView(
+                  controller: _profileScrollController,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
                     SliverAppBar(
                       expandedHeight: 250,
                       pinned: true,
@@ -1993,6 +2098,43 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
+                            if (!isMe &&
+                                canShowOnlineLastSeen &&
+                                (user.isOnline || user.lastSeen != null)) ...[
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      color: user.isOnline
+                                          ? const Color(0xFF00FF88)
+                                          : ThemeService.textSecondary,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      DirectMessageService.formatLastSeen(
+                                        user.lastSeen,
+                                        isOnline: user.isOnline,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: user.isOnline
+                                            ? const Color(0xFF00FF88)
+                                            : ThemeService.textSecondary,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                             if (user.bio.isNotEmpty) ...[
                               const SizedBox(height: 10),
                               Text(
@@ -2012,22 +2154,27 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                             ],
 
                             // Leader & Member Eligibility Banner & G-Coins badge
-                            const SizedBox(height: 14),
-                            ValueListenableBuilder<int>(
-                              valueListenable:
-                                  WalletRepository.instance.gCoinsBalance,
-                              builder: (context, repoCoins, _) {
-                                final int liveGCoins = isMe
-                                    ? (repoCoins > 0
-                                        ? repoCoins
-                                        : (CoinWalletService()
-                                                .currentWallet
-                                                ?.gCoins ??
-                                            user.coins))
-                                    : user.coins;
-                                return _buildTeamEligibilityCard(liveGCoins);
-                              },
-                            ),
+                            if (canShowGcoinsBalance) ...[
+                              const SizedBox(height: 14),
+                              ValueListenableBuilder<int>(
+                                valueListenable:
+                                    WalletRepository.instance.gCoinsBalance,
+                                builder: (context, repoCoins, _) {
+                                  final int liveGCoins = isMe
+                                      ? (repoCoins > 0
+                                          ? repoCoins
+                                          : (CoinWalletService()
+                                                  .currentWallet
+                                                  ?.gCoins ??
+                                              user.coins))
+                                      : user.coins;
+                                  return _buildTeamEligibilityCard(
+                                    liveGCoins,
+                                    showGcoinsBalance: canShowGcoinsBalance,
+                                  );
+                                },
+                              ),
+                            ],
 
                             if (isLockedPrivate) ...[
                               const SizedBox(height: 14),
@@ -2071,6 +2218,11 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                             '${_livePostsCount != null && _livePostsCount! > user.postsCount ? _livePostsCount! : user.postsCount}',
                                             'posts'.tr(),
                                             () {
+                                              if (_activeTabIndex != 0) {
+                                                setState(() {
+                                                  _activeTabIndex = 0;
+                                                });
+                                              }
                                               _tabController.animateTo(0);
                                             },
                                           ),
@@ -2337,10 +2489,16 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                 backgroundColor:
                                                     ThemeService.cardSecondary,
                                                 foregroundColor:
-                                                    ThemeService.textPrimary,
+                                                    canAllowDirectMessages
+                                                        ? ThemeService
+                                                            .textPrimary
+                                                        : ThemeService
+                                                            .textSecondary,
                                                 side: BorderSide(
-                                                  color: const Color(0xFF00E5FF)
-                                                      .withOpacity(0.5),
+                                                  color: canAllowDirectMessages
+                                                      ? const Color(0xFF00E5FF)
+                                                          .withOpacity(0.5)
+                                                      : ThemeService.border,
                                                 ),
                                                 shape: RoundedRectangleBorder(
                                                   borderRadius:
@@ -2352,17 +2510,23 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                   horizontal: 6,
                                                 ),
                                               ),
-                                              icon: const Icon(
-                                                Icons
-                                                    .chat_bubble_outline_rounded,
+                                              icon: Icon(
+                                                canAllowDirectMessages
+                                                    ? Icons
+                                                        .chat_bubble_outline_rounded
+                                                    : Icons.speaker_notes_off_rounded,
                                                 size: 17,
-                                                color: Color(0xFF00E5FF),
+                                                color: canAllowDirectMessages
+                                                    ? const Color(0xFF00E5FF)
+                                                    : ThemeService.textSecondary,
                                               ),
-                                              label: const Text(
-                                                'Message',
+                                              label: Text(
+                                                canAllowDirectMessages
+                                                    ? 'Message'
+                                                    : 'DMs Off',
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
+                                                style: const TextStyle(
                                                   fontWeight: FontWeight.bold,
                                                   fontSize: 12.5,
                                                 ),
@@ -2466,6 +2630,13 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                       delegate: _SliverTabBarDelegate(
                         TabBar(
                           controller: _tabController,
+                          onTap: (index) {
+                            if (_activeTabIndex != index) {
+                              setState(() {
+                                _activeTabIndex = index;
+                              });
+                            }
+                          },
                           indicatorColor: const Color(0xFF1877F2),
                           indicatorWeight: 3,
                           labelColor: const Color(0xFF1877F2),
@@ -2489,80 +2660,89 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                         ),
                       ),
                     ),
-                  ];
-                },
-                body: TabBarView(
-                  controller: _tabController,
-                  children: [
-                    PostsTab(
-                      user: user,
-                      isOwnProfile: isMe,
-                      refreshVersion: _postsRefreshVersion,
-                      onAddPostTap: isMe
-                          ? () => _openCreatePostAndRefresh(user)
-                          : null,
-                      onPostsCountChanged: (loadedCount) {
-                        if (!mounted) return;
-                        if (_livePostsCount != loadedCount ||
-                            (_cachedUser != null &&
-                                loadedCount > _cachedUser!.postsCount)) {
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (!mounted) return;
-                            setState(() {
-                              _livePostsCount = loadedCount;
-                              if (_cachedUser != null &&
-                                  loadedCount > _cachedUser!.postsCount) {
-                                _cachedUser = _cachedUser!.copyWith(
-                                  postsCount: loadedCount,
-                                );
-                              }
-                            });
-                          });
-                        }
-                      },
-                    ),
-                    SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
+                    SliverToBoxAdapter(
                       child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (isLockedPrivate) ...[
-                            _buildPrivateProfileLockedCard(),
-                            const SizedBox(height: 12),
-                          ],
+                          Visibility(
+                            visible: _activeTabIndex == 0,
+                            maintainState: true,
+                            maintainAnimation: true,
+                            maintainSize: false,
+                            child: PostsTab(
+                              user: user,
+                              isOwnProfile: isMe,
+                              refreshVersion: _postsRefreshVersion,
+                              shrinkWrap: true,
+                              parentScrollController: _profileScrollController,
+                              onAddPostTap: isMe
+                                  ? () => _openCreatePostAndRefresh(user)
+                                  : null,
+                              onPostsCountChanged: (loadedCount) {
+                                if (!mounted) return;
+                                if (_livePostsCount != loadedCount ||
+                                    (_cachedUser != null &&
+                                        loadedCount > _cachedUser!.postsCount)) {
+                                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _livePostsCount = loadedCount;
+                                      if (_cachedUser != null &&
+                                          loadedCount > _cachedUser!.postsCount) {
+                                        _cachedUser = _cachedUser!.copyWith(
+                                          postsCount: loadedCount,
+                                        );
+                                      }
+                                    });
+                                  });
+                                }
+                              },
+                            ),
+                          ),
+                          if (_activeTabIndex == 1)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                              child: Column(
+                                children: [
+                                  if (isLockedPrivate) ...[
+                                    _buildPrivateProfileLockedCard(),
+                                    const SizedBox(height: 12),
+                                  ],
 
-                          // 0. Tournament & Match Summary Stats Card
-                          if (canShowMatchStats) _buildMatchStatsSummaryCard(),
+                                  // 0. Tournament & Match Summary Stats Card
+                                  if (canShowMatchStats) _buildMatchStatsSummaryCard(),
 
-                          // 1. Main Game & Claimed Rank (Public)
-                          _buildAboutTile(
-                            icon: Icons.sports_esports_rounded,
-                            iconColor: const Color(0xFF1877F2),
-                            title: 'main_game_label'.tr(),
-                            subtitle: '$gameEmoji ${user.favoriteGame}',
-                            trailing: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color:
-                                    const Color(0xFFFF8A00).withOpacity(0.15),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color:
-                                      const Color(0xFFFF8A00).withOpacity(0.4),
+                          // 1. Main Game & Claimed Rank (Public when show_main_game_rank == true)
+                          if (canShowMainGameRank)
+                            _buildAboutTile(
+                              icon: Icons.sports_esports_rounded,
+                              iconColor: const Color(0xFF1877F2),
+                              title: 'main_game_label'.tr(),
+                              subtitle: '$gameEmoji ${user.favoriteGame}',
+                              trailing: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
                                 ),
-                              ),
-                              child: Text(
-                                userRank,
-                                style: const TextStyle(
-                                  color: Color(0xFFFF8A00),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w900,
+                                decoration: BoxDecoration(
+                                  color:
+                                      const Color(0xFFFF8A00).withOpacity(0.15),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color:
+                                        const Color(0xFFFF8A00).withOpacity(0.4),
+                                  ),
+                                ),
+                                child: Text(
+                                  userRank,
+                                  style: const TextStyle(
+                                    color: Color(0xFFFF8A00),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
 
                           // 2. Game UID with copy confirmation feedback
                           if (canShowGameUid)
@@ -2602,96 +2782,97 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                             ),
 
                           // 3. G-Coins Balance & 4. Esports Team Eligibility
-                          ValueListenableBuilder<int>(
-                            valueListenable:
-                                WalletRepository.instance.gCoinsBalance,
-                            builder: (context, repoCoins, _) {
-                              final int liveGCoins = isMe
-                                  ? (repoCoins > 0
-                                      ? repoCoins
-                                      : (CoinWalletService()
-                                              .currentWallet
-                                              ?.gCoins ??
-                                          user.coins))
-                                  : user.coins;
-                              final String formattedGCoins =
-                                  '${NumberFormat('#,###').format(liveGCoins)} G-Coins';
+                          if (canShowGcoinsBalance)
+                            ValueListenableBuilder<int>(
+                              valueListenable:
+                                  WalletRepository.instance.gCoinsBalance,
+                              builder: (context, repoCoins, _) {
+                                final int liveGCoins = isMe
+                                    ? (repoCoins > 0
+                                        ? repoCoins
+                                        : (CoinWalletService()
+                                                .currentWallet
+                                                ?.gCoins ??
+                                            user.coins))
+                                    : user.coins;
+                                final String formattedGCoins =
+                                    '${NumberFormat('#,###').format(liveGCoins)} G-Coins';
 
-                              String esportsSubtitle;
-                              if (liveGCoins >= 1000) {
-                                final trLeader = 'esports_status_leader'.tr();
-                                esportsSubtitle = (trLeader.isNotEmpty &&
-                                        trLeader != 'esports_status_leader')
-                                    ? trLeader
-                                    : 'Leader & Member Eligible';
-                              } else if (liveGCoins >= 500) {
-                                final trMember = 'esports_status_member'.tr();
-                                esportsSubtitle = (trMember.isNotEmpty &&
-                                        trMember != 'esports_status_member')
-                                    ? trMember
-                                    : 'Team Member Eligible';
-                              } else {
-                                final trIneligible =
-                                    'esports_status_ineligible'.tr();
-                                esportsSubtitle = (trIneligible.isNotEmpty &&
-                                        trIneligible !=
-                                            'esports_status_ineligible')
-                                    ? trIneligible
-                                    : 'Ineligible (Min 500 G-Coins)';
-                              }
+                                String esportsSubtitle;
+                                if (liveGCoins >= 1000) {
+                                  final trLeader = 'esports_status_leader'.tr();
+                                  esportsSubtitle = (trLeader.isNotEmpty &&
+                                          trLeader != 'esports_status_leader')
+                                      ? trLeader
+                                      : 'Leader & Member Eligible';
+                                } else if (liveGCoins >= 500) {
+                                  final trMember = 'esports_status_member'.tr();
+                                  esportsSubtitle = (trMember.isNotEmpty &&
+                                          trMember != 'esports_status_member')
+                                      ? trMember
+                                      : 'Team Member Eligible';
+                                } else {
+                                  final trIneligible =
+                                      'esports_status_ineligible'.tr();
+                                  esportsSubtitle = (trIneligible.isNotEmpty &&
+                                          trIneligible !=
+                                              'esports_status_ineligible')
+                                      ? trIneligible
+                                      : 'Ineligible (Min 500 G-Coins)';
+                                }
 
-                              return Column(
-                                children: [
-                                  _buildAboutTile(
-                                    icon: Icons.monetization_on_rounded,
-                                    iconColor: const Color(0xFFFFD700),
-                                    title: 'G-Coins',
-                                    subtitle: formattedGCoins,
-                                    trailing: isMe
-                                        ? Container(
-                                            padding: const EdgeInsets.all(6),
-                                            decoration: BoxDecoration(
-                                              color: ThemeService.cardSecondary,
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                            ),
-                                            child: const Icon(
-                                              Icons.history_rounded,
-                                              size: 18,
-                                              color: Color(0xFFFFD700),
-                                            ),
-                                          )
-                                        : null,
-                                    onTap: isMe
-                                        ? () {
-                                            Navigator.push(
-                                              context,
-                                              MaterialPageRoute(
-                                                builder: (_) =>
-                                                    const CoinWalletScreen(),
+                                return Column(
+                                  children: [
+                                    _buildAboutTile(
+                                      icon: Icons.monetization_on_rounded,
+                                      iconColor: const Color(0xFFFFD700),
+                                      title: 'G-Coins',
+                                      subtitle: formattedGCoins,
+                                      trailing: isMe
+                                          ? Container(
+                                              padding: const EdgeInsets.all(6),
+                                              decoration: BoxDecoration(
+                                                color: ThemeService.cardSecondary,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
                                               ),
-                                            );
-                                          }
-                                        : null,
-                                  ),
-                                  _buildAboutTile(
-                                    icon: liveGCoins >= 1000
-                                        ? Icons.verified_user_rounded
-                                        : liveGCoins >= 500
-                                            ? Icons.shield_outlined
-                                            : Icons.warning_amber_rounded,
-                                    iconColor: liveGCoins >= 1000
-                                        ? const Color(0xFF00FF88)
-                                        : liveGCoins >= 500
-                                            ? const Color(0xFFFFB800)
-                                            : const Color(0xFFFF4655),
-                                    title: 'esports_team_status'.tr(),
-                                    subtitle: esportsSubtitle,
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
+                                              child: const Icon(
+                                                Icons.history_rounded,
+                                                size: 18,
+                                                color: Color(0xFFFFD700),
+                                              ),
+                                            )
+                                          : null,
+                                      onTap: isMe
+                                          ? () {
+                                              Navigator.push(
+                                                context,
+                                                MaterialPageRoute(
+                                                  builder: (_) =>
+                                                      const CoinWalletScreen(),
+                                                ),
+                                              );
+                                            }
+                                          : null,
+                                    ),
+                                    _buildAboutTile(
+                                      icon: liveGCoins >= 1000
+                                          ? Icons.verified_user_rounded
+                                          : liveGCoins >= 500
+                                              ? Icons.shield_outlined
+                                              : Icons.warning_amber_rounded,
+                                      iconColor: liveGCoins >= 1000
+                                          ? const Color(0xFF00FF88)
+                                          : liveGCoins >= 500
+                                              ? const Color(0xFFFFB800)
+                                              : const Color(0xFFFF4655),
+                                      title: 'esports_team_status'.tr(),
+                                      subtitle: esportsSubtitle,
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
 
                           // 5. Squad Invite Code (Private: Shown only on own profile `isMe == true`)
                           if (isMe)
@@ -2736,11 +2917,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                   ],
                 ),
               ),
-            );
-          },
-        );
-      },
-    );
+            ],
+          ),
+        ),
+      );
+    },
+  );
+},
+);
   }
 }
 
