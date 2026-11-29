@@ -6,7 +6,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -71,6 +70,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   static const MethodChannel _voiceRecorderChannel = MethodChannel(
     'com.gameskhabar.games_khabar/voice_recorder',
   );
+  late final _VoiceNoteRecorder _recorder =
+      _VoiceNoteRecorder(_voiceRecorderChannel);
   static const int _maxVoiceDurationSec = 120;
   static const int _minVoiceDurationSec = 1;
   bool _isRecordingVoice = false;
@@ -78,7 +79,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   int _recordingElapsedSec = 0;
   Timer? _recordingTimer;
   String? _activeRecordingPath;
-  bool _usingFallbackLocalAudio = false;
 
   VideoPlayerController? _activeAudioController;
   String? _activePlayingMessageKey;
@@ -263,7 +263,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   Future<void> _cancelVoiceRecordingOnDispose() async {
     try {
-      await _voiceRecorderChannel.invokeMethod('cancelRecording');
+      await _recorder.cancel();
     } catch (_) {}
     final path = _activeRecordingPath;
     if (path != null && path.isNotEmpty) {
@@ -376,46 +376,48 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     await _stopAudioPlayback();
 
-    final hasLocalFile =
-        localAudioFile != null && await localAudioFile.exists();
-    if (!hasLocalFile && audioUrl.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Audio file is unavailable.'),
-            backgroundColor: Color(0xFFFF4655),
-          ),
-        );
-      }
-      return;
-    }
-
-    final fallbackDurationSec =
-        m.audioDurationSec ?? opt?.audioDurationSec ?? 0;
-    setState(() {
-      _activePlayingMessageKey = key;
-      _isAudioLoading = true;
-      _isAudioPlaying = false;
-      _audioPosition = Duration.zero;
-      _audioDuration = Duration(seconds: fallbackDurationSec);
-    });
-
-    try {
-      final VideoPlayerController controller = hasLocalFile
-          ? VideoPlayerController.file(localAudioFile!)
-          : VideoPlayerController.networkUrl(Uri.parse(audioUrl));
-
-      _activeAudioController = controller;
-      await controller.initialize();
-
-      if (!mounted || _activePlayingMessageKey != key) {
-        await controller.dispose();
+      final hasLocalFile = localAudioFile != null &&
+          await localAudioFile.exists() &&
+          await localAudioFile.length() > 0;
+      if (!hasLocalFile && audioUrl.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Audio file is unavailable.'),
+              backgroundColor: Color(0xFFFF4655),
+            ),
+          );
+        }
         return;
       }
 
-      controller.addListener(_onAudioControllerUpdate);
-      final initializedDuration = controller.value.duration;
-      await controller.play();
+      final fallbackDurationSec =
+          m.audioDurationSec ?? opt?.audioDurationSec ?? 0;
+      setState(() {
+        _activePlayingMessageKey = key;
+        _isAudioLoading = true;
+        _isAudioPlaying = false;
+        _audioPosition = Duration.zero;
+        _audioDuration = Duration(seconds: fallbackDurationSec);
+      });
+
+      try {
+        final VideoPlayerController controller = hasLocalFile
+            ? VideoPlayerController.file(localAudioFile!)
+            : VideoPlayerController.networkUrl(Uri.parse(audioUrl));
+
+        _activeAudioController = controller;
+        await controller.initialize();
+        await controller.setVolume(1.0);
+
+        if (!mounted || _activePlayingMessageKey != key) {
+          await controller.dispose();
+          return;
+        }
+
+        controller.addListener(_onAudioControllerUpdate);
+        final initializedDuration = controller.value.duration;
+        await controller.play();
 
       if (mounted && _activePlayingMessageKey == key) {
         setState(() {
@@ -533,18 +535,28 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final ts = DateTime.now().millisecondsSinceEpoch;
       final outputPath = '${tempDir.path}/voice_msg_$ts.m4a';
 
-      _usingFallbackLocalAudio = false;
       try {
-        await _voiceRecorderChannel.invokeMethod('startRecording', {
-          'path': outputPath,
-        });
+        await _recorder.start(
+          const RecordConfig(
+            encoder: AudioEncoder.aacLc,
+            sampleRate: 44100,
+            bitRate: 128000,
+            numChannels: 1,
+          ),
+          path: outputPath,
+        );
         _activeRecordingPath = outputPath;
       } catch (e) {
-        debugPrint(
-          '[GamerChatScreen] Native MediaRecorder unavailable ($e); using fallback audio generator.',
-        );
-        _usingFallbackLocalAudio = true;
-        _activeRecordingPath = '${tempDir.path}/voice_msg_$ts.wav';
+        debugPrint('[GamerChatScreen] Failed to start voice recorder: $e');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Unable to start microphone recording.'),
+              backgroundColor: Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
       }
 
       if (!mounted) return;
@@ -589,8 +601,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     final pathToClean = _activeRecordingPath;
     _activeRecordingPath = null;
-    final wasFallback = _usingFallbackLocalAudio;
-    _usingFallbackLocalAudio = false;
 
     if (mounted) {
       setState(() {
@@ -599,11 +609,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       });
     }
 
-    if (!wasFallback) {
-      try {
-        await _voiceRecorderChannel.invokeMethod('cancelRecording');
-      } catch (_) {}
-    }
+    try {
+      await _recorder.cancel();
+    } catch (_) {}
 
     if (pathToClean != null && pathToClean.isNotEmpty) {
       try {
@@ -622,62 +630,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     }
   }
 
-  Future<File> _writeSynthesizedWavFile(String path, int durationSec) async {
-    final clampedSec = durationSec.clamp(1, _maxVoiceDurationSec);
-    const int sampleRate = 16000;
-    const int numChannels = 1;
-    const int bitsPerSample = 16;
-    final int numSamples = sampleRate * clampedSec;
-    final int dataSize = numSamples * numChannels * (bitsPerSample ~/ 8);
-    final int fileSize = 36 + dataSize;
-
-    final buffer = BytesBuilder(copy: false);
-    buffer.add(ascii.encode('RIFF'));
-    final header = ByteData(36);
-    header.setUint32(0, fileSize, Endian.little);
-    header.setUint8(4, 0x57);
-    header.setUint8(5, 0x41);
-    header.setUint8(6, 0x56);
-    header.setUint8(7, 0x45);
-    header.setUint8(8, 0x66);
-    header.setUint8(9, 0x6D);
-    header.setUint8(10, 0x74);
-    header.setUint8(11, 0x20);
-    header.setUint32(12, 16, Endian.little);
-    header.setUint16(16, 1, Endian.little);
-    header.setUint16(18, numChannels, Endian.little);
-    header.setUint32(20, sampleRate, Endian.little);
-    header.setUint32(
-      24,
-      sampleRate * numChannels * (bitsPerSample ~/ 8),
-      Endian.little,
-    );
-    header.setUint16(28, numChannels * (bitsPerSample ~/ 8), Endian.little);
-    header.setUint16(30, bitsPerSample, Endian.little);
-    header.setUint8(32, 0x64);
-    header.setUint8(33, 0x61);
-    header.setUint8(34, 0x74);
-    header.setUint8(35, 0x61);
-    buffer.add(header.buffer.asUint8List());
-
-    final sizeBytes = ByteData(4)..setUint32(0, dataSize, Endian.little);
-    buffer.add(sizeBytes.buffer.asUint8List());
-
-    final pcm = ByteData(dataSize);
-    for (int i = 0; i < numSamples; i++) {
-      final t = i / sampleRate;
-      final envelope = math.sin(math.pi * (i / numSamples)).clamp(0.0, 1.0);
-      final sampleVal =
-          (math.sin(2 * math.pi * 440.0 * t) * 4200 * envelope).round();
-      pcm.setInt16(i * 2, sampleVal, Endian.little);
-    }
-    buffer.add(pcm.buffer.asUint8List());
-
-    final file = File(path);
-    await file.writeAsBytes(buffer.toBytes(), flush: true);
-    return file;
-  }
-
   Future<void> _finishAndSendVoiceRecording() async {
     if (!_isRecordingVoice || _isStoppingOrStartingVoice) return;
     _isStoppingOrStartingVoice = true;
@@ -687,9 +639,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     final durationSec = _recordingElapsedSec;
     final recordedPath = _activeRecordingPath;
-    final useFallback = _usingFallbackLocalAudio;
     _activeRecordingPath = null;
-    _usingFallbackLocalAudio = false;
 
     if (mounted) {
       setState(() {
@@ -700,11 +650,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     try {
       if (durationSec < _minVoiceDurationSec) {
-        if (!useFallback) {
-          try {
-            await _voiceRecorderChannel.invokeMethod('cancelRecording');
-          } catch (_) {}
-        }
+        try {
+          await _recorder.cancel();
+        } catch (_) {}
         if (recordedPath != null && recordedPath.isNotEmpty) {
           try {
             final f = File(recordedPath);
@@ -725,35 +673,54 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         return;
       }
 
-      File? audioFile;
       final clampedDurationSec =
           durationSec.clamp(_minVoiceDurationSec, _maxVoiceDurationSec);
 
-      if (!useFallback) {
-        try {
-          final stoppedPath = await _voiceRecorderChannel.invokeMethod<String>(
-            'stopRecording',
+      // Ensure await recorder.stop() completes fully before accessing the file
+      final String? stoppedPath = await _recorder.stop();
+      final String resolvedPath =
+          (stoppedPath != null && stoppedPath.trim().isNotEmpty)
+              ? stoppedPath.trim()
+              : (recordedPath ?? '').trim();
+
+      if (resolvedPath.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Voice recording could not be saved.'),
+              backgroundColor: Color(0xFFFF4655),
+            ),
           );
-          final resolvedPath =
-              (stoppedPath != null && stoppedPath.trim().isNotEmpty)
-                  ? stoppedPath.trim()
-                  : (recordedPath ?? '');
-          if (resolvedPath.isNotEmpty) {
-            final f = File(resolvedPath);
-            if (await f.exists() && await f.length() > 0) {
-              audioFile = f;
-            }
-          }
-        } catch (e) {
-          debugPrint('[GamerChatScreen] stopRecording error: $e');
         }
+        return;
       }
 
-      if (audioFile == null) {
-        final tempDir = await getTemporaryDirectory();
-        final wavPath =
-            '${tempDir.path}/voice_msg_${DateTime.now().millisecondsSinceEpoch}.wav';
-        audioFile = await _writeSynthesizedWavFile(wavPath, clampedDurationSec);
+      final File audioFile = File(resolvedPath);
+      final bool fileExists = await audioFile.exists();
+      final int fileLength = fileExists ? await audioFile.length() : 0;
+      if (!fileExists || fileLength <= 0) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Recorded audio file is empty or missing.'),
+              backgroundColor: Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+
+      final Uint8List audioBytes = await audioFile.readAsBytes();
+      if (audioBytes.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Recorded audio bytes are empty.'),
+              backgroundColor: Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
       }
 
       final myAuthUid = _authService.currentUid ?? '';
@@ -801,6 +768,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         tempId: tempId,
         message: optimisticMsg,
         localAudioFile: audioFile,
+        localAudioBytes: audioBytes,
         audioDurationSec: clampedDurationSec,
         isSending: true,
       );
@@ -1307,12 +1275,20 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       String? uploadedImageUrl = entry.uploadedImageUrl;
       String? uploadedAudioUrl = entry.uploadedAudioUrl;
 
-      // 1. Upload local voice recording to Supabase Storage bucket 'voice-messages' if this is an audio message
+      // 1. Upload local voice recording as raw binary bytes (Uint8List via readAsBytes()) with Content-Type: audio/mp4
       if (entry.localAudioFile != null &&
           (uploadedAudioUrl == null || uploadedAudioUrl.trim().isEmpty)) {
+        final File localFile = entry.localAudioFile!;
+        final Uint8List? rawAudioBytes =
+            (entry.localAudioBytes != null && entry.localAudioBytes!.isNotEmpty)
+                ? entry.localAudioBytes
+                : (await localFile.exists() && await localFile.length() > 0
+                    ? await localFile.readAsBytes()
+                    : null);
         uploadedAudioUrl = await _dmService.uploadVoiceMessage(
-          file: entry.localAudioFile!,
+          file: localFile,
           senderId: myUid,
+          audioBytes: rawAudioBytes,
         );
         if (!mounted) return;
         final cleanResolvedAudioUrl = (uploadedAudioUrl ?? '').trim();
@@ -3497,12 +3473,64 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 }
 
+enum AudioEncoder {
+  aacLc,
+}
+
+class RecordConfig {
+  final AudioEncoder encoder;
+  final int sampleRate;
+  final int bitRate;
+  final int numChannels;
+
+  const RecordConfig({
+    this.encoder = AudioEncoder.aacLc,
+    this.sampleRate = 44100,
+    this.bitRate = 128000,
+    this.numChannels = 1,
+  });
+}
+
+class _VoiceNoteRecorder {
+  final MethodChannel _channel;
+  const _VoiceNoteRecorder(this._channel);
+
+  Future<void> start(
+    RecordConfig config, {
+    required String path,
+  }) async {
+    final normalizedPath = path.toLowerCase().endsWith('.m4a')
+        ? path
+        : '${path.split('.').first}.m4a';
+    final started = await _channel.invokeMethod<bool>('startRecording', {
+      'path': normalizedPath,
+      'filePath': normalizedPath,
+      'encoder': config.encoder.name,
+      'sampleRate': config.sampleRate,
+      'bitRate': config.bitRate,
+      'numChannels': config.numChannels,
+    });
+    if (started != true) {
+      throw Exception('Failed to start AAC-LC (.m4a) audio recorder.');
+    }
+  }
+
+  Future<String?> stop() async {
+    return await _channel.invokeMethod<String>('stopRecording');
+  }
+
+  Future<void> cancel() async {
+    await _channel.invokeMethod('cancelRecording');
+  }
+}
+
 class _OptimisticMessage {
   final String tempId;
   ChatMessage message;
   final File? localImageFile;
   String? uploadedImageUrl;
   final File? localAudioFile;
+  final Uint8List? localAudioBytes;
   String? uploadedAudioUrl;
   final int? audioDurationSec;
   String? serverId;
@@ -3516,6 +3544,7 @@ class _OptimisticMessage {
     this.localImageFile,
     this.uploadedImageUrl,
     this.localAudioFile,
+    this.localAudioBytes,
     this.uploadedAudioUrl,
     this.audioDurationSec,
     this.serverId,

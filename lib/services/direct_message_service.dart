@@ -5,12 +5,14 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/chat_model.dart';
 import '../models/gamer_user_model.dart';
 import 'gamer_auth_service.dart';
+import 'r2_storage_service.dart';
 import 'supabase_service.dart';
 
 class DirectMessageService {
@@ -962,6 +964,7 @@ class DirectMessageService {
   Future<String?> uploadVoiceMessage({
     required File file,
     required String senderId,
+    Uint8List? audioBytes,
     String? customFileName,
   }) async {
     lastSendErrorMessage = null;
@@ -971,35 +974,69 @@ class DirectMessageService {
         debugPrint('[DMS] uploadVoiceMessage error: $lastSendErrorMessage');
         return null;
       }
-      final fileBytes = await file.readAsBytes();
-      if (fileBytes.isEmpty) {
+      final int fileLength = await file.length();
+      if (fileLength <= 0) {
         lastSendErrorMessage = 'Voice recording file is empty (0 bytes).';
         debugPrint('[DMS] uploadVoiceMessage error: $lastSendErrorMessage');
         return null;
       }
 
-      final rawExt = file.path.contains('.')
-          ? file.path.split('.').last.trim().toLowerCase()
-          : 'm4a';
-      final ext = rawExt.isNotEmpty && rawExt.length <= 5 ? rawExt : 'm4a';
-      final mimeType = _resolveAudioMimeType(ext);
+      final Uint8List fileBytes =
+          (audioBytes != null && audioBytes.isNotEmpty)
+              ? audioBytes
+              : await file.readAsBytes();
+      if (fileBytes.isEmpty) {
+        lastSendErrorMessage = 'Voice recording bytes are empty (0 bytes).';
+        debugPrint('[DMS] uploadVoiceMessage error: $lastSendErrorMessage');
+        return null;
+      }
+
+      const String ext = 'm4a';
+      const String mimeType = 'audio/mp4';
       final cleanSender =
           senderId.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName =
+      final rawName =
           (customFileName != null && customFileName.trim().isNotEmpty)
               ? customFileName.trim()
               : 'voice_${timestamp}_${fileBytes.length}.$ext';
+      final fileName = rawName.toLowerCase().endsWith('.$ext')
+          ? rawName
+          : '${rawName.split('.').first}.$ext';
       final storagePath =
           cleanSender.isNotEmpty ? '$cleanSender/$fileName' : fileName;
 
+      // 1. Primary upload: Cloudflare R2 as raw binary bytes (Uint8List) with Content-Type: audio/mp4
+      try {
+        final cloudflareUrl = await R2StorageService().uploadVoiceAudio(
+          file: file,
+          userId: cleanSender.isNotEmpty ? cleanSender : senderId,
+          preReadBytes: fileBytes,
+          customFileName: fileName,
+        );
+        if (cloudflareUrl.trim().isNotEmpty) {
+          debugPrint(
+              '[DMS] Voice uploaded to Cloudflare R2 -> ${cloudflareUrl.trim()}');
+          return cloudflareUrl.trim();
+        }
+      } catch (r2Err) {
+        _extractExactErrorDetails(
+          r2Err,
+          stage: 'Cloudflare R2 voice upload ($storagePath)',
+        );
+      }
+
       String? primaryErrorMsg;
 
+      // 2. Fallback: Supabase Storage binary upload with Content-Type: audio/mp4
       try {
         await _client.storage.from(voiceMessagesBucket).uploadBinary(
               storagePath,
               fileBytes,
-              fileOptions: FileOptions(upsert: true, contentType: mimeType),
+              fileOptions: const FileOptions(
+                upsert: true,
+                contentType: mimeType,
+              ),
             );
         final resolvedUrl = await _resolveAndValidateStorageUrl(
           bucket: voiceMessagesBucket,
@@ -1030,7 +1067,10 @@ class DirectMessageService {
           await _client.storage.from(fallbackBucket).uploadBinary(
                 fallbackPath,
                 fileBytes,
-                fileOptions: FileOptions(upsert: true, contentType: mimeType),
+                fileOptions: const FileOptions(
+                  upsert: true,
+                  contentType: mimeType,
+                ),
               );
           final fallbackUrl = await _resolveAndValidateStorageUrl(
             bucket: fallbackBucket,
@@ -1063,11 +1103,13 @@ class DirectMessageService {
   Future<String?> uploadChatAudio({
     required File file,
     required String senderId,
+    Uint8List? audioBytes,
     String? customFileName,
   }) =>
       uploadVoiceMessage(
         file: file,
         senderId: senderId,
+        audioBytes: audioBytes,
         customFileName: customFileName,
       );
 

@@ -63,12 +63,34 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "startRecording" -> {
-                        val path = call.argument<String>("filePath")
+                        val path = call.argument<String>("path")
+                            ?: call.argument<String>("filePath")
+                        val sampleRate = call.argument<Int>("sampleRate") ?: 44100
+                        val bitRate = call.argument<Int>("bitRate") ?: 128000
+                        val numChannels = call.argument<Int>("numChannels") ?: 1
                         if (path.isNullOrBlank()) {
                             result.error("INVALID_PATH", "Recording file path is required", null)
                         } else {
-                            val started = startNativeRecording(path)
-                            result.success(started)
+                            val normalizedPath = if (path.endsWith(".m4a", ignoreCase = true)) {
+                                path
+                            } else {
+                                "$path.m4a"
+                            }
+                            val started = startNativeRecording(
+                                filePath = normalizedPath,
+                                sampleRate = sampleRate,
+                                bitRate = bitRate,
+                                numChannels = numChannels
+                            )
+                            if (started) {
+                                result.success(true)
+                            } else {
+                                result.error(
+                                    "RECORDER_START_FAILED",
+                                    "Failed to start AAC-LC (.m4a) audio recorder",
+                                    null
+                                )
+                            }
                         }
                     }
                     "stopRecording" -> {
@@ -84,7 +106,12 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun startNativeRecording(filePath: String): Boolean {
+    private fun startNativeRecording(
+        filePath: String,
+        sampleRate: Int = 44100,
+        bitRate: Int = 128000,
+        numChannels: Int = 1
+    ): Boolean {
         stopNativeRecording(deleteFile = false)
         return try {
             val outFile = File(filePath)
@@ -103,8 +130,9 @@ class MainActivity : FlutterActivity() {
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            recorder.setAudioSamplingRate(44100)
-            recorder.setAudioEncodingBitRate(128000)
+            recorder.setAudioChannels(numChannels)
+            recorder.setAudioSamplingRate(sampleRate)
+            recorder.setAudioEncodingBitRate(bitRate)
             recorder.setOutputFile(outFile.absolutePath)
             recorder.prepare()
             recorder.start()
@@ -117,7 +145,7 @@ class MainActivity : FlutterActivity() {
                 mediaRecorder?.release()
             } catch (_: Exception) {}
             mediaRecorder = null
-            currentOutputPath = filePath
+            currentOutputPath = null
             false
         }
     }
@@ -128,27 +156,41 @@ class MainActivity : FlutterActivity() {
         mediaRecorder = null
         currentOutputPath = null
 
+        var stopSucceeded = true
         if (recorder != null) {
             try {
                 recorder.stop()
             } catch (_: Exception) {
+                stopSucceeded = false
             } finally {
+                try {
+                    recorder.reset()
+                } catch (_: Exception) {}
                 try {
                     recorder.release()
                 } catch (_: Exception) {}
             }
         }
 
-        if (deleteFile && !path.isNullOrBlank()) {
-            try {
-                val f = File(path)
-                if (f.exists()) {
-                    f.delete()
-                }
-            } catch (_: Exception) {}
+        if (deleteFile || !stopSucceeded) {
+            if (!path.isNullOrBlank()) {
+                try {
+                    val f = File(path)
+                    if (f.exists()) {
+                        f.delete()
+                    }
+                } catch (_: Exception) {}
+            }
             return null
         }
-        return path
+
+        if (!path.isNullOrBlank()) {
+            val outFile = File(path)
+            if (outFile.exists() && outFile.length() > 0L) {
+                return outFile.absolutePath
+            }
+        }
+        return null
     }
 
     override fun onRequestPermissionsResult(
