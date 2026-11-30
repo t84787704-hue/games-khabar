@@ -402,15 +402,12 @@ class GamerSocialService {
   Future<SocialCounts?> fetchSocialCounts(String userId) async {
     if (userId.isEmpty) return null;
     try {
-      final userUuid = stringToUuid(userId);
-      final results = await Future.wait([
-        _runFollowsQuery((table) =>
-            _supabase.from(table).select('id').eq('following_id', userUuid)),
-        _runFollowsQuery((table) =>
-            _supabase.from(table).select('id').eq('follower_id', userUuid)),
+      final results = await Future.wait<List<GamerUser>>([
+        getSquadMembers(userId),
+        getAllies(userId),
       ]);
-      final squadCount = (results[0] as List).length;
-      final alliesCount = (results[1] as List).length;
+      final squadCount = results[0].length;
+      final alliesCount = results[1].length;
       return SocialCounts(squadCount: squadCount, alliesCount: alliesCount);
     } catch (e) {
       debugPrint('[GamerSocialService] fetchSocialCounts error: $e');
@@ -425,17 +422,18 @@ class GamerSocialService {
     String? rawTargetUid,
   }) async {
     try {
-      final results = await Future.wait([
-        _runFollowsQuery((table) =>
-            _supabase.from(table).select('id').eq('following_id', targetUuid)),
-        _runFollowsQuery((table) => _supabase
-            .from(table)
-            .select('id')
-            .eq('follower_id', allySourceUuid)),
+      _squadMembersCache.remove(targetUuid);
+      _alliesMembersCache.remove(allySourceUuid);
+      _alliesIdsCache.remove(allySourceUuid);
+      _alliesCacheTime.remove(allySourceUuid);
+
+      final results = await Future.wait<List<GamerUser>>([
+        getSquadMembers(targetUuid),
+        getAllies(allySourceUuid),
       ]);
 
-      final int targetSquadCount = (results[0] as List).length;
-      final int actorAlliesCount = (results[1] as List).length;
+      final int targetSquadCount = results[0].length;
+      final int actorAlliesCount = results[1].length;
       bool isDemoTarget = false;
 
       // Best-effort sync to public.users (idempotent exact count — safe even alongside DB trigger)
@@ -590,41 +588,125 @@ class GamerSocialService {
   Stream<List<String>> getFollowingUserIdsStream(String uid) =>
       getAlliesUserIdsStream(uid);
 
+  final Map<String, List<GamerUser>> _squadMembersCache = {};
+  final Map<String, List<GamerUser>> _alliesMembersCache = {};
+
+  List<GamerUser>? getCachedSquadMembers(String targetUid) {
+    if (targetUid.isEmpty) return null;
+    final key = stringToUuid(targetUid);
+    return _squadMembersCache[key];
+  }
+
+  List<GamerUser>? getCachedAllies(String playerUid) {
+    if (playerUid.isEmpty) return null;
+    final key = stringToUuid(playerUid);
+    return _alliesMembersCache[key];
+  }
+
+  Future<List<GamerUser>> _resolveUsersByIds(
+    List<String> memberUuids, {
+    required String excludeUuid,
+    required String excludeRawUid,
+  }) async {
+    if (memberUuids.isEmpty) return [];
+    final Map<String, GamerUser> resolvedByUuid = {};
+
+    try {
+      final userRows = await _supabase
+          .from('users')
+          .select()
+          .inFilter('id', memberUuids)
+          .timeout(const Duration(seconds: 8));
+      for (final raw in (userRows as List)) {
+        if (raw is Map) {
+          final user = _rowToGamerUser(Map<String, dynamic>.from(raw));
+          if (user != null) {
+            final canonical = stringToUuid(user.uid);
+            if (canonical != excludeUuid &&
+                user.uid != excludeUuid &&
+                user.uid != excludeRawUid) {
+              resolvedByUuid[canonical] = user;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[GamerSocialService] _resolveUsersByIds users query note: $e');
+    }
+
+    final missingUuids =
+        memberUuids.where((id) => !resolvedByUuid.containsKey(id)).toList();
+    if (missingUuids.isNotEmpty) {
+      try {
+        final profRows = await _supabase
+            .from('profiles')
+            .select()
+            .inFilter('id', missingUuids)
+            .timeout(const Duration(seconds: 6));
+        for (final raw in (profRows as List)) {
+          if (raw is Map) {
+            final user = _rowToGamerUser(Map<String, dynamic>.from(raw));
+            if (user != null) {
+              final canonical = stringToUuid(user.uid);
+              if (canonical != excludeUuid &&
+                  user.uid != excludeUuid &&
+                  user.uid != excludeRawUid) {
+                resolvedByUuid[canonical] = user;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Preserve order from memberUuids
+    final List<GamerUser> ordered = [];
+    for (final id in memberUuids) {
+      final u = resolvedByUuid[id];
+      if (u != null) {
+        ordered.add(u);
+      }
+    }
+    return ordered;
+  }
+
   Future<List<GamerUser>> getSquadMembers(String targetUid) async {
     if (targetUid.isEmpty) return [];
+    final targetUuid = stringToUuid(targetUid);
     try {
-      final targetUuid = stringToUuid(targetUid);
-
       final squadRows = await _runFollowsQuery((table) => _supabase
           .from(table)
           .select('follower_id')
-          .eq('following_id', targetUuid));
+          .eq('following_id', targetUuid)).timeout(const Duration(seconds: 8));
 
-      if (squadRows.isEmpty) return [];
+      if (squadRows.isEmpty) {
+        _squadMembersCache[targetUuid] = const <GamerUser>[];
+        return [];
+      }
 
       final squadMemberUuids = squadRows
-          .map((r) => r['follower_id']?.toString() ?? '')
+          .map((r) => (r['follower_id']?.toString() ?? '').trim())
+          .where((id) => id.isNotEmpty)
+          .map(stringToUuid)
           .where((id) => id.isNotEmpty && id != targetUuid)
           .toSet()
           .toList();
 
-      if (squadMemberUuids.isEmpty) return [];
+      if (squadMemberUuids.isEmpty) {
+        _squadMembersCache[targetUuid] = const <GamerUser>[];
+        return [];
+      }
 
-      final userRows = await _supabase
-          .from('users')
-          .select()
-          .inFilter('id', squadMemberUuids);
-
-      final users = (userRows as List)
-          .map((row) => _rowToGamerUser(row))
-          .whereType<GamerUser>()
-          .where((u) => u.uid != targetUuid && u.uid != targetUid)
-          .toList();
-
+      final users = await _resolveUsersByIds(
+        squadMemberUuids,
+        excludeUuid: targetUuid,
+        excludeRawUid: targetUid,
+      );
+      _squadMembersCache[targetUuid] = users;
       return users;
     } catch (e) {
       debugPrint('[GamerSocialService] getSquadMembers error: $e');
-      return [];
+      return _squadMembersCache[targetUuid] ?? [];
     }
   }
 
@@ -633,37 +715,41 @@ class GamerSocialService {
 
   Future<List<GamerUser>> getAllies(String playerUid) async {
     if (playerUid.isEmpty) return [];
+    final playerUuid = stringToUuid(playerUid);
     try {
-      final playerUuid = stringToUuid(playerUid);
-
       final allyRows = await _runFollowsQuery((table) => _supabase
           .from(table)
           .select('following_id')
-          .eq('follower_id', playerUuid));
+          .eq('follower_id', playerUuid)).timeout(const Duration(seconds: 8));
 
-      if (allyRows.isEmpty) return [];
+      if (allyRows.isEmpty) {
+        _alliesMembersCache[playerUuid] = const <GamerUser>[];
+        return [];
+      }
 
       final allyUuids = allyRows
-          .map((r) => r['following_id']?.toString() ?? '')
+          .map((r) => (r['following_id']?.toString() ?? '').trim())
+          .where((id) => id.isNotEmpty)
+          .map(stringToUuid)
           .where((id) => id.isNotEmpty && id != playerUuid)
           .toSet()
           .toList();
 
-      if (allyUuids.isEmpty) return [];
+      if (allyUuids.isEmpty) {
+        _alliesMembersCache[playerUuid] = const <GamerUser>[];
+        return [];
+      }
 
-      final userRows =
-          await _supabase.from('users').select().inFilter('id', allyUuids);
-
-      final users = (userRows as List)
-          .map((row) => _rowToGamerUser(row))
-          .whereType<GamerUser>()
-          .where((u) => u.uid != playerUuid && u.uid != playerUid)
-          .toList();
-
+      final users = await _resolveUsersByIds(
+        allyUuids,
+        excludeUuid: playerUuid,
+        excludeRawUid: playerUid,
+      );
+      _alliesMembersCache[playerUuid] = users;
       return users;
     } catch (e) {
       debugPrint('[GamerSocialService] getAllies error: $e');
-      return [];
+      return _alliesMembersCache[playerUuid] ?? [];
     }
   }
 

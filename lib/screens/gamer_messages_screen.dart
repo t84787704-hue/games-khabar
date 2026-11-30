@@ -119,13 +119,17 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   }
 
   Future<void> _openChatWithUser(GamerUser user) async {
-    final otherTableId = await _dmService.resolveToTableId(user.uid);
+    final otherTableId = await _dmService
+        .resolveToTableId(user.uid)
+        .timeout(const Duration(seconds: 4), onTimeout: () => user.uid);
     final finalOtherId = otherTableId.isNotEmpty ? otherTableId : user.uid;
 
     final myAuthUid = _authService.currentUid ?? '';
     final myGamerUid = _authService.currentGamer?.uid ?? '';
     final effectiveUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
-    final myAliases = await _dmService.getUserAliases(effectiveUid);
+    final myAliases = await _dmService
+        .getUserAliases(effectiveUid)
+        .timeout(const Duration(seconds: 4), onTimeout: () => {effectiveUid});
 
     if (myAliases.any((a) => a.toLowerCase() == finalOtherId.toLowerCase())) {
       if (mounted) {
@@ -136,27 +140,18 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       return;
     }
 
-    if (!user.allowDirectMessages) {
+    final dmAccess = await _dmService.checkDmAccess(
+      senderId: effectiveUid,
+      targetUserId: finalOtherId,
+    );
+    if (!dmAccess.allowed) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'This gamer has disabled direct messages in their privacy settings.',
-            ),
-            backgroundColor: Colors.redAccent,
-          ),
-        );
-      }
-      return;
-    }
-
-    final allowedInDb = await _dmService.canUserReceiveDirectMessages(finalOtherId);
-    if (!allowedInDb) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'This gamer has disabled direct messages in their privacy settings.',
+              dmAccess.reason.isNotEmpty
+                  ? dmAccess.reason
+                  : 'Direct messages are locked. Only friends/allies and team members can message this gamer.',
             ),
             backgroundColor: Colors.redAccent,
           ),

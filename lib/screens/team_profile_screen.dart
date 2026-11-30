@@ -16,6 +16,7 @@ import 'gamer_profile_screen.dart';
 import 'teams_screen.dart';
 import 'private_match_room_screen.dart';
 import '../services/app_share_service.dart';
+import '../services/direct_message_service.dart';
 
 class TeamProfileScreen extends StatefulWidget {
   final String? _teamId;
@@ -79,6 +80,11 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
     _rewardClaimsStream = SupabaseService.getRealtimeRewardClaims();
 
     _loadTeamDirectly();
+    if (uid.isNotEmpty) {
+      DirectMessageService().getOwnerPerUserDmPermissions(uid).then((_) {
+        if (mounted) setState(() {});
+      });
+    }
 
     // Run non-blocking background maintenance after initial render
     Future.delayed(const Duration(seconds: 2), () {
@@ -2369,29 +2375,156 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                           fontWeight: FontWeight.bold,
                                           fontSize: 13.5),
                                     ),
-                                    trailing: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: isThisLeader
-                                            ? const Color(0xFFFF6B00)
-                                                .withOpacity(0.2)
-                                            : cardSec,
-                                        borderRadius:
-                                            BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        isThisLeader
-                                            ? '👑 LEADER'
-                                            : role.toUpperCase(),
-                                        style: TextStyle(
-                                          color: isThisLeader
-                                              ? const Color(0xFFFF6B00)
-                                              : textSec,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 10.5,
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (isUserInThisTeam &&
+                                            currentUid.isNotEmpty &&
+                                            memberId.isNotEmpty &&
+                                            SupabaseService.toUuid(memberId)
+                                                    .toLowerCase() !=
+                                                SupabaseService.toUuid(
+                                                        currentUid)
+                                                    .toLowerCase()) ...[
+                                          Builder(
+                                            builder: (context) {
+                                              final dmUnlocked =
+                                                  DirectMessageService()
+                                                      .isDmUnlockedForUserSync(
+                                                ownerId: currentUid,
+                                                targetUserId: memberId,
+                                              );
+                                              return Padding(
+                                                padding: const EdgeInsets.only(
+                                                    right: 6),
+                                                child: InkWell(
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                  onTap: () async {
+                                                    final nextVal = !dmUnlocked;
+                                                    await DirectMessageService()
+                                                        .setDmUnlockedForUser(
+                                                      ownerId: currentUid,
+                                                      targetUserId: memberId,
+                                                      unlocked: nextVal,
+                                                    );
+                                                    if (!mounted) return;
+                                                    setState(() {});
+                                                    ScaffoldMessenger.of(
+                                                            context)
+                                                        .showSnackBar(
+                                                      SnackBar(
+                                                        content: Text(
+                                                          nextVal
+                                                              ? 'Direct Messages unlocked for $resolvedName'
+                                                              : 'Direct Messages locked for $resolvedName',
+                                                        ),
+                                                        backgroundColor: nextVal
+                                                            ? const Color(
+                                                                0xFF00C853)
+                                                            : const Color(
+                                                                0xFFFF8A00),
+                                                        duration:
+                                                            const Duration(
+                                                                seconds: 2),
+                                                      ),
+                                                    );
+                                                  },
+                                                  child: Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 7,
+                                                      vertical: 3,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: dmUnlocked
+                                                          ? const Color(
+                                                                  0xFF00C853)
+                                                              .withOpacity(0.14)
+                                                          : Colors.redAccent
+                                                              .withOpacity(
+                                                                  0.14),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              6),
+                                                      border: Border.all(
+                                                        color: dmUnlocked
+                                                            ? const Color(
+                                                                    0xFF00C853)
+                                                                .withOpacity(
+                                                                    0.4)
+                                                            : Colors.redAccent
+                                                                .withOpacity(
+                                                                    0.4),
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          dmUnlocked
+                                                              ? Icons
+                                                                  .lock_open_rounded
+                                                              : Icons
+                                                                  .lock_outline_rounded,
+                                                          size: 12,
+                                                          color: dmUnlocked
+                                                              ? const Color(
+                                                                  0xFF00C853)
+                                                              : Colors
+                                                                  .redAccent,
+                                                        ),
+                                                        const SizedBox(
+                                                            width: 3),
+                                                        Text(
+                                                          dmUnlocked
+                                                              ? 'DM'
+                                                              : 'Locked',
+                                                          style: TextStyle(
+                                                            fontSize: 10,
+                                                            fontWeight:
+                                                                FontWeight.w800,
+                                                            color: dmUnlocked
+                                                                ? const Color(
+                                                                    0xFF00C853)
+                                                                : Colors
+                                                                    .redAccent,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ],
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: isThisLeader
+                                                ? const Color(0xFFFF6B00)
+                                                    .withOpacity(0.2)
+                                                : cardSec,
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            isThisLeader
+                                                ? '👑 LEADER'
+                                                : role.toUpperCase(),
+                                            style: TextStyle(
+                                              color: isThisLeader
+                                                  ? const Color(0xFFFF6B00)
+                                                  : textSec,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 10.5,
+                                            ),
+                                          ),
                                         ),
-                                      ),
+                                      ],
                                     ),
                                   );
                                 },
@@ -2882,6 +3015,188 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
 );
 }
 
+  void _showWeeklyRulesAndPrivacySheet({
+    required BuildContext context,
+    required TeamModel team,
+    required String displayGameLabel,
+    required String currencyLabel,
+    required int rewardPool,
+    required String primaryRewardAmount,
+    required int equalShare,
+    required String weekRangeLabel,
+  }) {
+    final bool isDark = ThemeService.isDarkMode;
+    final Color cardColor = ThemeService.card;
+    final Color cardSec = ThemeService.cardSecondary;
+    final Color borderColor = ThemeService.border;
+    final Color textPri = ThemeService.textPrimary;
+    final Color textSec = ThemeService.textSecondary;
+    final Color greenText = isDark ? const Color(0xFF00FF88) : const Color(0xFF047857);
+    final Color goldText = isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E);
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: cardColor,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        Widget buildRuleItem({
+          required IconData icon,
+          required Color iconColor,
+          required String title,
+          required String subtitle,
+        }) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: cardSec,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: borderColor),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: iconColor.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(icon, color: iconColor, size: 18),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color: textPri,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        style: TextStyle(
+                          color: textSec,
+                          fontSize: 12,
+                          height: 1.38,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: borderColor,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Icon(Icons.verified_user_rounded, color: greenText, size: 22),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Weekly 7-Day Rules & Privacy',
+                        style: TextStyle(
+                          color: textPri,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: Icon(Icons.close_rounded, color: textSec, size: 20),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                buildRuleItem(
+                  icon: Icons.account_balance_wallet_rounded,
+                  iconColor: goldText,
+                  title: 'Personal Wallet First',
+                  subtitle:
+                      'Earned G-Coins go to your Personal Wallet first. Members manually contribute coins to boost ${team.name}\'s weekly total for $displayGameLabel.',
+                ),
+                buildRuleItem(
+                  icon: Icons.emoji_events_rounded,
+                  iconColor: greenText,
+                  title: '#1 Team Weekly Prize ($primaryRewardAmount / Member)',
+                  subtitle:
+                      'At week\'s end ($weekRangeLabel), the Rank #1 team in $displayGameLabel unlocks ${NumberFormat('#,###').format(rewardPool)} PKR in $currencyLabel, split equally ($equalShare PKR share per active member, up to ${TeamModel.maxMembers}).',
+                ),
+                buildRuleItem(
+                  icon: Icons.autorenew_rounded,
+                  iconColor: const Color(0xFF38BDF8),
+                  title: 'Weekly Reset & Coin Safety',
+                  subtitle:
+                      'Weekly team coin scores reset to 0 each new week while your Personal Wallet balance remains safe.',
+                ),
+                buildRuleItem(
+                  icon: Icons.lock_outline_rounded,
+                  iconColor: const Color(0xFFA855F7),
+                  title: 'Privacy & Fair Play',
+                  subtitle:
+                      'Only public gaming handles, team rank, and coin contributions are displayed.',
+                ),
+                const SizedBox(height: 4),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: greenText,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text(
+                      'Got It',
+                      style: TextStyle(
+                        color: Colors.black,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildWeeklyTeamCoinsSection(TeamModel team) {
     final cardColor = ThemeService.card;
     final cardSec = ThemeService.cardSecondary;
@@ -2915,6 +3230,17 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
         final String currencyLabel = TeamService.getGameCurrencyLabel(displayGameLabel);
         final String weekRangeLabel = (data?['weekRangeLabel'] ?? TeamService.getWeekRangeLabel()).toString();
 
+        final String shareRewardLabel =
+            CoinWalletScreen.getConsistentRewardLabelForShare(
+          team.game,
+          equalShare,
+        );
+        final String primaryRewardAmount = shareRewardLabel.contains('(')
+            ? shareRewardLabel.split('(').first.trim()
+            : shareRewardLabel.trim();
+        final String formattedEqualShare = NumberFormat('#,###').format(equalShare);
+        final String pkrShareText = '$formattedEqualShare PKR Share';
+
         final bool isTopRank = weeklyRank == 1 && weeklyCoins > 0;
         final bool isClaimUnlocked = data?['isClaimEligible'] == true;
         final String concludedWeekKey =
@@ -2922,13 +3248,13 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
         final bool isDark = ThemeService.isDarkMode;
         final Color goldText = isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E);
         final Color goldBg =
-            isDark ? const Color(0xFFFFD700).withOpacity(0.18) : const Color(0xFFFEF3C7);
+            isDark ? const Color(0xFFFFD700).withOpacity(0.16) : const Color(0xFFFEF3C7);
         final Color goldBorder =
-            isDark ? const Color(0xFFFFD700).withOpacity(0.65) : const Color(0xFFD97706);
+            isDark ? const Color(0xFFFFD700).withOpacity(0.6) : const Color(0xFFD97706);
         final Color greenText = isDark ? const Color(0xFF00FF88) : const Color(0xFF047857);
         final Color greenBadgeText = isDark ? const Color(0xFF00FF88) : const Color(0xFF065F46);
         final Color greenBg =
-            isDark ? const Color(0xFF00FF88).withOpacity(0.15) : const Color(0xFFD1FAE5);
+            isDark ? const Color(0xFF00FF88).withOpacity(0.14) : const Color(0xFFD1FAE5);
         final Color greenBorder =
             isDark ? const Color(0xFF00FF88).withOpacity(0.55) : const Color(0xFF059669);
 
@@ -2940,7 +3266,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: isTopRank ? goldBorder : greenBorder,
-              width: 1.4,
+              width: 1.3,
             ),
           ),
           child: Column(
@@ -2973,7 +3299,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Cycle: $weekRangeLabel • Up to ${TeamModel.maxMembers} Members',
+                          'Cycle: $weekRangeLabel • $memberCount/${TeamModel.maxMembers} Members',
                           style: TextStyle(
                             color: textSec,
                             fontSize: 11,
@@ -3006,7 +3332,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
               ),
               const SizedBox(height: 14),
 
-              // Combined Weekly Total & Equal Division Summary Banner
+              // Combined Weekly Total & Equal Share Summary Banner
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -3026,7 +3352,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               color: textSec,
                               fontSize: 10,
                               fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
+                              letterSpacing: 0.6,
                             ),
                           ),
                           const SizedBox(height: 4),
@@ -3034,43 +3360,53 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             '${NumberFormat('#,###').format(weeklyCoins)} G-Coins',
                             style: TextStyle(
                               color: goldText,
-                              fontSize: 20,
+                              fontSize: 19,
                               fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Resets weekly to 0',
+                            style: TextStyle(
+                              color: textSec,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    Container(height: 36, width: 1, color: borderColor),
+                    Container(height: 42, width: 1, color: borderColor),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '#1 TEAM WEEKLY PRIZE',
+                            '#1 TEAM MEMBER SHARE',
                             style: TextStyle(
                               color: textSec,
                               fontSize: 10,
                               fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
+                              letterSpacing: 0.6,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            '${NumberFormat('#,###').format(rewardPool)} PKR ($currencyLabel)',
+                            primaryRewardAmount,
                             style: TextStyle(
                               color: greenText,
-                              fontSize: 13,
+                              fontSize: 15,
                               fontWeight: FontWeight.w900,
                             ),
                           ),
+                          const SizedBox(height: 2),
                           Text(
-                            'Equal Share: $equalShare PKR / member',
+                            '$pkrShareText • ${NumberFormat('#,###').format(rewardPool)} PKR Pool',
                             style: TextStyle(
-                              color: isDark ? Colors.white : const Color(0xFF000000),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
+                              color: textPri,
+                              fontSize: 10.8,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                         ],
@@ -3082,20 +3418,19 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
               const SizedBox(height: 14),
 
               // Itemized 4-Member Breakdown Header
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Member Weekly Contributions (${team.memberCount}/${TeamModel.maxMembers})',
+                    'Member Weekly Contributions ($memberCount/${TeamModel.maxMembers})',
                     style: TextStyle(
                       color: textPri,
                       fontWeight: FontWeight.w900,
                       fontSize: 12.5,
                     ),
                   ),
-                  const SizedBox(height: 2),
                   Text(
-                    'Manual Contributions from Personal Wallet • Resets Weekly to 0',
+                    'From Personal Wallet',
                     style: TextStyle(
                       color: textSec,
                       fontSize: 11,
@@ -3139,11 +3474,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                     final bool isTeamDeliveredRoundExpired24h =
                         (resetInfo['isDeliveredExpired24h'] as bool?) ?? false;
 
-                    final String shareRewardLabel =
-                        CoinWalletScreen.getConsistentRewardLabelForShare(
-                      team.game,
-                      equalShare,
-                    );
                     final String viewerUid = _uid.trim();
                     final String viewerLower = viewerUid.toLowerCase();
                     final String viewerUuidLower = viewerUid.isNotEmpty
@@ -3243,6 +3573,26 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             !isClaimUnlocked &&
                             !hasViewerClaimed;
 
+                    final String statusBadgeLabel = hasViewerClaimed
+                        ? (isViewerClaimDelivered ? 'Delivered' : 'Claimed')
+                        : (isClaimUnlocked
+                            ? (isViewerTeamMember ? 'Claimable' : 'Unlocked')
+                            : (isTopRank ? 'Unlocks Monday' : 'Rank #1 Required'));
+
+                    final IconData statusBadgeIcon = hasViewerClaimed
+                        ? Icons.check_circle_rounded
+                        : (isClaimUnlocked
+                            ? Icons.lock_open_rounded
+                            : Icons.lock_outline_rounded);
+
+                    final String conciseRewardSubtitle = hasViewerClaimed
+                        ? (isViewerClaimDelivered
+                            ? 'Your equal reward share for ${team.name} has been delivered.'
+                            : 'Your weekly #1 reward claim is submitted and being processed.')
+                        : (isClaimUnlocked
+                            ? 'Rank #1 prize unlocked! Each active member can claim $primaryRewardAmount ($pkrShareText).'
+                            : 'Finish Rank #1 on the $displayGameLabel weekly leaderboard to unlock $primaryRewardAmount ($pkrShareText) per member.');
+
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -3310,19 +3660,19 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         if (!shouldHideWeeklyRedeemCard) ...[
                           const SizedBox(height: 6),
 
-                          // Dedicated Team Profile Weekly Winner Reward Redeem Card (Expires 24h after Delivered)
+                          // Unified, Clutter-Free Weekly Winner Reward Card
                           Container(
                             width: double.infinity,
-                            padding: const EdgeInsets.all(13),
+                            padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
                               color: isSectionUnlocked
                                   ? (isDark
-                                      ? const Color(0xFF00FF88).withOpacity(0.08)
+                                      ? const Color(0xFF00FF88).withOpacity(0.07)
                                       : const Color(0xFFECFDF5))
                                   : (isDark
-                                      ? const Color(0xFFFFB800).withOpacity(0.08)
+                                      ? const Color(0xFFFFB800).withOpacity(0.07)
                                       : const Color(0xFFFFFBEB)),
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(14),
                               border: Border.all(
                                 color: isSectionUnlocked ? greenBorder : goldBorder,
                                 width: 1.2,
@@ -3331,34 +3681,44 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 6,
-                                  alignment: WrapAlignment.spaceBetween,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                Row(
                                   children: [
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          isSectionUnlocked
-                                              ? Icons.lock_open_rounded
-                                              : Icons.lock_outline_rounded,
-                                          color: isSectionUnlocked ? greenText : goldText,
-                                          size: 17,
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Flexible(
-                                          child: Text(
-                                            'Weekly Winner Reward Redeem',
+                                    Container(
+                                      padding: const EdgeInsets.all(7),
+                                      decoration: BoxDecoration(
+                                        color: isSectionUnlocked ? greenBg : goldBg,
+                                        borderRadius: BorderRadius.circular(9),
+                                      ),
+                                      child: Icon(
+                                        Icons.card_giftcard_rounded,
+                                        color: isSectionUnlocked ? greenText : goldText,
+                                        size: 17,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Weekly Winner Reward',
                                             style: TextStyle(
                                               color: textPri,
                                               fontWeight: FontWeight.w900,
-                                              fontSize: 13,
+                                              fontSize: 13.5,
                                             ),
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(height: 1),
+                                          Text(
+                                            '$primaryRewardAmount • $pkrShareText',
+                                            style: TextStyle(
+                                              color: isSectionUnlocked ? greenBadgeText : goldText,
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                     Container(
                                       padding: const EdgeInsets.symmetric(
@@ -3367,40 +3727,44 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       ),
                                       decoration: BoxDecoration(
                                         color: isSectionUnlocked ? greenBg : goldBg,
-                                        borderRadius: BorderRadius.circular(8),
+                                        borderRadius: BorderRadius.circular(20),
                                         border: Border.all(
                                           color: isSectionUnlocked ? greenBorder : goldBorder,
                                         ),
                                       ),
-                                      child: Text(
-                                        isClaimUnlocked
-                                            ? '🔓 UNLOCKED (Rank #1 • Monday Claim)'
-                                            : (hasViewerClaimed
-                                                ? '✅ CLAIM DONE'
-                                                : (isTopRank
-                                                    ? '🔒 LOCKED (Unlocks Week End / Mon)'
-                                                    : '🔒 LOCKED (Need Rank #1 at Week End)')),
-                                        style: TextStyle(
-                                          color: isSectionUnlocked ? greenBadgeText : goldText,
-                                          fontWeight: FontWeight.w900,
-                                          fontSize: 10.5,
-                                        ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            statusBadgeIcon,
+                                            size: 12.5,
+                                            color: isSectionUnlocked ? greenBadgeText : goldText,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            statusBadgeLabel,
+                                            style: TextStyle(
+                                              color: isSectionUnlocked ? greenBadgeText : goldText,
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 10.5,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 8),
+                                const SizedBox(height: 10),
                                 Text(
-                                  'Note: If ${team.name} [${team.tag}] finishes at Rank #1 on the $displayGameLabel Weekly Leaderboard at the end of the week, the ${NumberFormat('#,###').format(rewardPool)} PKR ($currencyLabel) weekly prize is unlocked and divided equally among all active team members ($shareRewardLabel per member).',
-                                  softWrap: true,
+                                  conciseRewardSubtitle,
                                   style: TextStyle(
-                                    color: isDark ? Colors.white : const Color(0xFF000000),
+                                    color: textSec,
                                     fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    height: 1.4,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.35,
                                   ),
                                 ),
-                                const SizedBox(height: 10),
+                                const SizedBox(height: 12),
                                 if (isViewerTeamMember && (isClaimUnlocked || hasViewerClaimed))
                                   SizedBox(
                                     width: double.infinity,
@@ -3416,31 +3780,31 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       ),
                                       icon: Icon(
                                         hasViewerClaimed
-                                            ? Icons.verified_rounded
+                                            ? Icons.receipt_long_rounded
                                             : Icons.redeem_rounded,
-                                        size: 16,
+                                        size: 17,
                                         color: Colors.black,
                                       ),
                                       label: Text(
                                         hasViewerClaimed
                                             ? (isViewerClaimDelivered
-                                                ? '✅ Claim Done (Delivered) • View Details'
-                                                : '✅ Claim Done • View Claim Receipt')
-                                            : '🎁 Redeem Your Equal Share ($shareRewardLabel)',
+                                                ? 'Reward Delivered • View Receipt'
+                                                : 'Claim Submitted • View Receipt')
+                                            : 'Claim $primaryRewardAmount ($pkrShareText)',
                                         textAlign: TextAlign.center,
                                         style: const TextStyle(
                                           color: Colors.black,
                                           fontWeight: FontWeight.w900,
-                                          fontSize: 12,
+                                          fontSize: 12.5,
                                         ),
                                       ),
                                       style: ElevatedButton.styleFrom(
                                         backgroundColor: const Color(0xFF00FF88),
                                         foregroundColor: Colors.black,
                                         iconColor: Colors.black,
-                                        minimumSize: const Size(double.infinity, 40),
+                                        minimumSize: const Size(double.infinity, 42),
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
+                                          horizontal: 14,
                                           vertical: 10,
                                         ),
                                         elevation: 0,
@@ -3456,8 +3820,8 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                     child: OutlinedButton.icon(
                                       onPressed: () {
                                         final String lockMsg = isTopRank
-                                            ? '🔒 ${team.name} [${team.tag}] is currently Rank #1 in the active $displayGameLabel weekly cycle! Weekly reward claims unlock only at the end of the weekly cycle (Monday claim window) if your team finishes at Rank #1.'
-                                            : '🔒 Redeem is currently locked. Contribute G-Coins to help ${team.name} [${team.tag}] finish at Rank #1 in $displayGameLabel at the end of the week (Monday claim window) to unlock $shareRewardLabel per member!';
+                                            ? '${team.name} [${team.tag}] is currently Rank #1 in $displayGameLabel! Weekly reward claims unlock on Monday if your team finishes at Rank #1.'
+                                            : 'Contribute G-Coins to help ${team.name} [${team.tag}] finish Rank #1 in $displayGameLabel at week\'s end to unlock $primaryRewardAmount ($pkrShareText) per member.';
                                         ScaffoldMessenger.of(context).showSnackBar(
                                           SnackBar(
                                             content: Text(
@@ -3473,20 +3837,19 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                         );
                                       },
                                       icon: Icon(
-                                        Icons.lock_rounded,
+                                        Icons.lock_outline_rounded,
                                         size: 15,
                                         color: goldText,
                                       ),
                                       label: Text(
                                         isTopRank
-                                            ? '🔒 Redeem Locked — Unlocks at Week End (Monday) for #1 Team ($shareRewardLabel)'
-                                            : '🔒 Redeem Locked — Finish Rank #1 at Week End to Unlock ($shareRewardLabel)',
+                                            ? 'Unlocks Monday • $primaryRewardAmount ($pkrShareText)'
+                                            : 'Finish Rank #1 to Claim $primaryRewardAmount',
                                         textAlign: TextAlign.center,
-                                        softWrap: true,
                                         style: TextStyle(
                                           color: goldText,
                                           fontWeight: FontWeight.w900,
-                                          fontSize: 11.5,
+                                          fontSize: 11.8,
                                         ),
                                       ),
                                       style: OutlinedButton.styleFrom(
@@ -3516,7 +3879,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       border: Border.all(color: greenBorder),
                                     ),
                                     child: Text(
-                                      '🔓 Rank #1 Winner Redemption Unlocked for ${team.name} Members ($shareRewardLabel / member)',
+                                      'Rank #1 Winner Reward Unlocked for ${team.name} Members',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
                                         color: greenBadgeText,
@@ -3535,42 +3898,74 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                 ),
 
               const SizedBox(height: 10),
-              // Transparent Rules & Play Policy Privacy Disclosure
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF1877F2).withOpacity(0.12)
-                      : const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: isDark
-                        ? const Color(0xFF1877F2).withOpacity(0.35)
-                        : const Color(0xFFCBD5E1),
-                  ),
+              // Compact Rules & Privacy Bar with Info Sheet Trigger
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => _showWeeklyRulesAndPrivacySheet(
+                  context: context,
+                  team: team,
+                  displayGameLabel: displayGameLabel,
+                  currencyLabel: currencyLabel,
+                  rewardPool: rewardPool,
+                  primaryRewardAmount: primaryRewardAmount,
+                  equalShare: equalShare,
+                  weekRangeLabel: weekRangeLabel,
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.verified_user_outlined,
-                      color: isDark ? const Color(0xFF60A5FA) : const Color(0xFF0F172A),
-                      size: 16,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF1877F2).withOpacity(0.1)
+                        : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFF1877F2).withOpacity(0.3)
+                          : const Color(0xFFCBD5E1),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Note (Weekly 7-Day Rule & Privacy Notice): Earned G-Coins go to each member\'s Personal Wallet first. Members manually contribute coins from their Personal Wallet to boost ${team.name}\'s weekly total for $displayGameLabel. At week\'s end, the #1 team in $displayGameLabel receives ${NumberFormat('#,###').format(rewardPool)} PKR equivalent in $currencyLabel divided equally among its active members (up to 4). Weekly team coin scores reset to 0 each new week while personal wallets stay safe. Only public gaming handles, team rank, and coin contributions are shown.',
-                        softWrap: true,
-                        style: TextStyle(
-                          color: isDark ? Colors.white : const Color(0xFF000000),
-                          fontSize: 10.8,
-                          fontWeight: FontWeight.w700,
-                          height: 1.4,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.verified_user_outlined,
+                        color: isDark ? const Color(0xFF60A5FA) : const Color(0xFF1E293B),
+                        size: 15,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Personal wallet stays safe • Team coins reset every 7 days',
+                          style: TextStyle(
+                            color: textSec,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 6),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Rules',
+                            style: TextStyle(
+                              color: isDark ? const Color(0xFF60A5FA) : const Color(0xFF1877F2),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.info_outline_rounded,
+                            size: 13.5,
+                            color: isDark ? const Color(0xFF60A5FA) : const Color(0xFF1877F2),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -3600,11 +3995,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
     VoidCallback? onTapClaim,
   }) {
     final bool isDark = ThemeService.isDarkMode;
-    final Color goldText = isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E);
-    final Color goldBg =
-        isDark ? const Color(0xFFFFB800).withOpacity(0.14) : const Color(0xFFFEF3C7);
-    final Color goldBorder =
-        isDark ? const Color(0xFFFFB800).withOpacity(0.5) : const Color(0xFFD97706);
     final Color greenText = isDark ? const Color(0xFF00FF88) : const Color(0xFF047857);
     final Color greenBadgeText = isDark ? const Color(0xFF00FF88) : const Color(0xFF065F46);
     final Color greenBg =
@@ -3732,6 +4122,29 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                   ],
                 ),
               ),
+              if (hasMemberClaimed && !hideRewardShareSection) ...[
+                InkWell(
+                  onTap: isCurrentUser ? onTapClaim : null,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                    decoration: BoxDecoration(
+                      color: greenBg,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: greenBorder, width: 0.8),
+                    ),
+                    child: Text(
+                      isMemberClaimDelivered ? '✓ Delivered' : '✓ Claimed',
+                      style: TextStyle(
+                        color: greenBadgeText,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               Text(
                 '+${NumberFormat('#,###').format(coins)} Coins',
                 style: TextStyle(
@@ -3754,136 +4167,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
               ),
             ),
           ),
-          if (shareRewardLabel.isNotEmpty && !hideRewardShareSection) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: isDark ? Colors.black26 : ThemeService.card,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: hasMemberClaimed
-                      ? greenBorder
-                      : (isClaimUnlocked ? goldBorder : ThemeService.border),
-                ),
-              ),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.card_giftcard_rounded,
-                        color: (isClaimUnlocked || hasMemberClaimed) ? goldText : textSec,
-                        size: 14,
-                      ),
-                      const SizedBox(width: 5),
-                      Flexible(
-                        child: Text(
-                          'Reward Share: $shareRewardLabel',
-                          style: TextStyle(
-                            color: textPri,
-                            fontSize: 11.2,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (hasMemberClaimed)
-                    InkWell(
-                      onTap: isCurrentUser ? onTapClaim : null,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: greenBg,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: greenBorder),
-                        ),
-                        child: Text(
-                          isMemberClaimDelivered
-                              ? '✅ Claim Done (Delivered)'
-                              : '✅ Claim Done',
-                          style: TextStyle(
-                            color: greenBadgeText,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                    )
-                  else if (!isClaimUnlocked)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: goldBg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: goldBorder),
-                      ),
-                      child: Text(
-                        isTopRank
-                            ? '🔒 Locked (Unlocks Week End / Monday)'
-                            : '🔒 Locked (Rank #1 at Week End Required)',
-                        style: TextStyle(
-                          color: goldText,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    )
-                  else if (isCurrentUser && isViewerTeamMember)
-                    SizedBox(
-                      height: 30,
-                      child: ElevatedButton.icon(
-                        onPressed: onTapClaim,
-                        icon: const Icon(Icons.redeem_rounded, size: 14, color: Colors.black),
-                        label: Text(
-                          'Claim $shareRewardLabel',
-                          style: const TextStyle(
-                            color: Colors.black,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF00FF88),
-                          foregroundColor: Colors.black,
-                          iconColor: Colors.black,
-                          elevation: 0,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                      ),
-                    )
-                  else
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: goldBg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: goldBorder),
-                      ),
-                      child: Text(
-                        '⏳ Pending Claim',
-                        style: TextStyle(
-                          color: goldText,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
         ],
       ),
     );

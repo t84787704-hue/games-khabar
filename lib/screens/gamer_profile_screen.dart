@@ -60,9 +60,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   final SocialProfileController _socialController = SocialProfileController();
   final DirectMessageService _dmService = DirectMessageService();
 
+  static final Map<String, GamerUser> _memoryProfileCache = {};
+
   bool _isBlockedByMe = false;
   bool _isBlockedByThem = false;
   bool _isViewerInOwnerSquad = false;
+  DmAccessResult? _dmAccessForViewer;
+  bool _myDmUnlockedForProfileUser = true;
+  bool _togglingMyDmForProfileUser = false;
 
   GamerUser? _cachedUser;
   bool _initialFetchDone = false;
@@ -123,7 +128,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     _tabController.addListener(_handleTabSelection);
     if (widget.initialUser != null) {
       _cachedUser = widget.initialUser;
+      _cacheUserInMemory(widget.initialUser!);
       _initialFetchDone = true;
+    } else if (widget.userId != null && widget.userId!.trim().isNotEmpty) {
+      final cached = _getCachedUserFromMemory(widget.userId!);
+      if (cached != null) {
+        _cachedUser = cached;
+        _initialFetchDone = true;
+      }
     }
     _checkBlockStatus();
     _prefetchCurrentUser();
@@ -243,6 +255,95 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     super.dispose();
   }
 
+  void _cacheUserInMemory(GamerUser user) {
+    final cleanUid = user.uid.trim().toLowerCase();
+    if (cleanUid.isNotEmpty) {
+      _memoryProfileCache[cleanUid] = user;
+      _memoryProfileCache[GamerSocialService.stringToUuid(cleanUid)] = user;
+    }
+    final cleanUname = user.username.trim().toLowerCase();
+    if (cleanUname.isNotEmpty) {
+      _memoryProfileCache[cleanUname] = user;
+    }
+  }
+
+  GamerUser? _getCachedUserFromMemory(String rawId) {
+    final clean = rawId.trim().toLowerCase();
+    if (clean.isEmpty) return null;
+    return _memoryProfileCache[clean] ??
+        _memoryProfileCache[GamerSocialService.stringToUuid(clean)];
+  }
+
+  Future<void> _refreshDmAccessState({
+    required String currentUid,
+    required String targetUserId,
+    bool forceRefresh = false,
+  }) async {
+    if (currentUid.isEmpty || targetUserId.isEmpty || _isOwnProfile) return;
+    try {
+      final results = await Future.wait<dynamic>([
+        _dmService.checkDmAccess(
+          senderId: currentUid,
+          targetUserId: targetUserId,
+          forceRefresh: forceRefresh,
+        ),
+        _dmService.getOwnerPerUserDmPermissions(
+          currentUid,
+          forceRefresh: forceRefresh,
+        ),
+      ]);
+      if (!mounted) return;
+      final access = results[0] as DmAccessResult;
+      final myUnlocked = _dmService.isDmUnlockedForUserSync(
+        ownerId: currentUid,
+        targetUserId: targetUserId,
+      );
+      setState(() {
+        _dmAccessForViewer = access;
+        _myDmUnlockedForProfileUser = myUnlocked;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMyDmPermissionForProfileUser(
+    GamerUser targetUser,
+    String currentUid,
+  ) async {
+    if (currentUid.isEmpty || _togglingMyDmForProfileUser) return;
+    final nextUnlocked = !_myDmUnlockedForProfileUser;
+    setState(() {
+      _togglingMyDmForProfileUser = true;
+      _myDmUnlockedForProfileUser = nextUnlocked;
+    });
+
+    await _dmService.setDmUnlockedForUser(
+      ownerId: currentUid,
+      targetUserId: targetUser.uid,
+      unlocked: nextUnlocked,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _togglingMyDmForProfileUser = false;
+    });
+
+    final handle = targetUser.username.isNotEmpty
+        ? '@${targetUser.username}'
+        : targetUser.displayName;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          nextUnlocked
+              ? 'Direct Messages unlocked for $handle'
+              : 'Direct Messages locked for $handle',
+        ),
+        backgroundColor:
+            nextUnlocked ? const Color(0xFF00C853) : const Color(0xFFFF8A00),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _prefetchCurrentUser() async {
     final currentUid = _authService.currentUid ?? '';
     final fallbackTarget = widget.initialUser != null
@@ -258,11 +359,30 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       return;
     }
 
-    final fetchedUser = await _fetchGamerFromSupabase(uid);
-    final user = fetchedUser ?? widget.initialUser;
+    final memoryCached = _getCachedUserFromMemory(uid);
+    if (_cachedUser == null && memoryCached != null && mounted) {
+      setState(() {
+        _cachedUser = memoryCached;
+        _initialFetchDone = true;
+      });
+    }
+
+    final fetchedUser = await _fetchGamerFromSupabase(uid)
+        .timeout(const Duration(seconds: 10), onTimeout: () => _cachedUser);
+    final user = fetchedUser ?? _cachedUser ?? widget.initialUser;
+    if (user != null) {
+      _cacheUserInMemory(user);
+    }
     bool inSquad = false;
     if (user != null && !_isOwnProfile && currentUid.isNotEmpty) {
-      inSquad = await _checkViewerInOwnerSquad(currentUid, user.uid);
+      inSquad = await _checkViewerInOwnerSquad(currentUid, user.uid)
+          .timeout(const Duration(seconds: 5), onTimeout: () => false);
+      unawaited(
+        _refreshDmAccessState(
+          currentUid: currentUid,
+          targetUserId: user.uid,
+        ),
+      );
     }
     if (!mounted) return;
     setState(() {
@@ -1173,6 +1293,15 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     }
 
     final ok = await _socialController.toggleAlly(currentUid: currentUid);
+    if (ok && _cachedUser != null) {
+      unawaited(
+        _refreshDmAccessState(
+          currentUid: currentUid,
+          targetUserId: _cachedUser!.uid,
+          forceRefresh: true,
+        ),
+      );
+    }
     if (!ok && mounted) {
       final err = _socialController.errorMessage ?? 'action_failed'.tr();
       _socialController.clearError();
@@ -1204,36 +1333,34 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       return;
     }
 
-    if (!user.allowDirectMessages) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'This gamer has disabled direct messages in their privacy settings.',
-          ),
-          backgroundColor: Color(0xFFFF4655),
-        ),
-      );
-      return;
-    }
-
-    final resolvedTargetId = await _dmService.resolveToTableId(user.uid);
+    final resolvedTargetId = await _dmService
+        .resolveToTableId(user.uid)
+        .timeout(const Duration(seconds: 4), onTimeout: () => user.uid);
     final finalOtherId =
         resolvedTargetId.isNotEmpty ? resolvedTargetId : user.uid;
 
-    final canReceiveDm =
-        await _dmService.canUserReceiveDirectMessages(finalOtherId);
-    if (!canReceiveDm) {
-      if (!mounted) return;
+    final dmAccess = await _dmService.checkDmAccess(
+      senderId: currentUid,
+      targetUserId: finalOtherId,
+      forceRefresh: true,
+    );
+
+    if (mounted) {
       setState(() {
-        _cachedUser = _cachedUser?.copyWith(allowDirectMessages: false);
+        _dmAccessForViewer = dmAccess;
       });
+    }
+
+    if (!dmAccess.allowed) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'This gamer has disabled direct messages in their privacy settings.',
+            dmAccess.reason.isNotEmpty
+                ? dmAccess.reason
+                : 'Direct messages are locked. Only friends/allies and team members can message this gamer.',
           ),
-          backgroundColor: Color(0xFFFF4655),
+          backgroundColor: const Color(0xFFFF4655),
         ),
       );
       return;
@@ -1954,8 +2081,11 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                 isMe || (!isLockedPrivate && user.showMainGameRank);
             final bool canShowOnlineLastSeen =
                 isMe || (!isLockedPrivate && user.showOnlineLastSeen);
-            final bool canAllowDirectMessages =
-                isMe || user.allowDirectMessages;
+            final bool canAllowDirectMessages = isMe ||
+                (_dmAccessForViewer != null
+                    ? _dmAccessForViewer!.allowed
+                    : (user.allowDirectMessages &&
+                        (_socialController.isAlly || _isViewerInOwnerSquad)));
 
             final gameEmoji = GamerTheme.gameEmojis[user.favoriteGame] ?? '🎮';
             final referralCode = CoinWalletService().getReferralCode(user.uid);
@@ -2554,7 +2684,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                 canAllowDirectMessages
                                                     ? Icons
                                                         .chat_bubble_outline_rounded
-                                                    : Icons.speaker_notes_off_rounded,
+                                                    : Icons.lock_outline_rounded,
                                                 size: 17,
                                                 color: canAllowDirectMessages
                                                     ? const Color(0xFF00E5FF)
@@ -2563,7 +2693,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                               label: Text(
                                                 canAllowDirectMessages
                                                     ? 'Message'
-                                                    : 'DMs Off',
+                                                    : 'DM Locked',
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: const TextStyle(
@@ -2578,6 +2708,70 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                               ),
                                             ),
                                           ),
+                                          if (isAllied ||
+                                              _isViewerInOwnerSquad ||
+                                              (_dmAccessForViewer
+                                                      ?.isFriendOrTeammate ??
+                                                  false)) ...[
+                                            const SizedBox(width: 8),
+                                            Tooltip(
+                                              message: _myDmUnlockedForProfileUser
+                                                  ? 'Your DM is Unlocked for this friend/teammate (Tap to Lock)'
+                                                  : 'Your DM is Locked for this friend/teammate (Tap to Unlock)',
+                                              child: InkWell(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                onTap: () =>
+                                                    _toggleMyDmPermissionForProfileUser(
+                                                  user,
+                                                  currentUid,
+                                                ),
+                                                child: Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 10,
+                                                    vertical: 11,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: _myDmUnlockedForProfileUser
+                                                        ? const Color(
+                                                                0xFF00C853)
+                                                            .withOpacity(0.12)
+                                                        : const Color(
+                                                                0xFFFF4655)
+                                                            .withOpacity(0.12),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            8),
+                                                    border: Border.all(
+                                                      color: _myDmUnlockedForProfileUser
+                                                          ? const Color(
+                                                                  0xFF00C853)
+                                                              .withOpacity(
+                                                                  0.45)
+                                                          : const Color(
+                                                                  0xFFFF4655)
+                                                              .withOpacity(
+                                                                  0.45),
+                                                    ),
+                                                  ),
+                                                  child: Icon(
+                                                    _myDmUnlockedForProfileUser
+                                                        ? Icons
+                                                            .lock_open_rounded
+                                                        : Icons
+                                                            .lock_outline_rounded,
+                                                    size: 17,
+                                                    color: _myDmUnlockedForProfileUser
+                                                        ? const Color(
+                                                            0xFF00C853)
+                                                        : const Color(
+                                                            0xFFFF4655),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                           if (canAllowChallenges) ...[
                                             const SizedBox(width: 8),
                                             Expanded(

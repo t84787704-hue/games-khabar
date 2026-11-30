@@ -2412,14 +2412,18 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                     ],
                                     if (origImage != null && origImage.isNotEmpty) ...[
                                       const SizedBox(height: 8),
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(8),
-                                        child: CachedNetworkImage(
-                                          imageUrl: origImage,
-                                          height: 140,
-                                          width: double.infinity,
-                                          fit: BoxFit.cover,
-                                          errorWidget: (_, __, ___) => const SizedBox.shrink(),
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () => _openImagePreview(context, origImage),
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(8),
+                                          child: CachedNetworkImage(
+                                            imageUrl: origImage,
+                                            height: 140,
+                                            width: double.infinity,
+                                            fit: BoxFit.cover,
+                                            errorWidget: (_, __, ___) => const SizedBox.shrink(),
+                                          ),
                                         ),
                                       ),
                                     ],

@@ -4,16 +4,39 @@
 // ===============================================================================
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/chat_model.dart';
 import '../models/gamer_user_model.dart';
 import 'gamer_auth_service.dart';
+import 'gamer_social_service.dart';
 import 'r2_storage_service.dart';
 import 'supabase_service.dart';
+
+class DmAccessResult {
+  final bool allowed;
+  final bool isFriendOrAlly;
+  final bool isTeamMember;
+  final bool isUnlockedForUser;
+  final bool recipientAllowsDirectMessages;
+  final String reason;
+
+  const DmAccessResult({
+    required this.allowed,
+    this.isFriendOrAlly = false,
+    this.isTeamMember = false,
+    this.isUnlockedForUser = true,
+    this.recipientAllowsDirectMessages = true,
+    this.reason = '',
+  });
+
+  bool get isFriendOrTeammate => isFriendOrAlly || isTeamMember;
+}
 
 class DirectMessageService {
   static final DirectMessageService _instance = DirectMessageService._internal();
@@ -24,6 +47,10 @@ class DirectMessageService {
   static final Map<String, String> _resolvedUuidCache = {};
   static final Map<String, Set<String>> _userAliasesCache = {};
   static final Map<String, List<ChatMessage>> _conversationMessagesCache = {};
+  static final Map<String, bool> _showOnlineLastSeenCache = {};
+  static final Map<String, Map<String, bool>> _perUserDmPermissionsCache = {};
+  static final Map<String, DmAccessResult> _dmAccessCache = {};
+  static final Map<String, DateTime> _dmAccessCacheTime = {};
   DateTime? _lastPresenceUpdateUtc;
 
   static final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
@@ -353,14 +380,468 @@ class DirectMessageService {
     return defaultValue;
   }
 
-  Future<bool> canUserReceiveDirectMessages(String targetUserId) async {
-    final cleanId = targetUserId.trim();
-    if (cleanId.isEmpty) return true;
-    final canonicalId = await resolveToTableId(cleanId);
-    final targetUuid = SupabaseService.toUuid(
-      canonicalId.isNotEmpty ? canonicalId : cleanId,
-    );
+  bool? getCachedShowOnlineLastSeen(String userId) {
+    final clean = userId.trim();
+    if (clean.isEmpty) return null;
+    final key = _normalizeIdForCache(clean);
+    return _showOnlineLastSeenCache[key] ??
+        _showOnlineLastSeenCache[clean.toLowerCase()];
+  }
 
+  void cacheShowOnlineLastSeen(String userId, bool show) {
+    final clean = userId.trim();
+    if (clean.isEmpty) return;
+    _showOnlineLastSeenCache[clean.toLowerCase()] = show;
+    final norm = _normalizeIdForCache(clean);
+    if (norm.isNotEmpty) {
+      _showOnlineLastSeenCache[norm] = show;
+    }
+  }
+
+  static Map<String, bool> extractDmUserPermissionsMap(Map<String, dynamic>? row) {
+    final result = <String, bool>{};
+    if (row == null) return result;
+    dynamic rawMap = row['dm_user_permissions'];
+    if (rawMap == null && row['privacy_settings'] is Map) {
+      rawMap = (row['privacy_settings'] as Map)['dm_user_permissions'];
+    }
+    if (rawMap is Map) {
+      rawMap.forEach((k, v) {
+        final key = k.toString().trim().toLowerCase();
+        if (key.isNotEmpty) {
+          result[key] = parsePrivacyFlag(v, defaultValue: true);
+          final uuidKey = SupabaseService.toUuid(key).toLowerCase();
+          result[uuidKey] = parsePrivacyFlag(v, defaultValue: true);
+        }
+      });
+    }
+    return result;
+  }
+
+  Future<Map<String, bool>> getOwnerPerUserDmPermissions(
+    String ownerId, {
+    bool forceRefresh = false,
+  }) async {
+    final clean = ownerId.trim();
+    if (clean.isEmpty) return {};
+    final ownerUuid = SupabaseService.toUuid(clean).toLowerCase();
+    if (!forceRefresh && _perUserDmPermissionsCache.containsKey(ownerUuid)) {
+      return Map<String, bool>.from(_perUserDmPermissionsCache[ownerUuid]!);
+    }
+
+    final merged = <String, bool>{};
+
+    // 1. Load local cached copy first for instant resilience
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final localJson = prefs.getString('dm_user_permissions_$ownerUuid');
+      if (localJson != null && localJson.isNotEmpty) {
+        final decoded = jsonDecode(localJson);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            final key = k.toString().trim().toLowerCase();
+            if (key.isNotEmpty) {
+              merged[key] = parsePrivacyFlag(v, defaultValue: true);
+            }
+          });
+        }
+      }
+    } catch (_) {}
+
+    // 2. Fetch from public.profiles and public.users with bounded timeout
+    try {
+      final results = await Future.wait<Map<String, dynamic>?>([
+        _client
+            .from('profiles')
+            .select('privacy_settings')
+            .eq('id', ownerUuid)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 5))
+            .catchError((_) => null),
+        _client
+            .from('users')
+            .select('privacy_settings')
+            .eq('id', ownerUuid)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 5))
+            .catchError((_) => null),
+      ]);
+      if (results[1] != null) {
+        merged.addAll(extractDmUserPermissionsMap(results[1]));
+      }
+      if (results[0] != null) {
+        merged.addAll(extractDmUserPermissionsMap(results[0]));
+      }
+    } catch (_) {}
+
+    _perUserDmPermissionsCache[ownerUuid] = merged;
+    return Map<String, bool>.from(merged);
+  }
+
+  bool isDmUnlockedForUserSync({
+    required String ownerId,
+    required String targetUserId,
+  }) {
+    final ownerUuid = SupabaseService.toUuid(ownerId.trim()).toLowerCase();
+    final targetClean = targetUserId.trim().toLowerCase();
+    final targetUuid = SupabaseService.toUuid(targetClean).toLowerCase();
+    final map = _perUserDmPermissionsCache[ownerUuid];
+    if (map == null) return true;
+    if (map.containsKey(targetUuid)) return map[targetUuid]!;
+    if (map.containsKey(targetClean)) return map[targetClean]!;
+    return true;
+  }
+
+  Future<bool> setDmUnlockedForUser({
+    required String ownerId,
+    required String targetUserId,
+    required bool unlocked,
+  }) async {
+    final cleanOwner = ownerId.trim();
+    final cleanTarget = targetUserId.trim();
+    if (cleanOwner.isEmpty || cleanTarget.isEmpty) return false;
+
+    final canonicalOwner = await resolveToTableId(cleanOwner);
+    final canonicalTarget = await resolveToTableId(cleanTarget);
+    final ownerUuid = SupabaseService.toUuid(
+      canonicalOwner.isNotEmpty ? canonicalOwner : cleanOwner,
+    ).toLowerCase();
+    final targetUuid = SupabaseService.toUuid(
+      canonicalTarget.isNotEmpty ? canonicalTarget : cleanTarget,
+    ).toLowerCase();
+
+    final currentMap = await getOwnerPerUserDmPermissions(ownerUuid);
+    currentMap[targetUuid] = unlocked;
+    currentMap[cleanTarget.toLowerCase()] = unlocked;
+    _perUserDmPermissionsCache[ownerUuid] = Map<String, bool>.from(currentMap);
+
+    // Clear cached DM access checks involving ownerUuid
+    _dmAccessCache.removeWhere((k, _) => k.contains(ownerUuid));
+    _dmAccessCacheTime.removeWhere((k, _) => k.contains(ownerUuid));
+
+    // Persist locally immediately
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'dm_user_permissions_$ownerUuid',
+        jsonEncode(currentMap),
+      );
+    } catch (_) {}
+
+    // Persist to public.profiles and public.users privacy_settings JSONB
+    bool persistedRemote = false;
+    for (final table in ['profiles', 'users']) {
+      try {
+        final existingRow = await _client
+            .from(table)
+            .select('privacy_settings')
+            .eq('id', ownerUuid)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 6));
+        final Map<String, dynamic> privMap =
+            (existingRow != null && existingRow['privacy_settings'] is Map)
+                ? Map<String, dynamic>.from(existingRow['privacy_settings'])
+                : <String, dynamic>{};
+        final Map<String, dynamic> dmPerms =
+            (privMap['dm_user_permissions'] is Map)
+                ? Map<String, dynamic>.from(privMap['dm_user_permissions'])
+                : <String, dynamic>{};
+        dmPerms[targetUuid] = unlocked;
+        dmPerms[cleanTarget.toLowerCase()] = unlocked;
+        privMap['dm_user_permissions'] = dmPerms;
+
+        await _client
+            .from(table)
+            .update({
+              'privacy_settings': privMap,
+              'updated_at': DateTime.now().toUtc().toIso8601String(),
+            })
+            .eq('id', ownerUuid)
+            .timeout(const Duration(seconds: 6));
+        persistedRemote = true;
+      } catch (e) {
+        debugPrint('[DMS] setDmUnlockedForUser ($table) note: $e');
+      }
+    }
+
+    return persistedRemote || true;
+  }
+
+  Future<bool> _areUsersFriendsOrAllies(
+    String uuidA,
+    String uuidB,
+  ) async {
+    if (uuidA.isEmpty || uuidB.isEmpty) return false;
+    final a = SupabaseService.toUuid(uuidA).toLowerCase();
+    final b = SupabaseService.toUuid(uuidB).toLowerCase();
+    if (a == b) return true;
+
+    try {
+      final social = GamerSocialService();
+      final cachedSquadB = social.getCachedSquadMembers(b);
+      if (cachedSquadB != null &&
+          cachedSquadB.any((u) => SupabaseService.toUuid(u.uid).toLowerCase() == a)) {
+        return true;
+      }
+      final cachedAlliesB = social.getCachedAllies(b);
+      if (cachedAlliesB != null &&
+          cachedAlliesB.any((u) => SupabaseService.toUuid(u.uid).toLowerCase() == a)) {
+        return true;
+      }
+
+      for (final table in ['user_follows', 'follows']) {
+        try {
+          final rows = await _client
+              .from(table)
+              .select('id')
+              .or('and(follower_id.eq.$a,following_id.eq.$b),and(follower_id.eq.$b,following_id.eq.$a)')
+              .limit(1)
+              .timeout(const Duration(seconds: 5));
+          if ((rows as List).isNotEmpty) return true;
+          break;
+        } catch (e) {
+          final msg = e.toString().toLowerCase();
+          if (msg.contains('42p01') || msg.contains('does not exist')) {
+            continue;
+          }
+          break;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<bool> _areUsersTeammates(
+    String uuidA,
+    String uuidB, {
+    String? rawA,
+    String? rawB,
+  }) async {
+    if (uuidA.isEmpty || uuidB.isEmpty) return false;
+    final a = SupabaseService.toUuid(uuidA).toLowerCase();
+    final b = SupabaseService.toUuid(uuidB).toLowerCase();
+    if (a == b) return true;
+
+    final setA = <String>{
+      a,
+      if (rawA != null && rawA.trim().isNotEmpty) rawA.trim().toLowerCase(),
+    };
+    final setB = <String>{
+      b,
+      if (rawB != null && rawB.trim().isNotEmpty) rawB.trim().toLowerCase(),
+    };
+
+    // 1. Check team_members table
+    try {
+      final tmRows = await _client
+          .from('team_members')
+          .select('team_id, user_id')
+          .inFilter('user_id', [a, b])
+          .timeout(const Duration(seconds: 5));
+      final teamsForA = <String>{};
+      final teamsForB = <String>{};
+      for (final raw in (tmRows as List)) {
+        if (raw is! Map) continue;
+        final tId = (raw['team_id'] ?? '').toString().trim();
+        final uId = SupabaseService.toUuid((raw['user_id'] ?? '').toString()).toLowerCase();
+        if (tId.isEmpty) continue;
+        if (uId == a) teamsForA.add(tId);
+        if (uId == b) teamsForB.add(tId);
+      }
+      if (teamsForA.intersection(teamsForB).isNotEmpty) {
+        return true;
+      }
+    } catch (_) {}
+
+    // 2. Check teams table (leader_id / member_ids)
+    try {
+      final teamRows = await _client
+          .from('teams')
+          .select('id, leader_id, member_ids')
+          .limit(100)
+          .timeout(const Duration(seconds: 5));
+      for (final raw in (teamRows as List)) {
+        if (raw is! Map) continue;
+        final members = <String>{};
+        final leader = (raw['leader_id'] ?? '').toString().trim();
+        if (leader.isNotEmpty) {
+          members.add(leader.toLowerCase());
+          members.add(SupabaseService.toUuid(leader).toLowerCase());
+        }
+        final rawList = raw['member_ids'];
+        if (rawList is List) {
+          for (final item in rawList) {
+            final s = item?.toString().trim() ?? '';
+            if (s.isNotEmpty) {
+              members.add(s.toLowerCase());
+              members.add(SupabaseService.toUuid(s).toLowerCase());
+            }
+          }
+        }
+        final hasA = members.intersection(setA).isNotEmpty;
+        final hasB = members.intersection(setB).isNotEmpty;
+        if (hasA && hasB) return true;
+      }
+    } catch (_) {}
+
+    return false;
+  }
+
+  DmAccessResult? getCachedDmAccess({
+    required String senderId,
+    required String targetUserId,
+  }) {
+    final s = SupabaseService.toUuid(senderId.trim()).toLowerCase();
+    final t = SupabaseService.toUuid(targetUserId.trim()).toLowerCase();
+    if (s.isEmpty || t.isEmpty) return null;
+    final key = '$s->$t';
+    final ts = _dmAccessCacheTime[key];
+    if (ts != null && DateTime.now().difference(ts).inSeconds < 45) {
+      return _dmAccessCache[key];
+    }
+    return _dmAccessCache[key];
+  }
+
+  /// Checks whether [senderId] is allowed to send Direct Messages to [targetUserId].
+  /// Rule 1: If sender is NEITHER a friend/ally NOR a team member of targetUserId,
+  ///         Direct Messages are ALWAYS locked/blocked.
+  /// Rule 2: If sender IS a friend/ally or team member, check targetUserId's
+  ///         per-user DM lock/unlock toggle (`dm_user_permissions`) and global DM setting.
+  Future<DmAccessResult> checkDmAccess({
+    required String senderId,
+    required String targetUserId,
+    bool forceRefresh = false,
+  }) async {
+    final cleanSender = senderId.trim();
+    final cleanTarget = targetUserId.trim();
+    if (cleanSender.isEmpty || cleanTarget.isEmpty) {
+      return const DmAccessResult(
+        allowed: false,
+        reason: 'Unable to verify direct message permissions.',
+      );
+    }
+
+    final resolvedPair = await Future.wait<String>([
+      resolveToTableId(cleanSender).timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => SupabaseService.toUuid(cleanSender),
+      ),
+      resolveToTableId(cleanTarget).timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => SupabaseService.toUuid(cleanTarget),
+      ),
+    ]);
+
+    final senderUuid = SupabaseService.toUuid(
+      resolvedPair[0].isNotEmpty ? resolvedPair[0] : cleanSender,
+    ).toLowerCase();
+    final targetUuid = SupabaseService.toUuid(
+      resolvedPair[1].isNotEmpty ? resolvedPair[1] : cleanTarget,
+    ).toLowerCase();
+
+    if (senderUuid == targetUuid) {
+      return const DmAccessResult(
+        allowed: false,
+        reason: 'You cannot send a direct message to yourself.',
+      );
+    }
+
+    final cacheKey = '$senderUuid->$targetUuid';
+    if (!forceRefresh && _dmAccessCache.containsKey(cacheKey)) {
+      final ts = _dmAccessCacheTime[cacheKey];
+      if (ts != null && DateTime.now().difference(ts).inSeconds < 25) {
+        return _dmAccessCache[cacheKey]!;
+      }
+    }
+
+    final checks = await Future.wait<dynamic>([
+      _areUsersFriendsOrAllies(senderUuid, targetUuid),
+      _areUsersTeammates(
+        senderUuid,
+        targetUuid,
+        rawA: cleanSender,
+        rawB: cleanTarget,
+      ),
+      getOwnerPerUserDmPermissions(targetUuid, forceRefresh: forceRefresh),
+      _fetchGlobalAllowDirectMessagesFlag(targetUuid, cleanTarget),
+    ]);
+
+    final bool isFriendOrAlly = checks[0] == true;
+    final bool isTeamMember = checks[1] == true;
+    final Map<String, bool> perUserMap =
+        (checks[2] as Map<String, bool>?) ?? const <String, bool>{};
+    final bool globalAllowDm = checks[3] == true;
+
+    // 1. Strictly block if sender is neither friend/ally nor team member
+    if (!isFriendOrAlly && !isTeamMember) {
+      const result = DmAccessResult(
+        allowed: false,
+        isFriendOrAlly: false,
+        isTeamMember: false,
+        isUnlockedForUser: false,
+        reason:
+            'Direct messages are locked. Only friends/allies and team members can message this gamer.',
+      );
+      _dmAccessCache[cacheKey] = result;
+      _dmAccessCacheTime[cacheKey] = DateTime.now();
+      return result;
+    }
+
+    // 2. Sender IS a friend/ally or team member: check per-user lock/unlock
+    bool? explicitUserFlag;
+    if (perUserMap.containsKey(senderUuid)) {
+      explicitUserFlag = perUserMap[senderUuid];
+    } else if (perUserMap.containsKey(cleanSender.toLowerCase())) {
+      explicitUserFlag = perUserMap[cleanSender.toLowerCase()];
+    }
+
+    if (explicitUserFlag == false) {
+      final result = DmAccessResult(
+        allowed: false,
+        isFriendOrAlly: isFriendOrAlly,
+        isTeamMember: isTeamMember,
+        isUnlockedForUser: false,
+        recipientAllowsDirectMessages: globalAllowDm,
+        reason:
+            'Direct messages are locked for you by this gamer.',
+      );
+      _dmAccessCache[cacheKey] = result;
+      _dmAccessCacheTime[cacheKey] = DateTime.now();
+      return result;
+    }
+
+    if (!globalAllowDm && explicitUserFlag != true) {
+      final result = DmAccessResult(
+        allowed: false,
+        isFriendOrAlly: isFriendOrAlly,
+        isTeamMember: isTeamMember,
+        isUnlockedForUser: false,
+        recipientAllowsDirectMessages: false,
+        reason:
+            'This gamer has locked direct messages in their privacy settings.',
+      );
+      _dmAccessCache[cacheKey] = result;
+      _dmAccessCacheTime[cacheKey] = DateTime.now();
+      return result;
+    }
+
+    final result = DmAccessResult(
+      allowed: true,
+      isFriendOrAlly: isFriendOrAlly,
+      isTeamMember: isTeamMember,
+      isUnlockedForUser: true,
+      recipientAllowsDirectMessages: globalAllowDm,
+      reason: '',
+    );
+    _dmAccessCache[cacheKey] = result;
+    _dmAccessCacheTime[cacheKey] = DateTime.now();
+    return result;
+  }
+
+  Future<bool> _fetchGlobalAllowDirectMessagesFlag(
+    String targetUuid,
+    String cleanId,
+  ) async {
     try {
       Map<String, dynamic>? profRow;
       try {
@@ -368,17 +849,21 @@ class DirectMessageService {
             .from('profiles')
             .select('allow_direct_messages, privacy_settings')
             .eq('id', targetUuid)
-            .maybeSingle();
+            .maybeSingle()
+            .timeout(const Duration(seconds: 5));
       } catch (_) {
         profRow = await _client
             .from('profiles')
             .select()
             .eq('id', targetUuid)
-            .maybeSingle();
+            .maybeSingle()
+            .timeout(const Duration(seconds: 5));
       }
-      if (profRow != null &&
-          (profRow.containsKey('allow_direct_messages') ||
-              profRow['privacy_settings'] is Map)) {
+      if (profRow != null) {
+        final perms = extractDmUserPermissionsMap(profRow);
+        if (perms.isNotEmpty) {
+          _perUserDmPermissionsCache[targetUuid.toLowerCase()] = perms;
+        }
         final hasExplicit = profRow['allow_direct_messages'] != null ||
             (profRow['privacy_settings'] is Map &&
                 (profRow['privacy_settings'] as Map)
@@ -395,13 +880,45 @@ class DirectMessageService {
           .from('users')
           .select()
           .or('id.eq.$targetUuid,uid.eq.$cleanId')
-          .maybeSingle();
+          .maybeSingle()
+          .timeout(const Duration(seconds: 5));
       if (userRow != null) {
+        final perms = extractDmUserPermissionsMap(userRow);
+        if (perms.isNotEmpty) {
+          final existing = _perUserDmPermissionsCache[targetUuid.toLowerCase()] ?? {};
+          existing.addAll(perms);
+          _perUserDmPermissionsCache[targetUuid.toLowerCase()] = existing;
+        }
         return extractAllowDirectMessages(userRow, defaultValue: true);
       }
     } catch (_) {}
 
     return true;
+  }
+
+  Future<bool> canUserReceiveDirectMessages(
+    String targetUserId, {
+    String? senderId,
+  }) async {
+    final cleanTarget = targetUserId.trim();
+    if (cleanTarget.isEmpty) return false;
+    final effectiveSender = (senderId != null && senderId.trim().isNotEmpty)
+        ? senderId.trim()
+        : (GamerAuthService().currentUid ??
+            _client.auth.currentUser?.id ??
+            '');
+    if (effectiveSender.isNotEmpty) {
+      final access = await checkDmAccess(
+        senderId: effectiveSender,
+        targetUserId: cleanTarget,
+      );
+      return access.allowed;
+    }
+    final canonicalId = await resolveToTableId(cleanTarget);
+    final targetUuid = SupabaseService.toUuid(
+      canonicalId.isNotEmpty ? canonicalId : cleanTarget,
+    );
+    return _fetchGlobalAllowDirectMessagesFlag(targetUuid, cleanTarget);
   }
 
   static bool evaluateOnlineStatus(
@@ -644,16 +1161,35 @@ class DirectMessageService {
       }
     }
 
-    final bool showOnlineLastSeen = extractShowOnlineLastSeen(
-      profRowMatch,
-      defaultValue: extractShowOnlineLastSeen(userRow, defaultValue: true),
-    );
-    final bool allowDirectMessages = extractAllowDirectMessages(
-      profRowMatch,
-      defaultValue: extractAllowDirectMessages(userRow, defaultValue: true),
-    );
+    final bool profShowsOnline =
+        extractShowOnlineLastSeen(profRowMatch, defaultValue: true);
+    final bool userShowsOnline =
+        extractShowOnlineLastSeen(userRow, defaultValue: true);
+    final bool showOnlineLastSeen = profShowsOnline && userShowsOnline;
+    cacheShowOnlineLastSeen(clean, showOnlineLastSeen);
+    if (canonicalId.isNotEmpty) {
+      cacheShowOnlineLastSeen(canonicalId, showOnlineLastSeen);
+    }
 
-    DateTime? recentPartnerActivityUtc = latestMessageUtc;
+    final bool profAllowsDm =
+        extractAllowDirectMessages(profRowMatch, defaultValue: true);
+    final bool userAllowsDm =
+        extractAllowDirectMessages(userRow, defaultValue: true);
+    final bool allowDirectMessages = profAllowsDm && userAllowsDm;
+
+    final perms = <String, bool>{
+      ...extractDmUserPermissionsMap(userRow),
+      ...extractDmUserPermissionsMap(profRowMatch),
+    };
+    if (perms.isNotEmpty) {
+      final targetUuid = SupabaseService.toUuid(
+        canonicalId.isNotEmpty ? canonicalId : clean,
+      ).toLowerCase();
+      _perUserDmPermissionsCache[targetUuid] = perms;
+    }
+
+    DateTime? recentPartnerActivityUtc =
+        showOnlineLastSeen ? latestMessageUtc : null;
     if (showOnlineLastSeen && recentPartnerActivityUtc == null) {
       try {
         final queryId = canonicalId.isNotEmpty && _uuidRegex.hasMatch(canonicalId)
@@ -666,7 +1202,8 @@ class DirectMessageService {
               .eq('sender_id', queryId)
               .order('created_at', ascending: false)
               .limit(1)
-              .maybeSingle();
+              .maybeSingle()
+              .timeout(const Duration(seconds: 4));
           if (lastMsgRow != null) {
             recentPartnerActivityUtc = parseToUtc(lastMsgRow['created_at']);
           }
@@ -1565,12 +2102,16 @@ class DirectMessageService {
         return null;
       }
 
-      // Enforce recipient's allow_direct_messages privacy setting
-      final canReceiveDm = await canUserReceiveDirectMessages(receiverUuid);
-      if (!canReceiveDm) {
-        lastSendErrorMessage =
-            'This gamer has disabled direct messages in their privacy settings.';
-        debugPrint('[DMS] Recipient disabled direct messages ($receiverUuid)');
+      // Enforce friend/ally/team relationship + per-user DM unlock + privacy settings
+      final dmAccess = await checkDmAccess(
+        senderId: senderUuid,
+        targetUserId: receiverUuid,
+      );
+      if (!dmAccess.allowed) {
+        lastSendErrorMessage = dmAccess.reason.isNotEmpty
+            ? dmAccess.reason
+            : 'Direct messages are locked for this gamer.';
+        debugPrint('[DMS] Blocked DM ($senderUuid -> $receiverUuid): $lastSendErrorMessage');
         return null;
       }
 
@@ -2612,6 +3153,7 @@ class DirectMessageService {
           String gameId = '';
           bool verified = false;
           bool isOnline = false;
+          bool partnerShowOnlineLastSeen = true;
           DateTime? lastSeenUtc;
           String canonicalOtherId = otherRawId;
 
@@ -2701,9 +3243,10 @@ class DirectMessageService {
             final bool rowShowsOnline =
                 extractShowOnlineLastSeen(row, defaultValue: true);
             if (!rowShowsOnline) {
+              partnerShowOnlineLastSeen = false;
               isOnline = false;
               lastSeenUtc = null;
-            } else {
+            } else if (partnerShowOnlineLastSeen) {
               if (evaluateOnlineStatus(row,
                   latestActivityUtc: latestPartnerMsgUtc)) {
                 isOnline = true;
@@ -2755,23 +3298,21 @@ class DirectMessageService {
               candidateIds.add(canonicalOtherId);
             }
 
-            if (photo.isEmpty || name == 'Gamer') {
-              for (final candidate in candidateIds) {
-                if (_uuidRegex.hasMatch(candidate)) {
-                  try {
-                    final profRows = await _client
-                        .from('profiles')
-                        .select()
-                        .eq('id', candidate)
-                        .limit(5);
-                    for (final r in (profRows as List)) {
-                      if (r is Map) {
-                        applyProfileRow(Map<String, dynamic>.from(r));
-                      }
+            // Always check public.profiles as well so show_online_last_seen in profiles is strictly respected
+            for (final candidate in candidateIds) {
+              if (_uuidRegex.hasMatch(candidate)) {
+                try {
+                  final profRows = await _client
+                      .from('profiles')
+                      .select()
+                      .eq('id', candidate)
+                      .limit(5);
+                  for (final r in (profRows as List)) {
+                    if (r is Map) {
+                      applyProfileRow(Map<String, dynamic>.from(r));
                     }
-                  } catch (_) {}
-                }
-                if (photo.isNotEmpty && name != 'Gamer') break;
+                  }
+                } catch (_) {}
               }
             }
 
@@ -2846,10 +3387,16 @@ class DirectMessageService {
               }
             }
 
-            if (!isOnline && isTimestampRecentlyActive(latestPartnerMsgUtc)) {
-              isOnline = true;
+            cacheShowOnlineLastSeen(canonicalOtherId, partnerShowOnlineLastSeen);
+            if (partnerShowOnlineLastSeen) {
+              if (!isOnline && isTimestampRecentlyActive(latestPartnerMsgUtc)) {
+                isOnline = true;
+              }
+              lastSeenUtc ??= latestPartnerMsgUtc;
+            } else {
+              isOnline = false;
+              lastSeenUtc = null;
             }
-            lastSeenUtc ??= latestPartnerMsgUtc;
           } catch (_) {}
 
           if (myAliases

@@ -32,7 +32,10 @@ import 'gamer_terms_of_service_screen.dart';
 import 'gamer_delete_account_screen.dart';
 import 'gamer_auth_screen.dart';
 import '../services/app_share_service.dart';
+import '../services/direct_message_service.dart';
+import '../services/gamer_social_service.dart';
 import '../services/notification_service.dart';
+import '../widgets/gamer_avatar.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -627,7 +630,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           fontSize: 14),
                     ),
                     subtitle: Text(
-                      'Allow other gamers to send you direct messages',
+                      'Allow friends/allies and team members with DM unlocked to message you (non-friends/non-team members are always locked)',
                       style: TextStyle(
                           color: ThemeService.textSecondary, fontSize: 11.5),
                     ),
@@ -636,6 +639,80 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ? null
                         : (val) =>
                             setSheetState(() => allowDirectMessages = val),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: ThemeService.cardSecondary,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: ThemeService.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.manage_accounts_rounded,
+                              color: Color(0xFF1877F2),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Per-Friend & Team Member DM Control',
+                                style: TextStyle(
+                                  color: ThemeService.textPrimary,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Gamers who are neither your friend/ally nor your team member are always locked from sending DMs. You can unlock or lock DM access individually for each friend/ally or team member.',
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 11,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF1877F2),
+                              side: BorderSide(
+                                color: const Color(0xFF1877F2).withOpacity(0.5),
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                            ),
+                            icon: const Icon(Icons.lock_person_rounded, size: 16),
+                            label: const Text(
+                              'Manage Friend & Team DM Access',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 12,
+                              ),
+                            ),
+                            onPressed: () {
+                              _openManageFriendAndTeamDmSheet(
+                                context,
+                                currentUserId,
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 18),
 
@@ -653,6 +730,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ? null
                           : () async {
                               setSheetState(() => isSaving = true);
+                              final existingDmPerms = currentUserId.isNotEmpty
+                                  ? await DirectMessageService()
+                                      .getOwnerPerUserDmPermissions(
+                                          currentUserId)
+                                  : <String, bool>{};
+                              if (currentUserId.isNotEmpty) {
+                                DirectMessageService().cacheShowOnlineLastSeen(
+                                  currentUserId,
+                                  showOnlineLastSeen,
+                                );
+                              }
                               final base6Columns = <String, dynamic>{
                                 'is_private': isPrivate,
                                 'show_game_uid': showUid,
@@ -676,6 +764,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 'is_rank_public': showMainGameRank,
                                 'is_game_public': showMainGameRank,
                                 'is_uid_public': showUid,
+                                'dm_user_permissions': existingDmPerms,
                               };
 
                               try {
@@ -904,7 +993,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               style: const TextStyle(
                                   fontWeight: FontWeight.bold, fontSize: 14),
                             ),
-                    ),
                   ),
                 ],
               ),
@@ -912,6 +1000,356 @@ class _ProfileScreenState extends State<ProfileScreen> {
           );
         },
       ),
+    );
+  }
+
+  Future<void> _openManageFriendAndTeamDmSheet(
+    BuildContext context,
+    String currentUserId,
+  ) async {
+    final effectiveOwnerId = currentUserId.trim().isNotEmpty
+        ? currentUserId.trim()
+        : (GamerAuthService().currentUid ?? '');
+    if (effectiveOwnerId.isEmpty) return;
+
+    final ownerUuid = SupabaseService.toUuid(effectiveOwnerId).toLowerCase();
+    final socialService = GamerSocialService();
+    final dmService = DirectMessageService();
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: ThemeService.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        bool isLoading = true;
+        final List<GamerUser> eligibleUsers = [];
+        final Map<String, String> relationLabels = {};
+        Map<String, bool> dmPerms = {};
+        bool initialized = false;
+
+        Future<void> loadFriendsAndTeammates(StateSetter setModalState) async {
+          try {
+            final results = await Future.wait<dynamic>([
+              socialService.getSquadMembers(effectiveOwnerId),
+              socialService.getAllies(effectiveOwnerId),
+              dmService.getOwnerPerUserDmPermissions(
+                effectiveOwnerId,
+                forceRefresh: true,
+              ),
+            ]);
+
+            final squad = results[0] as List<GamerUser>;
+            final allies = results[1] as List<GamerUser>;
+            dmPerms = Map<String, bool>.from(results[2] as Map<String, bool>);
+
+            final Map<String, GamerUser> byUuid = {};
+            for (final u in [...squad, ...allies]) {
+              final uUuid = SupabaseService.toUuid(u.uid).toLowerCase();
+              if (uUuid.isEmpty || uUuid == ownerUuid) continue;
+              byUuid[uUuid] = u;
+              relationLabels[uUuid] = 'Friend / Ally';
+            }
+
+            // Also fetch team members sharing any team with ownerUuid
+            try {
+              final teamMemberIds = <String>{};
+              final tmRows = await SupabaseService.client
+                  .from('team_members')
+                  .select('team_id')
+                  .eq('user_id', ownerUuid)
+                  .timeout(const Duration(seconds: 5));
+              final myTeamIds = (tmRows as List)
+                  .map((r) => (r['team_id'] ?? '').toString().trim())
+                  .where((id) => id.isNotEmpty)
+                  .toSet()
+                  .toList();
+              if (myTeamIds.isNotEmpty) {
+                final teammateRows = await SupabaseService.client
+                    .from('team_members')
+                    .select('user_id')
+                    .inFilter('team_id', myTeamIds)
+                    .timeout(const Duration(seconds: 5));
+                for (final r in (teammateRows as List)) {
+                  final uid = SupabaseService.toUuid(
+                    (r['user_id'] ?? '').toString(),
+                  ).toLowerCase();
+                  if (uid.isNotEmpty && uid != ownerUuid) {
+                    teamMemberIds.add(uid);
+                  }
+                }
+              }
+
+              final teamsRows = await SupabaseService.client
+                  .from('teams')
+                  .select('leader_id, member_ids')
+                  .limit(80)
+                  .timeout(const Duration(seconds: 5));
+              for (final raw in (teamsRows as List)) {
+                if (raw is! Map) continue;
+                final members = <String>{};
+                final leader = (raw['leader_id'] ?? '').toString().trim();
+                if (leader.isNotEmpty) {
+                  members.add(SupabaseService.toUuid(leader).toLowerCase());
+                }
+                if (raw['member_ids'] is List) {
+                  for (final m in (raw['member_ids'] as List)) {
+                    final s = m?.toString().trim() ?? '';
+                    if (s.isNotEmpty) {
+                      members.add(SupabaseService.toUuid(s).toLowerCase());
+                    }
+                  }
+                }
+                if (members.contains(ownerUuid)) {
+                  for (final m in members) {
+                    if (m.isNotEmpty && m != ownerUuid) {
+                      teamMemberIds.add(m);
+                    }
+                  }
+                }
+              }
+
+              for (final tmUuid in teamMemberIds) {
+                if (relationLabels.containsKey(tmUuid)) {
+                  relationLabels[tmUuid] = 'Friend & Team Member';
+                } else {
+                  relationLabels[tmUuid] = 'Team Member';
+                }
+              }
+
+              final missingTeamUuids = teamMemberIds
+                  .where((id) => !byUuid.containsKey(id))
+                  .toList();
+              if (missingTeamUuids.isNotEmpty) {
+                final uRows = await SupabaseService.client
+                    .from('users')
+                    .select()
+                    .inFilter('id', missingTeamUuids)
+                    .timeout(const Duration(seconds: 5));
+                for (final raw in (uRows as List)) {
+                  if (raw is Map) {
+                    final id = (raw['id'] ?? '').toString();
+                    final uUuid = SupabaseService.toUuid(id).toLowerCase();
+                    if (uUuid.isNotEmpty && uUuid != ownerUuid) {
+                      byUuid[uUuid] =
+                          GamerUser.fromMap(Map<String, dynamic>.from(raw), id);
+                    }
+                  }
+                }
+              }
+            } catch (_) {}
+
+            eligibleUsers
+              ..clear()
+              ..addAll(byUuid.values);
+          } catch (_) {}
+
+          if (sheetCtx.mounted) {
+            setModalState(() => isLoading = false);
+          }
+        }
+
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            if (!initialized) {
+              initialized = true;
+              loadFriendsAndTeammates(setModalState);
+            }
+
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.78,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: ThemeService.border,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.lock_person_rounded,
+                            color: Color(0xFF1877F2),
+                            size: 22,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Friend & Team Member DM Access',
+                              style: TextStyle(
+                                color: ThemeService.textPrimary,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              color: ThemeService.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        'Non-friends and non-team members are always locked from sending you DMs. Toggle below to unlock or lock DM access for each individual friend/ally or team member.',
+                        style: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 11.5,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Divider(color: ThemeService.border, height: 1),
+                      const SizedBox(height: 8),
+                      if (isLoading)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 36),
+                          child: Center(
+                            child: CircularProgressIndicator(
+                              color: Color(0xFF1877F2),
+                            ),
+                          ),
+                        )
+                      else if (eligibleUsers.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 32),
+                          child: Center(
+                            child: Column(
+                              children: [
+                                Icon(
+                                  Icons.group_off_rounded,
+                                  color: ThemeService.textSecondary,
+                                  size: 40,
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  'No friends/allies or team members yet.',
+                                  style: TextStyle(
+                                    color: ThemeService.textSecondary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      else
+                        Flexible(
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: eligibleUsers.length,
+                            separatorBuilder: (_, __) =>
+                                Divider(color: ThemeService.border, height: 1),
+                            itemBuilder: (_, idx) {
+                              final u = eligibleUsers[idx];
+                              final uUuid =
+                                  SupabaseService.toUuid(u.uid).toLowerCase();
+                              final unlocked = dmPerms[uUuid] ??
+                                  dmPerms[u.uid.toLowerCase()] ??
+                                  true;
+                              final relation =
+                                  relationLabels[uUuid] ?? 'Friend / Ally';
+
+                              return ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: GamerAvatar(
+                                  photoUrl: u.photoUrl,
+                                  displayName: u.displayName,
+                                  radius: 20,
+                                ),
+                                title: Text(
+                                  u.displayName.isNotEmpty
+                                      ? u.displayName
+                                      : u.username,
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13.5,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        '@${u.username}',
+                                        style: const TextStyle(
+                                          color: Color(0xFFFF8A00),
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF1877F2)
+                                            .withOpacity(0.12),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        relation,
+                                        style: const TextStyle(
+                                          color: Color(0xFF1877F2),
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                trailing: Switch(
+                                  activeColor: const Color(0xFF00C853),
+                                  value: unlocked,
+                                  onChanged: (nextVal) async {
+                                    setModalState(() {
+                                      dmPerms[uUuid] = nextVal;
+                                      dmPerms[u.uid.toLowerCase()] = nextVal;
+                                    });
+                                    await dmService.setDmUnlockedForUser(
+                                      ownerId: effectiveOwnerId,
+                                      targetUserId: u.uid,
+                                      unlocked: nextVal,
+                                    );
+                                  },
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 

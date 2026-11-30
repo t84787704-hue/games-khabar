@@ -53,8 +53,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   bool _hasCompletedInitialFetch = false;
   List<ChatMessage> _loadedServerMessages = [];
   bool _isOtherUserOnline = false;
-  bool _otherUserShowOnlineLastSeen = true;
+  bool _otherUserShowOnlineLastSeen = false;
   bool _otherUserAllowDirectMessages = true;
+  String _dmBlockedReason =
+      'Direct messages are locked. Only friends/allies and team members can message this gamer.';
+  bool _isPartnerFriendOrTeammate = false;
+  bool _myDmUnlockedForPartner = true;
+  bool _isTogglingMyDmForPartner = false;
   DateTime? _otherUserLastSeenUtc;
   DateTime? _latestPartnerMessageUtc;
   Set<String> _myAliases = {};
@@ -140,6 +145,26 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     _effectiveOtherId = widget.otherUserId;
     _otherUserPhoto =
         DirectMessageService.normalizeAvatarUrl(widget.otherUserPhoto);
+    final cachedShowOnline =
+        _dmService.getCachedShowOnlineLastSeen(_effectiveOtherId);
+    if (cachedShowOnline != null) {
+      _otherUserShowOnlineLastSeen = cachedShowOnline;
+    }
+    final cachedAccess = _dmService.getCachedDmAccess(
+      senderId: _effectiveMyId,
+      targetUserId: _effectiveOtherId,
+    );
+    if (cachedAccess != null) {
+      _otherUserAllowDirectMessages = cachedAccess.allowed;
+      _isPartnerFriendOrTeammate = cachedAccess.isFriendOrTeammate;
+      if (cachedAccess.reason.isNotEmpty) {
+        _dmBlockedReason = cachedAccess.reason;
+      }
+    }
+    _myDmUnlockedForPartner = _dmService.isDmUnlockedForUserSync(
+      ownerId: _effectiveMyId,
+      targetUserId: _effectiveOtherId,
+    );
     final cached = _dmService.getCachedMessages(
       userId1: _effectiveMyId,
       userId2: _effectiveOtherId,
@@ -212,14 +237,49 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     try {
       final targetId =
           _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
-      final status = await _dmService.fetchUserPresenceStatus(
-        targetId,
-        latestMessageUtc: _latestPartnerMessageUtc,
-      );
+      final myAuthUid = _authService.currentUid ?? '';
+      final myGamerUid = _authService.currentGamer?.uid ?? '';
+      final myUid = _effectiveMyId.isNotEmpty
+          ? _effectiveMyId
+          : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
+
+      final futures = await Future.wait<dynamic>([
+        _dmService.fetchUserPresenceStatus(
+          targetId,
+          latestMessageUtc: _latestPartnerMessageUtc,
+        ),
+        if (myUid.isNotEmpty)
+          _dmService.checkDmAccess(
+            senderId: myUid,
+            targetUserId: targetId,
+          )
+        else
+          Future.value(null),
+        if (myUid.isNotEmpty)
+          _dmService.getOwnerPerUserDmPermissions(myUid)
+        else
+          Future.value(const <String, bool>{}),
+      ]);
+
+      final status = futures[0] as Map<String, dynamic>;
+      final dmAccess = futures[1] as DmAccessResult?;
 
       if (mounted) {
-        final showOnlineLastSeen = status['showOnlineLastSeen'] != false;
-        final allowDirectMessages = status['allowDirectMessages'] != false;
+        final showOnlineLastSeen = status['showOnlineLastSeen'] == true;
+        final allowDirectMessages = dmAccess != null
+            ? dmAccess.allowed
+            : (status['allowDirectMessages'] != false);
+        final blockedReason = (dmAccess != null && dmAccess.reason.isNotEmpty)
+            ? dmAccess.reason
+            : 'Direct messages are locked. Only friends/allies and team members can message this gamer.';
+        final isFriendOrTeammate = dmAccess?.isFriendOrTeammate ?? false;
+        final myUnlockedForPartner = myUid.isNotEmpty
+            ? _dmService.isDmUnlockedForUserSync(
+                ownerId: myUid,
+                targetUserId: targetId,
+              )
+            : true;
+
         final online = showOnlineLastSeen &&
             (status['isOnline'] == true ||
                 DirectMessageService.isTimestampRecentlyActive(
@@ -247,12 +307,18 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         if (_isOtherUserOnline != online ||
             _otherUserShowOnlineLastSeen != showOnlineLastSeen ||
             _otherUserAllowDirectMessages != allowDirectMessages ||
+            _dmBlockedReason != blockedReason ||
+            _isPartnerFriendOrTeammate != isFriendOrTeammate ||
+            _myDmUnlockedForPartner != myUnlockedForPartner ||
             shouldUpdatePhoto ||
             shouldUpdateLastSeen) {
           setState(() {
             _isOtherUserOnline = online;
             _otherUserShowOnlineLastSeen = showOnlineLastSeen;
             _otherUserAllowDirectMessages = allowDirectMessages;
+            _dmBlockedReason = blockedReason;
+            _isPartnerFriendOrTeammate = isFriendOrTeammate;
+            _myDmUnlockedForPartner = myUnlockedForPartner;
             if (!showOnlineLastSeen) {
               _otherUserLastSeenUtc = null;
             } else if (fetchedLastSeen != null) {
@@ -265,6 +331,48 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         }
       }
     } catch (_) {}
+  }
+
+  Future<void> _toggleMyDmPermissionForPartner() async {
+    if (_isTogglingMyDmForPartner) return;
+    final myAuthUid = _authService.currentUid ?? '';
+    final myGamerUid = _authService.currentGamer?.uid ?? '';
+    final myUid = _effectiveMyId.isNotEmpty
+        ? _effectiveMyId
+        : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
+    final targetId =
+        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+    if (myUid.isEmpty || targetId.isEmpty) return;
+
+    final nextUnlocked = !_myDmUnlockedForPartner;
+    setState(() {
+      _isTogglingMyDmForPartner = true;
+      _myDmUnlockedForPartner = nextUnlocked;
+    });
+
+    await _dmService.setDmUnlockedForUser(
+      ownerId: myUid,
+      targetUserId: targetId,
+      unlocked: nextUnlocked,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _isTogglingMyDmForPartner = false;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          nextUnlocked
+              ? 'Direct Messages unlocked for ${widget.otherUserName}'
+              : 'Direct Messages locked for ${widget.otherUserName}',
+        ),
+        backgroundColor:
+            nextUnlocked ? const Color(0xFF00C853) : const Color(0xFFFF8A00),
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   Future<void> _initIds() async {
@@ -632,11 +740,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     if (!_otherUserAllowDirectMessages) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'This gamer has disabled direct messages in their privacy settings.',
-          ),
-          backgroundColor: Color(0xFFFF4655),
+        SnackBar(
+          content: Text(_dmBlockedReason),
+          backgroundColor: const Color(0xFFFF4655),
         ),
       );
       return;
@@ -1224,11 +1330,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     if (!_otherUserAllowDirectMessages) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'This gamer has disabled direct messages in their privacy settings.',
-          ),
-          backgroundColor: Color(0xFFFF4655),
+        SnackBar(
+          content: Text(_dmBlockedReason),
+          backgroundColor: const Color(0xFFFF4655),
         ),
       );
       return;
@@ -1302,11 +1406,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     if (!_otherUserAllowDirectMessages) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'This gamer has disabled direct messages in their privacy settings.',
-          ),
-          backgroundColor: Color(0xFFFF4655),
+        SnackBar(
+          content: Text(_dmBlockedReason),
+          backgroundColor: const Color(0xFFFF4655),
         ),
       );
       return;
@@ -2353,6 +2455,63 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 ),
               ),
             ),
+            actions: [
+              if (_isPartnerFriendOrTeammate)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Tooltip(
+                    message: _myDmUnlockedForPartner
+                        ? 'Your DM is Unlocked for ${widget.otherUserName} (Tap to Lock)'
+                        : 'Your DM is Locked for ${widget.otherUserName} (Tap to Unlock)',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: _toggleMyDmPermissionForPartner,
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(vertical: 11),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: _myDmUnlockedForPartner
+                              ? const Color(0xFF00C853).withOpacity(0.14)
+                              : const Color(0xFFFF4655).withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: _myDmUnlockedForPartner
+                                ? const Color(0xFF00C853).withOpacity(0.45)
+                                : const Color(0xFFFF4655).withOpacity(0.45),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _myDmUnlockedForPartner
+                                  ? Icons.lock_open_rounded
+                                  : Icons.lock_outline_rounded,
+                              size: 15,
+                              color: _myDmUnlockedForPartner
+                                  ? const Color(0xFF00C853)
+                                  : const Color(0xFFFF4655),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _myDmUnlockedForPartner
+                                  ? 'DM Open'
+                                  : 'DM Locked',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: _myDmUnlockedForPartner
+                                    ? const Color(0xFF00C853)
+                                    : const Color(0xFFFF4655),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
           body: Column(
             children: [
@@ -3485,14 +3644,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             const Icon(
-              Icons.speaker_notes_off_rounded,
+              Icons.lock_outline_rounded,
               color: Color(0xFFFF4655),
               size: 18,
             ),
             const SizedBox(width: 8),
             Flexible(
               child: Text(
-                'This gamer has disabled direct messages in their privacy settings.',
+                _dmBlockedReason,
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: ThemeService.textSecondary,

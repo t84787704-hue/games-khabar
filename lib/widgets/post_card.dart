@@ -782,6 +782,63 @@ class _PostCardState extends State<PostCard> {
     );
   }
 
+  void _openImagePreview(BuildContext context, String targetImageUrl) {
+    final cleanUrl = targetImageUrl.trim();
+    if (cleanUrl.isEmpty) return;
+    showDialog(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.92),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: EdgeInsets.zero,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            GestureDetector(
+              onTap: () => Navigator.pop(ctx),
+              child: Container(
+                color: Colors.transparent,
+                width: double.infinity,
+                height: double.infinity,
+              ),
+            ),
+            InteractiveViewer(
+              panEnabled: true,
+              minScale: 0.8,
+              maxScale: 4.0,
+              child: Center(
+                child: CachedNetworkImage(
+                  imageUrl: cleanUrl,
+                  fit: BoxFit.contain,
+                  placeholder: (_, __) => const Center(
+                    child: CircularProgressIndicator(color: Color(0xFF1877F2)),
+                  ),
+                  errorWidget: (_, __, ___) => const Center(
+                    child: Icon(Icons.broken_image_rounded, color: Colors.white54, size: 48),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 40,
+              right: 16,
+              child: SafeArea(
+                child: CircleAvatar(
+                  backgroundColor: Colors.black54,
+                  radius: 20,
+                  child: IconButton(
+                    icon: const Icon(Icons.close_rounded, color: Colors.white, size: 22),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   String _formatTime(DateTime? dt) {
     if (dt == null) return 'just now';
     final diff = DateTime.now().difference(dt);
@@ -984,27 +1041,31 @@ class _PostCardState extends State<PostCard> {
           if (imageUrl != null && imageUrl!.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: CachedNetworkImage(
-                  imageUrl: imageUrl!,
-                  width: double.infinity,
-                  height: 200,
-                  fit: BoxFit.cover,
-                  memCacheWidth: 720,
-                  maxWidthDiskCache: 720,
-                  placeholder: (_, __) => Container(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _openImagePreview(context, imageUrl!),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: CachedNetworkImage(
+                    imageUrl: imageUrl!,
+                    width: double.infinity,
                     height: 200,
-                    color: GamerTheme.cardElevated,
-                    child: const Center(
-                      child: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: GamerTheme.accentBlue),
+                    fit: BoxFit.cover,
+                    memCacheWidth: 720,
+                    maxWidthDiskCache: 720,
+                    placeholder: (_, __) => Container(
+                      height: 200,
+                      color: GamerTheme.cardElevated,
+                      child: const Center(
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: GamerTheme.accentBlue),
+                        ),
                       ),
                     ),
+                    errorWidget: (_, __, ___) => const SizedBox.shrink(),
                   ),
-                  errorWidget: (_, __, ___) => const SizedBox.shrink(),
                 ),
               ),
             ),
@@ -1057,20 +1118,24 @@ class _PostCardState extends State<PostCard> {
                     ),
                     if (originalImageUrl != null && originalImageUrl!.isNotEmpty) ...[
                       const SizedBox(height: 8),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: CachedNetworkImage(
-                          imageUrl: originalImageUrl!,
-                          height: 120,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          memCacheWidth: 480,
-                          maxWidthDiskCache: 480,
-                          placeholder: (_, __) => Container(
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _openImagePreview(context, originalImageUrl!),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: CachedNetworkImage(
+                            imageUrl: originalImageUrl!,
                             height: 120,
-                            color: GamerTheme.cardElevated,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                            memCacheWidth: 480,
+                            maxWidthDiskCache: 480,
+                            placeholder: (_, __) => Container(
+                              height: 120,
+                              color: GamerTheme.cardElevated,
+                            ),
+                            errorWidget: (_, __, ___) => const SizedBox.shrink(),
                           ),
-                          errorWidget: (_, __, ___) => const SizedBox.shrink(),
                         ),
                       ),
                     ],

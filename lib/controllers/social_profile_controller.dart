@@ -246,7 +246,7 @@ class SocialProfileController extends ChangeNotifier {
           .stream(primaryKey: ['id'])
           .eq('following_id', targetUuid)
           .listen(
-            (rows) {
+            (rows) async {
               if (_disposed || _isToggling) return;
               bool changed = false;
 
@@ -262,12 +262,18 @@ class SocialProfileController extends ChangeNotifier {
                 }
               }
 
-              if (!_isDemoAccount && _squadCount != rows.length) {
-                _squadCount = rows.length;
-                _hasAuthoritativeTableCounts = true;
-                _profileUser =
-                    _profileUser?.copyWith(followersCount: _squadCount);
-                changed = true;
+              if (!_isDemoAccount) {
+                final resolvedMembers =
+                    await _socialService.getSquadMembers(targetUuid);
+                if (_disposed || _isToggling) return;
+                final exactCount = resolvedMembers.length;
+                if (_squadCount != exactCount) {
+                  _squadCount = exactCount;
+                  _hasAuthoritativeTableCounts = true;
+                  _profileUser =
+                      _profileUser?.copyWith(followersCount: _squadCount);
+                  changed = true;
+                }
               }
 
               if (changed) _safeNotify();
@@ -283,10 +289,14 @@ class SocialProfileController extends ChangeNotifier {
           .stream(primaryKey: ['id'])
           .eq('follower_id', targetUuid)
           .listen(
-            (rows) {
+            (rows) async {
               if (_disposed || _isToggling || _isDemoAccount) return;
-              if (_alliesCount != rows.length) {
-                _alliesCount = rows.length;
+              final resolvedAllies =
+                  await _socialService.getAllies(targetUuid);
+              if (_disposed || _isToggling) return;
+              final exactCount = resolvedAllies.length;
+              if (_alliesCount != exactCount) {
+                _alliesCount = exactCount;
                 _hasAuthoritativeTableCounts = true;
                 _profileUser =
                     _profileUser?.copyWith(followingCount: _alliesCount);
