@@ -20,7 +20,18 @@ import 'dart:io';
 import 'dart:ui';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+@pragma('vm:entry-point')
+Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  try {
+    await Firebase.initializeApp();
+    await NotificationService.handleBackgroundFcmMessage(message);
+  } catch (e) {
+    debugPrint('[FCM BackgroundHandler] error: $e');
+  }
+}
 
 bool _isTransientNetworkOrAuthError(Object error) {
   if (error is SocketException ||
@@ -79,9 +90,10 @@ Future<void> showLocalNotification({
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ✅ Initialize Firebase & Crashlytics
+  // ✅ Initialize Firebase, Background FCM Handler & Crashlytics
   try {
     await Firebase.initializeApp();
+    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
     FlutterError.onError = (FlutterErrorDetails details) {
       final exception = details.exception;
       if (_isTransientNetworkOrAuthError(exception)) {

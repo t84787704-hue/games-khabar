@@ -996,6 +996,11 @@ class GamerAuthService {
   Future<void> logout() async {
     final uidToClear = currentUid ?? currentGamerNotifier.value?.uid ?? '';
     try {
+      await NotificationService().clearUserFcmToken(uidToClear);
+    } catch (e) {
+      debugPrint('[GamerAuthService] clearUserFcmToken error: $e');
+    }
+    try {
       await _supabase.auth.signOut();
     } catch (e) {
       debugPrint('[GamerAuthService] Supabase signOut error: $e');

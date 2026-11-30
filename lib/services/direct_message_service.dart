@@ -15,6 +15,7 @@ import '../models/chat_model.dart';
 import '../models/gamer_user_model.dart';
 import 'gamer_auth_service.dart';
 import 'gamer_social_service.dart';
+import 'notification_service.dart';
 import 'r2_storage_service.dart';
 import 'supabase_service.dart';
 
@@ -2434,6 +2435,24 @@ class DirectMessageService {
       }
 
       unawaited(updateUserPresence(userId: senderUuid, force: true));
+      final currentGamer = GamerAuthService().currentGamer;
+      unawaited(
+        NotificationService().sendDirectMessagePushNotification(
+          receiverId: receiverUuid,
+          senderId: senderUuid,
+          senderName: (currentGamer != null &&
+                  currentGamer.displayName.trim().isNotEmpty)
+              ? currentGamer.displayName.trim()
+              : (currentGamer?.username ?? 'Gamer'),
+          senderAvatar: currentGamer?.photoUrl,
+          messagePreview: cleanAudioUrl.isNotEmpty
+              ? '🎤 Voice message'
+              : (cleanImageUrl.isNotEmpty && cleanText.isEmpty
+                  ? '📷 Sent a photo'
+                  : displayOrFallbackText),
+          messageId: insertedRow?['id']?.toString(),
+        ),
+      );
 
       if (insertedRow != null) {
         var parsed = ChatMessage.fromMap(insertedRow!);

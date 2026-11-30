@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -14,6 +16,9 @@ import 'gamer_auth_service.dart';
 import '../screens/news_detail_screen.dart';
 import '../screens/notifications_screen.dart';
 import '../screens/coin_wallet_screen.dart';
+import '../screens/gamer_chat_screen.dart';
+import '../screens/gamer_messages_screen.dart';
+import '../screens/teams_screen.dart';
 
 class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
@@ -31,9 +36,12 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _localNotifications = FlutterLocalNotificationsPlugin();
 
   static const String topicName = 'all_news';
-  static const String channelId = 'gamers_id_loud_alerts_v3';
-  static const String channelName = 'Gamers ID Alerts';
-  static const String channelDescription = 'Instant match challenges, tournaments, squad alerts, chats and rewards';
+  static const String channelId = 'high_importance_channel';
+  static const String legacyChannelId = 'gamers_id_loud_alerts_v3';
+  static const String channelName = 'High Importance Notifications';
+  static const String channelDescription =
+      'Instant match challenges, tournaments, squad alerts, chats and rewards';
+  static const String _kLastSavedFcmTokenPrefKey = 'last_saved_fcm_token_v1';
 
   /// Fixed notification ID for general gaming news alerts so updates replace
   /// a single notification rather than stacking duplicate alerts.
@@ -55,13 +63,29 @@ class NotificationService {
     ledColor: const Color(0xFF00FF88),
   );
 
+  final AndroidNotificationChannel _legacyAndroidChannel = AndroidNotificationChannel(
+    legacyChannelId,
+    'Gamers ID Alerts',
+    description: channelDescription,
+    importance: Importance.max,
+    playSound: true,
+    enableVibration: true,
+    vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
+    enableLights: true,
+    ledColor: const Color(0xFF00FF88),
+  );
+
   bool _isInitialized = false;
+  bool _fcmListenersAttached = false;
 
   final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
   StreamSubscription? _realtimeNotifSub;
   StreamSubscription? _newsDocsSub;
   StreamSubscription? _inAppAuthSub;
   StreamSubscription? _squadAuthSub;
+  StreamSubscription<String>? _tokenRefreshSub;
+  StreamSubscription<RemoteMessage>? _onMessageSub;
+  StreamSubscription<RemoteMessage>? _onMessageOpenedSub;
   Timer? _backgroundPollingTimer;
   String? _subscribedUserId;
   final Set<String> _seenNotificationIds = {};
@@ -277,6 +301,212 @@ class NotificationService {
     } catch (_) {}
   }
 
+  /// Background isolate handler invoked by top-level `_firebaseMessagingBackgroundHandler`
+  static Future<void> handleBackgroundFcmMessage(RemoteMessage message) async {
+    try {
+      // If the FCM payload already includes a standard `notification` block,
+      // Android OS displays it automatically in the system tray on `high_importance_channel`.
+      // For data-only payloads, we render a local heads-up notification here.
+      if (message.notification != null) {
+        return;
+      }
+
+      final Map<String, dynamic> data = message.data;
+      final String title = (data['title'] ?? 'Gamers ID').toString().trim();
+      final String body = (data['body'] ?? data['message'] ?? '').toString().trim();
+      if (title.isEmpty && body.isEmpty) return;
+
+      final FlutterLocalNotificationsPlugin bgPlugin =
+          FlutterLocalNotificationsPlugin();
+      const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+      const iosInit = DarwinInitializationSettings();
+      await bgPlugin.initialize(
+        const InitializationSettings(android: androidInit, iOS: iosInit),
+      );
+
+      final bgChannel = AndroidNotificationChannel(
+        channelId,
+        channelName,
+        description: channelDescription,
+        importance: Importance.max,
+        playSound: true,
+        enableVibration: true,
+        vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
+        enableLights: true,
+        ledColor: const Color(0xFF00FF88),
+      );
+
+      final androidImpl = bgPlugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      await androidImpl?.createNotificationChannel(bgChannel);
+
+      final androidDetails = AndroidNotificationDetails(
+        channelId,
+        channelName,
+        channelDescription: channelDescription,
+        importance: Importance.max,
+        priority: Priority.max,
+        playSound: true,
+        enableVibration: true,
+        vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
+        icon: '@mipmap/ic_launcher',
+        color: const Color(0xFF00FF88),
+        category: AndroidNotificationCategory.message,
+        visibility: NotificationVisibility.public,
+        styleInformation: BigTextStyleInformation(
+          body,
+          contentTitle: title,
+        ),
+      );
+
+      const iosDetails = DarwinNotificationDetails(
+        presentAlert: true,
+        presentBadge: true,
+        presentSound: true,
+      );
+
+      final int notifId =
+          DateTime.now().millisecondsSinceEpoch.remainder(100000);
+      await bgPlugin.show(
+        notifId,
+        title,
+        body,
+        NotificationDetails(android: androidDetails, iOS: iosDetails),
+        payload: jsonEncode({
+          ...data,
+          'title': title,
+          'body': body,
+          'click_action': 'FLUTTER_NOTIFICATION_CLICK',
+        }),
+      );
+    } catch (e) {
+      debugPrint('[NotificationService] handleBackgroundFcmMessage error: $e');
+    }
+  }
+
+  static Map<String, dynamic> _buildTapPayloadFromRemoteMessage(
+      RemoteMessage message) {
+    final Map<String, dynamic> payload = <String, dynamic>{
+      ...message.data,
+    };
+    final notif = message.notification;
+    if (notif != null) {
+      payload.putIfAbsent('title', () => notif.title ?? '');
+      payload.putIfAbsent('body', () => notif.body ?? '');
+    }
+    return payload;
+  }
+
+  Future<void> _setupFcmListeners() async {
+    if (_fcmListenersAttached) return;
+    _fcmListenersAttached = true;
+
+    try {
+      await FirebaseMessaging.instance
+          .setForegroundNotificationPresentationOptions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+    } catch (e) {
+      debugPrint('[NotificationService] setForegroundPresentation error: $e');
+    }
+
+    // 1. Token refresh listener
+    try {
+      _tokenRefreshSub?.cancel();
+      _tokenRefreshSub =
+          FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
+        if (newToken.trim().isNotEmpty) {
+          saveUserFcmToken(null, explicitToken: newToken.trim());
+        }
+      });
+    } catch (e) {
+      debugPrint('[NotificationService] onTokenRefresh listen error: $e');
+    }
+
+    // 2. Foreground FCM message listener
+    try {
+      _onMessageSub?.cancel();
+      _onMessageSub =
+          FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+        final Map<String, dynamic> data = message.data;
+        final String notifId = (data['notification_id'] ??
+                data['id'] ??
+                message.messageId ??
+                '')
+            .toString()
+            .trim();
+        if (notifId.isNotEmpty && _seenNotificationIds.contains(notifId)) {
+          return;
+        }
+        if (notifId.isNotEmpty) {
+          _seenNotificationIds.add(notifId);
+        }
+
+        final String title =
+            (message.notification?.title ?? data['title'] ?? 'Gamers ID')
+                .toString()
+                .trim();
+        final String body =
+            (message.notification?.body ?? data['body'] ?? data['message'] ?? '')
+                .toString()
+                .trim();
+        if (title.isEmpty && body.isEmpty) return;
+
+        final String type = (data['type'] ?? 'general').toString();
+        final String currentUid =
+            SupabaseService.client.auth.currentUser?.id ??
+                GamerAuthService().currentUid ??
+                '';
+
+        final inAppNotif = InAppNotification(
+          id: notifId.isNotEmpty
+              ? notifId
+              : 'fcm_${DateTime.now().millisecondsSinceEpoch}',
+          userId: (data['user_id'] ?? currentUid).toString(),
+          senderId: data['sender_id']?.toString(),
+          senderName: data['sender_name']?.toString(),
+          senderAvatar: data['sender_avatar']?.toString(),
+          type: type,
+          title: title,
+          body: body,
+          data: data,
+          isRead: false,
+          createdAt: DateTime.now(),
+        );
+        showInAppLocalNotification(inAppNotif);
+      });
+    } catch (e) {
+      debugPrint('[NotificationService] onMessage listen error: $e');
+    }
+
+    // 3. Background notification tap listener (app in background -> opened via tap)
+    try {
+      _onMessageOpenedSub?.cancel();
+      _onMessageOpenedSub =
+          FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+        _handleMessageTap(_buildTapPayloadFromRemoteMessage(message));
+      });
+    } catch (e) {
+      debugPrint('[NotificationService] onMessageOpenedApp error: $e');
+    }
+
+    // 4. Terminated state notification tap listener (app launched from cold start via tap)
+    try {
+      final RemoteMessage? initialMessage =
+          await FirebaseMessaging.instance.getInitialMessage();
+      if (initialMessage != null) {
+        final payload = _buildTapPayloadFromRemoteMessage(initialMessage);
+        Future.delayed(const Duration(milliseconds: 900), () {
+          _handleMessageTap(payload);
+        });
+      }
+    } catch (e) {
+      debugPrint('[NotificationService] getInitialMessage error: $e');
+    }
+  }
+
   Future<void> initialize() async {
     if (_isInitialized) return;
     _isInitialized = true;
@@ -284,10 +514,12 @@ class NotificationService {
     await _setupLocalNotifications();
     await _loadGamingNewsAlertState();
     await requestPermissions();
+    await _setupFcmListeners();
 
     final curUser = SupabaseService.client.auth.currentUser;
     if (curUser != null) {
       await refreshUnreadCount(curUser.id);
+      unawaited(saveUserFcmToken(curUser.id));
     }
 
     _listenForNewNewsDocuments();
@@ -934,10 +1166,28 @@ class NotificationService {
         payload['data'] = data;
       }
 
-      await SupabaseService.client.from('notifications').insert(payload);
+      Map<String, dynamic>? insertedRow;
+      try {
+        final res = await SupabaseService.client
+            .from('notifications')
+            .insert(payload)
+            .select()
+            .maybeSingle();
+        if (res != null) {
+          insertedRow = Map<String, dynamic>.from(res);
+        }
+      } catch (_) {
+        await SupabaseService.client.from('notifications').insert(payload);
+      }
+
       if (idempotencyKey != null) {
         _recentRewardNotificationKeys.add(idempotencyKey);
       }
+
+      // Trigger background FCM Push Notification via Supabase Edge Function
+      // (Works alongside the Postgres AFTER INSERT webhook trigger with deduplication)
+      final Map<String, dynamic> pushRecord = insertedRow ?? payload;
+      unawaited(_triggerEdgePushNotification(pushRecord));
     } catch (e) {
       debugPrint('NotificationService sendNotification error: $e');
     } finally {
@@ -945,6 +1195,80 @@ class NotificationService {
         _inFlightNotificationKeys.remove(idempotencyKey);
       }
     }
+  }
+
+  /// Calls the `send-push-notification` Supabase Edge Function so background/terminated
+  /// devices receive an instant FCM HTTP v1 push notification.
+  Future<void> _triggerEdgePushNotification(Map<String, dynamic> record) async {
+    try {
+      await SupabaseService.client.functions.invoke(
+        'send-push-notification',
+        body: {
+          'type': 'INSERT',
+          'table': 'notifications',
+          'record': record,
+        },
+      );
+    } catch (e) {
+      debugPrint('[NotificationService] Edge function push invoke skipped/failed: $e');
+    }
+  }
+
+  /// Sends a background FCM push notification when a direct chat/voice/image message is sent.
+  Future<void> sendDirectMessagePushNotification({
+    required String receiverId,
+    required String senderId,
+    required String senderName,
+    String? senderAvatar,
+    required String messagePreview,
+    String? messageId,
+  }) async {
+    if (receiverId.trim().isEmpty ||
+        senderId.trim().isEmpty ||
+        receiverId.trim().toLowerCase() == senderId.trim().toLowerCase()) {
+      return;
+    }
+    final recipientUuid = SupabaseService.toUuid(receiverId.trim());
+    final cleanSenderUuid = SupabaseService.toUuid(senderId.trim());
+    if (recipientUuid.toLowerCase() == cleanSenderUuid.toLowerCase()) {
+      return;
+    }
+    final cleanSenderName =
+        senderName.trim().isNotEmpty ? senderName.trim() : 'Gamer';
+    final cleanPreview = messagePreview.trim().isNotEmpty
+        ? messagePreview.trim()
+        : 'Sent you a message';
+
+    try {
+      await SupabaseService.client.functions.invoke(
+        'send-push-notification',
+        body: {
+          'type': 'INSERT',
+          'table': 'direct_messages',
+          'record': {
+            'id': messageId ?? 'dm_${DateTime.now().millisecondsSinceEpoch}',
+            'user_id': recipientUuid,
+            'receiver_id': recipientUuid,
+            'sender_id': cleanSenderUuid,
+            'sender_name': cleanSenderName,
+            if (senderAvatar != null && senderAvatar.isNotEmpty)
+              'sender_avatar': senderAvatar,
+            'type': 'direct_message',
+            'title': 'New Message from $cleanSenderName',
+            'body': cleanPreview,
+            'data': {
+              'type': 'direct_message',
+              'sender_id': cleanSenderUuid,
+              'sender_name': cleanSenderName,
+              if (senderAvatar != null && senderAvatar.isNotEmpty)
+                'sender_avatar': senderAvatar,
+              if (messageId != null && messageId.isNotEmpty)
+                'message_id': messageId,
+            },
+          },
+        },
+      );
+    } catch (_) {}
   }
 
   Future<void> sendSquadJoinNotification({
@@ -1200,7 +1524,148 @@ class NotificationService {
     } catch (_) {}
   }
 
-  Future<void> saveUserFcmToken([String? explicitUid]) async {}
+  /// Retrieves the device's FCM token and saves/refreshes it in Supabase
+  /// (`user_fcm_tokens` table + `users.fcm_token` + `profiles.fcm_token`).
+  Future<void> saveUserFcmToken([String? explicitUid, {String? explicitToken}]) async {
+    try {
+      final String rawUid = (explicitUid != null && explicitUid.trim().isNotEmpty)
+          ? explicitUid.trim()
+          : (SupabaseService.client.auth.currentUser?.id ??
+              GamerAuthService().currentUid ??
+              '');
+      if (rawUid.isEmpty) return;
+
+      final String userUuid = SupabaseService.toUuid(rawUid);
+      final String token = (explicitToken != null && explicitToken.trim().isNotEmpty)
+          ? explicitToken.trim()
+          : ((await FirebaseMessaging.instance.getToken()) ?? '').trim();
+      if (token.isEmpty) return;
+
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kLastSavedFcmTokenPrefKey, token);
+      } catch (_) {}
+
+      final String nowIso = DateTime.now().toUtc().toIso8601String();
+      final String platform = Platform.isIOS ? 'ios' : 'android';
+
+      // 1. Upsert into dedicated multi-device table `user_fcm_tokens`
+      try {
+        await SupabaseService.client.from('user_fcm_tokens').upsert(
+          {
+            'user_id': userUuid,
+            'fcm_token': token,
+            'platform': platform,
+            'updated_at': nowIso,
+          },
+          onConflict: 'user_id,fcm_token',
+        );
+      } catch (e) {
+        debugPrint('[NotificationService] user_fcm_tokens upsert info: $e');
+      }
+
+      // 2. Also update `fcm_token` column on `users` table
+      try {
+        await SupabaseService.client
+            .from('users')
+            .update({
+              'fcm_token': token,
+              'updated_at': nowIso,
+            })
+            .or('id.eq.$userUuid,uid.eq.$rawUid');
+      } catch (_) {}
+
+      // 3. Also update `fcm_token` column on `profiles` table
+      try {
+        await SupabaseService.client
+            .from('profiles')
+            .update({
+              'fcm_token': token,
+              'updated_at': nowIso,
+            })
+            .eq('id', userUuid);
+      } catch (_) {}
+
+      // Subscribe to general topic if gaming news alerts are enabled
+      try {
+        if (await isGamingNewsAlertsEnabled()) {
+          await FirebaseMessaging.instance.subscribeToTopic(topicName);
+        }
+      } catch (_) {}
+    } catch (e) {
+      debugPrint('[NotificationService] saveUserFcmToken error: $e');
+    }
+  }
+
+  /// Removes the current device's FCM token from Supabase on logout so
+  /// logged-out accounts do not receive background notifications on this device.
+  Future<void> clearUserFcmToken([String? explicitUid]) async {
+    try {
+      final String rawUid = (explicitUid != null && explicitUid.trim().isNotEmpty)
+          ? explicitUid.trim()
+          : (SupabaseService.client.auth.currentUser?.id ??
+              GamerAuthService().currentUid ??
+              '');
+
+      String token = '';
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        token = (prefs.getString(_kLastSavedFcmTokenPrefKey) ?? '').trim();
+        await prefs.remove(_kLastSavedFcmTokenPrefKey);
+      } catch (_) {}
+
+      if (token.isEmpty) {
+        try {
+          token = ((await FirebaseMessaging.instance.getToken()) ?? '').trim();
+        } catch (_) {}
+      }
+
+      if (rawUid.isNotEmpty) {
+        final String userUuid = SupabaseService.toUuid(rawUid);
+
+        // 1. Delete from `user_fcm_tokens`
+        try {
+          if (token.isNotEmpty) {
+            await SupabaseService.client
+                .from('user_fcm_tokens')
+                .delete()
+                .eq('user_id', userUuid)
+                .eq('fcm_token', token);
+          } else {
+            await SupabaseService.client
+                .from('user_fcm_tokens')
+                .delete()
+                .eq('user_id', userUuid);
+          }
+        } catch (_) {}
+
+        // 2. Null out `fcm_token` in `users`
+        try {
+          await SupabaseService.client
+              .from('users')
+              .update({'fcm_token': null})
+              .or('id.eq.$userUuid,uid.eq.$rawUid');
+        } catch (_) {}
+
+        // 3. Null out `fcm_token` in `profiles`
+        try {
+          await SupabaseService.client
+              .from('profiles')
+              .update({'fcm_token': null})
+              .eq('id', userUuid);
+        } catch (_) {}
+      } else if (token.isNotEmpty) {
+        try {
+          await SupabaseService.client
+              .from('user_fcm_tokens')
+              .delete()
+              .eq('fcm_token', token);
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('[NotificationService] clearUserFcmToken error: $e');
+    }
+  }
 
   StreamSubscription? _squadNotifSub;
   final Set<String> _seenSquadNotifIds = {};
@@ -1510,12 +1975,31 @@ class NotificationService {
           AndroidFlutterLocalNotificationsPlugin>();
       if (androidPlugin != null) {
         await androidPlugin.createNotificationChannel(_androidChannel);
+        await androidPlugin.createNotificationChannel(_legacyAndroidChannel);
         await androidPlugin.requestNotificationsPermission();
       }
     } catch (_) {}
+
+    try {
+      await FirebaseMessaging.instance.requestPermission(
+        alert: true,
+        announcement: false,
+        badge: true,
+        carPlay: false,
+        criticalAlert: false,
+        provisional: false,
+        sound: true,
+      );
+    } catch (e) {
+      debugPrint('[NotificationService] FCM requestPermission error: $e');
+    }
   }
 
-  Future<void> subscribeToAllNewsTopic() async {}
+  Future<void> subscribeToAllNewsTopic() async {
+    try {
+      await FirebaseMessaging.instance.subscribeToTopic(topicName);
+    } catch (_) {}
+  }
 
   Future<void> _setupLocalNotifications() async {
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -1549,6 +2033,7 @@ class NotificationService {
           AndroidFlutterLocalNotificationsPlugin>();
       if (androidPlugin != null) {
         await androidPlugin.createNotificationChannel(_androidChannel);
+        await androidPlugin.createNotificationChannel(_legacyAndroidChannel);
       }
     } catch (_) {}
   }
@@ -1558,12 +2043,68 @@ class NotificationService {
     final type = (data['type'] ?? '').toString().trim().toLowerCase();
     final titleStr = (data['title'] ?? '').toString();
 
-    // Never route team rewards, coin rewards, or non-news notifications into NewsDetailScreen
+    // 1. Direct Message / Chat notifications -> open GamerChatScreen or GamerMessagesScreen
+    final bool isChatNotif = type == 'direct_message' ||
+        type == 'chat' ||
+        type == 'message' ||
+        type == 'dm' ||
+        data.containsKey('chat_id') ||
+        data.containsKey('message_id');
+    if (isChatNotif) {
+      if (context != null) {
+        final String senderId =
+            (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
+        final String senderName =
+            (data['sender_name'] ?? data['senderName'] ?? 'Gamer')
+                .toString()
+                .trim();
+        final String senderAvatar =
+            (data['sender_avatar'] ?? data['senderAvatar'] ?? '')
+                .toString()
+                .trim();
+        if (senderId.isNotEmpty) {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => GamerChatScreen(
+                otherUserId: senderId,
+                otherUserName: senderName.isNotEmpty ? senderName : 'Gamer',
+                otherUserPhoto: senderAvatar,
+              ),
+            ),
+          );
+        } else {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const GamerMessagesScreen()),
+          );
+        }
+      }
+      return;
+    }
+
+    // 2. Team notifications -> open TeamsScreen
+    final bool isTeamNotif = type.startsWith('team_') ||
+        data.containsKey('team_id') ||
+        data.containsKey('teamId');
+    if (isTeamNotif && type != 'weekly_team_reward') {
+      if (context != null) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const TeamsScreen()),
+        );
+      }
+      return;
+    }
+
+    // 3. Weekly Team Rewards / Coin Rewards -> open CoinWalletScreen
     final isRewardOrTeamNotif = type == 'weekly_team_reward' ||
+        type.startsWith('reward_claim_') ||
         type == 'coin_reward' ||
         type == 'store_purchase' ||
         type == 'perk_expiry' ||
         titleStr.contains('Weekly #1 Team') ||
+        titleStr.contains('Reward Sent!') ||
         titleStr.contains('ہفتہ وار #1 ٹیم');
 
     if (isRewardOrTeamNotif) {
@@ -1576,7 +2117,7 @@ class NotificationService {
       return;
     }
 
-    // Only open NewsDetailScreen if it is explicitly a news notification with a newsId
+    // 4. Only open NewsDetailScreen if it is explicitly a news notification with a newsId
     final explicitNewsId = data['newsId']?.toString().trim() ?? '';
     final isNewsNotification = (type == 'news' || data.containsKey('newsId')) &&
         explicitNewsId.isNotEmpty;
@@ -1592,7 +2133,7 @@ class NotificationService {
       return;
     }
 
-    // For all other in-app notifications (team, squad, challenges, likes, comments, etc.), open NotificationsScreen
+    // 5. For all other in-app notifications (squad, challenges, likes, comments, etc.), open NotificationsScreen
     if (context != null) {
       Navigator.push(
         context,
