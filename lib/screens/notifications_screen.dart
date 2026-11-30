@@ -14,6 +14,7 @@ import '../services/notification_service.dart';
 import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
 import '../widgets/gamer_avatar.dart';
+import '../widgets/reward_currency_icon.dart';
 import 'gamer_profile_screen.dart';
 import 'team_match_room_screen.dart';
 import 'teams_screen.dart';
@@ -448,6 +449,31 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       icon = notif.iconData;
     }
 
+    final detectedCurrency = RewardCurrencyIcon.detectType(
+      '${notif.title} ${notif.body}',
+    );
+    if (detectedCurrency != null &&
+        (notif.type.contains('reward') ||
+            notif.type.contains('coin') ||
+            notif.type.contains('bonus') ||
+            notif.title.toLowerCase().contains('reward'))) {
+      final bool isUc = detectedCurrency == RewardCurrencyType.uc;
+      final Color currencyBorder =
+          isUc ? const Color(0xFFFFB800) : const Color(0xFF00E5FF);
+      return Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: currencyBorder.withOpacity(0.16),
+          shape: BoxShape.circle,
+          border: Border.all(color: currencyBorder.withOpacity(0.45), width: 1.5),
+        ),
+        child: Center(
+          child: RewardCurrencyIcon(type: detectedCurrency, size: 22),
+        ),
+      );
+    }
+
     return Container(
       width: 40,
       height: 40,
@@ -522,6 +548,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                           children: [
                             Row(
                               children: [
+                                if (RewardCurrencyIcon.detectType(
+                                      '${notif.title} ${notif.body}',
+                                    ) !=
+                                    null) ...[
+                                  RewardCurrencyIcon(
+                                    type: RewardCurrencyIcon.detectType(
+                                      '${notif.title} ${notif.body}',
+                                    )!,
+                                    size: 15,
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
                                 Expanded(
                                   child: Text(
                                     _formatNotifText(notif.title),

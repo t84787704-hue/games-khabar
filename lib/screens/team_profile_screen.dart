@@ -17,6 +17,7 @@ import 'teams_screen.dart';
 import 'private_match_room_screen.dart';
 import '../services/app_share_service.dart';
 import '../services/direct_message_service.dart';
+import '../widgets/reward_currency_icon.dart';
 
 class TeamProfileScreen extends StatefulWidget {
   final String? _teamId;
@@ -2397,102 +2398,107 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                               return Padding(
                                                 padding: const EdgeInsets.only(
                                                     right: 6),
-                                                child: InkWell(
-                                                  borderRadius:
-                                                      BorderRadius.circular(6),
-                                                  onTap: () async {
-                                                    final nextVal = !dmUnlocked;
-                                                    await DirectMessageService()
-                                                        .setDmUnlockedForUser(
-                                                      ownerId: currentUid,
-                                                      targetUserId: memberId,
-                                                      unlocked: nextVal,
-                                                    );
-                                                    if (!mounted) return;
-                                                    setState(() {});
-                                                    ScaffoldMessenger.of(
-                                                            context)
-                                                        .showSnackBar(
-                                                      SnackBar(
-                                                        content: Text(
-                                                          nextVal
-                                                              ? 'Direct Messages unlocked for $resolvedName'
-                                                              : 'Direct Messages locked for $resolvedName',
-                                                        ),
-                                                        backgroundColor: nextVal
-                                                            ? const Color(
-                                                                0xFF00C853)
-                                                            : const Color(
-                                                                0xFFFF8A00),
-                                                        duration:
-                                                            const Duration(
-                                                                seconds: 2),
-                                                      ),
-                                                    );
-                                                  },
-                                                  child: Container(
-                                                    padding: const EdgeInsets
-                                                        .symmetric(
-                                                      horizontal: 7,
-                                                      vertical: 3,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      color: dmUnlocked
-                                                          ? const Color(
+                                                child: Tooltip(
+                                                  message: dmUnlocked
+                                                      ? 'Direct Messages Open (Tap to Lock DM)'
+                                                      : 'Direct Messages Locked (Tap to Unlock DM)',
+                                                  child: InkWell(
+                                                    borderRadius:
+                                                        BorderRadius.circular(6),
+                                                    onTap: () async {
+                                                      final nextVal = !dmUnlocked;
+                                                      await DirectMessageService()
+                                                          .setDmUnlockedForUser(
+                                                        ownerId: currentUid,
+                                                        targetUserId: memberId,
+                                                        unlocked: nextVal,
+                                                      );
+                                                      if (!mounted) return;
+                                                      setState(() {});
+                                                      ScaffoldMessenger.of(
+                                                              context)
+                                                          .showSnackBar(
+                                                        SnackBar(
+                                                          content: Text(
+                                                            nextVal
+                                                                ? 'Direct Messages unlocked for $resolvedName'
+                                                                : 'Direct Messages locked for $resolvedName',
+                                                          ),
+                                                          backgroundColor: nextVal
+                                                              ? const Color(
                                                                   0xFF00C853)
-                                                              .withOpacity(0.14)
-                                                          : Colors.redAccent
-                                                              .withOpacity(
-                                                                  0.14),
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              6),
-                                                      border: Border.all(
+                                                              : const Color(
+                                                                  0xFFFF8A00),
+                                                          duration:
+                                                              const Duration(
+                                                                  seconds: 2),
+                                                        ),
+                                                      );
+                                                    },
+                                                    child: Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 7,
+                                                        vertical: 3,
+                                                      ),
+                                                      decoration: BoxDecoration(
                                                         color: dmUnlocked
                                                             ? const Color(
                                                                     0xFF00C853)
-                                                                .withOpacity(
-                                                                    0.4)
+                                                                .withOpacity(0.14)
                                                             : Colors.redAccent
                                                                 .withOpacity(
-                                                                    0.4),
-                                                      ),
-                                                    ),
-                                                    child: Row(
-                                                      mainAxisSize:
-                                                          MainAxisSize.min,
-                                                      children: [
-                                                        Icon(
-                                                          dmUnlocked
-                                                              ? Icons
-                                                                  .lock_open_rounded
-                                                              : Icons
-                                                                  .lock_outline_rounded,
-                                                          size: 12,
+                                                                    0.14),
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                                6),
+                                                        border: Border.all(
                                                           color: dmUnlocked
                                                               ? const Color(
-                                                                  0xFF00C853)
-                                                              : Colors
-                                                                  .redAccent,
+                                                                      0xFF00C853)
+                                                                  .withOpacity(
+                                                                      0.4)
+                                                              : Colors.redAccent
+                                                                  .withOpacity(
+                                                                      0.4),
                                                         ),
-                                                        const SizedBox(
-                                                            width: 3),
-                                                        Text(
-                                                          dmUnlocked
-                                                              ? 'DM'
-                                                              : 'Locked',
-                                                          style: TextStyle(
-                                                            fontSize: 10,
-                                                            fontWeight:
-                                                                FontWeight.w800,
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Icon(
+                                                            dmUnlocked
+                                                                ? Icons
+                                                                    .lock_open_rounded
+                                                                : Icons
+                                                                    .lock_outline_rounded,
+                                                            size: 11.5,
                                                             color: dmUnlocked
                                                                 ? const Color(
                                                                     0xFF00C853)
                                                                 : Colors
                                                                     .redAccent,
                                                           ),
-                                                        ),
-                                                      ],
+                                                          const SizedBox(
+                                                              width: 3.5),
+                                                          Text(
+                                                            dmUnlocked
+                                                                ? 'DM Open'
+                                                                : 'DM Locked',
+                                                            style: TextStyle(
+                                                              fontSize: 10,
+                                                              fontWeight:
+                                                                  FontWeight.w800,
+                                                              color: dmUnlocked
+                                                                  ? const Color(
+                                                                      0xFF00C853)
+                                                                  : Colors
+                                                                      .redAccent,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
@@ -3392,13 +3398,24 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             ),
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            primaryRewardAmount,
-                            style: TextStyle(
-                              color: greenText,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w900,
-                            ),
+                          Row(
+                            children: [
+                              RewardCurrencyIcon.fromGameOrText(
+                                team.game,
+                                size: 15,
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  primaryRewardAmount,
+                                  style: TextStyle(
+                                    color: greenText,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 2),
                           Text(
@@ -3417,27 +3434,44 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
               ),
               const SizedBox(height: 14),
 
-              // Itemized 4-Member Breakdown Header
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Member Weekly Contributions ($memberCount/${TeamModel.maxMembers})',
-                    style: TextStyle(
-                      color: textPri,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 12.5,
+              // Itemized 4-Member Breakdown Header (with clean spacing & right edge padding)
+              Padding(
+                padding: const EdgeInsets.only(left: 2, right: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Member Weekly Contributions ($memberCount/${TeamModel.maxMembers})',
+                        style: TextStyle(
+                          color: textPri,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12,
+                        ),
+                      ),
                     ),
-                  ),
-                  Text(
-                    'From Personal Wallet',
-                    style: TextStyle(
-                      color: textSec,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cardSec,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: borderColor),
+                      ),
+                      child: Text(
+                        'From Personal Wallet',
+                        style: TextStyle(
+                          color: textSec,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: 8),
 
@@ -3683,17 +3717,12 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               children: [
                                 Row(
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.all(7),
-                                      decoration: BoxDecoration(
-                                        color: isSectionUnlocked ? greenBg : goldBg,
-                                        borderRadius: BorderRadius.circular(9),
-                                      ),
-                                      child: Icon(
-                                        Icons.card_giftcard_rounded,
-                                        color: isSectionUnlocked ? greenText : goldText,
-                                        size: 17,
-                                      ),
+                                    RewardCurrencyIcon.fromGameOrText(
+                                      team.game,
+                                      size: 18,
+                                      showBadge: true,
+                                      badgePadding: const EdgeInsets.all(7),
+                                      badgeRadius: 9,
                                     ),
                                     const SizedBox(width: 10),
                                     Expanded(
@@ -3708,14 +3737,27 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                               fontSize: 13.5,
                                             ),
                                           ),
-                                          const SizedBox(height: 1),
-                                          Text(
-                                            '$primaryRewardAmount • $pkrShareText',
-                                            style: TextStyle(
-                                              color: isSectionUnlocked ? greenBadgeText : goldText,
-                                              fontWeight: FontWeight.w800,
-                                              fontSize: 11.5,
-                                            ),
+                                          const SizedBox(height: 2),
+                                          Row(
+                                            children: [
+                                              RewardCurrencyIcon.fromGameOrText(
+                                                team.game,
+                                                size: 13,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              Flexible(
+                                                child: Text(
+                                                  '$primaryRewardAmount • $pkrShareText',
+                                                  style: TextStyle(
+                                                    color: isSectionUnlocked
+                                                        ? greenBadgeText
+                                                        : goldText,
+                                                    fontWeight: FontWeight.w800,
+                                                    fontSize: 11.5,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ],
                                       ),
@@ -3934,35 +3976,49 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Personal wallet stays safe • Team coins reset every 7 days',
+                          'Wallet stays safe • Resets weekly',
                           style: TextStyle(
                             color: textSec,
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Rules',
-                            style: TextStyle(
-                              color: isDark ? const Color(0xFF60A5FA) : const Color(0xFF1877F2),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w900,
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? const Color(0xFF1877F2).withOpacity(0.18)
+                              : const Color(0xFFE0F2FE),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Rules',
+                              style: TextStyle(
+                                color: isDark
+                                    ? const Color(0xFF60A5FA)
+                                    : const Color(0xFF1877F2),
+                                fontSize: 10.8,
+                                fontWeight: FontWeight.w900,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 2),
-                          Icon(
-                            Icons.info_outline_rounded,
-                            size: 13.5,
-                            color: isDark ? const Color(0xFF60A5FA) : const Color(0xFF1877F2),
-                          ),
-                        ],
+                            const SizedBox(width: 3),
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 13,
+                              color: isDark
+                                  ? const Color(0xFF60A5FA)
+                                  : const Color(0xFF1877F2),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),

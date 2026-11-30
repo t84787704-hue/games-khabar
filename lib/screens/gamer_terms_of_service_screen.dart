@@ -10,16 +10,9 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
   static const String hostedTermsUrl =
       'https://gameskhabar.com/terms-of-service';
   static const String appName = 'Games Khabar / Gamers ID';
-  static const String contactEmail = 'support@gameskhabar.com';
-  static const String lastUpdated = 'January 2025';
+  static const String contactEmail = 'Gamersidofficial.help@gmail.com';
+  static const String lastUpdated = 'November 2026';
 
-  static const Color _bgDark = Color(0xFF0A0E17);
-  static const Color _appBarDark = Color(0xFF121824);
-  static const Color _cardDark = Color(0xFF121824);
-  static const Color _cardElevatedDark = Color(0xFF182234);
-  static const Color _borderDark = Color(0xFF1F2E45);
-  static const Color _textPrimaryDark = Color(0xFFF8FAFC);
-  static const Color _textSecondaryDark = Color(0xFF94A3B8);
   static const Color _accentBlue = Color(0xFF1877F2);
   static const Color _accentCyan = Color(0xFF38BDF8);
 
@@ -48,29 +41,44 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
       builder: (context, _, __) {
+        final isDark = ThemeService.isDarkMode;
+        final bgColor = ThemeService.bg;
+        final appBarColor = ThemeService.appBarBg;
+        final cardColor = ThemeService.card;
+        final cardElevatedColor = ThemeService.cardElevated;
+        final borderColor = ThemeService.border;
+        final textPrimaryColor = ThemeService.textPrimary;
+        final textSecondaryColor = ThemeService.textSecondary;
+        final accentHighlight = isDark ? _accentCyan : _accentBlue;
+
+        final rawLastUpdatedText =
+            'terms_last_updated'.tr(args: [lastUpdated]);
+        final resolvedLastUpdatedText =
+            rawLastUpdatedText.replaceAll('January 2025', lastUpdated);
+
         return Scaffold(
-          backgroundColor: _bgDark,
+          backgroundColor: bgColor,
           appBar: AppBar(
-            backgroundColor: _appBarDark,
-            foregroundColor: _textPrimaryDark,
+            backgroundColor: appBarColor,
+            foregroundColor: textPrimaryColor,
             elevation: 0,
-            iconTheme: const IconThemeData(color: _textPrimaryDark),
+            iconTheme: IconThemeData(color: textPrimaryColor),
             leading: IconButton(
-              icon: const Icon(
+              icon: Icon(
                 Icons.arrow_back_rounded,
-                color: _textPrimaryDark,
+                color: textPrimaryColor,
               ),
               tooltip: 'Back',
               onPressed: () => Navigator.of(context).maybePop(),
             ),
             bottom: PreferredSize(
               preferredSize: const Size.fromHeight(1),
-              child: Container(height: 1, color: _borderDark),
+              child: Container(height: 1, color: borderColor),
             ),
             title: Text(
               'terms_of_service_title'.tr(),
-              style: const TextStyle(
-                color: _textPrimaryDark,
+              style: TextStyle(
+                color: textPrimaryColor,
                 fontWeight: FontWeight.w900,
                 fontSize: 18,
               ),
@@ -86,10 +94,10 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: _accentBlue.withOpacity(0.14),
+                      color: _accentBlue.withOpacity(isDark ? 0.14 : 0.08),
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: _accentBlue.withOpacity(0.55),
+                        color: _accentBlue.withOpacity(isDark ? 0.55 : 0.35),
                         width: 1.2,
                       ),
                     ),
@@ -101,15 +109,15 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                             Container(
                               padding: const EdgeInsets.all(8),
                               decoration: BoxDecoration(
-                                color: _cardElevatedDark,
+                                color: cardElevatedColor,
                                 shape: BoxShape.circle,
                                 border: Border.all(
                                   color: _accentBlue.withOpacity(0.5),
                                 ),
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.gavel_rounded,
-                                color: _accentCyan,
+                                color: accentHighlight,
                                 size: 22,
                               ),
                             ),
@@ -117,8 +125,8 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                             Expanded(
                               child: Text(
                                 'terms_of_service_title'.tr(),
-                                style: const TextStyle(
-                                  color: _textPrimaryDark,
+                                style: TextStyle(
+                                  color: textPrimaryColor,
                                   fontWeight: FontWeight.w900,
                                   fontSize: 16,
                                 ),
@@ -129,8 +137,8 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                         const SizedBox(height: 10),
                         Text(
                           'terms_header_desc'.tr(args: [appName]),
-                          style: const TextStyle(
-                            color: _textPrimaryDark,
+                          style: TextStyle(
+                            color: textPrimaryColor,
                             fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                             height: 1.4,
@@ -138,9 +146,9 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'terms_last_updated'.tr(args: [lastUpdated]),
-                          style: const TextStyle(
-                            color: _textSecondaryDark,
+                          resolvedLastUpdatedText,
+                          style: TextStyle(
+                            color: textSecondaryColor,
                             fontSize: 11.5,
                             fontWeight: FontWeight.bold,
                           ),
@@ -274,9 +282,15 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                     number: '11',
                     title: 'terms_sec11_title'.tr(),
                     items: [
-                      'terms_sec11_item1'.tr(),
-                      'terms_sec11_item2'.tr(args: [contactEmail]),
-                      'terms_sec11_item3'.tr(),
+                      'terms_sec11_item1'
+                          .tr(args: [contactEmail])
+                          .replaceAll('support@gameskhabar.com', contactEmail),
+                      'terms_sec11_item2'
+                          .tr(args: [contactEmail])
+                          .replaceAll('support@gameskhabar.com', contactEmail),
+                      'terms_sec11_item3'
+                          .tr()
+                          .replaceAll('support@gameskhabar.com', contactEmail),
                     ],
                   ),
 
@@ -288,10 +302,10 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                     child: OutlinedButton.icon(
                       onPressed: () => _openHostedTerms(context),
                       style: OutlinedButton.styleFrom(
-                        backgroundColor: _cardDark,
-                        foregroundColor: _accentCyan,
+                        backgroundColor: cardColor,
+                        foregroundColor: accentHighlight,
                         side: BorderSide(
-                          color: _accentCyan.withOpacity(0.6),
+                          color: accentHighlight.withOpacity(0.6),
                           width: 1.2,
                         ),
                         shape: RoundedRectangleBorder(
@@ -334,6 +348,22 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                     ),
                   ),
 
+                  const SizedBox(height: 20),
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Text(
+                        '© 2026 Gamers ID. All rights reserved.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: textSecondaryColor.withOpacity(isDark ? 0.75 : 0.85),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 24),
                 ],
               ),
@@ -349,14 +379,21 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
     required String title,
     required List<String> items,
   }) {
+    final isDark = ThemeService.isDarkMode;
+    final cardColor = ThemeService.card;
+    final borderColor = ThemeService.border;
+    final textPrimaryColor = ThemeService.textPrimary;
+    final textSecondaryColor = ThemeService.textSecondary;
+    final accentHighlight = isDark ? _accentCyan : _accentBlue;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: _cardDark,
+          color: cardColor,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: _borderDark),
+          border: Border.all(color: borderColor),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -368,17 +405,17 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                   width: 28,
                   height: 28,
                   decoration: BoxDecoration(
-                    color: _accentBlue.withOpacity(0.18),
+                    color: _accentBlue.withOpacity(isDark ? 0.18 : 0.12),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: _accentBlue.withOpacity(0.45),
+                      color: _accentBlue.withOpacity(isDark ? 0.45 : 0.35),
                     ),
                   ),
                   child: Center(
                     child: Text(
                       number,
-                      style: const TextStyle(
-                        color: _accentCyan,
+                      style: TextStyle(
+                        color: accentHighlight,
                         fontWeight: FontWeight.w900,
                         fontSize: 13,
                       ),
@@ -389,8 +426,8 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title,
-                    style: const TextStyle(
-                      color: _textPrimaryDark,
+                    style: TextStyle(
+                      color: textPrimaryColor,
                       fontWeight: FontWeight.w900,
                       fontSize: 15,
                       height: 1.3,
@@ -406,19 +443,19 @@ class GamerTermsOfServiceScreen extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Padding(
-                      padding: EdgeInsetsDirectional.only(top: 7, end: 10),
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(top: 7, end: 10),
                       child: Icon(
                         Icons.circle,
                         size: 5,
-                        color: _accentCyan,
+                        color: accentHighlight,
                       ),
                     ),
                     Expanded(
                       child: Text(
                         item,
-                        style: const TextStyle(
-                          color: _textSecondaryDark,
+                        style: TextStyle(
+                          color: textSecondaryColor,
                           fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           height: 1.45,

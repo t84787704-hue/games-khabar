@@ -199,6 +199,17 @@ class AboutUsScreen extends StatelessWidget {
                         textAlign: TextAlign.center,
                         style: TextStyle(color: textGray, fontSize: 12),
                       ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '© 2026 Gamers ID. All rights reserved.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: textGray.withOpacity(ThemeService.isDarkMode ? 0.75 : 0.85),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
                     ],
                   ),
                 ),

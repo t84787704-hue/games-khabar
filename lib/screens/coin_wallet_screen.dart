@@ -23,6 +23,7 @@ import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
+import '../widgets/reward_currency_icon.dart';
 import '../services/theme_service.dart';
 import '../widgets/coin_history_sheet.dart';
 import 'coin_store_screen.dart';
@@ -354,13 +355,21 @@ class CoinWalletScreen extends StatefulWidget {
                 ),
               ),
               const SizedBox(height: 5),
-              Text(
-                'Your Share: $consistentRewardLabel',
-                style: TextStyle(
-                  color: goldTextColor,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 12.5,
-                ),
+              Row(
+                children: [
+                  RewardCurrencyIcon.fromGameOrText(gameName, size: 15),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Your Share: $consistentRewardLabel',
+                      style: TextStyle(
+                        color: goldTextColor,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
               Container(
@@ -534,13 +543,22 @@ class CoinWalletScreen extends StatefulWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '🎁 Reward: $consistentRewardLabel ($gameName)',
-                      style: TextStyle(
-                        color: strongBodyTextColor,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 12.8,
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        RewardCurrencyIcon.fromGameOrText(gameName, size: 16),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Reward: ${consistentRewardLabel.replaceAll('(', '• ').replaceAll(')', '')} ($gameName)',
+                            style: TextStyle(
+                              color: strongBodyTextColor,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 12.8,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -593,7 +611,7 @@ class CoinWalletScreen extends StatefulWidget {
                   fontSize: 13.5,
                 ),
                 decoration: InputDecoration(
-                  labelText: '$gameName Player UID (Locked from Profile)',
+                  labelText: '$gameName Player UID',
                   prefixIcon: Icon(Icons.lock_rounded, color: greenTextColor, size: 18),
                   suffixIcon: Padding(
                     padding: const EdgeInsets.only(right: 8),
@@ -616,7 +634,8 @@ class CoinWalletScreen extends StatefulWidget {
                       ),
                     ),
                   ),
-                  helperText: '🔒 Auto-filled from your Profile — cannot be changed',
+                  helperText: '🔒 Auto-filled from profile • Read-only',
+                  helperMaxLines: 2,
                   helperStyle: TextStyle(
                     color: strongBodyTextColor,
                     fontSize: 10.5,
@@ -889,13 +908,21 @@ class CoinWalletScreen extends StatefulWidget {
                 ),
               ),
               const SizedBox(height: 5),
-              Text(
-                'Your Share: $consistentRewardLabel',
-                style: TextStyle(
-                  color: goldTextColor,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 12.2,
-                ),
+              Row(
+                children: [
+                  RewardCurrencyIcon.fromGameOrText(gameName, size: 15),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Your Share: $consistentRewardLabel',
+                      style: TextStyle(
+                        color: goldTextColor,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 12.2,
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
               Container(
@@ -1818,13 +1845,21 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      Text(
-                        'Your Share: $consistentRewardLabel',
-                        style: TextStyle(
-                          color: goldTextColor,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 11.8,
-                        ),
+                      Row(
+                        children: [
+                          RewardCurrencyIcon.fromGameOrText(gameName, size: 15),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Your Share: $consistentRewardLabel',
+                              style: TextStyle(
+                                color: goldTextColor,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 11.8,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 3),
                       Text(
@@ -1957,13 +1992,22 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '🎁 Reward: $consistentRewardLabel ($gameName)',
-                      style: TextStyle(
-                        color: strongBodyTextColor,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 12.8,
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        RewardCurrencyIcon.fromGameOrText(gameName, size: 16),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Reward: ${consistentRewardLabel.replaceAll('(', '• ').replaceAll(')', '')} ($gameName)',
+                            style: TextStyle(
+                              color: strongBodyTextColor,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 12.8,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -2016,7 +2060,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   fontSize: 13.5,
                 ),
                 decoration: InputDecoration(
-                  labelText: '$gameName Player UID (Locked from Profile)',
+                  labelText: '$gameName Player UID',
                   prefixIcon: Icon(Icons.lock_rounded, color: greenTextColor, size: 18),
                   suffixIcon: Padding(
                     padding: const EdgeInsets.only(right: 8),
@@ -2039,7 +2083,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       ),
                     ),
                   ),
-                  helperText: '🔒 Auto-filled from your Profile — cannot be changed',
+                  helperText: '🔒 Auto-filled from profile • Read-only',
+                  helperMaxLines: 2,
                   helperStyle: TextStyle(
                     color: strongBodyTextColor,
                     fontSize: 10.5,
@@ -2377,13 +2422,21 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       ),
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      'Your Share: $consistentRewardLabel',
-                      style: TextStyle(
-                        color: goldTextColor,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 12,
-                      ),
+                    Row(
+                      children: [
+                        RewardCurrencyIcon.fromGameOrText(gameName, size: 15),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Your Share: $consistentRewardLabel',
+                            style: TextStyle(
+                              color: goldTextColor,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -3454,13 +3507,22 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                   : const Color(0xFF059669),
                             ),
                           ),
-                          child: Text(
-                            '🏆 #1 Weekly Prize: 1,500 PKR ($prizeCurrency)',
-                            style: TextStyle(
-                              color: isDark ? GamerTheme.neonGreen : const Color(0xFF065F46),
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w900,
-                            ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              RewardCurrencyIcon.fromGameOrText(displayGameName, size: 14),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  '#1 Weekly Prize: 1,500 PKR ($prizeCurrency)',
+                                  style: TextStyle(
+                                    color: isDark ? GamerTheme.neonGreen : const Color(0xFF065F46),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                         Container(
@@ -3893,16 +3955,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                           Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              Icon(
-                                                Icons.card_giftcard_rounded,
-                                                color: (isClaimUnlocked || hasMemberClaimed)
-                                                    ? (isDark
-                                                        ? const Color(0xFFFFD700)
-                                                        : const Color(0xFFD97706))
-                                                    : ThemeService.textSecondary,
+                                              RewardCurrencyIcon.fromGameOrText(
+                                                displayGameName,
                                                 size: 15,
                                               ),
-                                              const SizedBox(width: 5),
+                                              const SizedBox(width: 6),
                                               Flexible(
                                                 child: Text(
                                                   'Reward Share: $shareRewardLabel',
@@ -5367,7 +5424,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Center(
-                      child: Text(icon, style: const TextStyle(fontSize: 22)),
+                      child: RewardCurrencyIcon.fromGameOrText(_selectedGameTab, size: 24),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -5495,7 +5552,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             children: [
               Row(
                 children: [
-                  const Text('🏆', style: TextStyle(fontSize: 18)),
+                  RewardCurrencyIcon.fromGameOrText(game, size: 18),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -5707,13 +5764,21 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       ),
                     ),
                     const SizedBox(height: 3),
-                    Text(
-                      rewardLabel,
-                      style: TextStyle(
-                        color: accentColor,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                      ),
+                    Row(
+                      children: [
+                        RewardCurrencyIcon.fromGameOrText(gameLabel, size: 14),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            rewardLabel,
+                            style: TextStyle(
+                              color: accentColor,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),

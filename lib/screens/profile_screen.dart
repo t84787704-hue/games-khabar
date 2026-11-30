@@ -2118,6 +2118,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ],
                   ),
                 ),
+                const SizedBox(height: 16),
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      '© 2026 Gamers ID. All rights reserved.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: textGray.withOpacity(ThemeService.isDarkMode ? 0.75 : 0.85),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 20),
               ],
             ),

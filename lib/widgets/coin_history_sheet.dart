@@ -18,6 +18,7 @@ import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../services/wallet_repository.dart';
 import '../screens/coin_store_screen.dart';
+import 'reward_currency_icon.dart';
 
 class CoinHistorySheet extends StatefulWidget {
   final String userId;
@@ -771,14 +772,22 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
                       ),
                     ),
                     if (rewardLabel.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        rewardLabel,
-                        style: TextStyle(
-                          color: accentColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          RewardCurrencyIcon.fromGameOrText(gameLabel, size: 14),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              rewardLabel,
+                              style: TextStyle(
+                                color: accentColor,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ],

@@ -370,7 +370,7 @@ class _SquadAlliesScreenState extends State<SquadAlliesScreen>
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  dmUnlocked ? 'DM' : 'Locked',
+                                  dmUnlocked ? 'DM Open' : 'DM Locked',
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w800,

@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
+import 'reward_currency_icon.dart';
 
 class GamerGrowthHubDialog extends StatefulWidget {
   const GamerGrowthHubDialog({super.key});
@@ -168,7 +169,7 @@ class _GamerGrowthHubDialogState extends State<GamerGrowthHubDialog> {
               title: '60 PUBG UC Code',
               tag: 'PUBG / BGMI',
               cost: 1500,
-              icon: Icons.sports_esports_rounded,
+              iconWidget: RewardCurrencyIcon.uc(size: 22),
               color: const Color(0xFFFFD700),
               onTap: () => _showRedeemPrompt('60 PUBG UC', 1500),
             ),
@@ -177,7 +178,7 @@ class _GamerGrowthHubDialogState extends State<GamerGrowthHubDialog> {
               title: '100 Free Fire Diamonds',
               tag: 'Free Fire',
               cost: 1200,
-              icon: Icons.diamond_rounded,
+              iconWidget: RewardCurrencyIcon.diamond(size: 22),
               color: const Color(0xFF38BDF8),
               onTap: () => _showRedeemPrompt('100 Free Fire Diamonds', 1200),
             ),
@@ -192,7 +193,7 @@ class _GamerGrowthHubDialogState extends State<GamerGrowthHubDialog> {
     required String title,
     required String tag,
     required int cost,
-    required IconData icon,
+    required Widget iconWidget,
     required Color color,
     required VoidCallback onTap,
   }) {
@@ -211,7 +212,7 @@ class _GamerGrowthHubDialogState extends State<GamerGrowthHubDialog> {
               color: color.withOpacity(0.12),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(icon, color: color, size: 22),
+            child: iconWidget,
           ),
           const SizedBox(width: 12),
           Expanded(
