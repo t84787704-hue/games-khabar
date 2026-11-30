@@ -993,6 +993,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               style: const TextStyle(
                                   fontWeight: FontWeight.bold, fontSize: 14),
                             ),
+                    ),
                   ),
                 ],
               ),
