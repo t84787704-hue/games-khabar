@@ -75,7 +75,9 @@ class PrivacyPolicyScreen extends StatelessWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'privacy_last_updated'.tr(),
+                              'privacy_last_updated'
+                                  .tr()
+                                  .replaceAll('January 2025', 'November 2026'),
                               style: TextStyle(color: textGray, fontSize: 12),
                             ),
                           ],
@@ -124,6 +126,31 @@ class PrivacyPolicyScreen extends StatelessWidget {
                 _buildSection(
                   title: 'privacy_sec8_title'.tr(),
                   content: 'privacy_sec8_content'.tr(),
+                ),
+
+                _buildSection(
+                  title: '9. Contact & Privacy Support',
+                  content:
+                      'For privacy inquiries, data access or deletion requests, or COPPA/parental requests, please contact our official support team at:\nGamersidofficial.help@gmail.com',
+                ),
+
+                const SizedBox(height: 12),
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      '© 2026 Gamers ID. All rights reserved.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: textGray.withOpacity(
+                          ThemeService.isDarkMode ? 0.75 : 0.85,
+                        ),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 20),
               ],

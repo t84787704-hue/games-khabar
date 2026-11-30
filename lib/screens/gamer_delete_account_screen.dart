@@ -21,13 +21,6 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
   bool _isDeleting = false;
   final TextEditingController _confirmController = TextEditingController();
 
-  static const Color _bgDark = Color(0xFF0A0E17);
-  static const Color _appBarDark = Color(0xFF121824);
-  static const Color _cardDark = Color(0xFF121824);
-  static const Color _cardElevatedDark = Color(0xFF182234);
-  static const Color _borderDark = Color(0xFF1F2E45);
-  static const Color _textPrimaryDark = Color(0xFFF8FAFC);
-  static const Color _textSecondaryDark = Color(0xFF94A3B8);
   static const Color _alertRed = Color(0xFFFF4655);
   static const Color _accentBlue = Color(0xFF1877F2);
   static const Color _accentCyan = Color(0xFF38BDF8);
@@ -118,29 +111,42 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
       builder: (context, _, __) {
+        final isDark = ThemeService.isDarkMode;
+        final bgColor = ThemeService.bg;
+        final appBarColor = ThemeService.appBarBg;
+        final cardColor = ThemeService.card;
+        final cardElevatedColor = ThemeService.cardElevated;
+        final borderColor = ThemeService.border;
+        final textPrimaryColor = ThemeService.textPrimary;
+        final textSecondaryColor = ThemeService.textSecondary;
+        final dangerColor = isDark ? _alertRed : const Color(0xFFDC2626);
+        final warningBannerTextColor =
+            isDark ? const Color(0xFFFF808B) : const Color(0xFFB91C1C);
+        final infoIconColor = isDark ? _accentCyan : _accentBlue;
+
         return Scaffold(
-          backgroundColor: _bgDark,
+          backgroundColor: bgColor,
           appBar: AppBar(
-            backgroundColor: _appBarDark,
-            foregroundColor: _textPrimaryDark,
+            backgroundColor: appBarColor,
+            foregroundColor: textPrimaryColor,
             elevation: 0,
-            iconTheme: const IconThemeData(color: _textPrimaryDark),
+            iconTheme: IconThemeData(color: textPrimaryColor),
             leading: IconButton(
-              icon: const Icon(
+              icon: Icon(
                 Icons.arrow_back_rounded,
-                color: _textPrimaryDark,
+                color: textPrimaryColor,
               ),
               tooltip: 'Back',
               onPressed: () => Navigator.of(context).maybePop(),
             ),
             bottom: PreferredSize(
               preferredSize: const Size.fromHeight(1),
-              child: Container(height: 1, color: _borderDark),
+              child: Container(height: 1, color: borderColor),
             ),
             title: Text(
               'title_delete_account'.tr(),
-              style: const TextStyle(
-                color: _alertRed,
+              style: TextStyle(
+                color: dangerColor,
                 fontWeight: FontWeight.w900,
                 fontSize: 18,
               ),
@@ -156,26 +162,26 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: _alertRed.withOpacity(0.14),
+                      color: _alertRed.withOpacity(isDark ? 0.14 : 0.08),
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: _alertRed.withOpacity(0.65),
+                        color: dangerColor.withOpacity(isDark ? 0.65 : 0.45),
                         width: 1.4,
                       ),
                     ),
                     child: Row(
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.warning_amber_rounded,
-                          color: _alertRed,
+                          color: dangerColor,
                           size: 28,
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
                             'warning_delete_account_undo'.tr(),
-                            style: const TextStyle(
-                              color: Color(0xFFFF808B),
+                            style: TextStyle(
+                              color: warningBannerTextColor,
                               fontWeight: FontWeight.bold,
                               fontSize: 14,
                               height: 1.35,
@@ -190,8 +196,8 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                   // What will be deleted
                   Text(
                     'delete_account_what_deleted_title'.tr(),
-                    style: const TextStyle(
-                      color: _textPrimaryDark,
+                    style: TextStyle(
+                      color: textPrimaryColor,
                       fontWeight: FontWeight.w900,
                       fontSize: 16,
                     ),
@@ -210,27 +216,27 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: _accentBlue.withOpacity(0.14),
+                      color: _accentBlue.withOpacity(isDark ? 0.14 : 0.08),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: _accentBlue.withOpacity(0.55),
+                        color: _accentBlue.withOpacity(isDark ? 0.55 : 0.35),
                         width: 1.2,
                       ),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.info_outline_rounded,
-                          color: _accentCyan,
+                          color: infoIconColor,
                           size: 22,
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
                             'delete_grace_period_info'.tr(),
-                            style: const TextStyle(
-                              color: _textPrimaryDark,
+                            style: TextStyle(
+                              color: textPrimaryColor,
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                               height: 1.4,
@@ -242,7 +248,7 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                   ),
 
                   const SizedBox(height: 24),
-                  const Divider(color: _borderDark, thickness: 1),
+                  Divider(color: borderColor, thickness: 1),
                   const SizedBox(height: 20),
 
                   // Step 1: I understand
@@ -267,8 +273,8 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                   // Confirm Text Field
                   Text(
                     'delete_type_confirm_label'.tr(),
-                    style: const TextStyle(
-                      color: _textPrimaryDark,
+                    style: TextStyle(
+                      color: textPrimaryColor,
                       fontWeight: FontWeight.bold,
                       fontSize: 14,
                     ),
@@ -277,45 +283,44 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                   TextField(
                     controller: _confirmController,
                     enabled: !_isDeleting,
-                    style: const TextStyle(
-                      color: _textPrimaryDark,
+                    style: TextStyle(
+                      color: textPrimaryColor,
                       fontWeight: FontWeight.bold,
                       fontSize: 16,
                       letterSpacing: 0.8,
                     ),
-                    cursorColor: _alertRed,
+                    cursorColor: dangerColor,
                     textCapitalization: TextCapitalization.characters,
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
                       hintText: 'hint_delete_word'.tr(),
                       hintStyle: TextStyle(
-                        color: _textSecondaryDark.withOpacity(0.65),
+                        color: textSecondaryColor.withOpacity(0.65),
                         fontWeight: FontWeight.w500,
                       ),
                       filled: true,
-                      fillColor: _cardDark,
+                      fillColor: cardColor,
                       contentPadding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 14,
                       ),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: _borderDark),
+                        borderSide: BorderSide(color: borderColor),
                       ),
                       enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: _borderDark),
+                        borderSide: BorderSide(color: borderColor),
                       ),
                       disabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                         borderSide: BorderSide(
-                          color: _borderDark.withOpacity(0.5),
+                          color: borderColor.withOpacity(0.5),
                         ),
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide:
-                            const BorderSide(color: _alertRed, width: 1.5),
+                        borderSide: BorderSide(color: dangerColor, width: 1.5),
                       ),
                     ),
                   ),
@@ -329,11 +334,12 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                     child: ElevatedButton.icon(
                       onPressed: canDelete ? _handleDeleteAccount : null,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: _alertRed,
+                        backgroundColor: dangerColor,
                         foregroundColor: Colors.white,
-                        disabledBackgroundColor: _cardElevatedDark,
+                        disabledBackgroundColor:
+                            isDark ? cardElevatedColor : const Color(0xFFE2E8F0),
                         disabledForegroundColor:
-                            _textSecondaryDark.withOpacity(0.6),
+                            textSecondaryColor.withOpacity(isDark ? 0.6 : 0.75),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -371,17 +377,17 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                       onPressed:
                           _isDeleting ? null : () => Navigator.pop(context),
                       style: OutlinedButton.styleFrom(
-                        backgroundColor: _cardDark,
-                        foregroundColor: _textPrimaryDark,
-                        side: const BorderSide(color: _borderDark, width: 1.2),
+                        backgroundColor: cardColor,
+                        foregroundColor: textPrimaryColor,
+                        side: BorderSide(color: borderColor, width: 1.2),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
                       child: Text(
                         'cancel'.tr(),
-                        style: const TextStyle(
-                          color: _textPrimaryDark,
+                        style: TextStyle(
+                          color: textPrimaryColor,
                           fontWeight: FontWeight.bold,
                           fontSize: 15,
                         ),
@@ -400,24 +406,28 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
   }
 
   Widget _buildBulletPoint(String text) {
+    final isDark = ThemeService.isDarkMode;
+    final textSecondaryColor = ThemeService.textSecondary;
+    final dangerColor = isDark ? _alertRed : const Color(0xFFDC2626);
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsetsDirectional.only(top: 7, end: 10),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(top: 7, end: 10),
             child: Icon(
               Icons.circle,
               size: 6,
-              color: _alertRed,
+              color: dangerColor,
             ),
           ),
           Expanded(
             child: Text(
               text,
-              style: const TextStyle(
-                color: _textSecondaryDark,
+              style: TextStyle(
+                color: textSecondaryColor,
                 fontSize: 14,
                 fontWeight: FontWeight.w600,
                 height: 1.4,
@@ -434,16 +444,27 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
     required String title,
     required ValueChanged<bool?> onChanged,
   }) {
+    final isDark = ThemeService.isDarkMode;
+    final cardColor = ThemeService.card;
+    final borderColor = ThemeService.border;
+    final textPrimaryColor = ThemeService.textPrimary;
+    final textSecondaryColor = ThemeService.textSecondary;
+    final dangerColor = isDark ? _alertRed : const Color(0xFFDC2626);
+
     return InkWell(
       onTap: () => onChanged(!value),
       borderRadius: BorderRadius.circular(12),
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
         decoration: BoxDecoration(
-          color: value ? _alertRed.withOpacity(0.1) : _cardDark,
+          color: value
+              ? dangerColor.withOpacity(isDark ? 0.1 : 0.08)
+              : cardColor,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: value ? _alertRed.withOpacity(0.55) : _borderDark,
+            color: value
+                ? dangerColor.withOpacity(isDark ? 0.55 : 0.45)
+                : borderColor,
           ),
         ),
         child: Row(
@@ -455,9 +476,9 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
               child: Checkbox(
                 value: value,
                 onChanged: onChanged,
-                activeColor: _alertRed,
+                activeColor: dangerColor,
                 checkColor: Colors.white,
-                side: const BorderSide(color: _textSecondaryDark, width: 1.6),
+                side: BorderSide(color: textSecondaryColor, width: 1.6),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(4),
                 ),
@@ -469,8 +490,8 @@ class _GamerDeleteAccountScreenState extends State<GamerDeleteAccountScreen> {
                 padding: const EdgeInsets.only(top: 2),
                 child: Text(
                   title,
-                  style: const TextStyle(
-                    color: _textPrimaryDark,
+                  style: TextStyle(
+                    color: textPrimaryColor,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                     height: 1.35,

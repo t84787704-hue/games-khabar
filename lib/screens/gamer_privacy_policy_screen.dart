@@ -17,8 +17,8 @@ class GamerPrivacyPolicyScreen extends StatelessWidget {
       'https://gameskhabar.com/privacy-policy';
 
   static const String appName = 'Games Khabar / Gamers ID';
-  static const String contactEmail = 'support@gameskhabar.com';
-  static const String lastUpdated = 'January 2025';
+  static const String contactEmail = 'Gamersidofficial.help@gmail.com';
+  static const String lastUpdated = 'November 2026';
 
   Future<void> _openHostedPolicy(BuildContext context) async {
     final uri = Uri.parse(hostedPolicyUrl);
@@ -295,6 +295,22 @@ class GamerPrivacyPolicyScreen extends StatelessWidget {
                 ),
               ),
 
+              const SizedBox(height: 20),
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    '© 2026 Gamers ID. All rights reserved.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Color(0xFF65676B),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ),
+              ),
               const SizedBox(height: 24),
             ],
           ),
