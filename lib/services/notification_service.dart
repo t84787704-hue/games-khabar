@@ -418,7 +418,7 @@ class NotificationService {
       _tokenRefreshSub =
           FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
         if (newToken.trim().isNotEmpty) {
-          saveUserFcmToken(null, explicitToken: newToken.trim());
+          saveUserFcmToken(null, newToken.trim());
         }
       });
     } catch (e) {
@@ -1526,7 +1526,7 @@ class NotificationService {
 
   /// Retrieves the device's FCM token and saves/refreshes it in Supabase
   /// (`user_fcm_tokens` table + `users.fcm_token` + `profiles.fcm_token`).
-  Future<void> saveUserFcmToken([String? explicitUid, {String? explicitToken}]) async {
+  Future<void> saveUserFcmToken([String? explicitUid, String? explicitToken]) async {
     try {
       final String rawUid = (explicitUid != null && explicitUid.trim().isNotEmpty)
           ? explicitUid.trim()

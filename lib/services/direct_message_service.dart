@@ -2447,7 +2447,7 @@ class DirectMessageService {
           senderAvatar: currentGamer?.photoUrl,
           messagePreview: cleanAudioUrl.isNotEmpty
               ? '🎤 Voice message'
-              : (cleanImageUrl.isNotEmpty && cleanText.isEmpty
+              : (cleanImageUrl.isNotEmpty && cleanMessage.isEmpty
                   ? '📷 Sent a photo'
                   : displayOrFallbackText),
           messageId: insertedRow?['id']?.toString(),
