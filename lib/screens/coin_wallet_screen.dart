@@ -5526,7 +5526,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         teamRankInGame == 1 &&
         teamWeeklyCoinsInGame > 0;
     final String normalizedSelectedGameKey =
-        normalizeGameKeyForClaim(_selectedGameTab);
+        CoinWalletScreen.normalizeGameKeyForClaim(_selectedGameTab);
     final String cleanUid = _userId.trim();
     final String cleanUidLower = cleanUid.toLowerCase();
     final String cleanUuidLower =
