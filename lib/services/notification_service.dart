@@ -18,6 +18,8 @@ import '../screens/notifications_screen.dart';
 import '../screens/coin_wallet_screen.dart';
 import '../screens/gamer_chat_screen.dart';
 import '../screens/gamer_messages_screen.dart';
+import '../screens/live_stream_room_screen.dart';
+import '../screens/live_streams_discovery_screen.dart';
 import '../screens/teams_screen.dart';
 
 class NotificationService {
@@ -2086,7 +2088,38 @@ class NotificationService {
     final type = (data['type'] ?? '').toString().trim().toLowerCase();
     final titleStr = (data['title'] ?? '').toString();
 
-    // 1. Direct Message / Chat notifications -> open GamerChatScreen or GamerMessagesScreen
+    // 1. Live Stream notifications -> open LiveStreamRoomScreen (viewer) or LiveStreamsDiscoveryScreen
+    final bool isLiveStreamNotif = type == 'live_stream_started' ||
+        type.startsWith('live_stream') ||
+        data.containsKey('stream_id') ||
+        data.containsKey('streamId');
+    if (isLiveStreamNotif) {
+      if (context != null) {
+        final String streamId =
+            (data['stream_id'] ?? data['streamId'] ?? '').toString().trim();
+        if (streamId.isNotEmpty) {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => LiveStreamRoomScreen(
+                isHost: false,
+                streamId: streamId,
+              ),
+            ),
+          );
+        } else {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const LiveStreamsDiscoveryScreen(),
+            ),
+          );
+        }
+      }
+      return;
+    }
+
+    // 2. Direct Message / Chat notifications -> open GamerChatScreen or GamerMessagesScreen
     final bool isChatNotif = type == 'direct_message' ||
         type == 'chat' ||
         type == 'message' ||

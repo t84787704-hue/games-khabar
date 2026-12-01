@@ -21,6 +21,7 @@ import 'teams_screen.dart';
 import 'coin_wallet_screen.dart';
 import 'coin_store_screen.dart';
 import 'gamer_rooms_screen.dart';
+import 'live_stream_room_screen.dart';
 import 'tournament_detail_screen.dart';
 
 class NotificationsScreen extends StatefulWidget {
@@ -62,7 +63,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             n.type == 'post_like' ||
             n.type == 'like' ||
             n.type == 'post_comment' ||
-            n.type == 'comment').toList();
+            n.type == 'comment' ||
+            n.type.startsWith('live_stream')).toList();
       case 3:
         return list.where((n) =>
             n.type.contains('challenge') ||
@@ -97,9 +99,23 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final matchId = data['match_id'] ?? data['matchId'];
     final tournamentId = data['tournament_id'] ?? data['tournamentId'];
     final teamId = (data['team_id'] ?? data['teamId'])?.toString().trim();
+    final streamId = (data['stream_id'] ?? data['streamId'])?.toString().trim();
     final senderId = notif.senderId;
 
     if (!mounted) return;
+
+    if (notif.type.startsWith('live_stream') || (streamId != null && streamId.isNotEmpty)) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => LiveStreamRoomScreen(
+            isHost: false,
+            streamId: streamId,
+          ),
+        ),
+      );
+      return;
+    }
 
     if (notif.type.contains('coin') ||
         notif.type.contains('bonus') ||
