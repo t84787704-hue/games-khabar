@@ -227,8 +227,10 @@ class DirectMessageService {
     if (trimmed.isEmpty) return '';
     final lower = trimmed.toLowerCase();
     if (lower == 'null' || lower == 'undefined' || lower == 'none') return '';
-    if (lower.startsWith('http://') ||
-        lower.startsWith('https://') ||
+    if (lower.startsWith('http://')) {
+      return 'https://${trimmed.substring(7)}';
+    }
+    if (lower.startsWith('https://') ||
         lower.startsWith('preset:') ||
         lower.startsWith('data:image')) {
       return trimmed;

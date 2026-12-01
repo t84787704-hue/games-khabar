@@ -693,7 +693,10 @@ class AutoNewsScraper {
         !extractedUrl.contains('picsum.photos') &&
         !isCategoryDefaultImage(extractedUrl) &&
         (extractedUrl.startsWith('http://') || extractedUrl.startsWith('https://'))) {
-      return extractedUrl.trim();
+      final cleanExt = extractedUrl.trim();
+      return cleanExt.toLowerCase().startsWith('http://')
+          ? 'https://${cleanExt.substring(7)}'
+          : cleanExt;
     }
 
     // 4th try: Fetch OG Image from article link (meta property="og:image")

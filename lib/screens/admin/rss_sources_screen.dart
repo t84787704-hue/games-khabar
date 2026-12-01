@@ -335,8 +335,11 @@ class _RssSourcesScreenState extends State<RssSourcesScreen> {
               foregroundColor: const Color(0xFF05080D),
             ),
             onPressed: () async {
-              final url = urlCtrl.text.trim();
-              if (url.isEmpty || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+              var url = urlCtrl.text.trim();
+              if (url.toLowerCase().startsWith('http://')) {
+                url = 'https://${url.substring(7)}';
+              }
+              if (url.isEmpty || !url.toLowerCase().startsWith('https://')) {
                 ScaffoldMessenger.of(ctx).showSnackBar(
                   SnackBar(
                     backgroundColor: alertRed,

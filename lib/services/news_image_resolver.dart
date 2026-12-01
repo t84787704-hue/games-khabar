@@ -548,7 +548,10 @@ class NewsImageResolver {
     // Decode common entities
     clean = clean.replaceAll('&amp;', '&');
 
-    if (clean.startsWith('http://') || clean.startsWith('https://')) {
+    if (clean.toLowerCase().startsWith('http://')) {
+      return 'https://${clean.substring(7)}';
+    }
+    if (clean.toLowerCase().startsWith('https://')) {
       return clean;
     }
     if (clean.startsWith('//')) {
@@ -557,9 +560,13 @@ class NewsImageResolver {
     try {
       final base = Uri.parse(pageUrl);
       if (clean.startsWith('/')) {
-        return '${base.scheme}://${base.host}$clean';
+        return 'https://${base.host}$clean';
       }
-      return base.resolve(clean).toString();
+      final resolved = base.resolve(clean).toString();
+      if (resolved.toLowerCase().startsWith('http://')) {
+        return 'https://${resolved.substring(7)}';
+      }
+      return resolved;
     } catch (_) {
       return null;
     }
