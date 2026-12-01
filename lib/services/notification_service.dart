@@ -418,7 +418,7 @@ class NotificationService {
       _tokenRefreshSub =
           FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
         if (newToken.trim().isNotEmpty) {
-          saveUserFcmToken(null, newToken.trim());
+          saveUserFcmToken(explicitToken: newToken.trim());
         }
       });
     } catch (e) {
@@ -519,7 +519,7 @@ class NotificationService {
     final curUser = SupabaseService.client.auth.currentUser;
     if (curUser != null) {
       await refreshUnreadCount(curUser.id);
-      unawaited(saveUserFcmToken(curUser.id));
+      unawaited(saveUserFcmToken(explicitUid: curUser.id));
     }
 
     _listenForNewNewsDocuments();
@@ -658,6 +658,7 @@ class NotificationService {
   void _subscribeToUserNotifications(String userId) {
     if (userId.isEmpty) return;
     refreshUnreadCount(userId);
+    unawaited(saveUserFcmToken(explicitUid: userId));
 
     // Avoid tearing down and resetting isFirst when already subscribed to the same user
     if (_subscribedUserId == userId && _realtimeNotifSub != null) {
@@ -1526,7 +1527,7 @@ class NotificationService {
 
   /// Retrieves the device's FCM token and saves/refreshes it in Supabase
   /// (`user_fcm_tokens` table + `users.fcm_token` + `profiles.fcm_token`).
-  Future<void> saveUserFcmToken([String? explicitUid, String? explicitToken]) async {
+  Future<void> saveUserFcmToken({String? explicitUid, String? explicitToken}) async {
     try {
       final String rawUid = (explicitUid != null && explicitUid.trim().isNotEmpty)
           ? explicitUid.trim()
@@ -1536,9 +1537,16 @@ class NotificationService {
       if (rawUid.isEmpty) return;
 
       final String userUuid = SupabaseService.toUuid(rawUid);
-      final String token = (explicitToken != null && explicitToken.trim().isNotEmpty)
+      String token = (explicitToken != null && explicitToken.trim().isNotEmpty)
           ? explicitToken.trim()
-          : ((await FirebaseMessaging.instance.getToken()) ?? '').trim();
+          : '';
+      if (token.isEmpty) {
+        try {
+          token = ((await FirebaseMessaging.instance.getToken()) ?? '').trim();
+        } catch (e) {
+          debugPrint('[NotificationService] FirebaseMessaging.getToken error: $e');
+        }
+      }
       if (token.isEmpty) return;
 
       try {
@@ -1548,20 +1556,55 @@ class NotificationService {
 
       final String nowIso = DateTime.now().toUtc().toIso8601String();
       final String platform = Platform.isIOS ? 'ios' : 'android';
+      final Map<String, dynamic> tokenPayload = {
+        'user_id': userUuid,
+        'fcm_token': token,
+        'platform': platform,
+        'updated_at': nowIso,
+      };
 
       // 1. Upsert into dedicated multi-device table `user_fcm_tokens`
+      // Handles composite unique constraint (user_id,fcm_token), single (user_id), or (fcm_token)
+      bool upserted = false;
       try {
         await SupabaseService.client.from('user_fcm_tokens').upsert(
-          {
-            'user_id': userUuid,
-            'fcm_token': token,
-            'platform': platform,
-            'updated_at': nowIso,
-          },
+          tokenPayload,
           onConflict: 'user_id,fcm_token',
         );
-      } catch (e) {
-        debugPrint('[NotificationService] user_fcm_tokens upsert info: $e');
+        upserted = true;
+      } catch (e1) {
+        try {
+          await SupabaseService.client.from('user_fcm_tokens').upsert(
+            tokenPayload,
+            onConflict: 'user_id',
+          );
+          upserted = true;
+        } catch (e2) {
+          try {
+            await SupabaseService.client.from('user_fcm_tokens').upsert(
+              tokenPayload,
+              onConflict: 'fcm_token',
+            );
+            upserted = true;
+          } catch (e3) {
+            try {
+              await SupabaseService.client
+                  .from('user_fcm_tokens')
+                  .delete()
+                  .eq('user_id', userUuid)
+                  .eq('fcm_token', token);
+              await SupabaseService.client
+                  .from('user_fcm_tokens')
+                  .insert(tokenPayload);
+              upserted = true;
+            } catch (e4) {
+              debugPrint('[NotificationService] user_fcm_tokens save fallback info: $e4');
+            }
+          }
+        }
+      }
+      if (upserted) {
+        debugPrint('[NotificationService] Saved FCM token for user_id=$userUuid in public.user_fcm_tokens');
       }
 
       // 2. Also update `fcm_token` column on `users` table
@@ -1682,7 +1725,7 @@ class NotificationService {
             _seenSquadNotifIds.clear();
             return;
           }
-          saveUserFcmToken(user.id);
+          saveUserFcmToken(explicitUid: user.id);
 
           _squadNotifSub?.cancel();
           bool isFirstSnapshot = true;

@@ -193,6 +193,7 @@ class GamerAuthService {
     if (initialUser != null) {
       try {
         NotificationService().subscribeToUser(initialUser.id);
+        unawaited(NotificationService().saveUserFcmToken(explicitUid: initialUser.id));
       } catch (_) {}
       final cached = await _loadCachedGamerProfile(initialUser.id);
       if (cached != null) {
@@ -299,7 +300,7 @@ class GamerAuthService {
 
       try {
         NotificationService().subscribeToUser(authUserId);
-        NotificationService().saveUserFcmToken(authUserId);
+        unawaited(NotificationService().saveUserFcmToken(explicitUid: authUserId));
       } catch (_) {}
 
       // Check and award 1000 coins welcome bonus on first signup
@@ -343,6 +344,10 @@ class GamerAuthService {
     }
 
     try {
+      try {
+        NotificationService().subscribeToUser(authUser.id);
+        unawaited(NotificationService().saveUserFcmToken(explicitUid: authUser.id));
+      } catch (_) {}
       final (profile, querySucceeded) = await _fetchProfileRow(authUser.id);
 
       if (querySucceeded && profile != null) {
