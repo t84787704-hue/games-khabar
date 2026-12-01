@@ -831,9 +831,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
 
       if (_localVideoTrack != null && !_isCameraOff) {
-        return VideoTrackRenderer(
-          _localVideoTrack!,
-          fit: VideoViewFit.cover,
+        return SizedBox.expand(
+          child: VideoTrackRenderer(
+            _localVideoTrack!,
+          ),
         );
       }
 
@@ -846,9 +847,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
     // Viewer mode
     if (_remoteHostVideoTrack != null) {
-      return VideoTrackRenderer(
-        _remoteHostVideoTrack!,
-        fit: VideoViewFit.cover,
+      return SizedBox.expand(
+        child: VideoTrackRenderer(
+          _remoteHostVideoTrack!,
+        ),
       );
     }
 
