@@ -110,11 +110,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   bool _hasCompletedInitialMessagesLoad = false;
   bool _isSendingChat = false;
 
-  // Floating/toast chat message overlay state (auto-fades after a few seconds)
-  StreamMessageModel? _floatingChatToastMessage;
-  bool _isFloatingChatToastVisible = false;
-  Timer? _floatingChatToastFadeTimer;
-  Timer? _floatingChatToastClearTimer;
+  // Upward-floating & auto-hiding live chat messages overlay state
+  final List<StreamMessageModel> _floatingChatBubbles = <StreamMessageModel>[];
 
   // Floating hearts overlay state
   final List<_FloatingHeart> _floatingHearts = <_FloatingHeart>[];
@@ -300,6 +297,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     setState(() {
       _isStartingOrJoining = true;
       _connectionError = null;
+      // Allow the Mic-Off prompt to check once when starting the live broadcast if the host muted in preview
+      if (_isMicMuted) {
+        _hasShownMicOffPrompt = false;
+      }
     });
 
     try {
@@ -640,24 +641,29 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
     }
 
-    StreamMessageModel? newestUntoastedMsg;
+    final List<StreamMessageModel> newlyArrivedToFloat = <StreamMessageModel>[];
     for (final msg in incomingVisible) {
-      // Remove any temporary optimistic duplicate with same sender & message text within 8s
+      bool matchedRecentTemp = false;
       mergedById.removeWhere((key, existingVal) {
         if (key == msg.id) return false;
-        final isTempOrDifferent = key.startsWith('temp_') ||
-            (existingVal.senderId == msg.senderId &&
-                existingVal.message == msg.message &&
-                (existingVal.createdAt.difference(msg.createdAt).inSeconds)
-                        .abs() <=
-                    8);
-        return isTempOrDifferent;
+        final isSameRecentMessage = existingVal.senderId == msg.senderId &&
+            existingVal.message == msg.message &&
+            (existingVal.createdAt.difference(msg.createdAt).inSeconds).abs() <=
+                8;
+        if (key.startsWith('temp_') && isSameRecentMessage) {
+          matchedRecentTemp = true;
+          return true;
+        }
+        return isSameRecentMessage;
       });
 
       mergedById[msg.id] = msg;
 
-      if (_toastedMessageIds.add(msg.id)) {
-        newestUntoastedMsg = msg;
+      if (matchedRecentTemp) {
+        // Already floated when the user tapped Send; mark persisted ID as seen so it never duplicates
+        _toastedMessageIds.add(msg.id);
+      } else if (_toastedMessageIds.add(msg.id)) {
+        newlyArrivedToFloat.add(msg);
       }
     }
 
@@ -668,23 +674,32 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       _messages = mergedList;
     });
 
-    // 3. Show floating/toast chat pill for newly received or sent messages
-    //    (or the latest message on initial join if recent within 25 seconds)
-    if (newestUntoastedMsg != null) {
-      final ageSeconds = DateTime.now()
-          .toUtc()
-          .difference(newestUntoastedMsg.createdAt.toUtc())
-          .inSeconds
-          .abs();
-      if (!wasInitialLoad || (isRealtimeSnapshot && ageSeconds <= 25)) {
-        _showFloatingChatMessageToast(newestUntoastedMsg);
+    // 3. Spawn upward-floating auto-fading chat bubble for newly received messages
+    if (newlyArrivedToFloat.isNotEmpty) {
+      if (wasInitialLoad) {
+        final latest = newlyArrivedToFloat.last;
+        final ageSeconds = DateTime.now()
+            .toUtc()
+            .difference(latest.createdAt.toUtc())
+            .inSeconds
+            .abs();
+        if (isRealtimeSnapshot && ageSeconds <= 20) {
+          _spawnFloatingChatBubble(latest);
+        }
+      } else {
+        for (final msg in newlyArrivedToFloat) {
+          _spawnFloatingChatBubble(msg);
+        }
       }
     }
 
     _scrollToLatestChatMessage();
   }
 
-  void _appendLocalStreamMessageAndToast(StreamMessageModel msg) {
+  void _appendLocalStreamMessage(
+    StreamMessageModel msg, {
+    required bool triggerFloatingBubble,
+  }) {
     if (!mounted) return;
     _toastedMessageIds.add(msg.id);
 
@@ -711,33 +726,28 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       _messages = updatedList;
     });
 
-    _showFloatingChatMessageToast(msg);
+    if (triggerFloatingBubble) {
+      _spawnFloatingChatBubble(msg);
+    }
     _scrollToLatestChatMessage();
   }
 
-  void _showFloatingChatMessageToast(StreamMessageModel msg) {
+  void _spawnFloatingChatBubble(StreamMessageModel msg) {
     if (!mounted || msg.isReaction) return;
-
-    _floatingChatToastFadeTimer?.cancel();
-    _floatingChatToastClearTimer?.cancel();
+    // Prevent duplicate floating items for the same message ID
+    if (_floatingChatBubbles.any((b) => b.id == msg.id)) return;
 
     setState(() {
-      _floatingChatToastMessage = msg;
-      _isFloatingChatToastVisible = true;
+      _floatingChatBubbles.add(msg);
+      if (_floatingChatBubbles.length > 3) {
+        _floatingChatBubbles.removeAt(0);
+      }
     });
 
-    _floatingChatToastFadeTimer = Timer(const Duration(milliseconds: 3400), () {
+    Future.delayed(const Duration(milliseconds: 3800), () {
       if (!mounted) return;
       setState(() {
-        _isFloatingChatToastVisible = false;
-      });
-    });
-
-    _floatingChatToastClearTimer =
-        Timer(const Duration(milliseconds: 3900), () {
-      if (!mounted) return;
-      setState(() {
-        _floatingChatToastMessage = null;
+        _floatingChatBubbles.removeWhere((b) => b.id == msg.id);
       });
     });
   }
@@ -1158,7 +1168,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     setState(() {
       _isSendingChat = true;
     });
-    _appendLocalStreamMessageAndToast(optimisticMsg);
+    _appendLocalStreamMessage(
+      optimisticMsg,
+      triggerFloatingBubble: true,
+    );
 
     try {
       final createdMsg = await _liveService.sendStreamMessage(
@@ -1170,13 +1183,18 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       setState(() {
         _isSendingChat = false;
       });
-      _appendLocalStreamMessageAndToast(createdMsg);
+      // Replace optimistic temp ID with persisted ID in chat list without spawning a 2nd floating bubble
+      _appendLocalStreamMessage(
+        createdMsg,
+        triggerFloatingBubble: false,
+      );
     } catch (e) {
       if (!mounted) return;
-      // Remove optimistic message and restore text so user doesn't lose their message
+      // Remove optimistic message and floating bubble, and restore text so user doesn't lose their message
       setState(() {
         _isSendingChat = false;
         _messages = _messages.where((m) => m.id != tempId).toList();
+        _floatingChatBubbles.removeWhere((b) => b.id == tempId);
       });
       if (_chatController.text.trim().isEmpty) {
         _chatController.text = text;
@@ -1290,8 +1308,6 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     _hasCleanedUp = true;
 
     _durationTimer?.cancel();
-    _floatingChatToastFadeTimer?.cancel();
-    _floatingChatToastClearTimer?.cancel();
     _streamStateSub?.cancel();
     _messagesSub?.cancel();
 
@@ -2266,10 +2282,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     );
   }
 
-  /// Transparent scrolling live chat overlay, auto-fading floating chat message toast,
-  /// message input box, host camera/mic controls, and floating heart reaction button.
+  /// Transparent scrolling live chat overlay, upward-floating auto-fading live chat
+  /// message animation, message input box, host camera/mic controls, and floating heart button.
   Widget _buildLiveBottomChatAndControlsOverlay() {
-    final toastMsg = _floatingChatToastMessage;
     final hostId = _activeStream?.hostId ?? '';
 
     return Padding(
@@ -2278,104 +2293,23 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Auto-fading Floating Chat Message Toast near the chat overlay area
-          if (toastMsg != null)
-            AnimatedOpacity(
-              opacity: _isFloatingChatToastVisible ? 1.0 : 0.0,
-              duration: const Duration(milliseconds: 360),
-              curve: Curves.easeInOut,
-              child: AnimatedSlide(
-                offset: _isFloatingChatToastVisible
-                    ? Offset.zero
-                    : const Offset(0, 0.18),
-                duration: const Duration(milliseconds: 280),
-                curve: Curves.easeOutCubic,
-                child: Container(
-                  constraints: BoxConstraints(
-                    maxWidth: MediaQuery.of(context).size.width * 0.84,
-                  ),
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        const Color(0xFF161B26).withOpacity(0.95),
-                        const Color(0xFF0F172A).withOpacity(0.92),
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: toastMsg.senderId == hostId
-                          ? const Color(0xFFFF2D55)
-                          : const Color(0xFF00FF88).withOpacity(0.85),
-                      width: 1.2,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: (toastMsg.senderId == hostId
-                                ? const Color(0xFFFF2D55)
-                                : const Color(0xFF00FF88))
-                            .withOpacity(0.28),
-                        blurRadius: 12,
-                        offset: const Offset(0, 3),
+          // 1. Upward-Floating & Auto-Hiding Live Chat Message Bubbles
+          if (_floatingChatBubbles.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: _floatingChatBubbles
+                    .map(
+                      (msg) => _AnimatedFloatingChatBubbleWidget(
+                        key: ValueKey('float_chat_${msg.id}'),
+                        message: msg,
+                        isHostSender:
+                            hostId.isNotEmpty && msg.senderId == hostId,
                       ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      GamerAvatar(
-                        photoUrl: toastMsg.senderAvatar,
-                        displayName: toastMsg.senderName,
-                        radius: 12,
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: RichText(
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          text: TextSpan(
-                            children: [
-                              if (toastMsg.senderId == hostId)
-                                const WidgetSpan(
-                                  alignment: PlaceholderAlignment.middle,
-                                  child: Padding(
-                                    padding: EdgeInsets.only(right: 4),
-                                    child: Icon(
-                                      Icons.sensors_rounded,
-                                      color: Color(0xFFFF2D55),
-                                      size: 13,
-                                    ),
-                                  ),
-                                ),
-                              TextSpan(
-                                text: '${toastMsg.senderName}: ',
-                                style: TextStyle(
-                                  color: toastMsg.senderId == hostId
-                                      ? const Color(0xFFFF2D55)
-                                      : const Color(0xFF00FF88),
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 12.5,
-                                ),
-                              ),
-                              TextSpan(
-                                text: toastMsg.message,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                    )
+                    .toList(),
               ),
             ),
 
@@ -2875,6 +2809,166 @@ class _AnimatedFloatingHeartWidgetState
         Icons.favorite_rounded,
         color: widget.heart.color,
         size: widget.heart.size,
+      ),
+    );
+  }
+}
+
+/// Upward-floating and auto-fading live chat message bubble widget.
+class _AnimatedFloatingChatBubbleWidget extends StatefulWidget {
+  final StreamMessageModel message;
+  final bool isHostSender;
+
+  const _AnimatedFloatingChatBubbleWidget({
+    super.key,
+    required this.message,
+    required this.isHostSender,
+  });
+
+  @override
+  State<_AnimatedFloatingChatBubbleWidget> createState() =>
+      _AnimatedFloatingChatBubbleWidgetState();
+}
+
+class _AnimatedFloatingChatBubbleWidgetState
+    extends State<_AnimatedFloatingChatBubbleWidget>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3600),
+    )..forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final msg = widget.message;
+    final isHost = widget.isHostSender;
+
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          final t = _controller.value;
+          // Slides/floats smoothly upward as it enters and drifts up before fading out
+          final double dy = t < 0.14
+              ? (16.0 * (1.0 - (t / 0.14)))
+              : (-26.0 * ((t - 0.14) / 0.86));
+          final double opacity = t < 0.10
+              ? (t / 0.10).clamp(0.0, 1.0)
+              : (t < 0.74
+                  ? 1.0
+                  : (1.0 - ((t - 0.74) / 0.26)).clamp(0.0, 1.0));
+          final double scale =
+              t < 0.12 ? (0.92 + 0.08 * (t / 0.12)) : 1.0;
+
+          return Transform.translate(
+            offset: Offset(0, dy),
+            child: Transform.scale(
+              scale: scale,
+              alignment: Alignment.centerLeft,
+              child: Opacity(
+                opacity: opacity,
+                child: child,
+              ),
+            ),
+          );
+        },
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.82,
+          ),
+          margin: const EdgeInsets.only(bottom: 6),
+          padding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 8,
+          ),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                const Color(0xFF161B26).withOpacity(0.95),
+                const Color(0xFF0F172A).withOpacity(0.92),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: isHost
+                  ? const Color(0xFFFF2D55)
+                  : const Color(0xFF00FF88).withOpacity(0.85),
+              width: 1.2,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color:
+                    (isHost ? const Color(0xFFFF2D55) : const Color(0xFF00FF88))
+                        .withOpacity(0.28),
+                blurRadius: 12,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GamerAvatar(
+                photoUrl: msg.senderAvatar,
+                displayName: msg.senderName,
+                radius: 12,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: RichText(
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  text: TextSpan(
+                    children: [
+                      if (isHost)
+                        const WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: Padding(
+                            padding: EdgeInsets.only(right: 4),
+                            child: Icon(
+                              Icons.sensors_rounded,
+                              color: Color(0xFFFF2D55),
+                              size: 13,
+                            ),
+                          ),
+                        ),
+                      TextSpan(
+                        text: '${msg.senderName}: ',
+                        style: TextStyle(
+                          color: isHost
+                              ? const Color(0xFFFF2D55)
+                              : const Color(0xFF00FF88),
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      TextSpan(
+                        text: msg.message,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
