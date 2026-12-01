@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/chat_model.dart';
 import '../models/gamer_user_model.dart';
+import 'dm_lock_service.dart';
 import 'gamer_auth_service.dart';
 import 'gamer_social_service.dart';
 import 'notification_service.dart';
@@ -475,6 +476,24 @@ class DirectMessageService {
       }
     } catch (_) {}
 
+    // 3. Also query public.dm_locks where locker_id = ownerUuid so database-level locks are authoritative
+    try {
+      final dmLockRows = await _client
+          .from('dm_locks')
+          .select('locked_user_id')
+          .eq('locker_id', ownerUuid)
+          .timeout(const Duration(seconds: 5));
+      for (final raw in (dmLockRows as List)) {
+        if (raw is! Map) continue;
+        final lockedUid =
+            (raw['locked_user_id'] ?? '').toString().trim().toLowerCase();
+        if (lockedUid.isNotEmpty) {
+          merged[lockedUid] = false;
+          merged[SupabaseService.toUuid(lockedUid).toLowerCase()] = false;
+        }
+      }
+    } catch (_) {}
+
     _perUserDmPermissionsCache[ownerUuid] = merged;
     return Map<String, bool>.from(merged);
   }
@@ -563,6 +582,32 @@ class DirectMessageService {
       } catch (e) {
         debugPrint('[DMS] setDmUnlockedForUser ($table) note: $e');
       }
+    }
+
+    // 3. Authoritative database table public.dm_locks (upsert when locked, delete when unlocked)
+    try {
+      if (!unlocked) {
+        await _client
+            .from('dm_locks')
+            .upsert(
+              {
+                'locker_id': ownerUuid,
+                'locked_user_id': targetUuid,
+              },
+              onConflict: 'locker_id,locked_user_id',
+            )
+            .timeout(const Duration(seconds: 6));
+      } else {
+        await _client
+            .from('dm_locks')
+            .delete()
+            .eq('locker_id', ownerUuid)
+            .eq('locked_user_id', targetUuid)
+            .timeout(const Duration(seconds: 6));
+      }
+      persistedRemote = true;
+    } catch (e) {
+      debugPrint('[DMS] setDmUnlockedForUser (dm_locks) note: $e');
     }
 
     return persistedRemote || true;
@@ -765,6 +810,11 @@ class DirectMessageService {
       ),
       getOwnerPerUserDmPermissions(targetUuid, forceRefresh: forceRefresh),
       _fetchGlobalAllowDirectMessagesFlag(targetUuid, cleanTarget),
+      DmLockService().getLockState(
+        targetUuid,
+        myUserId: senderUuid,
+        forceRefresh: forceRefresh,
+      ),
     ]);
 
     final bool isFriendOrAlly = checks[0] == true;
@@ -772,6 +822,22 @@ class DirectMessageService {
     final Map<String, bool> perUserMap =
         (checks[2] as Map<String, bool>?) ?? const <String, bool>{};
     final bool globalAllowDm = checks[3] == true;
+    final DmLockState? dmLockState = checks[4] as DmLockState?;
+
+    // 0. Database-level DM lock (`public.dm_locks`) takes immediate precedence
+    if (dmLockState != null && dmLockState.theyLockedMe) {
+      final result = DmAccessResult(
+        allowed: false,
+        isFriendOrAlly: isFriendOrAlly,
+        isTeamMember: isTeamMember,
+        isUnlockedForUser: false,
+        recipientAllowsDirectMessages: globalAllowDm,
+        reason: 'Direct messages are locked for this user.',
+      );
+      _dmAccessCache[cacheKey] = result;
+      _dmAccessCacheTime[cacheKey] = DateTime.now();
+      return result;
+    }
 
     // 1. Strictly block if sender is neither friend/ally nor team member
     if (!isFriendOrAlly && !isTeamMember) {
@@ -803,8 +869,7 @@ class DirectMessageService {
         isTeamMember: isTeamMember,
         isUnlockedForUser: false,
         recipientAllowsDirectMessages: globalAllowDm,
-        reason:
-            'Direct messages are locked for you by this gamer.',
+        reason: 'Direct messages are locked for this user.',
       );
       _dmAccessCache[cacheKey] = result;
       _dmAccessCacheTime[cacheKey] = DateTime.now();
@@ -1967,8 +2032,14 @@ class DirectMessageService {
       );
 
   String _describeSupabaseInsertError(Object error, {String? stage}) {
+    if (DmLockService.isDmLockedError(error)) {
+      return 'Direct messages are locked for this user.';
+    }
     final exact = _extractExactErrorDetails(error, stage: stage ?? 'DB Insert');
     final lower = exact.toLowerCase();
+    if (lower.contains('direct messages are locked')) {
+      return 'Direct messages are locked for this user.';
+    }
     if (lower.contains('42501') || lower.contains('row-level security')) {
       return 'RLS policy error: $exact';
     }
@@ -2182,6 +2253,8 @@ class DirectMessageService {
       Object? lastInsertError;
       String? lastInsertStage;
 
+      bool blockedByDatabaseDmLock = false;
+
       Future<bool> tryInsertIntoTable(
         String tableName,
         Map<String, dynamic> payload,
@@ -2199,6 +2272,14 @@ class DirectMessageService {
           debugPrint('[DMS] Insert succeeded ($stageLabel on public.$tableName)');
           return true;
         } catch (selectErr) {
+          if (DmLockService.isDmLockedError(selectErr)) {
+            blockedByDatabaseDmLock = true;
+            lastInsertError = const DmLockedException(
+              'Direct messages are locked for this user.',
+            );
+            lastInsertStage = '$stageLabel (public.$tableName)';
+            return false;
+          }
           final errStr = selectErr.toString().toLowerCase();
           final isSchemaOrConstraintError = errStr.contains('pgrst204') ||
               errStr.contains('42703') ||
@@ -2216,7 +2297,14 @@ class DirectMessageService {
                   '[DMS] Insert without select() succeeded ($stageLabel on public.$tableName)');
               return true;
             } catch (plainErr) {
-              lastInsertError = plainErr;
+              if (DmLockService.isDmLockedError(plainErr)) {
+                blockedByDatabaseDmLock = true;
+                lastInsertError = const DmLockedException(
+                  'Direct messages are locked for this user.',
+                );
+              } else {
+                lastInsertError = plainErr;
+              }
               lastInsertStage = '$stageLabel (public.$tableName)';
               _extractExactErrorDetails(plainErr, stage: lastInsertStage);
               return false;
@@ -2306,12 +2394,17 @@ class DirectMessageService {
       );
 
       for (final attempt in candidateAttempts) {
-        if (inserted) break;
+        if (inserted || blockedByDatabaseDmLock) break;
         inserted = await tryInsertIntoTable(
           'direct_messages',
           attempt.value,
           attempt.key,
         );
+      }
+
+      if (blockedByDatabaseDmLock) {
+        lastSendErrorMessage = 'Direct messages are locked for this user.';
+        return null;
       }
 
       if (!inserted &&
@@ -2328,13 +2421,18 @@ class DirectMessageService {
           if (receiverPhotoUrl != null) 'avatar_url': receiverPhotoUrl,
         });
         for (final attempt in candidateAttempts) {
-          if (inserted) break;
+          if (inserted || blockedByDatabaseDmLock) break;
           inserted = await tryInsertIntoTable(
             'direct_messages',
             attempt.value,
             '${attempt.key}_after_fk_sync',
           );
         }
+      }
+
+      if (blockedByDatabaseDmLock) {
+        lastSendErrorMessage = 'Direct messages are locked for this user.';
+        return null;
       }
 
       if (!inserted) {
@@ -2396,7 +2494,7 @@ class DirectMessageService {
         ];
 
         for (final attempt in messagesTablePayloads) {
-          if (inserted) break;
+          if (inserted || blockedByDatabaseDmLock) break;
           inserted = await tryInsertIntoTable(
             'messages',
             attempt.value,
@@ -2406,6 +2504,11 @@ class DirectMessageService {
       }
 
       if (!inserted) {
+        if (blockedByDatabaseDmLock ||
+            DmLockService.isDmLockedError(lastInsertError)) {
+          lastSendErrorMessage = 'Direct messages are locked for this user.';
+          return null;
+        }
         final errToReport =
             lastInsertError ?? Exception('All insert attempts failed.');
         lastSendErrorMessage = _describeSupabaseInsertError(

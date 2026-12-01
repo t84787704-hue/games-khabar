@@ -24,6 +24,7 @@ import '../services/language_service.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/wallet_repository.dart';
 import '../services/direct_message_service.dart';
+import '../services/dm_lock_service.dart';
 import 'coin_wallet_screen.dart';
 import '../services/app_share_service.dart';
 import '../widgets/gamer_avatar.dart';
@@ -59,6 +60,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   final BlockService _blockService = BlockService();
   final SocialProfileController _socialController = SocialProfileController();
   final DirectMessageService _dmService = DirectMessageService();
+  final DmLockService _dmLockService = DmLockService();
 
   static final Map<String, GamerUser> _memoryProfileCache = {};
 
@@ -291,15 +293,28 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           currentUid,
           forceRefresh: forceRefresh,
         ),
+        _dmLockService.getLockState(
+          targetUserId,
+          myUserId: currentUid,
+          forceRefresh: forceRefresh,
+        ),
       ]);
       if (!mounted) return;
       final access = results[0] as DmAccessResult;
-      final myUnlocked = _dmService.isDmUnlockedForUserSync(
-        ownerId: currentUid,
-        targetUserId: targetUserId,
-      );
+      final lockState = results[2] as DmLockState;
+      final myUnlocked = !lockState.iLockedThem;
       setState(() {
-        _dmAccessForViewer = access;
+        _dmAccessForViewer = lockState.theyLockedMe
+            ? DmAccessResult(
+                allowed: false,
+                isFriendOrAlly: access.isFriendOrAlly,
+                isTeamMember: access.isTeamMember,
+                isUnlockedForUser: false,
+                recipientAllowsDirectMessages:
+                    access.recipientAllowsDirectMessages,
+                reason: 'Direct messages are locked for this user.',
+              )
+            : access;
         _myDmUnlockedForProfileUser = myUnlocked;
       });
     } catch (_) {}
@@ -311,37 +326,54 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   ) async {
     if (currentUid.isEmpty || _togglingMyDmForProfileUser) return;
     final nextUnlocked = !_myDmUnlockedForProfileUser;
+    final nextLockEnabled = !nextUnlocked;
+    final prevUnlocked = _myDmUnlockedForProfileUser;
     setState(() {
       _togglingMyDmForProfileUser = true;
       _myDmUnlockedForProfileUser = nextUnlocked;
     });
 
-    await _dmService.setDmUnlockedForUser(
-      ownerId: currentUid,
-      targetUserId: targetUser.uid,
-      unlocked: nextUnlocked,
-    );
+    try {
+      final lockState = await _dmLockService.setDmLock(
+        otherUserId: targetUser.uid,
+        lockEnabled: nextLockEnabled,
+        myUserId: currentUid,
+      );
+      if (!mounted) return;
+      setState(() {
+        _togglingMyDmForProfileUser = false;
+        _myDmUnlockedForProfileUser = !lockState.iLockedThem;
+      });
 
-    if (!mounted) return;
-    setState(() {
-      _togglingMyDmForProfileUser = false;
-    });
-
-    final handle = targetUser.username.isNotEmpty
-        ? '@${targetUser.username}'
-        : targetUser.displayName;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          nextUnlocked
-              ? 'Direct Messages unlocked for $handle'
-              : 'Direct Messages locked for $handle',
+      final handle = targetUser.username.isNotEmpty
+          ? '@${targetUser.username}'
+          : targetUser.displayName;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            !lockState.iLockedThem
+                ? 'Direct messages unlocked for $handle'
+                : 'Direct messages locked for $handle',
+          ),
+          backgroundColor: !lockState.iLockedThem
+              ? const Color(0xFF00C853)
+              : const Color(0xFFFF8A00),
+          duration: const Duration(seconds: 2),
         ),
-        backgroundColor:
-            nextUnlocked ? const Color(0xFF00C853) : const Color(0xFFFF8A00),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _togglingMyDmForProfileUser = false;
+        _myDmUnlockedForProfileUser = prevUnlocked;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not update DM lock: $e'),
+          backgroundColor: const Color(0xFFFF4655),
+        ),
+      );
+    }
   }
 
   Future<void> _prefetchCurrentUser() async {
