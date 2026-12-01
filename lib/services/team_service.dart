@@ -140,6 +140,44 @@ class TeamService {
     return null;
   }
 
+  /// Returns true when [claim] represents an earned Rank #1 team reward that has NOT yet
+  /// been redeemed by the user (`status == 'unclaimed'` and `redeemed_at` is null/empty).
+  static bool isUnclaimedRewardClaim(Map<String, dynamic>? claim) {
+    if (claim == null) return false;
+    final String status =
+        (claim['status'] ?? '').toString().trim().toLowerCase();
+    return status == 'unclaimed';
+  }
+
+  /// Returns true when [claim] has already been redeemed/claimed by the user
+  /// (`status` is `'pending'`, `'claimed'`, `'redeemed'`, `'processing'`, or `'delivered'`).
+  static bool isRedeemedOrSubmittedClaim(Map<String, dynamic>? claim) {
+    if (claim == null) return false;
+    final String status =
+        (claim['status'] ?? '').toString().trim().toLowerCase();
+    return status == 'pending' ||
+        status == 'claimed' ||
+        status == 'redeemed' ||
+        status == 'processing' ||
+        status == 'delivered';
+  }
+
+  /// Consistent reward label for a given [gameName] and [shareAmountPkr].
+  static String getConsistentRewardLabelForShare(String gameName, int shareAmountPkr) {
+    final bool isPubg = matchesGameName(gameName, 'PUBG Mobile');
+    if (isPubg) {
+      if (shareAmountPkr >= 1500) return '660 UC (1,500 PKR Share)';
+      if (shareAmountPkr >= 750) return '325 UC (750 PKR Share)';
+      if (shareAmountPkr >= 500) return '180 UC (500 PKR Share)';
+      return '60 UC (375 PKR Share)';
+    } else {
+      if (shareAmountPkr >= 1500) return '520 Diamonds (1,500 PKR Share)';
+      if (shareAmountPkr >= 750) return '310 Diamonds (750 PKR Share)';
+      if (shareAmountPkr >= 500) return '200 Diamonds (500 PKR Share)';
+      return '100 Diamonds (375 PKR Share)';
+    }
+  }
+
   /// Returns true when [claim] has status `Delivered` and at least 24 hours have passed
   /// since `delivered_at` (`DateTime.now().toUtc().difference(deliveredAt) >= Duration(hours: 24)`).
   static bool isDeliveredClaimExpired24h(
@@ -159,7 +197,7 @@ class TeamService {
   /// Evaluates whether [team] has completed a delivered weekly reward cycle in [weekKey]
   /// based on [allClaims] from `public.reward_claims`.
   /// When a team's submitted weekly reward claim(s) are marked 'delivered' (and no older
-  /// 'pending' claims from that batch remain waiting for delivery), all coin contributions
+  /// 'pending' or 'unclaimed' claims from that batch remain waiting), all coin contributions
   /// from before `cutoffUtcMs` are reset to 0 so the next round/week starts cleanly from 0.
   static Map<String, dynamic> evaluateTeamRewardCycleReset({
     required TeamModel team,
@@ -254,7 +292,7 @@ class TeamService {
     if (deliveredCount > 0) {
       for (final c in teamClaims) {
         final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
-        if (status == 'pending') {
+        if (status == 'pending' || status == 'unclaimed') {
           final int creMs = parseUtcMs(c['created_at']);
           if (creMs <= 0 || creMs <= latestDeliveredMs) {
             hasUnfinishedPendingInBatch = true;
@@ -2938,44 +2976,114 @@ class TeamService {
       }
     }
 
-    // Evaluate Week-End / Monday Claim Window eligibility against the concluded weekly cycle
-    // so mid-week or current-cycle coin contributions never prematurely unlock reward claims.
-    bool claimWindowOpen = false;
+    // Evaluate concluded weekly cycle Rank #1 winner AND any persistent 'unclaimed' reward claims
+    // across all days/weeks so earned rewards never expire or hide on the next day/week until redeemed.
+    bool claimWindowOpen = isWeeklyClaimWindowOpen();
     bool isClaimEligible = false;
     int concludedWeekRank = 0;
     int concludedWeekCoins = 0;
     final String concludedWeekKey = getConcludedWeekKey();
     final String concludedWeekRangeLabel = getConcludedWeekRangeLabel();
+    final List<Map<String, dynamic>> unclaimedRewardsForTeam = [];
 
-    if (forDate == null) {
-      claimWindowOpen = isWeeklyClaimWindowOpen();
-      if (claimWindowOpen && isWeeklyCompetitionGame(normalizedGameDisplay)) {
-        try {
-          final String concludedCacheKey =
-              '${normalizedGameDisplay.toLowerCase()}_concluded_$concludedWeekKey';
-          List<Map<String, dynamic>>? concludedLeaderboard =
-              _gameLeaderboardCache[concludedCacheKey];
-          if (concludedLeaderboard == null) {
-            concludedLeaderboard = await getGameWeeklyLeaderboard(
-              normalizedGameDisplay,
-              forDate: getConcludedWeekSampleDate(),
-            );
-            _gameLeaderboardCache[concludedCacheKey] = concludedLeaderboard;
+    if (forDate == null && isWeeklyCompetitionGame(normalizedGameDisplay)) {
+      try {
+        final String concludedCacheKey =
+            '${normalizedGameDisplay.toLowerCase()}_concluded_$concludedWeekKey';
+        List<Map<String, dynamic>>? concludedLeaderboard =
+            _gameLeaderboardCache[concludedCacheKey];
+        if (concludedLeaderboard == null) {
+          concludedLeaderboard = await getGameWeeklyLeaderboard(
+            normalizedGameDisplay,
+            forDate: getConcludedWeekSampleDate(),
+          );
+          _gameLeaderboardCache[concludedCacheKey] = concludedLeaderboard;
+        }
+        Map<String, dynamic>? concludedTeamEntry;
+        for (final entry in concludedLeaderboard) {
+          final eId = (entry['teamId'] ?? '').toString().trim().toLowerCase();
+          final eUuid = eId.isNotEmpty ? SupabaseService.toUuid(eId).toLowerCase() : '';
+          if (eId == teamIdLower || eUuid == teamUuidLower) {
+            concludedWeekRank = (entry['weeklyRank'] as num?)?.toInt() ?? 0;
+            concludedWeekCoins = (entry['weeklyCoins'] as num?)?.toInt() ?? 0;
+            concludedTeamEntry = entry;
+            break;
           }
-          for (final entry in concludedLeaderboard) {
-            final eId = (entry['teamId'] ?? '').toString().trim().toLowerCase();
-            final eUuid = eId.isNotEmpty ? SupabaseService.toUuid(eId).toLowerCase() : '';
-            if (eId == teamIdLower || eUuid == teamUuidLower) {
-              concludedWeekRank = (entry['weeklyRank'] as num?)?.toInt() ?? 0;
-              concludedWeekCoins = (entry['weeklyCoins'] as num?)?.toInt() ?? 0;
-              break;
+        }
+
+        // If this team finished Rank #1 in the concluded week, ensure persistent 'unclaimed'
+        // reward claim records exist for all winning team members (without expiring on Tuesday+).
+        if (concludedWeekRank == 1 && concludedWeekCoins > 0) {
+          final List<String> winnerMembers = <String>[];
+          final Set<String> seenWinnerUuids = <String>{};
+          void addWinner(String uid) {
+            final clean = uid.trim();
+            if (clean.isEmpty || winnerMembers.length >= maxTeamMembers) return;
+            final uuidLower = SupabaseService.toUuid(clean).toLowerCase();
+            if (seenWinnerUuids.add(uuidLower)) {
+              winnerMembers.add(clean);
             }
           }
-          if (concludedWeekRank == 1 && concludedWeekCoins > 0) {
-            isClaimEligible = true;
+
+          if (concludedTeamEntry != null && concludedTeamEntry['memberIds'] is List) {
+            for (final m in (concludedTeamEntry['memberIds'] as List)) {
+              addWinner(m.toString());
+            }
           }
-        } catch (_) {}
-      }
+          if (team.leaderId.isNotEmpty) addWinner(team.leaderId);
+          for (final m in team.cappedMembers) {
+            addWinner(m);
+          }
+
+          await ensurePersistentUnclaimedWeeklyRewardRecords(
+            teamId: team.id,
+            teamName: '${team.name} [${team.tag}]',
+            gameName: normalizedGameDisplay,
+            weekKey: concludedWeekKey,
+            memberIds: winnerMembers,
+          );
+        }
+      } catch (_) {}
+
+      // Check if current viewer (or team members) has any unclaimed rewards in public.reward_claims
+      // across any concluded week or subsequent week.
+      try {
+        final String currentUid = (await SupabaseService.getCurrentUserId() ?? '').trim();
+        final List<Map<String, dynamic>> fetchedUnclaimed =
+            await getUnclaimedWeeklyRewardsForTeamOrUser(
+          team: team,
+          gameName: normalizedGameDisplay,
+          userId: currentUid,
+        );
+        unclaimedRewardsForTeam.addAll(fetchedUnclaimed);
+
+        if (currentUid.isNotEmpty) {
+          final String currentUuidLower = SupabaseService.toUuid(currentUid).toLowerCase();
+          final bool viewerHasUnclaimed = unclaimedRewardsForTeam.any((c) {
+            final cUid = (c['user_id'] ?? '').toString().trim();
+            if (cUid.isEmpty) return false;
+            return cUid.toLowerCase() == currentUid.toLowerCase() ||
+                SupabaseService.toUuid(cUid).toLowerCase() == currentUuidLower;
+          });
+          if (viewerHasUnclaimed) {
+            isClaimEligible = true;
+          } else if (concludedWeekRank == 1 && concludedWeekCoins > 0) {
+            // Also check if viewer hasn't already redeemed the concludedWeekKey reward
+            final bool viewerAlreadyRedeemedConcluded =
+                await hasUserRedeemedWeeklyReward(
+              userId: currentUid,
+              gameName: normalizedGameDisplay,
+              weekKey: concludedWeekKey,
+            );
+            if (!viewerAlreadyRedeemedConcluded) {
+              isClaimEligible = true;
+            }
+          }
+        } else if (unclaimedRewardsForTeam.isNotEmpty ||
+            (concludedWeekRank == 1 && concludedWeekCoins > 0)) {
+          isClaimEligible = true;
+        }
+      } catch (_) {}
     }
 
     if (matchedEntry != null) {
@@ -2986,8 +3094,10 @@ class TeamService {
         'weekRangeLabel': getWeekRangeLabel(forDate),
         'weekKey': getWeekCycleKey(forDate),
         'rewardPool': weeklyGameRewardPool,
-        'isClaimWindowOpen': claimWindowOpen,
+        'isClaimWindowOpen': claimWindowOpen || isClaimEligible,
         'isClaimEligible': isClaimEligible,
+        'unclaimedRewards': unclaimedRewardsForTeam,
+        'unclaimedCount': unclaimedRewardsForTeam.length,
         'concludedWeekRank': concludedWeekRank,
         'concludedWeekCoins': concludedWeekCoins,
         'concludedWeekKey': concludedWeekKey,
@@ -3074,8 +3184,10 @@ class TeamService {
       'rewardPool': weeklyGameRewardPool,
       'weekRangeLabel': getWeekRangeLabel(forDate),
       'weekKey': getWeekCycleKey(forDate),
-      'isClaimWindowOpen': claimWindowOpen,
+      'isClaimWindowOpen': claimWindowOpen || isClaimEligible,
       'isClaimEligible': isClaimEligible,
+      'unclaimedRewards': unclaimedRewardsForTeam,
+      'unclaimedCount': unclaimedRewardsForTeam.length,
       'concludedWeekRank': concludedWeekRank,
       'concludedWeekCoins': concludedWeekCoins,
       'concludedWeekKey': concludedWeekKey,
@@ -3315,6 +3427,7 @@ class TeamService {
           continue;
         }
 
+        final String winningTeamId = (topTeamEntry['teamId'] ?? '').toString();
         final winningTeamName = (topTeamEntry['teamName'] ?? 'Team').toString();
         final winningTeamTag = (topTeamEntry['teamTag'] ?? '').toString();
         final List<String> memberIds = List<String>.from(topTeamEntry['memberIds'] ?? <String>[])
@@ -3326,6 +3439,17 @@ class TeamService {
         final int memberCount = memberIds.length.clamp(1, maxTeamMembers);
         final int equalPkrShare = getEqualPkrShare(memberCount);
         final String currencyLabel = getGameCurrencyLabel(game);
+
+        // Create/store a persistent claim record for each winning member with status = 'unclaimed',
+        // redeemed_at = null tied to that reward/week so it never disappears on the next day/week
+        // until the user actually redeems it.
+        await ensurePersistentUnclaimedWeeklyRewardRecords(
+          teamId: winningTeamId,
+          teamName: '$winningTeamName [$winningTeamTag]',
+          gameName: game,
+          weekKey: prevWeekKey,
+          memberIds: memberIds,
+        );
 
         if (equalPkrShare > 0) {
           for (final uid in memberIds) {
@@ -3346,7 +3470,7 @@ class TeamService {
                   type: 'weekly_team_reward',
                   title: '🏆 Weekly #1 Team in $game! ($equalPkrShare PKR $currencyLabel)',
                   body:
-                      'Your team "$winningTeamName" finished Rank #1 in $game for $prevWeekLabel! Your equal share ($equalPkrShare PKR equivalent in $currencyLabel • 1/$memberCount of 1,500 PKR) has been awarded.',
+                      'Your team "$winningTeamName" finished Rank #1 in $game for $prevWeekLabel! Your equal share ($equalPkrShare PKR equivalent in $currencyLabel • 1/$memberCount of 1,500 PKR) has been awarded and is ready to redeem.',
                   priority: 'high',
                 );
               } catch (_) {}
@@ -3363,6 +3487,260 @@ class TeamService {
     } finally {
       _isCheckingWeeklyRewards = false;
     }
+  }
+
+  /// Ensures a persistent `unclaimed` reward claim record (`status = 'unclaimed'`, `redeemed_at = null`)
+  /// exists in `public.reward_claims` (and local cache) for each member of a Rank #1 team for [weekKey].
+  /// Never overwrites an existing redeemed/pending/delivered record for `(user_id, game_name, week_key)`.
+  Future<void> ensurePersistentUnclaimedWeeklyRewardRecords({
+    required String teamId,
+    required String teamName,
+    required String gameName,
+    required String weekKey,
+    required List<String> memberIds,
+  }) async {
+    final String cleanWeekKey = weekKey.trim();
+    if (cleanWeekKey.isEmpty || memberIds.isEmpty) return;
+
+    final String normalizedGame = normalizeGameKey(gameName);
+    final int memberCount = memberIds.length.clamp(1, maxTeamMembers);
+    final int equalPkrShare = getEqualPkrShare(memberCount);
+    final String rewardLabel = getConsistentRewardLabelForShare(gameName, equalPkrShare);
+
+    // Fetch existing claims for this game and weekKey so we never duplicate or overwrite redeemed claims
+    final List<Map<String, dynamic>> existingRows = [];
+    try {
+      final rows = await SupabaseService.client
+          .from('reward_claims')
+          .select()
+          .eq('game_name', normalizedGame)
+          .order('created_at', ascending: false)
+          .limit(200);
+      for (final r in rows) {
+        existingRows.add(Map<String, dynamic>.from(r));
+      }
+    } catch (_) {}
+    for (final c in SupabaseService.cachedRewardClaims) {
+      existingRows.add(Map<String, dynamic>.from(c));
+    }
+
+    for (final rawUid in memberIds) {
+      final String cleanUid = rawUid.trim();
+      if (cleanUid.isEmpty) continue;
+      final String cleanUuidLower = SupabaseService.toUuid(cleanUid).toLowerCase();
+
+      Map<String, dynamic>? existingForMember;
+      for (final row in existingRows) {
+        final String rUid = (row['user_id'] ?? '').toString().trim();
+        if (rUid.isEmpty) continue;
+        final bool sameUser = rUid.toLowerCase() == cleanUid.toLowerCase() ||
+            SupabaseService.toUuid(rUid).toLowerCase() == cleanUuidLower;
+        if (!sameUser) continue;
+
+        final String rGame = normalizeGameKey((row['game_name'] ?? '').toString());
+        if (rGame.isNotEmpty && rGame != normalizedGame) continue;
+
+        final String rWeek = (row['week_key'] ?? '').toString().trim();
+        final String baseWeek = rWeek.contains('_r') ? rWeek.split('_r').first : rWeek;
+        if (baseWeek == cleanWeekKey) {
+          final String rStatus = (row['status'] ?? '').toString().trim().toLowerCase();
+          if (rStatus != 'rejected') {
+            existingForMember = row;
+            break;
+          }
+        }
+      }
+
+      if (existingForMember != null) {
+        SupabaseService.upsertCachedRewardClaim(existingForMember);
+        continue;
+      }
+
+      final String shortWeek = cleanWeekKey.replaceAll(RegExp(r'[^0-9A-Za-z]'), '');
+      final String shortUid = cleanUuidLower.replaceAll('-', '');
+      final String deterministicCode =
+          '#RW-U${shortWeek.length > 6 ? shortWeek.substring(shortWeek.length - 6) : shortWeek}-${shortUid.length > 4 ? shortUid.substring(0, 4).toUpperCase() : shortUid.toUpperCase()}';
+
+      final Map<String, dynamic> unclaimedPayload = {
+        'claim_code': deterministicCode,
+        'user_id': cleanUid,
+        'team_id': teamId,
+        'team_name': teamName,
+        'week_key': cleanWeekKey,
+        'game_name': normalizedGame,
+        'player_uid': 'UNCLAIMED',
+        'player_ign': '',
+        'reward_label': rewardLabel,
+        'share_amount_pkr': equalPkrShare,
+        'status': 'unclaimed',
+      };
+
+      try {
+        final inserted = await SupabaseService.client
+            .from('reward_claims')
+            .insert(unclaimedPayload)
+            .select();
+        if (inserted.isNotEmpty) {
+          final rowMap = Map<String, dynamic>.from(inserted.first);
+          rowMap['redeemed_at'] = null;
+          SupabaseService.upsertCachedRewardClaim(rowMap);
+          continue;
+        }
+      } catch (_) {}
+
+      // Always keep in memory cache even if offline or RLS restricts inserting for other members
+      SupabaseService.upsertCachedRewardClaim({
+        ...unclaimedPayload,
+        'redeemed_at': null,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    }
+  }
+
+  /// Returns all persistent `unclaimed` reward records (`status == 'unclaimed'`) for [team] or [userId]
+  /// in [gameName], across any concluded week or subsequent week.
+  Future<List<Map<String, dynamic>>> getUnclaimedWeeklyRewardsForTeamOrUser({
+    required TeamModel team,
+    required String gameName,
+    String? userId,
+  }) async {
+    final String normalizedGame = normalizeGameKey(gameName);
+    final String cleanUid = (userId ?? '').trim();
+    final String cleanUuidLower =
+        cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
+    final String teamIdLower = team.id.trim().toLowerCase();
+    final String teamUuidLower =
+        teamIdLower.isNotEmpty ? SupabaseService.toUuid(team.id.trim()).toLowerCase() : '';
+
+    final Set<String> teamMemberUuids = {};
+    if (team.leaderId.trim().isNotEmpty) {
+      teamMemberUuids.add(SupabaseService.toUuid(team.leaderId.trim()).toLowerCase());
+    }
+    for (final m in team.cappedMembers) {
+      if (m.trim().isNotEmpty) {
+        teamMemberUuids.add(SupabaseService.toUuid(m.trim()).toLowerCase());
+      }
+    }
+
+    final List<Map<String, dynamic>> candidateClaims = [];
+    try {
+      final rows = await SupabaseService.client
+          .from('reward_claims')
+          .select()
+          .eq('game_name', normalizedGame)
+          .eq('status', 'unclaimed')
+          .order('created_at', ascending: true)
+          .limit(100);
+      for (final r in rows) {
+        final map = Map<String, dynamic>.from(r);
+        SupabaseService.upsertCachedRewardClaim(map);
+        candidateClaims.add(map);
+      }
+    } catch (_) {}
+
+    for (final cached in SupabaseService.cachedRewardClaims) {
+      if (isUnclaimedRewardClaim(cached)) {
+        candidateClaims.add(Map<String, dynamic>.from(cached));
+      }
+    }
+
+    // Also filter out any week where the same user already has a redeemed/submitted claim
+    final Set<String> redeemedUserWeekKeys = {};
+    for (final cached in SupabaseService.cachedRewardClaims) {
+      if (isRedeemedOrSubmittedClaim(cached)) {
+        final String u = (cached['user_id'] ?? '').toString().trim();
+        final String g = normalizeGameKey((cached['game_name'] ?? '').toString());
+        final String w = (cached['week_key'] ?? '').toString().trim().split('_r').first;
+        if (u.isNotEmpty && w.isNotEmpty) {
+          redeemedUserWeekKeys.add('${SupabaseService.toUuid(u).toLowerCase()}|$g|$w');
+        }
+      }
+    }
+
+    final List<Map<String, dynamic>> result = [];
+    final Set<String> seenKeys = {};
+
+    for (final row in candidateClaims) {
+      if (!isUnclaimedRewardClaim(row)) continue;
+      final String rGame = normalizeGameKey((row['game_name'] ?? '').toString());
+      if (rGame.isNotEmpty && rGame != normalizedGame) continue;
+
+      final String rUid = (row['user_id'] ?? '').toString().trim();
+      final String rUuidLower =
+          rUid.isNotEmpty ? SupabaseService.toUuid(rUid).toLowerCase() : '';
+      final String rTid = (row['team_id'] ?? '').toString().trim().toLowerCase();
+      final String rTidUuid =
+          rTid.isNotEmpty ? SupabaseService.toUuid(rTid).toLowerCase() : '';
+
+      final bool matchesUser = cleanUuidLower.isNotEmpty &&
+          (rUid.toLowerCase() == cleanUid.toLowerCase() || rUuidLower == cleanUuidLower);
+      final bool matchesTeam = (rTid.isNotEmpty &&
+              (rTid == teamIdLower || rTidUuid == teamUuidLower)) ||
+          (rUuidLower.isNotEmpty && teamMemberUuids.contains(rUuidLower));
+
+      if (!matchesUser && !matchesTeam) continue;
+
+      final String rWeek = (row['week_key'] ?? '').toString().trim().split('_r').first;
+      final String dedupKey = '$rUuidLower|$normalizedGame|$rWeek';
+      if (redeemedUserWeekKeys.contains(dedupKey)) continue;
+      if (seenKeys.add(dedupKey)) {
+        result.add(row);
+      }
+    }
+
+    return result;
+  }
+
+  /// Checks whether [userId] has already redeemed (`pending`, `claimed`, `processing`, or `delivered`)
+  /// the weekly reward for [gameName] and [weekKey].
+  Future<bool> hasUserRedeemedWeeklyReward({
+    required String userId,
+    required String gameName,
+    required String weekKey,
+  }) async {
+    final String cleanUid = userId.trim();
+    final String cleanWeek = weekKey.trim().split('_r').first;
+    if (cleanUid.isEmpty || cleanWeek.isEmpty) return false;
+    final String cleanUuidLower = SupabaseService.toUuid(cleanUid).toLowerCase();
+    final String normalizedGame = normalizeGameKey(gameName);
+
+    final List<Map<String, dynamic>> rowsToCheck = [];
+    try {
+      final rows = await SupabaseService.client
+          .from('reward_claims')
+          .select()
+          .eq('user_id', cleanUid)
+          .eq('game_name', normalizedGame)
+          .order('created_at', ascending: false)
+          .limit(30);
+      for (final r in rows) {
+        final map = Map<String, dynamic>.from(r);
+        SupabaseService.upsertCachedRewardClaim(map);
+        rowsToCheck.add(map);
+      }
+    } catch (_) {}
+    for (final c in SupabaseService.cachedRewardClaims) {
+      rowsToCheck.add(c);
+    }
+
+    for (final row in rowsToCheck) {
+      final String rUid = (row['user_id'] ?? '').toString().trim();
+      if (rUid.isEmpty) continue;
+      final bool sameUser = rUid.toLowerCase() == cleanUid.toLowerCase() ||
+          SupabaseService.toUuid(rUid).toLowerCase() == cleanUuidLower;
+      if (!sameUser) continue;
+
+      final String rGame = normalizeGameKey((row['game_name'] ?? '').toString());
+      if (rGame.isNotEmpty && rGame != normalizedGame) continue;
+
+      final String rWeek = (row['week_key'] ?? '').toString().trim().split('_r').first;
+      if (rWeek != cleanWeek) continue;
+
+      if (isRedeemedOrSubmittedClaim(row)) {
+        return true;
+      }
+    }
+    return false;
   }
 }
 

@@ -3522,6 +3522,10 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       final cleanMLower = cleanM.toLowerCase();
                       final cleanMUuidLower =
                           SupabaseService.toUuid(cleanM).toLowerCase();
+
+                      final List<Map<String, dynamic>> memberGameClaims = [];
+                      final Set<String> redeemedWeeks = <String>{};
+
                       for (final c in allClaims) {
                         final cUid = (c['user_id'] ?? '').toString().trim();
                         final cLower = cUid.toLowerCase();
@@ -3532,19 +3536,48 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             cLower == cleanMLower ||
                             (cleanMUuidLower.isNotEmpty && cUuidLower == cleanMUuidLower);
                         if (!userMatches) continue;
-                        final cWeek = (c['week_key'] ?? '').toString().trim();
                         final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
+                        if (cGame.isNotEmpty && cGame != normalizedTeamGameKey) continue;
                         final String status =
                             (c['status'] ?? 'pending').toString().trim().toLowerCase();
                         if (status == 'rejected') continue;
+                        memberGameClaims.add(c);
+                        if (TeamService.isRedeemedOrSubmittedClaim(c)) {
+                          final cWeek = (c['week_key'] ?? '').toString().trim();
+                          final baseW = cWeek.contains('_r')
+                              ? cWeek.split('_r').first.trim()
+                              : cWeek;
+                          if (baseW.isNotEmpty) redeemedWeeks.add(baseW);
+                          if (cWeek.isNotEmpty) redeemedWeeks.add(cWeek);
+                        }
+                      }
+
+                      // 1. Prioritize any persistent 'unclaimed' reward across ANY week
+                      // that hasn't been redeemed yet so the Redeem button never expires until redeemed.
+                      for (final c in memberGameClaims) {
+                        if (TeamService.isUnclaimedRewardClaim(c)) {
+                          final cWeek = (c['week_key'] ?? '').toString().trim();
+                          final baseW = cWeek.contains('_r')
+                              ? cWeek.split('_r').first.trim()
+                              : cWeek;
+                          if (!redeemedWeeks.contains(baseW) &&
+                              !redeemedWeeks.contains(cWeek)) {
+                            return c;
+                          }
+                        }
+                      }
+
+                      // 2. Otherwise check for a redeemed/submitted claim in the current or concluded week
+                      for (final c in memberGameClaims) {
+                        if (!TeamService.isRedeemedOrSubmittedClaim(c)) continue;
+                        final cWeek = (c['week_key'] ?? '').toString().trim();
                         final bool weekMatches = cWeek.isEmpty ||
                             cWeek == currentWeekKey ||
                             cWeek.startsWith('${currentWeekKey}_r') ||
                             (concludedWeekKey.isNotEmpty &&
                                 (cWeek == concludedWeekKey ||
                                     cWeek.startsWith('${concludedWeekKey}_r')));
-                        if (weekMatches &&
-                            (cGame.isEmpty || cGame == normalizedTeamGameKey)) {
+                        if (weekMatches) {
                           return c;
                         }
                       }
@@ -3598,24 +3631,31 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         isClaimDeliveredAndExpired24h(rawViewerClaim);
                     final Map<String, dynamic>? viewerClaim =
                         isViewerDeliveredExpired24h ? null : rawViewerClaim;
-                    final bool hasViewerClaimed = viewerClaim != null;
+                    final bool hasViewerUnclaimedReward =
+                        TeamService.isUnclaimedRewardClaim(viewerClaim);
+                    final bool hasViewerClaimed =
+                        TeamService.isRedeemedOrSubmittedClaim(viewerClaim);
+                    final bool isViewerEligibleToRedeem =
+                        hasViewerUnclaimedReward || (isClaimUnlocked && !hasViewerClaimed);
                     final bool isViewerClaimDelivered =
                         (viewerClaim?['status'] ?? '').toString().toLowerCase() == 'delivered';
-                    final bool isSectionUnlocked = isClaimUnlocked || hasViewerClaimed;
+                    final bool isSectionUnlocked =
+                        isClaimUnlocked || isViewerEligibleToRedeem || hasViewerClaimed;
                     final bool shouldHideWeeklyRedeemCard =
                         (isViewerDeliveredExpired24h || anyMemberDeliveredExpired24h) &&
                             !isClaimUnlocked &&
+                            !isViewerEligibleToRedeem &&
                             !hasViewerClaimed;
 
                     final String statusBadgeLabel = hasViewerClaimed
                         ? (isViewerClaimDelivered ? 'Delivered' : 'Claimed')
-                        : (isClaimUnlocked
+                        : ((isClaimUnlocked || isViewerEligibleToRedeem)
                             ? (isViewerTeamMember ? 'Claimable' : 'Unlocked')
-                            : (isTopRank ? 'Unlocks Monday' : 'Rank #1 Required'));
+                            : (isTopRank ? 'Unlocks Week End' : 'Rank #1 Required'));
 
                     final IconData statusBadgeIcon = hasViewerClaimed
                         ? Icons.check_circle_rounded
-                        : (isClaimUnlocked
+                        : ((isClaimUnlocked || isViewerEligibleToRedeem)
                             ? Icons.lock_open_rounded
                             : Icons.lock_outline_rounded);
 
@@ -3623,7 +3663,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         ? (isViewerClaimDelivered
                             ? 'Your equal reward share for ${team.name} has been delivered.'
                             : 'Your weekly #1 reward claim is submitted and being processed.')
-                        : (isClaimUnlocked
+                        : ((isClaimUnlocked || isViewerEligibleToRedeem)
                             ? 'Rank #1 prize unlocked! Each active member can claim $primaryRewardAmount ($pkrShareText).'
                             : 'Finish Rank #1 on the $displayGameLabel weekly leaderboard to unlock $primaryRewardAmount ($pkrShareText) per member.');
 
@@ -3652,7 +3692,12 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               isClaimDeliveredAndExpired24h(rawMemberClaim);
                           final Map<String, dynamic>? memberClaim =
                               isMemberClaimExpired24h ? null : rawMemberClaim;
-                          final bool hasMemberClaimed = memberClaim != null;
+                          final bool hasMemberUnclaimedReward =
+                              TeamService.isUnclaimedRewardClaim(memberClaim);
+                          final bool hasMemberClaimed =
+                              TeamService.isRedeemedOrSubmittedClaim(memberClaim);
+                          final bool isMemberEligibleToRedeem =
+                              hasMemberUnclaimedReward || (isClaimUnlocked && !hasMemberClaimed);
                           final bool isMemberClaimDelivered =
                               (memberClaim?['status'] ?? '').toString().toLowerCase() ==
                                   'delivered';
@@ -3660,6 +3705,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               isMemberClaimExpired24h ||
                                   (anyMemberDeliveredExpired24h &&
                                       !isClaimUnlocked &&
+                                      !isMemberEligibleToRedeem &&
                                       !hasMemberClaimed);
 
                           return _buildMemberContributionRow(
@@ -3672,14 +3718,15 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             textSec: textSec,
                             cardSec: cardSec,
                             isTopRank: isTopRank,
-                            isClaimUnlocked: isClaimUnlocked,
+                            isClaimUnlocked: isClaimUnlocked || isMemberEligibleToRedeem,
                             isViewerTeamMember: isViewerTeamMember,
                             isCurrentUser: isCurrentUser,
                             shareRewardLabel: shareRewardLabel,
                             hasMemberClaimed: hasMemberClaimed,
+                            hasMemberUnclaimedReward: hasMemberUnclaimedReward,
                             isMemberClaimDelivered: isMemberClaimDelivered,
                             hideRewardShareSection: hideMemberRewardShareSection,
-                            onTapClaim: isCurrentUser && (isClaimUnlocked || hasMemberClaimed)
+                            onTapClaim: isCurrentUser && (isMemberEligibleToRedeem || hasMemberClaimed)
                                 ? () => CoinWalletScreen.openWinnerTeamMemberClaimDialog(
                                       context: context,
                                       activeTeam: team,
@@ -3807,7 +3854,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 12),
-                                if (isViewerTeamMember && (isClaimUnlocked || hasViewerClaimed))
+                                if (isViewerTeamMember && (isViewerEligibleToRedeem || hasViewerClaimed))
                                   SizedBox(
                                     width: double.infinity,
                                     child: ElevatedButton.icon(
@@ -3856,13 +3903,13 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       ),
                                     ),
                                   )
-                                else if (!isClaimUnlocked)
+                                else if (!isClaimUnlocked && !isViewerEligibleToRedeem)
                                   SizedBox(
                                     width: double.infinity,
                                     child: OutlinedButton.icon(
                                       onPressed: () {
                                         final String lockMsg = isTopRank
-                                            ? '${team.name} [${team.tag}] is currently Rank #1 in $displayGameLabel! Weekly reward claims unlock on Monday if your team finishes at Rank #1.'
+                                            ? '${team.name} [${team.tag}] is currently Rank #1 in $displayGameLabel! Weekly reward claims unlock when your team finishes at Rank #1 at week\'s end.'
                                             : 'Contribute G-Coins to help ${team.name} [${team.tag}] finish Rank #1 in $displayGameLabel at week\'s end to unlock $primaryRewardAmount ($pkrShareText) per member.';
                                         ScaffoldMessenger.of(context).showSnackBar(
                                           SnackBar(
@@ -3885,7 +3932,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       ),
                                       label: Text(
                                         isTopRank
-                                            ? 'Unlocks Monday • $primaryRewardAmount ($pkrShareText)'
+                                            ? 'Unlocks Week End • $primaryRewardAmount ($pkrShareText)'
                                             : 'Finish Rank #1 to Claim $primaryRewardAmount',
                                         textAlign: TextAlign.center,
                                         style: TextStyle(
@@ -4046,6 +4093,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
     bool isCurrentUser = false,
     String shareRewardLabel = '',
     bool hasMemberClaimed = false,
+    bool hasMemberUnclaimedReward = false,
     bool isMemberClaimDelivered = false,
     bool hideRewardShareSection = false,
     VoidCallback? onTapClaim,
@@ -4178,7 +4226,8 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                   ],
                 ),
               ),
-              if (hasMemberClaimed && !hideRewardShareSection) ...[
+              if ((hasMemberClaimed || (isCurrentUser && (hasMemberUnclaimedReward || isClaimUnlocked))) &&
+                  !hideRewardShareSection) ...[
                 InkWell(
                   onTap: isCurrentUser ? onTapClaim : null,
                   borderRadius: BorderRadius.circular(6),
@@ -4191,7 +4240,9 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       border: Border.all(color: greenBorder, width: 0.8),
                     ),
                     child: Text(
-                      isMemberClaimDelivered ? '✓ Delivered' : '✓ Claimed',
+                      hasMemberClaimed
+                          ? (isMemberClaimDelivered ? '✓ Delivered' : '✓ Claimed')
+                          : '🎁 Redeem',
                       style: TextStyle(
                         color: greenBadgeText,
                         fontSize: 9.5,

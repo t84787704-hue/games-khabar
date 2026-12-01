@@ -581,6 +581,13 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
                             final List<Map<String, dynamic>> rewardClaims =
                                 _selectedFilter == 0
                                     ? _cachedRewardClaims
+                                        .where((c) =>
+                                            (c['status'] ?? '')
+                                                .toString()
+                                                .trim()
+                                                .toLowerCase() !=
+                                            'unclaimed')
+                                        .toList()
                                     : const <Map<String, dynamic>>[];
 
                             if (txSnap.connectionState == ConnectionState.waiting &&

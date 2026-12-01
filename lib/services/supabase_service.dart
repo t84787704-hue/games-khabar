@@ -1822,12 +1822,18 @@ class SupabaseService {
     sorted.sort((a, b) {
       final aStatus = (a['status'] ?? 'pending').toString().trim().toLowerCase();
       final bStatus = (b['status'] ?? 'pending').toString().trim().toLowerCase();
-      // Prefer delivered over pending/processing when collapsing duplicate claims from the same week
-      final int aRank = aStatus == 'delivered' ? 2 : (aStatus == 'rejected' ? 0 : 1);
-      final int bRank = bStatus == 'delivered' ? 2 : (bStatus == 'rejected' ? 0 : 1);
+      int statusRank(String s) {
+        if (s == 'delivered') return 3;
+        if (s == 'pending' || s == 'processing' || s == 'claimed' || s == 'redeemed') return 2;
+        if (s == 'unclaimed') return 1;
+        return 0; // rejected
+      }
+      // Prefer delivered > pending/claimed > unclaimed > rejected when collapsing duplicate claims from the same week
+      final int aRank = statusRank(aStatus);
+      final int bRank = statusRank(bStatus);
       if (aRank != bRank) return bRank.compareTo(aRank);
-      final aTime = (a['created_at'] ?? '').toString();
-      final bTime = (b['created_at'] ?? '').toString();
+      final aTime = (a['redeemed_at'] ?? a['created_at'] ?? '').toString();
+      final bTime = (b['redeemed_at'] ?? b['created_at'] ?? '').toString();
       return bTime.compareTo(aTime);
     });
 

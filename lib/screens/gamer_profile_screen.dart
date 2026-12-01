@@ -1607,35 +1607,269 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     );
   }
 
-  Widget _buildStatColumn(String count, String label, VoidCallback? onTap) {
+  Widget _buildStatColumn(
+    String count,
+    String label,
+    VoidCallback? onTap, {
+    IconData? icon,
+    Color iconColor = const Color(0xFF1877F2),
+    String? statusPillText,
+  }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(10),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              count,
-              style: TextStyle(
-                color: ThemeService.textPrimary,
-                fontWeight: FontWeight.w900,
-                fontSize: 18,
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 15, color: iconColor),
+                  const SizedBox(width: 5),
+                ],
+                Text(
+                  count,
+                  style: TextStyle(
+                    color: ThemeService.textPrimary,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 18,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 3),
             Text(
               label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: ThemeService.textSecondary,
                 fontSize: 12,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
               ),
             ),
+            if (statusPillText != null && statusPillText.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFF8A00).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFFFF8A00).withOpacity(0.38),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.lock_outline_rounded,
+                      size: 10,
+                      color: Color(0xFFFF8A00),
+                    ),
+                    const SizedBox(width: 3),
+                    Text(
+                      statusPillText,
+                      maxLines: 1,
+                      style: const TextStyle(
+                        color: Color(0xFFFF8A00),
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
     );
+  }
+
+  Widget _buildSinglePostsStatCard({
+    required String count,
+    required String label,
+    required VoidCallback onTap,
+    String? statusPillText,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: const Color(0xFF1877F2).withOpacity(0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.grid_view_rounded,
+                color: Color(0xFF1877F2),
+                size: 19,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        count,
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        label,
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (statusPillText != null && statusPillText.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      statusPillText == 'Squad Only'
+                          ? 'Visible to squad members only'
+                          : 'Private profile posts',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (statusPillText != null && statusPillText.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFF8A00).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: const Color(0xFFFF8A00).withOpacity(0.4),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.lock_outline_rounded,
+                      size: 12,
+                      color: Color(0xFFFF8A00),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      statusPillText,
+                      maxLines: 1,
+                      style: const TextStyle(
+                        color: Color(0xFFFF8A00),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactProfileActionButton({
+    required String label,
+    required Color backgroundColor,
+    required Color foregroundColor,
+    required Color borderColor,
+    IconData? icon,
+    Color? iconColor,
+    bool isLoading = false,
+    VoidCallback? onTap,
+    String? tooltip,
+  }) {
+    final buttonBody = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: isLoading ? null : onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          height: 42,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: backgroundColor,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: borderColor),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (isLoading)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: iconColor ?? foregroundColor,
+                  ),
+                )
+              else if (icon != null)
+                Icon(
+                  icon,
+                  size: 15,
+                  color: iconColor ?? foregroundColor,
+                ),
+              if (isLoading || icon != null) const SizedBox(width: 5),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      color: foregroundColor,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (tooltip != null && tooltip.isNotEmpty) {
+      return Tooltip(message: tooltip, child: buttonBody);
+    }
+    return buttonBody;
   }
 
   Widget _buildMatchStatsSummaryCard() {
@@ -2175,7 +2409,16 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               );
                             },
                           )
-                        else
+                        else ...[
+                          IconButton(
+                            icon: Icon(
+                              Icons.chat_bubble_outline_rounded,
+                              color: ThemeService.textSecondary,
+                            ),
+                            tooltip: 'Message',
+                            onPressed: () =>
+                                _openDirectMessage(user, currentUid),
+                          ),
                           IconButton(
                             icon: Icon(
                               Icons.share_rounded,
@@ -2184,6 +2427,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                             tooltip: 'share'.tr(),
                             onPressed: () => _shareProfile(user),
                           ),
+                        ],
                       ],
                       flexibleSpace: FlexibleSpaceBar(
                         background: Stack(
@@ -2399,11 +2643,45 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                 final isAllied = _socialController.isAlly;
                                 final isToggling = _socialController.isToggling;
 
+                                final int resolvedPostsCount =
+                                    _livePostsCount != null &&
+                                            _livePostsCount! > user.postsCount
+                                        ? _livePostsCount!
+                                        : user.postsCount;
+                                final String? postsPrivacyStatusPill =
+                                    isLockedPrivate
+                                        ? 'Squad Only'
+                                        : (user.isPrivate ? 'Private' : null);
+                                final bool canManageDmLock = isAllied ||
+                                    _isViewerInOwnerSquad ||
+                                    (_dmAccessForViewer?.isFriendOrTeammate ??
+                                        false);
+                                final bool isDmUnlockedState =
+                                    _myDmUnlockedForProfileUser &&
+                                        (canAllowDirectMessages ||
+                                            ((isAllied ||
+                                                    _isViewerInOwnerSquad) &&
+                                                user.allowDirectMessages &&
+                                                (_dmAccessForViewer
+                                                        ?.isUnlockedForUser ??
+                                                    true)));
+
+                                void handlePostsTap() {
+                                  if (_activeTabIndex != 0) {
+                                    setState(() {
+                                      _activeTabIndex = 0;
+                                    });
+                                  }
+                                  _tabController.animateTo(0);
+                                }
+
                                 return Column(
                                   children: [
                                     Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 12,
+                                      padding: EdgeInsets.symmetric(
+                                        vertical: (!canShowSquad && !canShowAllies)
+                                            ? 4
+                                            : 12,
                                       ),
                                       decoration: BoxDecoration(
                                         color: ThemeService.card,
@@ -2412,86 +2690,107 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                           color: ThemeService.border,
                                         ),
                                       ),
-                                      child: Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceAround,
-                                        children: [
-                                          _buildStatColumn(
-                                            '${_livePostsCount != null && _livePostsCount! > user.postsCount ? _livePostsCount! : user.postsCount}',
-                                            'posts'.tr(),
-                                            () {
-                                              if (_activeTabIndex != 0) {
-                                                setState(() {
-                                                  _activeTabIndex = 0;
-                                                });
-                                              }
-                                              _tabController.animateTo(0);
-                                            },
-                                          ),
-                                          if (canShowSquad) ...[
-                                            Container(
-                                              height: 24,
-                                              width: 1,
-                                              color: ThemeService.border,
-                                            ),
-                                            _buildStatColumn(
-                                              '$liveSquadCount',
-                                              'squad'.tr(),
-                                              () async {
-                                                await Navigator.of(context)
-                                                    .push(
-                                                  MaterialPageRoute(
-                                                    builder: (_) =>
-                                                        SquadAlliesScreen(
-                                                      userId: user.uid,
-                                                      displayName:
-                                                          user.displayName,
-                                                      initialTabIndex: 0,
-                                                      showSquad: canShowSquad,
-                                                      showAllies: canShowAllies,
-                                                    ),
+                                      child: (!canShowSquad && !canShowAllies)
+                                          ? _buildSinglePostsStatCard(
+                                              count: '$resolvedPostsCount',
+                                              label: 'posts'.tr(),
+                                              onTap: handlePostsTap,
+                                              statusPillText:
+                                                  postsPrivacyStatusPill,
+                                            )
+                                          : Row(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.spaceAround,
+                                              children: [
+                                                _buildStatColumn(
+                                                  '$resolvedPostsCount',
+                                                  'posts'.tr(),
+                                                  handlePostsTap,
+                                                  icon: Icons.grid_view_rounded,
+                                                  iconColor:
+                                                      const Color(0xFF1877F2),
+                                                  statusPillText:
+                                                      postsPrivacyStatusPill,
+                                                ),
+                                                if (canShowSquad) ...[
+                                                  Container(
+                                                    height: 28,
+                                                    width: 1,
+                                                    color: ThemeService.border,
                                                   ),
-                                                );
-                                                await _socialController.refresh(
-                                                  currentUid: currentUid,
-                                                );
-                                                _refreshSilently();
-                                              },
-                                            ),
-                                          ],
-                                          if (canShowAllies) ...[
-                                            Container(
-                                              height: 24,
-                                              width: 1,
-                                              color: ThemeService.border,
-                                            ),
-                                            _buildStatColumn(
-                                              '$liveAlliesCount',
-                                              'allies'.tr(),
-                                              () async {
-                                                await Navigator.of(context)
-                                                    .push(
-                                                  MaterialPageRoute(
-                                                    builder: (_) =>
-                                                        SquadAlliesScreen(
-                                                      userId: user.uid,
-                                                      displayName:
-                                                          user.displayName,
-                                                      initialTabIndex: 1,
-                                                      showSquad: canShowSquad,
-                                                      showAllies: canShowAllies,
-                                                    ),
+                                                  _buildStatColumn(
+                                                    '$liveSquadCount',
+                                                    'squad'.tr(),
+                                                    () async {
+                                                      await Navigator.of(
+                                                              context)
+                                                          .push(
+                                                        MaterialPageRoute(
+                                                          builder: (_) =>
+                                                              SquadAlliesScreen(
+                                                            userId: user.uid,
+                                                            displayName: user
+                                                                .displayName,
+                                                            initialTabIndex: 0,
+                                                            showSquad:
+                                                                canShowSquad,
+                                                            showAllies:
+                                                                canShowAllies,
+                                                          ),
+                                                        ),
+                                                      );
+                                                      await _socialController
+                                                          .refresh(
+                                                        currentUid: currentUid,
+                                                      );
+                                                      _refreshSilently();
+                                                    },
+                                                    icon: Icons.groups_rounded,
+                                                    iconColor:
+                                                        const Color(0xFF00E5FF),
                                                   ),
-                                                );
-                                                await _socialController.refresh(
-                                                  currentUid: currentUid,
-                                                );
-                                                _refreshSilently();
-                                              },
+                                                ],
+                                                if (canShowAllies) ...[
+                                                  Container(
+                                                    height: 28,
+                                                    width: 1,
+                                                    color: ThemeService.border,
+                                                  ),
+                                                  _buildStatColumn(
+                                                    '$liveAlliesCount',
+                                                    'allies'.tr(),
+                                                    () async {
+                                                      await Navigator.of(
+                                                              context)
+                                                          .push(
+                                                        MaterialPageRoute(
+                                                          builder: (_) =>
+                                                              SquadAlliesScreen(
+                                                            userId: user.uid,
+                                                            displayName: user
+                                                                .displayName,
+                                                            initialTabIndex: 1,
+                                                            showSquad:
+                                                                canShowSquad,
+                                                            showAllies:
+                                                                canShowAllies,
+                                                          ),
+                                                        ),
+                                                      );
+                                                      await _socialController
+                                                          .refresh(
+                                                        currentUid: currentUid,
+                                                      );
+                                                      _refreshSilently();
+                                                    },
+                                                    icon:
+                                                        Icons.handshake_rounded,
+                                                    iconColor:
+                                                        const Color(0xFF00FF88),
+                                                  ),
+                                                ],
+                                              ],
                                             ),
-                                          ],
-                                        ],
-                                      ),
                                     ),
                                     const SizedBox(height: 16),
                                     Row(
@@ -2621,229 +2920,98 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                           ),
                                         ] else ...[
                                           Expanded(
-                                            child: ElevatedButton.icon(
-                                              style: ElevatedButton.styleFrom(
-                                                backgroundColor: isAllied
-                                                    ? ThemeService.cardSecondary
-                                                    : const Color(0xFF1877F2),
-                                                foregroundColor: isAllied
-                                                    ? ThemeService.textPrimary
-                                                    : Colors.white,
-                                                elevation: 0,
-                                                side: BorderSide(
-                                                  color: isAllied
-                                                      ? ThemeService.border
-                                                      : Colors.transparent,
-                                                ),
-                                                shape: RoundedRectangleBorder(
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                ),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  vertical: 12,
-                                                  horizontal: 6,
-                                                ),
-                                              ),
-                                              icon: isToggling
-                                                  ? SizedBox(
-                                                      width: 16,
-                                                      height: 16,
-                                                      child:
-                                                          CircularProgressIndicator(
-                                                        strokeWidth: 2,
-                                                        color: isAllied
-                                                            ? ThemeService
-                                                                .textPrimary
-                                                            : Colors.white,
-                                                      ),
-                                                    )
-                                                  : Icon(
-                                                      isAllied
-                                                          ? Icons
-                                                              .how_to_reg_rounded
-                                                          : Icons
-                                                              .person_add_alt_1_rounded,
-                                                      size: 18,
-                                                    ),
-                                              label: Text(
-                                                isAllied
-                                                    ? 'btn_allied'.tr()
-                                                    : 'btn_add_ally'.tr(),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 12.5,
-                                                ),
-                                              ),
-                                              onPressed: isToggling
-                                                  ? null
-                                                  : () => _handleToggleAlly(
-                                                        currentUid,
-                                                      ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: OutlinedButton.icon(
-                                              style: OutlinedButton.styleFrom(
-                                                backgroundColor:
-                                                    ThemeService.cardSecondary,
-                                                foregroundColor:
-                                                    canAllowDirectMessages
-                                                        ? ThemeService
-                                                            .textPrimary
-                                                        : ThemeService
-                                                            .textSecondary,
-                                                side: BorderSide(
-                                                  color: canAllowDirectMessages
-                                                      ? const Color(0xFF00E5FF)
-                                                          .withOpacity(0.5)
-                                                      : ThemeService.border,
-                                                ),
-                                                shape: RoundedRectangleBorder(
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                ),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  vertical: 12,
-                                                  horizontal: 6,
-                                                ),
-                                              ),
-                                              icon: Icon(
-                                                canAllowDirectMessages
-                                                    ? Icons
-                                                        .chat_bubble_outline_rounded
-                                                    : Icons.lock_outline_rounded,
-                                                size: 17,
-                                                color: canAllowDirectMessages
-                                                    ? const Color(0xFF00E5FF)
-                                                    : ThemeService.textSecondary,
-                                              ),
-                                              label: Text(
-                                                canAllowDirectMessages
-                                                    ? 'Message'
-                                                    : 'DM Locked',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 12.5,
-                                                ),
-                                              ),
-                                              onPressed: () =>
-                                                  _openDirectMessage(
-                                                user,
+                                            child:
+                                                _buildCompactProfileActionButton(
+                                              label: isAllied
+                                                  ? 'btn_allied'.tr()
+                                                  : 'btn_add_ally'.tr(),
+                                              icon: isAllied
+                                                  ? Icons.how_to_reg_rounded
+                                                  : Icons
+                                                      .person_add_alt_1_rounded,
+                                              isLoading: isToggling,
+                                              backgroundColor: isAllied
+                                                  ? ThemeService.cardSecondary
+                                                  : const Color(0xFF1877F2),
+                                              foregroundColor: isAllied
+                                                  ? ThemeService.textPrimary
+                                                  : Colors.white,
+                                              borderColor: isAllied
+                                                  ? ThemeService.border
+                                                  : Colors.transparent,
+                                              onTap: () => _handleToggleAlly(
                                                 currentUid,
                                               ),
                                             ),
                                           ),
-                                          if (isAllied ||
-                                              _isViewerInOwnerSquad ||
-                                              (_dmAccessForViewer
-                                                      ?.isFriendOrTeammate ??
-                                                  false)) ...[
-                                            const SizedBox(width: 8),
-                                            Tooltip(
-                                              message: _myDmUnlockedForProfileUser
-                                                  ? 'Your DM is Unlocked for this friend/teammate (Tap to Lock)'
-                                                  : 'Your DM is Locked for this friend/teammate (Tap to Unlock)',
-                                              child: InkWell(
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                                onTap: () =>
-                                                    _toggleMyDmPermissionForProfileUser(
-                                                  user,
-                                                  currentUid,
-                                                ),
-                                                child: Container(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                    horizontal: 10,
-                                                    vertical: 11,
-                                                  ),
-                                                  decoration: BoxDecoration(
-                                                    color: _myDmUnlockedForProfileUser
-                                                        ? const Color(
-                                                                0xFF00C853)
-                                                            .withOpacity(0.12)
-                                                        : const Color(
-                                                                0xFFFF4655)
-                                                            .withOpacity(0.12),
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            8),
-                                                    border: Border.all(
-                                                      color: _myDmUnlockedForProfileUser
-                                                          ? const Color(
-                                                                  0xFF00C853)
-                                                              .withOpacity(
-                                                                  0.45)
-                                                          : const Color(
-                                                                  0xFFFF4655)
-                                                              .withOpacity(
-                                                                  0.45),
-                                                    ),
-                                                  ),
-                                                  child: Icon(
-                                                    _myDmUnlockedForProfileUser
-                                                        ? Icons
-                                                            .lock_open_rounded
-                                                        : Icons
-                                                            .lock_outline_rounded,
-                                                    size: 17,
-                                                    color: _myDmUnlockedForProfileUser
-                                                        ? const Color(
-                                                            0xFF00C853)
-                                                        : const Color(
-                                                            0xFFFF4655),
-                                                  ),
-                                                ),
-                                              ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child:
+                                                _buildCompactProfileActionButton(
+                                              label: isDmUnlockedState
+                                                  ? 'Lock DM'
+                                                  : 'DM Locked',
+                                              icon: isDmUnlockedState
+                                                  ? Icons.lock_open_rounded
+                                                  : Icons.lock_rounded,
+                                              iconColor: isDmUnlockedState
+                                                  ? const Color(0xFF00C853)
+                                                  : const Color(0xFFFF4655),
+                                              isLoading:
+                                                  _togglingMyDmForProfileUser,
+                                              backgroundColor: isDmUnlockedState
+                                                  ? const Color(0xFF00C853)
+                                                      .withOpacity(0.10)
+                                                  : const Color(0xFFFF4655)
+                                                      .withOpacity(0.12),
+                                              foregroundColor: isDmUnlockedState
+                                                  ? ThemeService.textPrimary
+                                                  : const Color(0xFFFF4655),
+                                              borderColor: isDmUnlockedState
+                                                  ? const Color(0xFF00C853)
+                                                      .withOpacity(0.45)
+                                                  : const Color(0xFFFF4655)
+                                                      .withOpacity(0.55),
+                                              tooltip: isDmUnlockedState
+                                                  ? 'Direct messages are open (Tap to Lock DM)'
+                                                  : (!_myDmUnlockedForProfileUser ||
+                                                          canManageDmLock
+                                                      ? 'Direct messages are locked (Tap to Unlock DM)'
+                                                      : 'Direct messages are locked'),
+                                              onTap: () {
+                                                if (canManageDmLock ||
+                                                    !_myDmUnlockedForProfileUser) {
+                                                  _toggleMyDmPermissionForProfileUser(
+                                                    user,
+                                                    currentUid,
+                                                  );
+                                                } else {
+                                                  _openDirectMessage(
+                                                    user,
+                                                    currentUid,
+                                                  );
+                                                }
+                                              },
                                             ),
-                                          ],
+                                          ),
                                           if (canAllowChallenges) ...[
-                                            const SizedBox(width: 8),
+                                            const SizedBox(width: 6),
                                             Expanded(
-                                              child: OutlinedButton.icon(
-                                                style: OutlinedButton.styleFrom(
-                                                  backgroundColor:
-                                                      ThemeService.cardSecondary,
-                                                  foregroundColor:
-                                                      ThemeService.textPrimary,
-                                                  side: BorderSide(
-                                                    color:
-                                                        const Color(0xFFFF8A00)
-                                                            .withOpacity(0.5),
-                                                  ),
-                                                  shape: RoundedRectangleBorder(
-                                                    borderRadius:
-                                                        BorderRadius.circular(8),
-                                                  ),
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                    vertical: 12,
-                                                    horizontal: 6,
-                                                  ),
-                                                ),
-                                                icon: const Icon(
-                                                  Icons.sports_kabaddi_rounded,
-                                                  size: 17,
-                                                  color: Color(0xFFFF8A00),
-                                                ),
-                                                label: const Text(
-                                                  'Challenge',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontWeight: FontWeight.bold,
-                                                    fontSize: 12.5,
-                                                  ),
-                                                ),
-                                                onPressed: () =>
+                                              child:
+                                                  _buildCompactProfileActionButton(
+                                                label: 'Challenge',
+                                                icon: Icons
+                                                    .sports_kabaddi_rounded,
+                                                iconColor:
+                                                    const Color(0xFFFF8A00),
+                                                backgroundColor:
+                                                    ThemeService.cardSecondary,
+                                                foregroundColor:
+                                                    ThemeService.textPrimary,
+                                                borderColor:
+                                                    const Color(0xFFFF8A00)
+                                                        .withOpacity(0.5),
+                                                onTap: () =>
                                                     _handleSendPlayerChallenge(
                                                   user,
                                                   currentUid,
@@ -2851,33 +3019,32 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                               ),
                                             ),
                                           ],
-                                          const SizedBox(width: 8),
-                                          OutlinedButton(
-                                            style: OutlinedButton.styleFrom(
-                                              backgroundColor:
-                                                  ThemeService.cardSecondary,
-                                              foregroundColor:
-                                                  ThemeService.textPrimary,
-                                              side: BorderSide(
-                                                color: ThemeService.border,
+                                          const SizedBox(width: 6),
+                                          Material(
+                                            color: Colors.transparent,
+                                            child: InkWell(
+                                              onTap: () => _shareProfile(user),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              child: Container(
+                                                width: 40,
+                                                height: 42,
+                                                decoration: BoxDecoration(
+                                                  color: ThemeService
+                                                      .cardSecondary,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  border: Border.all(
+                                                    color: ThemeService.border,
+                                                  ),
+                                                ),
+                                                child: Icon(
+                                                  Icons.share_rounded,
+                                                  size: 17,
+                                                  color: ThemeService
+                                                      .textSecondary,
+                                                ),
                                               ),
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                              ),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                vertical: 12,
-                                                horizontal: 12,
-                                              ),
-                                              minimumSize: const Size(44, 44),
-                                            ),
-                                            onPressed: () =>
-                                                _shareProfile(user),
-                                            child: Icon(
-                                              Icons.share_rounded,
-                                              size: 18,
-                                              color: ThemeService.textSecondary,
                                             ),
                                           ),
                                         ],
