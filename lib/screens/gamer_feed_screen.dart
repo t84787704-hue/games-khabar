@@ -28,7 +28,6 @@ import '../services/translation_service.dart';
 import '../widgets/gamer_avatar.dart';
 import '../widgets/urdu_news_content.dart';
 import 'gamer_profile_screen.dart';
-import 'live_streams_discovery_screen.dart';
 import 'news_detail_screen.dart';
 import 'notifications_screen.dart';
 import 'user_search_screen.dart';
@@ -2084,15 +2083,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             ),
             actions: [
               IconButton(
-                icon: const Icon(Icons.sensors_rounded, color: Color(0xFFFF2D55), size: 25),
-                tooltip: 'Live Streams',
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const LiveStreamsDiscoveryScreen()),
-                  );
-                },
-              ),
-              IconButton(
                 icon: const Icon(Icons.search_rounded, color: Color(0xFF1877F2), size: 26),
                 tooltip: 'tooltip_search_gamers'.tr(),
                 onPressed: () {
@@ -2144,7 +2134,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                     children: [
-                      const LiveStreamsFeedBanner(),
                       SizedBox(
                         height: MediaQuery.of(context).size.height * 0.5,
                         child: const Center(
@@ -2158,13 +2147,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     itemCount: posts.isEmpty ? 3 : posts.length + 2,
                     itemBuilder: (context, index) {
                       if (index == 0) {
-                        return Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const LiveStreamsFeedBanner(),
-                            _buildTournamentAnnouncementBanner(),
-                          ],
-                        );
+                        return _buildTournamentAnnouncementBanner();
                       }
 
                       if (index == 1) {

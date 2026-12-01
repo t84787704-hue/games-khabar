@@ -19,6 +19,7 @@ import '../models/live_stream_model.dart';
 import 'gamer_auth_service.dart';
 import 'notification_service.dart';
 import 'supabase_service.dart';
+import 'verification_service.dart';
 
 class LiveStreamService {
   static final LiveStreamService _instance = LiveStreamService._internal();
@@ -70,6 +71,44 @@ class LiveStreamService {
     }
     final meta = SupabaseService.client.auth.currentUser?.userMetadata;
     return (meta?['avatar_url'] ?? meta?['photo_url'] ?? '').toString().trim();
+  }
+
+  /// Cached check for whether the current logged-in user holds a Verified (Blue Tick) badge.
+  bool get isCurrentUserVerifiedCached {
+    final gamer = GamerAuthService().currentGamer;
+    if (gamer != null) {
+      if (gamer.isVerified ||
+          gamer.isOwnerUser ||
+          gamer.blueTickStatus.toLowerCase() == 'approved') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Live + cached verification check to enforce that only Verified (Blue Tick)
+  /// accounts can host/broadcast a live stream.
+  Future<bool> checkCanCurrentUserGoLive() async {
+    if (isCurrentUserVerifiedCached) return true;
+    final uid = currentUserId;
+    if (uid.isEmpty) return false;
+
+    try {
+      final isVerified = await VerificationService.isUserVerified(uid);
+      if (isVerified) return true;
+    } catch (_) {}
+
+    try {
+      final refreshed = await GamerAuthService().fetchUserProfile(uid);
+      if (refreshed != null &&
+          (refreshed.isVerified ||
+              refreshed.isOwnerUser ||
+              refreshed.blueTickStatus.toLowerCase() == 'approved')) {
+        return true;
+      }
+    } catch (_) {}
+
+    return false;
   }
 
   /// Ensures any WebSocket URL returned by the token Edge Function uses strict `wss://`.
@@ -148,6 +187,8 @@ class LiveStreamService {
 
   /// Creates a new `live` row in `public.live_streams`, ends any stale active
   /// streams by the same host, and dispatches push notifications to followers/allies.
+  /// Only Verified (Blue Tick) accounts are allowed to start a live broadcast.
+  /// Initial `viewer_count` starts at `0` so only actual viewers (not the host) are counted.
   Future<LiveStreamModel> startLiveStream({
     required String title,
     String gameName = 'Free Fire',
@@ -157,6 +198,14 @@ class LiveStreamService {
     if (rawUid.isEmpty) {
       throw Exception('You must be signed in to go live.');
     }
+
+    final canBroadcast = await checkCanCurrentUserGoLive();
+    if (!canBroadcast) {
+      throw Exception(
+        'Only Verified (Blue Tick) accounts can host a live stream.',
+      );
+    }
+
     final hostUuid = SupabaseService.toUuid(rawUid);
     final hostName = currentUsername;
     final hostAvatar = currentUserAvatar;
@@ -180,7 +229,7 @@ class LiveStreamService {
           .eq('status', 'live');
     } catch (_) {}
 
-    // 2. Insert new live stream row (with fallback for minimal schema columns)
+    // 2. Insert new live stream row (viewer_count initialized to 0 so host is not counted)
     Map<String, dynamic>? inserted;
     final fullPayload = <String, dynamic>{
       'host_id': hostUuid,
@@ -191,7 +240,7 @@ class LiveStreamService {
       'host_avatar': hostAvatar,
       'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
       'status': 'live',
-      'viewer_count': 1,
+      'viewer_count': 0,
       'likes_count': 0,
       'started_at': nowUtc.toIso8601String(),
     };
@@ -209,7 +258,7 @@ class LiveStreamService {
         'title': cleanTitle,
         'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
         'status': 'live',
-        'viewer_count': 1,
+        'viewer_count': 0,
         'started_at': nowUtc.toIso8601String(),
       };
       inserted = await SupabaseService.client

@@ -5,13 +5,17 @@
 // Full-screen vertical TikTok / YouTube Live streaming room powered by
 // LiveKit Flutter SDK (`livekit_client`) + Supabase Realtime:
 //   - Host Mode ("Go Live"):
+//       * Verified (Blue Tick) account gate before hosting
 //       * Live front/back camera preview before & during broadcast
-//       * Stream title & game category input before going live
-//       * Camera flip (front/back), microphone mute/unmute, camera toggle
+//       * Reliable Front <-> Back camera switch with native texture rebind
+//       * High-contrast game category selector & stream title setup
+//       * Clear "PREVIEW MODE • NOT LIVE" status badge before going live
+//       * Accurate viewer counter (0 in preview, counts only real viewers)
 //       * "Go Live" & "End Stream" controls with automatic cleanup
 //   - Viewer Mode ("Watch Live"):
 //       * Low-latency real-time WebRTC video & audio playback in full-screen
 //         vertical layout
+//       * Shows only the single game category selected by the streamer
 //       * Live viewer counter, LIVE badge, host profile header
 //       * Transparent scrolling live chat overlay (`public.stream_messages`)
 //       * Floating animated heart reactions
@@ -29,6 +33,7 @@ import '../models/live_stream_model.dart';
 import '../services/live_stream_service.dart';
 import '../widgets/gamer_avatar.dart';
 import 'gamer_profile_screen.dart';
+import 'verification_screen.dart';
 
 class LiveStreamRoomScreen extends StatefulWidget {
   /// When [isHost] is true, opens in broadcaster ("Go Live") mode.
@@ -79,15 +84,19 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   LocalAudioTrack? _localAudioTrack;
   VideoTrack? _remoteHostVideoTrack;
   CameraPosition _cameraPosition = CameraPosition.front;
+  int _cameraRenderKeyVersion = 0;
 
   bool _isMicMuted = false;
   bool _isCameraOff = false;
+  bool _isSwitchingCamera = false;
   bool _isPreparingPreview = false;
   bool _isStartingOrJoining = false;
   bool _isBroadcastLive = false;
   bool _isStreamEnded = false;
   bool _hasCleanedUp = false;
   bool _viewerCountIncremented = false;
+  bool _isCheckingVerification = false;
+  bool _isHostVerified = true;
   String? _connectionError;
 
   // Realtime subscriptions
@@ -119,14 +128,42 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _activeStream = widget.initialStream;
+    if (_activeStream != null && _activeStream!.gameName.trim().isNotEmpty) {
+      _selectedGame = _activeStream!.gameName.trim();
+    }
     _titleController.text =
         '${_liveService.currentUsername} Live • $_selectedGame';
 
     if (widget.isHost) {
-      _initHostCameraPreview();
+      _verifyHostAndInitPreview();
     } else {
       _initViewerSession();
     }
+  }
+
+  Future<void> _verifyHostAndInitPreview() async {
+    setState(() {
+      _isCheckingVerification = true;
+      _connectionError = null;
+    });
+
+    final verified = await _liveService.checkCanCurrentUserGoLive();
+    if (!mounted) return;
+
+    if (!verified) {
+      setState(() {
+        _isCheckingVerification = false;
+        _isHostVerified = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _isCheckingVerification = false;
+      _isHostVerified = true;
+    });
+
+    await _initHostCameraPreview();
   }
 
   @override
@@ -177,13 +214,14 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           params: VideoParametersPresets.h720_169,
         ),
       );
-      final audioTrack = await LocalAudioTrack.create(
-        const AudioCaptureOptions(
-          noiseSuppression: true,
-          echoCancellation: true,
-          autoGainControl: true,
-        ),
-      );
+      final audioTrack = _localAudioTrack ??
+          await LocalAudioTrack.create(
+            const AudioCaptureOptions(
+              noiseSuppression: true,
+              echoCancellation: true,
+              autoGainControl: true,
+            ),
+          );
 
       if (!mounted) {
         await videoTrack.stop();
@@ -194,6 +232,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       setState(() {
         _localVideoTrack = videoTrack;
         _localAudioTrack = audioTrack;
+        _cameraRenderKeyVersion++;
         _isPreparingPreview = false;
       });
     } catch (e) {
@@ -206,9 +245,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   /// Called when the Host taps "Go Live".
-  /// 1. Creates `public.live_streams` row (`status = 'live'`) & sends follower push notifications.
-  /// 2. Calls `create-stream-token` Edge Function for a broadcaster LiveKit token.
-  /// 3. Connects to the LiveKit Room over `wss://` and publishes camera + mic tracks.
+  /// 1. Verifies Blue Tick badge.
+  /// 2. Creates `public.live_streams` row (`status = 'live'`, `viewer_count = 0`) & sends follower push notifications.
+  /// 3. Calls `create-stream-token` Edge Function for a broadcaster LiveKit token.
+  /// 4. Connects to the LiveKit Room over `wss://` and publishes camera + mic tracks.
   Future<void> _startHostBroadcast() async {
     if (_isStartingOrJoining || _isBroadcastLive) return;
     HapticFeedback.mediumImpact();
@@ -219,6 +259,16 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     });
 
     try {
+      final verified = await _liveService.checkCanCurrentUserGoLive();
+      if (!verified) {
+        if (!mounted) return;
+        setState(() {
+          _isStartingOrJoining = false;
+          _isHostVerified = false;
+        });
+        return;
+      }
+
       if (_localVideoTrack == null || _localAudioTrack == null) {
         await _initHostCameraPreview();
       }
@@ -227,7 +277,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           ? _titleController.text.trim()
           : '${_liveService.currentUsername} Live • $_selectedGame';
 
-      // 1. Create database row & notify followers/allies
+      // 1. Create database row & notify followers/allies (viewer_count starts at 0)
       final createdStream = await _liveService.startLiveStream(
         title: streamTitle,
         gameName: _selectedGame,
@@ -245,10 +295,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
       // 3. Connect to LiveKit Room over WSS and publish local tracks
       final room = Room(
-        roomOptions: const RoomOptions(
+        roomOptions: RoomOptions(
           adaptiveStream: true,
           dynacast: true,
           defaultCameraCaptureOptions: CameraCaptureOptions(
+            cameraPosition: _cameraPosition,
             params: VideoParametersPresets.h720_169,
           ),
         ),
@@ -286,8 +337,6 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       });
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Host broadcast start error: $e');
-      // If LiveKit room connection fails after DB row creation, still keep
-      // local camera preview active or surface clear guidance while cleaning up if needed.
       if (!mounted) return;
       setState(() {
         _isStartingOrJoining = false;
@@ -335,10 +384,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
 
       _activeStream = stream;
+      _selectedGame = stream.gameName;
       _bindRealtimeStreams(stream.id);
       _startElapsedTimer();
 
-      // Increment viewer counter & send join chat notice
+      // Increment viewer counter & send join chat notice (only viewers increment viewer_count)
       _viewerCountIncremented = true;
       unawaited(_liveService.adjustViewerCount(stream.id, 1));
       unawaited(_liveService.sendViewerJoinedNotice(stream.id));
@@ -503,21 +553,100 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     });
   }
 
-  /// Flips between Front and Back camera for the Host.
+  /// Reliably flips between Front and Back camera for the Host both in
+  /// pre-broadcast Preview mode and during an active Live broadcast.
   Future<void> _flipCamera() async {
-    final track = _localVideoTrack;
-    if (track == null) return;
+    if (_isSwitchingCamera || _isPreparingPreview) return;
     HapticFeedback.selectionClick();
+
     final nextPos = _cameraPosition == CameraPosition.front
         ? CameraPosition.back
         : CameraPosition.front;
+
+    setState(() {
+      _isSwitchingCamera = true;
+      _connectionError = null;
+    });
+
     try {
-      await track.setCameraPosition(nextPos);
-      if (mounted) {
-        setState(() => _cameraPosition = nextPos);
+      final oldTrack = _localVideoTrack;
+
+      if (oldTrack != null && _isBroadcastLive && _room != null) {
+        // When already live in a connected room, try restartTrack first so existing publication stays bound,
+        // and fallback to recreating + republishing the track if the device requires a fresh camera session.
+        bool switchedInPlace = false;
+        try {
+          await oldTrack.restartTrack(
+            CameraCaptureOptions(
+              cameraPosition: nextPos,
+              params: VideoParametersPresets.h720_169,
+            ),
+          );
+          switchedInPlace = true;
+        } catch (_) {
+          try {
+            await oldTrack.setCameraPosition(nextPos);
+            switchedInPlace = true;
+          } catch (_) {
+            switchedInPlace = false;
+          }
+        }
+
+        if (!switchedInPlace) {
+          try {
+            await oldTrack.stop();
+            await oldTrack.dispose();
+          } catch (_) {}
+
+          final newTrack = await LocalVideoTrack.createCameraTrack(
+            CameraCaptureOptions(
+              cameraPosition: nextPos,
+              params: VideoParametersPresets.h720_169,
+            ),
+          );
+          if (!_isCameraOff) {
+            try {
+              await _room?.localParticipant?.publishVideoTrack(newTrack);
+            } catch (_) {}
+          }
+          _localVideoTrack = newTrack;
+        }
+      } else {
+        // In Go Live Studio Preview mode (before broadcast starts):
+        // Stop & dispose the current camera track and open a fresh camera track
+        // for `nextPos` so Android devices cleanly release the front camera and open the back camera.
+        if (oldTrack != null) {
+          try {
+            await oldTrack.stop();
+          } catch (_) {}
+          try {
+            await oldTrack.dispose();
+          } catch (_) {}
+        }
+
+        final newTrack = await LocalVideoTrack.createCameraTrack(
+          CameraCaptureOptions(
+            cameraPosition: nextPos,
+            params: VideoParametersPresets.h720_169,
+          ),
+        );
+        _localVideoTrack = newTrack;
       }
+
+      if (!mounted) return;
+      setState(() {
+        _cameraPosition = nextPos;
+        _isCameraOff = false;
+        _cameraRenderKeyVersion++;
+        _isSwitchingCamera = false;
+      });
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] flipCamera error: $e');
+      if (!mounted) return;
+      setState(() {
+        _isSwitchingCamera = false;
+        _connectionError = 'Could not switch camera: $e';
+      });
     }
   }
 
@@ -553,6 +682,22 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     if (mounted) {
       setState(() => _isCameraOff = nextOff);
     }
+  }
+
+  void _handleSelectGameCategory(String game) {
+    if (_selectedGame == game) return;
+    HapticFeedback.selectionClick();
+    final previousDefaultTitle =
+        '${_liveService.currentUsername} Live • $_selectedGame';
+    final currentTitle = _titleController.text.trim();
+
+    setState(() {
+      _selectedGame = game;
+      if (currentTitle.isEmpty || currentTitle == previousDefaultTitle) {
+        _titleController.text =
+            '${_liveService.currentUsername} Live • $_selectedGame';
+      }
+    });
   }
 
   Future<void> _handleSendChat() async {
@@ -682,7 +827,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     final streamId = _activeStream?.id ?? '';
     if (widget.isHost && streamId.isNotEmpty) {
       await _liveService.endLiveStream(streamId);
-    } else if (!widget.isHost && _viewerCountIncremented && streamId.isNotEmpty) {
+    } else if (!widget.isHost &&
+        _viewerCountIncremented &&
+        streamId.isNotEmpty) {
       _viewerCountIncremented = false;
       unawaited(_liveService.adjustViewerCount(streamId, -1));
     }
@@ -761,11 +908,14 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
               ),
             ),
 
-            // 3. If Stream Ended (Viewer Mode), show clean "Live Stream Ended" screen
-            if (_isStreamEnded && !widget.isHost)
+            // 3. If Host is NOT Verified (Blue Tick), show Verified-Only Broadcast Gate
+            if (widget.isHost && !_isCheckingVerification && !_isHostVerified)
+              _buildVerifiedRequiredOverlay()
+            // 4. If Stream Ended (Viewer Mode), show clean "Live Stream Ended" screen
+            else if (_isStreamEnded && !widget.isHost)
               _buildStreamEndedOverlay()
             else ...[
-              // 4. Top Bar: Host Profile Info, LIVE Badge, Viewer Counter & Close/End Button
+              // 5. Top Bar: Host Profile Info, Preview/LIVE Status Badge, Viewer Counter & Close/End Button
               SafeArea(
                 child: Align(
                   alignment: Alignment.topCenter,
@@ -773,7 +923,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                 ),
               ),
 
-              // 5. Floating Heart Reactions Layer (Bottom-Right)
+              // 6. Floating Heart Reactions Layer (Bottom-Right)
               Positioned(
                 right: 16,
                 bottom: 90,
@@ -792,7 +942,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                 ),
               ),
 
-              // 6. Pre-Broadcast Host Setup Sheet OR Live Chat & Controls Bottom Overlay
+              // 7. Pre-Broadcast Host Setup Sheet OR Live Chat & Controls Bottom Overlay
               SafeArea(
                 child: Align(
                   alignment: Alignment.bottomCenter,
@@ -810,7 +960,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
   Widget _buildFullScreenVideoSurface() {
     if (widget.isHost) {
-      if (_isPreparingPreview) {
+      if (_isCheckingVerification || _isPreparingPreview) {
         return const Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -834,6 +984,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         return SizedBox.expand(
           child: VideoTrackRenderer(
             _localVideoTrack!,
+            key: ValueKey(
+              'host_cam_${_cameraPosition.name}_${_localVideoTrack.hashCode}_$_cameraRenderKeyVersion',
+            ),
           ),
         );
       }
@@ -850,6 +1003,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       return SizedBox.expand(
         child: VideoTrackRenderer(
           _remoteHostVideoTrack!,
+          key: ValueKey('remote_host_${_remoteHostVideoTrack.hashCode}'),
         ),
       );
     }
@@ -957,6 +1111,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   Widget _buildTopHeaderBar() {
+    final bool isPreviewMode = widget.isHost && !_isBroadcastLive;
     final hostName = widget.isHost
         ? _liveService.currentUsername
         : (_activeStream?.hostName ?? 'Gamer');
@@ -966,9 +1121,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     final hostId = widget.isHost
         ? _liveService.currentUserId
         : (_activeStream?.hostId ?? '');
-    final viewerCount = _activeStream?.viewerCount ?? (widget.isHost ? 1 : 1);
-    final likesCount = _activeStream?.likesCount ?? 0;
-    final gameName = widget.isHost
+    // Only count actual viewers (0 in preview mode and 0 initially when host goes live)
+    final int viewerCount =
+        isPreviewMode ? 0 : (_activeStream?.viewerCount ?? 0);
+    final int likesCount = _activeStream?.likesCount ?? 0;
+    // Viewers only see the single game selected by the streamer
+    final String gameName = widget.isHost
         ? _selectedGame
         : (_activeStream?.gameName ?? 'Free Fire');
 
@@ -980,7 +1138,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         children: [
           Row(
             children: [
-              // Host Profile Pill
+              // Host Profile Pill + Selected Game Tag
               Expanded(
                 child: GestureDetector(
                   onTap: hostId.isNotEmpty
@@ -998,7 +1156,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                     decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.50),
+                      color: Colors.black.withOpacity(0.55),
                       borderRadius: BorderRadius.circular(30),
                       border: Border.all(color: Colors.white24, width: 0.8),
                     ),
@@ -1016,25 +1174,73 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                             crossAxisAlignment: CrossAxisAlignment.start,
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                hostName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 13,
-                                ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      hostName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  const Icon(
+                                    Icons.verified_rounded,
+                                    color: Color(0xFF1877F2),
+                                    size: 14,
+                                  ),
+                                ],
                               ),
-                              Text(
-                                '$gameName • ♥ $likesCount',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                              const SizedBox(height: 1),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF00FF88)
+                                          .withOpacity(0.18),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                        color: const Color(0xFF00FF88)
+                                            .withOpacity(0.65),
+                                        width: 0.7,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      gameName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Color(0xFF00FF88),
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                  if (!isPreviewMode) ...[
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '♥ $likesCount',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ],
                           ),
@@ -1046,79 +1252,115 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
               ),
               const SizedBox(width: 8),
 
-              // Pulsing LIVE Badge + Elapsed Duration
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFFFF2D55), Color(0xFFD50032)],
+              // Distinct PREVIEW ONLY vs LIVE Badge
+              if (isPreviewMode)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E293B).withOpacity(0.92),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: const Color(0xFFFFB800),
+                      width: 1.1,
+                    ),
                   ),
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFFFF2D55).withOpacity(0.45),
-                      blurRadius: 8,
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: const BoxDecoration(
-                        color: Colors.white,
-                        shape: BoxShape.circle,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFFFB800),
+                          shape: BoxShape.circle,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      widget.isHost && !_isBroadcastLive
-                          ? 'PREVIEW'
-                          : 'LIVE • ${_formatElapsed(_elapsed)}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 10.5,
-                        letterSpacing: 0.5,
+                      const SizedBox(width: 5),
+                      const Text(
+                        'PREVIEW • NOT LIVE',
+                        style: TextStyle(
+                          color: Color(0xFFFFD54F),
+                          fontWeight: FontWeight.w900,
+                          fontSize: 10,
+                          letterSpacing: 0.4,
+                        ),
                       ),
+                    ],
+                  ),
+                )
+              else ...[
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFFFF2D55), Color(0xFFD50032)],
                     ),
-                  ],
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFFFF2D55).withOpacity(0.45),
+                        blurRadius: 8,
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'LIVE • ${_formatElapsed(_elapsed)}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 10.5,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
+                const SizedBox(width: 6),
 
-              // Live Viewer Counter Pill
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.55),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white24, width: 0.8),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.remove_red_eye_rounded,
-                      color: Colors.white,
-                      size: 13.5,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '$viewerCount',
-                      style: const TextStyle(
+                // Live Viewer Counter Pill (Hidden in Preview Mode; counts only actual viewers when Live)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.55),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.white24, width: 0.8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.remove_red_eye_rounded,
                         color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 11.5,
+                        size: 13.5,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 4),
+                      Text(
+                        '$viewerCount',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+              ],
               const SizedBox(width: 6),
 
               // Close / End Stream Button
@@ -1157,12 +1399,14 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                 ),
             ],
           ),
-          if (_activeStream != null && _activeStream!.title.isNotEmpty) ...[
+          if (!isPreviewMode &&
+              _activeStream != null &&
+              _activeStream!.title.isNotEmpty) ...[
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: Colors.black.withOpacity(0.42),
+                color: Colors.black.withOpacity(0.45),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
@@ -1183,206 +1427,370 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   /// Pre-broadcast setup overlay for Host ("Go Live"):
-  /// Stream title input, game selector chips, camera flip, mic mute/unmute, and "Go Live" button.
+  /// Stream title input, high-contrast game selector chips (visible only to streamer
+  /// during setup), camera flip button (Front/Back), mic mute/unmute, and "GO LIVE NOW" button.
   Widget _buildHostPreLiveSetupOverlay() {
-    return Container(
-      margin: const EdgeInsets.all(14),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF12161F).withOpacity(0.92),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: const Color(0xFFFF2D55).withOpacity(0.55),
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.6),
-            blurRadius: 20,
+    final isBackCam = _cameraPosition == CameraPosition.back;
+
+    return Theme(
+      data: ThemeData.dark(),
+      child: Container(
+        margin: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: const Color(0xFF12161F).withOpacity(0.95),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: const Color(0xFFFF2D55).withOpacity(0.55),
+            width: 1.2,
           ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFF2D55).withOpacity(0.18),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.sensors_rounded,
-                  color: Color(0xFFFF2D55),
-                  size: 20,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.65),
+              blurRadius: 20,
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Preview Banner Info Pill
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFB800).withOpacity(0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: const Color(0xFFFFB800).withOpacity(0.45),
+                  width: 0.9,
                 ),
               ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Go Live Studio',
+              child: const Row(
+                children: [
+                  Icon(
+                    Icons.visibility_outlined,
+                    color: Color(0xFFFFD54F),
+                    size: 15,
+                  ),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Camera Preview Mode • You are not live yet (0 viewers until you tap GO LIVE NOW)',
                       style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w900,
+                        color: Color(0xFFFFE082),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    Text(
-                      'Your Squad & Allies will receive a live alert',
-                      style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 11.5,
+                  ),
+                ],
+              ),
+            ),
+
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF2D55).withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.sensors_rounded,
+                    color: Color(0xFFFF2D55),
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Go Live Studio',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      Text(
+                        'Your Squad & Allies will receive a live alert',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // Camera Flip Button (Front <-> Back) with clear active camera label
+                InkWell(
+                  onTap: _isSwitchingCamera ? null : _flipCamera,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFF00FF88).withOpacity(0.55),
+                        width: 1,
                       ),
                     ),
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isSwitchingCamera)
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: Color(0xFF00FF88),
+                            ),
+                          )
+                        else
+                          const Icon(
+                            Icons.cameraswitch_rounded,
+                            color: Color(0xFF00FF88),
+                            size: 17,
+                          ),
+                        const SizedBox(width: 5),
+                        Text(
+                          isBackCam ? 'Back Cam' : 'Front Cam',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: _isMicMuted ? 'Unmute Mic' : 'Mute Mic',
+                  onPressed: _toggleMicMute,
+                  style: IconButton.styleFrom(
+                    backgroundColor: _isMicMuted
+                        ? const Color(0xFFFF2D55).withOpacity(0.25)
+                        : const Color(0xFF1E293B),
+                  ),
+                  icon: Icon(
+                    _isMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                    color: _isMicMuted ? const Color(0xFFFF2D55) : Colors.white,
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // Stream Title Input
+            TextField(
+              controller: _titleController,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+              maxLength: 80,
+              decoration: InputDecoration(
+                counterText: '',
+                labelText: 'Live Stream Title',
+                labelStyle:
+                    const TextStyle(color: Colors.white70, fontSize: 12),
+                hintText: 'e.g. Custom Room 1v1 • Join Fast!',
+                hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
+                filled: true,
+                fillColor: const Color(0xFF1E293B),
+                prefixIcon: const Icon(
+                  Icons.edit_note_rounded,
+                  color: Color(0xFF00FF88),
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Colors.white24),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Colors.white24),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Color(0xFF00FF88)),
                 ),
               ),
-              // Camera Flip & Mic Controls in Preview
-              IconButton(
-                tooltip: 'Flip Camera',
-                onPressed: _flipCamera,
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.white12,
+            ),
+            const SizedBox(height: 12),
+
+            // Game Category Selector Header (Clarifies purpose for Streamer vs Viewer)
+            Row(
+              children: [
+                const Icon(
+                  Icons.sports_esports_rounded,
+                  color: Color(0xFF00FF88),
+                  size: 15,
                 ),
-                icon: const Icon(
-                  Icons.cameraswitch_rounded,
-                  color: Colors.white,
-                  size: 20,
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text(
+                    'Select Stream Game (Viewers will see this game tag)',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF00FF88).withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: const Color(0xFF00FF88).withOpacity(0.6),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Text(
+                    _selectedGame,
+                    style: const TextStyle(
+                      color: Color(0xFF00FF88),
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+
+            // High-Contrast Custom Game Selection Chips (Never white-on-white in Light/Day mode)
+            SizedBox(
+              height: 36,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: LiveStreamService.streamGameCategories.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, idx) {
+                  final game = LiveStreamService.streamGameCategories[idx];
+                  final selected = game == _selectedGame;
+                  return GestureDetector(
+                    onTap: () => _handleSelectGameCategory(game),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? const Color(0xFF00FF88)
+                            : const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: selected
+                              ? const Color(0xFF00FF88)
+                              : const Color(0xFF475569),
+                          width: selected ? 1.4 : 1.0,
+                        ),
+                        boxShadow: selected
+                            ? [
+                                BoxShadow(
+                                  color:
+                                      const Color(0xFF00FF88).withOpacity(0.35),
+                                  blurRadius: 8,
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (selected) ...[
+                            const Icon(
+                              Icons.check_circle_rounded,
+                              color: Color(0xFF0B0E14),
+                              size: 14,
+                            ),
+                            const SizedBox(width: 5),
+                          ],
+                          Text(
+                            game,
+                            style: TextStyle(
+                              color: selected
+                                  ? const Color(0xFF0B0E14)
+                                  : Colors.white,
+                              fontSize: 12,
+                              fontWeight:
+                                  selected ? FontWeight.w900 : FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
-              const SizedBox(width: 6),
-              IconButton(
-                tooltip: _isMicMuted ? 'Unmute Mic' : 'Mute Mic',
-                onPressed: _toggleMicMute,
-                style: IconButton.styleFrom(
-                  backgroundColor: _isMicMuted
-                      ? const Color(0xFFFF2D55).withOpacity(0.25)
-                      : Colors.white12,
-                ),
-                icon: Icon(
-                  _isMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                  color: _isMicMuted ? const Color(0xFFFF2D55) : Colors.white,
-                  size: 20,
+            ),
+
+            if (_connectionError != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _connectionError!,
+                style: const TextStyle(
+                  color: Color(0xFFFF6B6B),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: 14),
-          TextField(
-            controller: _titleController,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-            ),
-            maxLength: 80,
-            decoration: InputDecoration(
-              counterText: '',
-              labelText: 'Live Stream Title',
-              labelStyle: const TextStyle(color: Colors.white70, fontSize: 12),
-              hintText: 'e.g. Custom Room 1v1 • Join Fast!',
-              hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
-              filled: true,
-              fillColor: Colors.white.withOpacity(0.07),
-              prefixIcon: const Icon(
-                Icons.edit_note_rounded,
-                color: Color(0xFF00FF88),
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: Colors.white24),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: Colors.white24),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: Color(0xFF00FF88)),
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 34,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: LiveStreamService.streamGameCategories.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, idx) {
-                final game = LiveStreamService.streamGameCategories[idx];
-                final selected = game == _selectedGame;
-                return ChoiceChip(
-                  label: Text(game),
-                  selected: selected,
-                  selectedColor: const Color(0xFF00FF88),
-                  backgroundColor: Colors.white10,
-                  labelStyle: TextStyle(
-                    color: selected ? Colors.black : Colors.white,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF2D55),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
                   ),
-                  onSelected: (_) {
-                    setState(() {
-                      _selectedGame = game;
-                    });
-                  },
-                );
-              },
-            ),
-          ),
-          if (_connectionError != null) ...[
-            const SizedBox(height: 10),
-            Text(
-              _connectionError!,
-              style: const TextStyle(
-                color: Color(0xFFFF6B6B),
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
+                  elevation: 4,
+                ),
+                onPressed: _isStartingOrJoining ? null : _startHostBroadcast,
+                icon: _isStartingOrJoining
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.sensors_rounded, size: 22),
+                label: Text(
+                  _isStartingOrJoining
+                      ? 'Starting Broadcast...'
+                      : 'GO LIVE NOW',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 14.5,
+                    letterSpacing: 0.6,
+                  ),
+                ),
               ),
             ),
           ],
-          const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFF2D55),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                elevation: 4,
-              ),
-              onPressed: _isStartingOrJoining ? null : _startHostBroadcast,
-              icon: _isStartingOrJoining
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.sensors_rounded, size: 22),
-              label: Text(
-                _isStartingOrJoining ? 'Starting Broadcast...' : 'GO LIVE NOW',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 14.5,
-                  letterSpacing: 0.6,
-                ),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1566,7 +1974,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                 const SizedBox(width: 8),
                 _buildCircleControlBtn(
                   icon: Icons.cameraswitch_rounded,
-                  tooltip: 'Flip Camera',
+                  tooltip: _cameraPosition == CameraPosition.back
+                      ? 'Switch to Front Camera'
+                      : 'Switch to Back Camera',
                   onTap: _flipCamera,
                 ),
                 const SizedBox(width: 6),
@@ -1643,6 +2053,101 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
             border: Border.all(color: Colors.white24, width: 0.9),
           ),
           child: Icon(icon, color: Colors.white, size: 20),
+        ),
+      ),
+    );
+  }
+
+  /// Shown if a non-verified user navigates to `LiveStreamRoomScreen(isHost: true)`.
+  Widget _buildVerifiedRequiredOverlay() {
+    return Container(
+      color: const Color(0xFF0B0E14).withOpacity(0.95),
+      padding: const EdgeInsets.symmetric(horizontal: 26),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.all(22),
+          decoration: BoxDecoration(
+            color: const Color(0xFF161B26),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: const Color(0xFF1877F2).withOpacity(0.6),
+              width: 1.3,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1877F2).withOpacity(0.16),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.verified_rounded,
+                  color: Color(0xFF1877F2),
+                  size: 44,
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Verified Blue Tick Required',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 19,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Hosting a Live Stream is exclusively available for Verified (Blue Tick) gamers. You can still watch and chat in any active live stream!',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 13,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                height: 44,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1877F2),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).pushReplacement(
+                      MaterialPageRoute(
+                        builder: (_) => const VerificationScreen(),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.verified_rounded, size: 18),
+                  label: const Text(
+                    'Get Blue Tick Verification',
+                    style: TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text(
+                  'Back to Live Streams',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

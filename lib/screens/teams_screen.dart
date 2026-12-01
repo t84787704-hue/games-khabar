@@ -16,8 +16,11 @@ import "../services/supabase_service.dart";
 import "../services/gamer_auth_service.dart";
 import "../models/team_model.dart";
 import "../models/coin_wallet_model.dart";
+import "../models/live_stream_model.dart";
 import "../services/team_service.dart";
+import "../services/live_stream_service.dart";
 import "../widgets/team_card.dart";
+import "../widgets/gamer_avatar.dart";
 import "../widgets/create_team_dialog.dart";
 import "../widgets/end_match_dialog.dart";
 import "../widgets/match_rules_dialog.dart";
@@ -25,6 +28,9 @@ import "team_matches_screen.dart";
 import "team_match_room_screen.dart";
 import "leaderboard_screen.dart";
 import "private_match_room_screen.dart";
+import "live_stream_room_screen.dart";
+import "live_streams_discovery_screen.dart";
+import "verification_screen.dart";
 import "../services/coin_wallet_service.dart";
 import "../services/notification_service.dart";
 import "../services/language_service.dart";
@@ -47,10 +53,12 @@ class TeamsScreen extends StatefulWidget {
 class _TeamsScreenState extends State<TeamsScreen>
     with SingleTickerProviderStateMixin {
   final TeamService _teamService = TeamService();
+  final LiveStreamService _liveStreamService = LiveStreamService();
   final TextEditingController _searchController = TextEditingController();
   late TabController _tabController;
 
   String _selectedGameFilter = "All";
+  String _selectedLiveStreamGameFilter = "All";
   String _searchQuery = "";
   final List<String> _gameFilterOptions = [
     "All",
@@ -575,88 +583,104 @@ class _TeamsScreenState extends State<TeamsScreen>
                       myTeamId,
                       myTeamUuid,
                     );
-                    final liveCount = myActiveMatches.length;
+                    return StreamBuilder<List<LiveStreamModel>>(
+                      stream: _liveStreamService.watchActiveLiveStreams(),
+                      initialData: _liveStreamService.activeStreamsNotifier.value,
+                      builder: (context, liveStreamsSnap) {
+                        final activeLiveStreams =
+                            liveStreamsSnap.data ?? const <LiveStreamModel>[];
+                        final liveCount =
+                            myActiveMatches.length + activeLiveStreams.length;
 
-                    return Scaffold(
-                      backgroundColor: ThemeService.bg,
-                      appBar: AppBar(
-                        backgroundColor: ThemeService.appBarBg,
-                        elevation: 0,
-                        iconTheme: IconThemeData(color: ThemeService.textPrimary),
-                        title: Text(
-                          'nav_teams'.tr(),
-                          style: TextStyle(
-                            color: ThemeService.textPrimary,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 24,
-                            letterSpacing: 0.5,
-                          ),
-                        ),
-                        actions: [
-                          IconButton(
-                            tooltip: "Leaderboard",
-                            icon: const Icon(
-                              Icons.emoji_events_rounded,
-                              color: neonCyan,
-                              size: 26,
+                        return Scaffold(
+                          backgroundColor: ThemeService.bg,
+                          appBar: AppBar(
+                            backgroundColor: ThemeService.appBarBg,
+                            elevation: 0,
+                            iconTheme: IconThemeData(
+                              color: ThemeService.textPrimary,
                             ),
-                            onPressed: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => const LeaderboardScreen(),
+                            title: Text(
+                              'nav_teams'.tr(),
+                              style: TextStyle(
+                                color: ThemeService.textPrimary,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 24,
+                                letterSpacing: 0.5,
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                        ],
-                        bottom: PreferredSize(
-                          preferredSize: const Size.fromHeight(44),
-                          child: Container(
-                            alignment: Alignment.centerLeft,
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            child: TabBar(
-                              controller: _tabController,
-                              isScrollable: true,
-                              indicatorColor: neonCyan,
-                              indicatorWeight: 3,
-                              labelColor: neonCyan,
-                              unselectedLabelColor: ThemeService.textSecondary,
-                              labelStyle: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                              ),
-                              tabs: [
-                                Tab(text: 'tab_teams'.tr()),
-                                Tab(
-                                  text: liveCount > 0
-                                      ? 'tab_live_active'.tr(
-                                          namedArgs: {'count': '$liveCount'},
-                                        )
-                                      : 'tab_live'.tr(),
+                            actions: [
+                              IconButton(
+                                tooltip: "Leaderboard",
+                                icon: const Icon(
+                                  Icons.emoji_events_rounded,
+                                  color: neonCyan,
+                                  size: 26,
                                 ),
-                              ],
+                                onPressed: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => const LeaderboardScreen(),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            bottom: PreferredSize(
+                              preferredSize: const Size.fromHeight(44),
+                              child: Container(
+                                alignment: Alignment.centerLeft,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 16),
+                                child: TabBar(
+                                  controller: _tabController,
+                                  isScrollable: true,
+                                  indicatorColor: neonCyan,
+                                  indicatorWeight: 3,
+                                  labelColor: neonCyan,
+                                  unselectedLabelColor:
+                                      ThemeService.textSecondary,
+                                  labelStyle: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
+                                  tabs: [
+                                    Tab(text: 'tab_teams'.tr()),
+                                    Tab(
+                                      text: liveCount > 0
+                                          ? 'tab_live_active'.tr(
+                                              namedArgs: {
+                                                'count': '$liveCount',
+                                              },
+                                            )
+                                          : 'tab_live'.tr(),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                      body: TabBarView(
-                        controller: _tabController,
-                        children: [
-                          _buildTeamsTab(
-                            userTeams: userTeams,
-                            myTeamId: myTeamId,
-                            myTeamUuid: myTeamUuid,
-                            myTeamName: myTeamName,
-                            isMyTeamFrozen: isMyTeamFrozen,
+                          body: TabBarView(
+                            controller: _tabController,
+                            children: [
+                              _buildTeamsTab(
+                                userTeams: userTeams,
+                                myTeamId: myTeamId,
+                                myTeamUuid: myTeamUuid,
+                                myTeamName: myTeamName,
+                                isMyTeamFrozen: isMyTeamFrozen,
+                              ),
+                              _buildLiveMatchesTab(
+                                myActiveMatches: myActiveMatches,
+                                activeLiveStreams: activeLiveStreams,
+                                myTeamId: myTeamId,
+                                myTeamUuid: myTeamUuid,
+                                myTeamName: myTeamName,
+                              ),
+                            ],
                           ),
-                          _buildLiveMatchesTab(
-                            myActiveMatches: myActiveMatches,
-                            myTeamId: myTeamId,
-                            myTeamUuid: myTeamUuid,
-                            myTeamName: myTeamName,
-                          ),
-                        ],
-                      ),
+                        );
+                      },
                     );
                   },
                 );
@@ -1130,75 +1154,574 @@ class _TeamsScreenState extends State<TeamsScreen>
     );
   }
 
+  void _openWatchLiveStream(LiveStreamModel stream) {
+    final currentUid = _liveStreamService.currentUserId;
+    final isOwnStream =
+        currentUid.isNotEmpty && currentUid == stream.hostId;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LiveStreamRoomScreen(
+          isHost: isOwnStream,
+          initialStream: stream,
+        ),
+      ),
+    );
+  }
+
   Widget _buildLiveMatchesTab({
     required List<Map<String, dynamic>> myActiveMatches,
+    required List<LiveStreamModel> activeLiveStreams,
     required String myTeamId,
     required String myTeamUuid,
     required String myTeamName,
   }) {
-    if (myActiveMatches.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: ThemeService.card,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: ThemeService.border),
-                ),
-                child: Icon(
-                  Icons.sports_esports_outlined,
-                  size: 42,
-                  color: ThemeService.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'no_live_matches_title'.tr(),
-                style: TextStyle(
-                  color: ThemeService.textPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                "no_live_matches_desc".tr(),
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: ThemeService.textSecondary,
-                  fontSize: 12,
-                  height: 1.4,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
+    final List<String> liveFilters = [
+      'All',
+      ...LiveStreamService.streamGameCategories,
+    ];
+    final List<LiveStreamModel> filteredStreams =
+        _selectedLiveStreamGameFilter == 'All'
+            ? activeLiveStreams
+            : activeLiveStreams
+                .where(
+                  (s) =>
+                      s.gameName.toLowerCase() ==
+                      _selectedLiveStreamGameFilter.toLowerCase(),
+                )
+                .toList();
+    final bool isVerifiedHost = _liveStreamService.isCurrentUserVerifiedCached;
 
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 14),
-      itemCount: myActiveMatches.length,
-      itemBuilder: (context, index) {
-        final match = myActiveMatches[index];
-        return _ActiveMatchBothTeamsBanner(
-          key: ValueKey(match["id"]?.toString() ?? UniqueKey().toString()),
-          match: match,
-          myTeamId: myTeamId,
-          myTeamUuid: myTeamUuid,
-          myTeamName: myTeamName,
-          teamService: _teamService,
-          onShowProofImage: (url) => _showProofImageDialog(context, url),
-          onAutoCompleted: (mId) {
-            if (mounted) setState(() => _completedMatchIds.add(mId));
-          },
-        );
+    return RefreshIndicator(
+      color: const Color(0xFFFF2D55),
+      backgroundColor: ThemeService.card,
+      onRefresh: () async {
+        await _liveStreamService.fetchActiveLiveStreams();
       },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+        children: [
+          // 1. Go Live Studio Banner (Verified Blue Tick Host Gate)
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: ThemeService.card,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: const Color(0xFFFF2D55).withOpacity(0.5),
+                width: 1.2,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF2D55),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.sensors_rounded,
+                            color: Colors.white,
+                            size: 13,
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'LIVE STUDIO',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        activeLiveStreams.isEmpty
+                            ? 'Live Gaming Broadcasts'
+                            : '${activeLiveStreams.length} Active Live ${activeLiveStreams.length == 1 ? 'Stream' : 'Streams'}',
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 14.5,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFFF2D55),
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        minimumSize: const Size(0, 36),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                      ),
+                      onPressed: () => openVerifiedGoLiveStudio(context),
+                      icon: const Icon(Icons.videocam_rounded, size: 16),
+                      label: const Text(
+                        'Go Live',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.verified_rounded,
+                      color: Color(0xFF1877F2),
+                      size: 15,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        isVerifiedHost
+                            ? 'Your Verified (Blue Tick) account can host live streams anytime!'
+                            : 'Verified (Blue Tick) accounts can host live streams • Everyone can watch & chat live.',
+                        style: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (!isVerifiedHost)
+                      TextButton(
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const VerificationScreen(),
+                            ),
+                          );
+                        },
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text(
+                          'Get Blue Tick',
+                          style: TextStyle(
+                            color: Color(0xFF1877F2),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // 2. Active Team Battle Rooms (if user's team has an active match)
+          if (myActiveMatches.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                const Icon(
+                  Icons.local_fire_department_rounded,
+                  color: Color(0xFFFF4655),
+                  size: 18,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'Active Team Battles (${myActiveMatches.length})',
+                  style: TextStyle(
+                    color: ThemeService.textPrimary,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 14,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ...myActiveMatches.map(
+              (match) => _ActiveMatchBothTeamsBanner(
+                key: ValueKey(
+                  match["id"]?.toString() ?? UniqueKey().toString(),
+                ),
+                match: match,
+                myTeamId: myTeamId,
+                myTeamUuid: myTeamUuid,
+                myTeamName: myTeamName,
+                teamService: _teamService,
+                onShowProofImage: (url) => _showProofImageDialog(context, url),
+                onAutoCompleted: (mId) {
+                  if (mounted) setState(() => _completedMatchIds.add(mId));
+                },
+              ),
+            ),
+          ],
+
+          // 3. Game Category Filter Chips for Live Streams
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: liveFilters.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, idx) {
+                final cat = liveFilters[idx];
+                final isSelected = cat == _selectedLiveStreamGameFilter;
+                return GestureDetector(
+                  onTap: () =>
+                      setState(() => _selectedLiveStreamGameFilter = cat),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 13,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? const Color(0xFFFF2D55)
+                          : ThemeService.card,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: isSelected
+                            ? const Color(0xFFFF2D55)
+                            : ThemeService.border,
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      cat,
+                      style: TextStyle(
+                        color: isSelected
+                            ? Colors.white
+                            : ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // 4. Active Live Streams Grid or Empty Live State
+          if (filteredStreams.isEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 32),
+              decoration: BoxDecoration(
+                color: ThemeService.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: ThemeService.border),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF2D55).withOpacity(0.14),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.sensors_rounded,
+                      color: Color(0xFFFF2D55),
+                      size: 38,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    _selectedLiveStreamGameFilter == 'All'
+                        ? 'No Live Streams Right Now'
+                        : 'No $_selectedLiveStreamGameFilter Streams Live',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Verified (Blue Tick) gamers can tap "Go Live" to broadcast real-time gameplay and notify their Squad & Allies.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: ThemeService.textSecondary,
+                      fontSize: 12.5,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFFF2D55),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 11,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => openVerifiedGoLiveStudio(context),
+                    icon: const Icon(Icons.videocam_rounded, size: 18),
+                    label: const Text(
+                      'Start Live Stream',
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.72,
+              ),
+              itemCount: filteredStreams.length,
+              itemBuilder: (context, index) {
+                final stream = filteredStreams[index];
+                return _buildLiveTabStreamCard(stream);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiveTabStreamCard(LiveStreamModel stream) {
+    final thumb = stream.thumbnailUrl.isNotEmpty
+        ? stream.thumbnailUrl
+        : stream.hostAvatar;
+
+    return GestureDetector(
+      onTap: () => _openWatchLiveStream(stream),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (thumb.isNotEmpty && thumb.startsWith('https://'))
+              CachedNetworkImage(
+                imageUrl: thumb,
+                fit: BoxFit.cover,
+                errorWidget: (_, __, ___) => _buildLiveStreamFallbackBg(),
+              )
+            else
+              _buildLiveStreamFallbackBg(),
+            Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withOpacity(0.55),
+                    Colors.transparent,
+                    Colors.black.withOpacity(0.88),
+                  ],
+                  stops: const [0.0, 0.45, 1.0],
+                ),
+              ),
+            ),
+            Positioned(
+              top: 10,
+              left: 10,
+              right: 10,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF2D55),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.sensors_rounded,
+                          color: Colors.white,
+                          size: 11,
+                        ),
+                        SizedBox(width: 3),
+                        Text(
+                          'LIVE',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.remove_red_eye_rounded,
+                          color: Colors.white,
+                          size: 11,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          '${stream.viewerCount}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              left: 10,
+              right: 10,
+              bottom: 10,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF00FF88).withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(
+                        color: const Color(0xFF00FF88).withOpacity(0.6),
+                        width: 0.7,
+                      ),
+                    ),
+                    child: Text(
+                      stream.gameName,
+                      style: const TextStyle(
+                        color: Color(0xFF00FF88),
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    stream.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                      height: 1.25,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      GamerAvatar(
+                        photoUrl: stream.hostAvatar,
+                        displayName: stream.hostName,
+                        radius: 12,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          stream.hostName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      const Icon(
+                        Icons.verified_rounded,
+                        color: Color(0xFF1877F2),
+                        size: 13,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveStreamFallbackBg() {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF1E293B),
+            Color(0xFF0F172A),
+          ],
+        ),
+      ),
+      child: const Center(
+        child: Icon(
+          Icons.live_tv_rounded,
+          color: Colors.white24,
+          size: 44,
+        ),
+      ),
     );
   }
 }

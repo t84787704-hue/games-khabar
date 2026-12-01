@@ -77,7 +77,14 @@ CREATE POLICY "Host can create own live stream"
     ON public.live_streams
     FOR INSERT
     TO authenticated
-    WITH CHECK (auth.uid() = host_id);
+    WITH CHECK (
+        auth.uid() = host_id
+        AND EXISTS (
+            SELECT 1 FROM public.users u
+            WHERE (u.id::text = auth.uid()::text OR u.uid::text = auth.uid()::text)
+              AND (COALESCE(u.is_verified, false) = true OR LOWER(COALESCE(u.blue_tick_status, '')) = 'approved')
+        )
+    );
 
 DROP POLICY IF EXISTS "Host can update or end own live stream" ON public.live_streams;
 CREATE POLICY "Host can update or end own live stream"

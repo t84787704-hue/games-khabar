@@ -4,11 +4,11 @@
 //
 // Provides:
 //   1. `LiveStreamsFeedBanner`: Compact TikTok / YouTube Live horizontal
-//      discovery bar shown at the top of the Home Feed with a "Go Live"
-//      action and active live stream cards.
+//      discovery bar with a Verified-only "Go Live" action and active live
+//      stream cards.
 //   2. `LiveStreamsDiscoveryScreen`: Full discovery screen filtering active
 //      live streams by game category with live viewer counters, host avatars,
-//      stream titles, and instant "Go Live" / "Watch Live" actions.
+//      stream titles, and Verified-only "Go Live" / public "Watch Live" actions.
 // ============================================================================
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -18,16 +18,114 @@ import '../services/live_stream_service.dart';
 import '../services/theme_service.dart';
 import '../widgets/gamer_avatar.dart';
 import 'live_stream_room_screen.dart';
+import 'verification_screen.dart';
 
-class LiveStreamsFeedBanner extends StatelessWidget {
-  const LiveStreamsFeedBanner({super.key});
+/// Shared helper to gate "Go Live" behind Verified (Blue Tick) status.
+/// Non-verified users see a clear explanation modal with a direct button to
+/// open `VerificationScreen`, while still being able to watch any live stream.
+Future<void> openVerifiedGoLiveStudio(BuildContext context) async {
+  final liveService = LiveStreamService();
+  final verified = await liveService.checkCanCurrentUserGoLive();
+  if (!context.mounted) return;
 
-  void _openGoLive(BuildContext context) {
+  if (verified) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => const LiveStreamRoomScreen(isHost: true),
       ),
     );
+    return;
+  }
+
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xFF161B26),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: const Color(0xFF1877F2).withOpacity(0.6),
+          width: 1.2,
+        ),
+      ),
+      title: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1877F2).withOpacity(0.16),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.verified_rounded,
+              color: Color(0xFF1877F2),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Verified Blue Tick Required',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w900,
+                fontSize: 16.5,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: const Text(
+        'Only Verified (Blue Tick) accounts can host a live stream. You can still watch and chat in any active live stream!',
+        style: TextStyle(
+          color: Colors.white70,
+          fontSize: 13.5,
+          height: 1.4,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text(
+            'Close',
+            style: TextStyle(
+              color: Colors.white70,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF1877F2),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          onPressed: () {
+            Navigator.pop(ctx);
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => const VerificationScreen(),
+              ),
+            );
+          },
+          icon: const Icon(Icons.verified_rounded, size: 16),
+          label: const Text(
+            'Get Blue Tick',
+            style: TextStyle(fontWeight: FontWeight.w900),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class LiveStreamsFeedBanner extends StatelessWidget {
+  const LiveStreamsFeedBanner({super.key});
+
+  void _openGoLive(BuildContext context) {
+    openVerifiedGoLiveStudio(context);
   }
 
   void _openWatchLive(BuildContext context, LiveStreamModel stream) {
@@ -256,15 +354,27 @@ class LiveStreamsFeedBanner extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text(
-                    stream.hostName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: ThemeService.textPrimary,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 12.5,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          stream.hostName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      const Icon(
+                        Icons.verified_rounded,
+                        color: Color(0xFF1877F2),
+                        size: 13,
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -324,11 +434,7 @@ class _LiveStreamsDiscoveryScreenState
       ];
 
   void _openGoLive() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => const LiveStreamRoomScreen(isHost: true),
-      ),
-    );
+    openVerifiedGoLiveStudio(context);
   }
 
   void _openWatchLive(LiveStreamModel stream) {
@@ -421,7 +527,7 @@ class _LiveStreamsDiscoveryScreenState
           ),
           body: Column(
             children: [
-              // Game Category Filter Bar
+              // High-Contrast Game Category Filter Bar
               Container(
                 height: 50,
                 padding: const EdgeInsets.symmetric(vertical: 8),
@@ -433,21 +539,36 @@ class _LiveStreamsDiscoveryScreenState
                   itemBuilder: (context, idx) {
                     final cat = _filters[idx];
                     final isSelected = cat == _selectedFilter;
-                    return ChoiceChip(
-                      label: Text(cat),
-                      selected: isSelected,
-                      selectedColor: const Color(0xFFFF2D55),
-                      backgroundColor: ThemeService.card,
-                      labelStyle: TextStyle(
-                        color: isSelected
-                            ? Colors.white
-                            : ThemeService.textPrimary,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 12,
+                    return GestureDetector(
+                      onTap: () => setState(() => _selectedFilter = cat),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? const Color(0xFFFF2D55)
+                              : ThemeService.card,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: isSelected
+                                ? const Color(0xFFFF2D55)
+                                : ThemeService.border,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          cat,
+                          style: TextStyle(
+                            color: isSelected
+                                ? Colors.white
+                                : ThemeService.textPrimary,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        ),
                       ),
-                      onSelected: (_) {
-                        setState(() => _selectedFilter = cat);
-                      },
                     );
                   },
                 ),
@@ -601,7 +722,7 @@ class _LiveStreamsDiscoveryScreenState
               ),
             ),
 
-            // Bottom Info: Host Avatar, Name, Stream Title & Game Badge
+            // Bottom Info: Host Avatar, Name (with Blue Tick), Stream Title & Single Selected Game Badge
             Positioned(
               left: 10,
               right: 10,
@@ -651,7 +772,7 @@ class _LiveStreamsDiscoveryScreenState
                         radius: 12,
                       ),
                       const SizedBox(width: 6),
-                      Expanded(
+                      Flexible(
                         child: Text(
                           stream.hostName,
                           maxLines: 1,
@@ -662,6 +783,12 @@ class _LiveStreamsDiscoveryScreenState
                             fontWeight: FontWeight.w700,
                           ),
                         ),
+                      ),
+                      const SizedBox(width: 3),
+                      const Icon(
+                        Icons.verified_rounded,
+                        color: Color(0xFF1877F2),
+                        size: 13,
                       ),
                     ],
                   ),
@@ -726,7 +853,7 @@ class _LiveStreamsDiscoveryScreenState
             ),
             const SizedBox(height: 6),
             Text(
-              'Be the first to start a live gaming broadcast and notify your Squad & Allies!',
+              'Verified (Blue Tick) gamers can start a live gaming broadcast and notify their Squad & Allies! Everyone can watch live streams.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: ThemeService.textSecondary,
