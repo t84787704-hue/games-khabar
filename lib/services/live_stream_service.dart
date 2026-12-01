@@ -381,15 +381,19 @@ class LiveStreamService {
 
   /// Announces when a viewer joins the live stream chat overlay.
   Future<void> sendViewerJoinedNotice(String streamId) async {
-    await sendStreamMessage(
-      streamId: streamId,
-      message: 'joined the live stream 👋',
-      messageType: 'join',
-    );
+    try {
+      await sendStreamMessage(
+        streamId: streamId,
+        message: 'joined the live stream 👋',
+        messageType: 'join',
+      );
+    } catch (_) {}
   }
 
-  /// Inserts a message into `public.stream_messages` for real-time live chat.
-  Future<void> sendStreamMessage({
+  /// Inserts a message into `public.stream_messages` for real-time live chat
+  /// and returns the created `StreamMessageModel` so the caller can render it
+  /// immediately without waiting for the realtime round-trip.
+  Future<StreamMessageModel> sendStreamMessage({
     required String streamId,
     required String message,
     String messageType = 'chat',
@@ -397,31 +401,104 @@ class LiveStreamService {
     final cleanStreamId = streamId.trim();
     final cleanMsg = message.trim();
     final rawUid = currentUserId;
-    if (cleanStreamId.isEmpty || cleanMsg.isEmpty || rawUid.isEmpty) return;
+    if (cleanStreamId.isEmpty) {
+      throw Exception('Live stream room is not ready yet.');
+    }
+    if (cleanMsg.isEmpty) {
+      throw Exception('Please enter a message.');
+    }
+    if (rawUid.isEmpty) {
+      throw Exception('Please sign in to chat in live streams.');
+    }
 
     final senderUuid = SupabaseService.toUuid(rawUid);
     final senderName = currentUsername;
     final senderAvatar = currentUserAvatar;
-    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final nowUtc = DateTime.now().toUtc();
+    final nowIso = nowUtc.toIso8601String();
 
+    _profileCache[senderUuid] = {
+      'id': senderUuid,
+      'username': senderName,
+      'avatar_url': senderAvatar,
+    };
+
+    Map<String, dynamic>? inserted;
     try {
-      await SupabaseService.client.from('stream_messages').insert({
-        'stream_id': cleanStreamId,
-        'sender_id': senderUuid,
-        'sender_name': senderName,
-        'sender_avatar': senderAvatar,
-        'message': cleanMsg,
-        'message_type': messageType,
-        'created_at': nowIso,
-      });
+      inserted = await SupabaseService.client
+          .from('stream_messages')
+          .insert({
+            'stream_id': cleanStreamId,
+            'sender_id': senderUuid,
+            'sender_name': senderName,
+            'sender_avatar': senderAvatar,
+            'message': cleanMsg,
+            'message_type': messageType,
+            'created_at': nowIso,
+          })
+          .select()
+          .maybeSingle();
     } catch (_) {
       // Minimal schema fallback if optional sender_name/message_type columns aren't migrated yet
-      await SupabaseService.client.from('stream_messages').insert({
-        'stream_id': cleanStreamId,
-        'sender_id': senderUuid,
-        'message': messageType == 'reaction' ? '❤️' : cleanMsg,
-        'created_at': nowIso,
-      });
+      inserted = await SupabaseService.client
+          .from('stream_messages')
+          .insert({
+            'stream_id': cleanStreamId,
+            'sender_id': senderUuid,
+            'message': messageType == 'reaction' ? '❤️' : cleanMsg,
+            'created_at': nowIso,
+          })
+          .select()
+          .maybeSingle();
+    }
+
+    final rowMap = <String, dynamic>{
+      if (inserted != null) ...inserted,
+      'id': (inserted?['id'] ?? 'msg_${nowUtc.microsecondsSinceEpoch}')
+          .toString(),
+      'stream_id': cleanStreamId,
+      'sender_id': senderUuid,
+      'sender_name':
+          (inserted?['sender_name'] ?? senderName).toString().trim().isNotEmpty
+              ? (inserted?['sender_name'] ?? senderName).toString().trim()
+              : senderName,
+      'sender_avatar': (inserted?['sender_avatar'] ?? senderAvatar)
+          .toString()
+          .trim(),
+      'message': (inserted?['message'] ?? cleanMsg).toString(),
+      'message_type':
+          (inserted?['message_type'] ?? messageType).toString().trim(),
+      'created_at': (inserted?['created_at'] ?? nowIso).toString(),
+    };
+
+    return StreamMessageModel.fromMap(
+      rowMap,
+      senderProfile: _profileCache[senderUuid],
+    );
+  }
+
+  /// Fetches the most recent messages for `streamId` directly from
+  /// `public.stream_messages` (sorted oldest -> newest for chat display).
+  Future<List<StreamMessageModel>> fetchRecentStreamMessages(
+    String streamId,
+  ) async {
+    final cleanId = streamId.trim();
+    if (cleanId.isEmpty) return const <StreamMessageModel>[];
+
+    try {
+      final rows = await SupabaseService.client
+          .from('stream_messages')
+          .select()
+          .eq('stream_id', cleanId)
+          .order('created_at', ascending: false)
+          .limit(120);
+
+      return await _mapRawStreamMessageRows(
+        List<Map<String, dynamic>>.from(rows),
+      );
+    } catch (e) {
+      debugPrint('[LiveStreamService] fetchRecentStreamMessages error: $e');
+      return const <StreamMessageModel>[];
     }
   }
 
@@ -526,47 +603,55 @@ class LiveStreamService {
   }
 
   /// Real-time stream of `public.stream_messages` for a given `stream_id`.
+  /// Queries newest 120 rows (`ascending: false`) so messages are never truncated
+  /// past the 120th row, then sorts them chronologically (`oldest -> newest`) for display.
   Stream<List<StreamMessageModel>> watchStreamMessages(String streamId) {
     final cleanId = streamId.trim();
     return SupabaseService.client
         .from('stream_messages')
         .stream(primaryKey: ['id'])
         .eq('stream_id', cleanId)
-        .order('created_at', ascending: true)
+        .order('created_at', ascending: false)
         .limit(120)
         .asyncMap((rows) async {
       final rawList = List<Map<String, dynamic>>.from(rows);
-      final missingIds = rawList
-          .where((r) => (r['sender_name'] ?? '').toString().trim().isEmpty)
-          .map((r) => (r['sender_id'] ?? '').toString().trim())
-          .where((id) => id.isNotEmpty && !_profileCache.containsKey(id))
-          .toSet();
-
-      if (missingIds.isNotEmpty) {
-        await _hydrateProfilesForIds(missingIds);
-      }
-
-      final messages = rawList.map((r) {
-        final senderId = (r['sender_id'] ?? '').toString().trim();
-        final rawMsg = (r['message'] ?? '').toString();
-        final explicitType = (r['message_type'] ?? '').toString().trim();
-        final inferredType = explicitType.isNotEmpty
-            ? explicitType
-            : (rawMsg == '❤️' || rawMsg == '🔥' || rawMsg == '[HEART]'
-                ? 'reaction'
-                : 'chat');
-        return StreamMessageModel.fromMap(
-          {
-            ...r,
-            'message_type': inferredType,
-          },
-          senderProfile: _profileCache[senderId],
-        );
-      }).toList()
-        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-
-      return messages;
+      return await _mapRawStreamMessageRows(rawList);
     });
+  }
+
+  Future<List<StreamMessageModel>> _mapRawStreamMessageRows(
+    List<Map<String, dynamic>> rawList,
+  ) async {
+    final missingIds = rawList
+        .where((r) => (r['sender_name'] ?? '').toString().trim().isEmpty)
+        .map((r) => (r['sender_id'] ?? '').toString().trim())
+        .where((id) => id.isNotEmpty && !_profileCache.containsKey(id))
+        .toSet();
+
+    if (missingIds.isNotEmpty) {
+      await _hydrateProfilesForIds(missingIds);
+    }
+
+    final messages = rawList.map((r) {
+      final senderId = (r['sender_id'] ?? '').toString().trim();
+      final rawMsg = (r['message'] ?? '').toString();
+      final explicitType = (r['message_type'] ?? '').toString().trim();
+      final inferredType = explicitType.isNotEmpty
+          ? explicitType
+          : (rawMsg == '❤️' || rawMsg == '🔥' || rawMsg == '[HEART]'
+              ? 'reaction'
+              : 'chat');
+      return StreamMessageModel.fromMap(
+        {
+          ...r,
+          'message_type': inferredType,
+        },
+        senderProfile: _profileCache[senderId],
+      );
+    }).toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    return messages;
   }
 
   Future<void> _hydrateProfilesForIds(Set<String> userIds) async {

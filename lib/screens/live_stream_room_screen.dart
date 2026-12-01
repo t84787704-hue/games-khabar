@@ -97,6 +97,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   bool _viewerCountIncremented = false;
   bool _isCheckingVerification = false;
   bool _isHostVerified = true;
+  bool _hasShownMicOffPrompt = false;
+  bool _isShowingMicOffPrompt = false;
   String? _connectionError;
 
   // Realtime subscriptions
@@ -104,6 +106,15 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   StreamSubscription<List<StreamMessageModel>>? _messagesSub;
   List<StreamMessageModel> _messages = <StreamMessageModel>[];
   final Set<String> _animatedReactionMessageIds = <String>{};
+  final Set<String> _toastedMessageIds = <String>{};
+  bool _hasCompletedInitialMessagesLoad = false;
+  bool _isSendingChat = false;
+
+  // Floating/toast chat message overlay state (auto-fades after a few seconds)
+  StreamMessageModel? _floatingChatToastMessage;
+  bool _isFloatingChatToastVisible = false;
+  Timer? _floatingChatToastFadeTimer;
+  Timer? _floatingChatToastClearTimer;
 
   // Floating hearts overlay state
   final List<_FloatingHeart> _floatingHearts = <_FloatingHeart>[];
@@ -135,8 +146,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         '${_liveService.currentUsername} Live • $_selectedGame';
 
     if (widget.isHost) {
+      _isMicMuted = false;
       _verifyHostAndInitPreview();
     } else {
+      // Viewers join with mic off by default and get prompted once to turn it on if desired
+      _isMicMuted = true;
       _initViewerSession();
     }
   }
@@ -175,35 +189,50 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
   }
 
-  Future<bool> _requestCameraAndMicPermissions() async {
+  Future<bool> _requestCameraPermission() async {
     try {
-      final statuses = await [
-        Permission.camera,
-        Permission.microphone,
-      ].request();
-      final camGranted = statuses[Permission.camera]?.isGranted ?? false;
-      final micGranted = statuses[Permission.microphone]?.isGranted ?? false;
-      return camGranted && micGranted;
+      final status = await Permission.camera.request();
+      return status.isGranted;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _requestMicPermission() async {
+    try {
+      final status = await Permission.microphone.request();
+      return status.isGranted;
     } catch (_) {
       return false;
     }
   }
 
   /// Initializes the local front/back camera preview for the Host before going live.
+  /// If microphone permission is not yet granted, still opens the camera preview
+  /// with `_isMicMuted = true` and prompts the user cleanly via the Mic-Off dialog.
   Future<void> _initHostCameraPreview() async {
     setState(() {
       _isPreparingPreview = true;
       _connectionError = null;
     });
 
-    final granted = await _requestCameraAndMicPermissions();
-    if (!granted) {
+    final camGranted = await _requestCameraPermission();
+    final micStatus = await Permission.microphone.status;
+    bool micGranted = micStatus.isGranted;
+    if (!micGranted) {
+      micGranted = await _requestMicPermission();
+    }
+
+    if (!camGranted) {
       if (!mounted) return;
       setState(() {
         _isPreparingPreview = false;
-        _connectionError =
-            'Camera and Microphone permissions are required to Go Live.';
+        _isMicMuted = !micGranted;
+        _connectionError = 'Camera permission is required to Go Live.';
       });
+      if (!micGranted) {
+        _maybeShowMicOffPromptDialog();
+      }
       return;
     }
 
@@ -214,27 +243,42 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           params: VideoParametersPresets.h720_169,
         ),
       );
-      final audioTrack = _localAudioTrack ??
-          await LocalAudioTrack.create(
+
+      LocalAudioTrack? audioTrack = _localAudioTrack;
+      if (micGranted && audioTrack == null) {
+        try {
+          audioTrack = await LocalAudioTrack.create(
             const AudioCaptureOptions(
               noiseSuppression: true,
               echoCancellation: true,
               autoGainControl: true,
             ),
           );
+        } catch (_) {
+          audioTrack = null;
+        }
+      }
 
       if (!mounted) {
         await videoTrack.stop();
-        await audioTrack.stop();
+        await audioTrack?.stop();
         return;
       }
+
+      final bool micCurrentlyOff =
+          !micGranted || audioTrack == null || _isMicMuted;
 
       setState(() {
         _localVideoTrack = videoTrack;
         _localAudioTrack = audioTrack;
+        _isMicMuted = micCurrentlyOff;
         _cameraRenderKeyVersion++;
         _isPreparingPreview = false;
       });
+
+      if (micCurrentlyOff) {
+        _maybeShowMicOffPromptDialog();
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -284,6 +328,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
 
       _activeStream = createdStream;
+      if (mounted) {
+        setState(() {
+          _isBroadcastLive = true;
+        });
+      }
       _bindRealtimeStreams(createdStream.id);
 
       // 2. Request signed LiveKit JWT token from Supabase Edge Function
@@ -335,6 +384,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         _isBroadcastLive = true;
         _isStartingOrJoining = false;
       });
+      _maybeShowMicOffPromptDialog();
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Host broadcast start error: $e');
       if (!mounted) return;
@@ -345,6 +395,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       });
       if (_activeStream != null) {
         _startElapsedTimer();
+        _maybeShowMicOffPromptDialog();
       }
     }
   }
@@ -354,6 +405,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   /// 2. Increments `viewer_count`.
   /// 3. Fetches a viewer LiveKit token from `create-stream-token` and subscribes
   ///    to the host's real-time video & audio tracks.
+  /// 4. Prompts the viewer once if their microphone is off/muted so they can
+  ///    either turn their mic on or dismiss to keep it off.
   Future<void> _initViewerSession() async {
     setState(() {
       _isStartingOrJoining = true;
@@ -393,6 +446,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       unawaited(_liveService.adjustViewerCount(stream.id, 1));
       unawaited(_liveService.sendViewerJoinedNotice(stream.id));
 
+      // Show one-time mic-off prompt for viewer if their mic is off or permission is not granted
+      _maybeShowMicOffPromptDialog();
+
       // Fetch viewer token from Supabase Edge Function
       final creds = await _liveService.fetchStreamToken(
         roomName: stream.roomName,
@@ -416,6 +472,17 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           autoSubscribe: true,
         ),
       );
+
+      if (!_isMicMuted) {
+        if (_localAudioTrack != null) {
+          try {
+            await room.localParticipant?.publishAudioTrack(_localAudioTrack!);
+          } catch (_) {}
+        }
+        try {
+          await room.localParticipant?.setMicrophoneEnabled(true);
+        } catch (_) {}
+      }
 
       _refreshRemoteHostVideoTrack(room);
 
@@ -492,9 +559,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   void _bindRealtimeStreams(String streamId) {
+    final cleanStreamId = streamId.trim();
+    if (cleanStreamId.isEmpty) return;
+
     _streamStateSub?.cancel();
     _streamStateSub =
-        _liveService.watchSingleLiveStream(streamId).listen((updated) {
+        _liveService.watchSingleLiveStream(cleanStreamId).listen((updated) {
       if (!mounted) return;
       if (updated == null || !updated.isLive) {
         setState(() {
@@ -510,34 +580,178 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       });
     });
 
-    _messagesSub?.cancel();
-    _messagesSub =
-        _liveService.watchStreamMessages(streamId).listen((incoming) {
-      if (!mounted) return;
+    _hasCompletedInitialMessagesLoad = false;
+    unawaited(_loadInitialMessagesForStream(cleanStreamId));
 
-      // Spawn floating heart animation for any new reaction messages
-      for (final msg in incoming) {
-        if (msg.isReaction && _animatedReactionMessageIds.add(msg.id)) {
+    _messagesSub?.cancel();
+    _messagesSub = _liveService.watchStreamMessages(cleanStreamId).listen(
+      (incoming) {
+        if (!mounted) return;
+        _processIncomingStreamMessages(
+          incoming,
+          isRealtimeSnapshot: true,
+        );
+      },
+      onError: (Object err) {
+        debugPrint('[LiveStreamRoomScreen] watchStreamMessages error: $err');
+      },
+    );
+  }
+
+  Future<void> _loadInitialMessagesForStream(String streamId) async {
+    final fetched = await _liveService.fetchRecentStreamMessages(streamId);
+    if (!mounted) return;
+    _processIncomingStreamMessages(
+      fetched,
+      isRealtimeSnapshot: false,
+    );
+  }
+
+  void _processIncomingStreamMessages(
+    List<StreamMessageModel> incoming, {
+    required bool isRealtimeSnapshot,
+  }) {
+    if (!mounted) return;
+
+    final bool wasInitialLoad = !_hasCompletedInitialMessagesLoad;
+    _hasCompletedInitialMessagesLoad = true;
+
+    // 1. Spawn floating heart animations for any new reaction messages
+    for (final msg in incoming) {
+      if (msg.isReaction && _animatedReactionMessageIds.add(msg.id)) {
+        if (!wasInitialLoad) {
           _spawnFloatingHeart();
         }
       }
+    }
 
-      final visibleMessages =
-          incoming.where((m) => !m.isReaction).toList(growable: false);
+    // 2. Merge visible chat/join messages with any locally appended messages
+    //    so optimistic/just-sent messages never flicker or disappear before the
+    //    Realtime stream emits them.
+    final incomingVisible =
+        incoming.where((m) => !m.isReaction).toList(growable: false);
 
+    final Map<String, StreamMessageModel> mergedById =
+        <String, StreamMessageModel>{};
+
+    for (final existing in _messages) {
+      if (!existing.isReaction) {
+        mergedById[existing.id] = existing;
+      }
+    }
+
+    StreamMessageModel? newestUntoastedMsg;
+    for (final msg in incomingVisible) {
+      // Remove any temporary optimistic duplicate with same sender & message text within 8s
+      mergedById.removeWhere((key, existingVal) {
+        if (key == msg.id) return false;
+        final isTempOrDifferent = key.startsWith('temp_') ||
+            (existingVal.senderId == msg.senderId &&
+                existingVal.message == msg.message &&
+                (existingVal.createdAt.difference(msg.createdAt).inSeconds)
+                        .abs() <=
+                    8);
+        return isTempOrDifferent;
+      });
+
+      mergedById[msg.id] = msg;
+
+      if (_toastedMessageIds.add(msg.id)) {
+        newestUntoastedMsg = msg;
+      }
+    }
+
+    final mergedList = mergedById.values.toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    setState(() {
+      _messages = mergedList;
+    });
+
+    // 3. Show floating/toast chat pill for newly received or sent messages
+    //    (or the latest message on initial join if recent within 25 seconds)
+    if (newestUntoastedMsg != null) {
+      final ageSeconds = DateTime.now()
+          .toUtc()
+          .difference(newestUntoastedMsg.createdAt.toUtc())
+          .inSeconds
+          .abs();
+      if (!wasInitialLoad || (isRealtimeSnapshot && ageSeconds <= 25)) {
+        _showFloatingChatMessageToast(newestUntoastedMsg);
+      }
+    }
+
+    _scrollToLatestChatMessage();
+  }
+
+  void _appendLocalStreamMessageAndToast(StreamMessageModel msg) {
+    if (!mounted) return;
+    _toastedMessageIds.add(msg.id);
+
+    final Map<String, StreamMessageModel> mergedById =
+        <String, StreamMessageModel>{
+      for (final existing in _messages)
+        if (!existing.isReaction) existing.id: existing,
+    };
+
+    // Replace any matching optimistic entry
+    mergedById.removeWhere((key, existingVal) {
+      if (key == msg.id) return false;
+      return key.startsWith('temp_') &&
+          existingVal.senderId == msg.senderId &&
+          existingVal.message == msg.message;
+    });
+
+    mergedById[msg.id] = msg;
+
+    final updatedList = mergedById.values.toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    setState(() {
+      _messages = updatedList;
+    });
+
+    _showFloatingChatMessageToast(msg);
+    _scrollToLatestChatMessage();
+  }
+
+  void _showFloatingChatMessageToast(StreamMessageModel msg) {
+    if (!mounted || msg.isReaction) return;
+
+    _floatingChatToastFadeTimer?.cancel();
+    _floatingChatToastClearTimer?.cancel();
+
+    setState(() {
+      _floatingChatToastMessage = msg;
+      _isFloatingChatToastVisible = true;
+    });
+
+    _floatingChatToastFadeTimer = Timer(const Duration(milliseconds: 3400), () {
+      if (!mounted) return;
       setState(() {
-        _messages = visibleMessages;
+        _isFloatingChatToastVisible = false;
       });
+    });
 
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_chatScrollController.hasClients) {
-          _chatScrollController.animateTo(
-            _chatScrollController.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOut,
-          );
-        }
+    _floatingChatToastClearTimer =
+        Timer(const Duration(milliseconds: 3900), () {
+      if (!mounted) return;
+      setState(() {
+        _floatingChatToastMessage = null;
       });
+    });
+  }
+
+  void _scrollToLatestChatMessage() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_chatScrollController.hasClients) {
+        _chatScrollController.animateTo(
+          _chatScrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
     });
   }
 
@@ -650,20 +864,228 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
   }
 
-  /// Toggles Host microphone mute/unmute.
-  Future<void> _toggleMicMute() async {
-    HapticFeedback.selectionClick();
-    final nextMuted = !_isMicMuted;
+  /// Checks if the user's microphone is off/muted (or mic permission is not granted)
+  /// when starting or joining a live stream, and shows a clean one-time popup
+  /// prompting them to turn their mic on or keep it off (without spamming in a loop).
+  Future<void> _maybeShowMicOffPromptDialog() async {
+    if (!mounted ||
+        _hasShownMicOffPrompt ||
+        _isShowingMicOffPrompt ||
+        _isStreamEnded) {
+      return;
+    }
+
+    bool micPermissionGranted = false;
     try {
-      if (nextMuted) {
-        await _localAudioTrack?.mute();
+      final status = await Permission.microphone.status;
+      micPermissionGranted = status.isGranted;
+    } catch (_) {}
+
+    final bool isMicOffOrUnpermitted =
+        _isMicMuted || !micPermissionGranted || _localAudioTrack == null;
+    if (!isMicOffOrUnpermitted) return;
+
+    _hasShownMicOffPrompt = true;
+    _isShowingMicOffPrompt = true;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || _isStreamEnded) {
+        _isShowingMicOffPrompt = false;
+        return;
+      }
+
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF161B26),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(
+              color: const Color(0xFFFF2D55).withOpacity(0.65),
+              width: 1.2,
+            ),
+          ),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFF2D55).withOpacity(0.18),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.mic_off_rounded,
+                  color: Color(0xFFFF2D55),
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'Your Microphone is Off',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 17,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            widget.isHost
+                ? 'Your microphone is currently muted or turned off. Turn your mic on so viewers can hear your live voice and game commentary!'
+                : 'Your microphone is currently muted. Would you like to turn your mic on for this live stream, or keep it off?',
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 13.5,
+              height: 1.4,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text(
+                'Keep Mic Off',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF00FF88),
+                foregroundColor: const Color(0xFF0B0E14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+              ),
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await _turnMicrophoneOn();
+              },
+              icon: const Icon(Icons.mic_rounded, size: 18),
+              label: const Text(
+                'Turn Mic On',
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      _isShowingMicOffPrompt = false;
+    });
+  }
+
+  /// Requests microphone permission if needed, creates/unmutes the local
+  /// LiveKit audio track, and enables the microphone on the connected room.
+  Future<bool> _turnMicrophoneOn() async {
+    HapticFeedback.selectionClick();
+
+    bool granted = false;
+    try {
+      final currentStatus = await Permission.microphone.status;
+      if (currentStatus.isGranted) {
+        granted = true;
+      } else {
+        final req = await Permission.microphone.request();
+        granted = req.isGranted;
+        if (!granted && req.isPermanentlyDenied && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Microphone permission is disabled. Enable it in App Settings to speak.',
+              ),
+              backgroundColor: Colors.redAccent,
+              action: SnackBarAction(
+                label: 'Settings',
+                textColor: Colors.white,
+                onPressed: openAppSettings,
+              ),
+            ),
+          );
+          return false;
+        }
+      }
+    } catch (_) {}
+
+    if (!granted) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Microphone permission is required to turn on your mic.'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return false;
+    }
+
+    try {
+      if (_localAudioTrack == null) {
+        _localAudioTrack = await LocalAudioTrack.create(
+          const AudioCaptureOptions(
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
+          ),
+        );
       } else {
         await _localAudioTrack?.unmute();
       }
-      await _room?.localParticipant?.setMicrophoneEnabled(!nextMuted);
+
+      if (_room?.localParticipant != null) {
+        if (_localAudioTrack != null) {
+          try {
+            await _room!.localParticipant!.publishAudioTrack(_localAudioTrack!);
+          } catch (_) {}
+        }
+        try {
+          await _room!.localParticipant!.setMicrophoneEnabled(true);
+        } catch (_) {}
+      }
+
+      if (mounted) {
+        setState(() {
+          _isMicMuted = false;
+        });
+      }
+      return true;
+    } catch (e) {
+      debugPrint('[LiveStreamRoomScreen] _turnMicrophoneOn error: $e');
+      if (mounted) {
+        setState(() {
+          _isMicMuted = false;
+        });
+      }
+      return false;
+    }
+  }
+
+  /// Toggles microphone mute/unmute for both Host and Viewers.
+  Future<void> _toggleMicMute() async {
+    HapticFeedback.selectionClick();
+    if (_isMicMuted) {
+      await _turnMicrophoneOn();
+      return;
+    }
+
+    try {
+      await _localAudioTrack?.mute();
+      await _room?.localParticipant?.setMicrophoneEnabled(false);
     } catch (_) {}
     if (mounted) {
-      setState(() => _isMicMuted = nextMuted);
+      setState(() => _isMicMuted = true);
     }
   }
 
@@ -702,23 +1124,70 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
   Future<void> _handleSendChat() async {
     final text = _chatController.text.trim();
-    final streamId = _activeStream?.id ?? '';
-    if (text.isEmpty || streamId.isEmpty) return;
+    if (text.isEmpty || _isSendingChat) return;
 
+    final streamId = (_activeStream?.id ?? widget.streamId ?? '').trim();
+    if (streamId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Live stream chat will be ready as soon as the stream connects.',
+          ),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
+    // Clear the input field immediately and show an optimistic chat bubble + floating toast
     _chatController.clear();
     HapticFeedback.lightImpact();
 
+    final tempId = 'temp_${DateTime.now().microsecondsSinceEpoch}';
+    final optimisticMsg = StreamMessageModel(
+      id: tempId,
+      streamId: streamId,
+      senderId: _liveService.currentUserId,
+      senderName: _liveService.currentUsername,
+      senderAvatar: _liveService.currentUserAvatar,
+      message: text,
+      messageType: 'chat',
+      createdAt: DateTime.now().toUtc(),
+    );
+
+    setState(() {
+      _isSendingChat = true;
+    });
+    _appendLocalStreamMessageAndToast(optimisticMsg);
+
     try {
-      await _liveService.sendStreamMessage(
+      final createdMsg = await _liveService.sendStreamMessage(
         streamId: streamId,
         message: text,
         messageType: 'chat',
       );
+      if (!mounted) return;
+      setState(() {
+        _isSendingChat = false;
+      });
+      _appendLocalStreamMessageAndToast(createdMsg);
     } catch (e) {
       if (!mounted) return;
+      // Remove optimistic message and restore text so user doesn't lose their message
+      setState(() {
+        _isSendingChat = false;
+        _messages = _messages.where((m) => m.id != tempId).toList();
+      });
+      if (_chatController.text.trim().isEmpty) {
+        _chatController.text = text;
+        _chatController.selection = TextSelection.fromPosition(
+          TextPosition(offset: _chatController.text.length),
+        );
+      }
+      final errMsg = e.toString().replaceFirst('Exception: ', '');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Could not send message: $e'),
+          content: Text('Could not send message: $errMsg'),
           backgroundColor: Colors.redAccent,
         ),
       );
@@ -821,6 +1290,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     _hasCleanedUp = true;
 
     _durationTimer?.cancel();
+    _floatingChatToastFadeTimer?.cancel();
+    _floatingChatToastClearTimer?.cancel();
     _streamStateSub?.cancel();
     _messagesSub?.cancel();
 
@@ -1795,18 +2266,122 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     );
   }
 
-  /// Transparent scrolling live chat overlay, message input box, host camera/mic
-  /// controls, and floating heart reaction button.
+  /// Transparent scrolling live chat overlay, auto-fading floating chat message toast,
+  /// message input box, host camera/mic controls, and floating heart reaction button.
   Widget _buildLiveBottomChatAndControlsOverlay() {
+    final toastMsg = _floatingChatToastMessage;
+    final hostId = _activeStream?.hostId ?? '';
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Scrolling Transparent Live Chat Overlay
+          // 1. Auto-fading Floating Chat Message Toast near the chat overlay area
+          if (toastMsg != null)
+            AnimatedOpacity(
+              opacity: _isFloatingChatToastVisible ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 360),
+              curve: Curves.easeInOut,
+              child: AnimatedSlide(
+                offset: _isFloatingChatToastVisible
+                    ? Offset.zero
+                    : const Offset(0, 0.18),
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.of(context).size.width * 0.84,
+                  ),
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        const Color(0xFF161B26).withOpacity(0.95),
+                        const Color(0xFF0F172A).withOpacity(0.92),
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: toastMsg.senderId == hostId
+                          ? const Color(0xFFFF2D55)
+                          : const Color(0xFF00FF88).withOpacity(0.85),
+                      width: 1.2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: (toastMsg.senderId == hostId
+                                ? const Color(0xFFFF2D55)
+                                : const Color(0xFF00FF88))
+                            .withOpacity(0.28),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      GamerAvatar(
+                        photoUrl: toastMsg.senderAvatar,
+                        displayName: toastMsg.senderName,
+                        radius: 12,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: RichText(
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          text: TextSpan(
+                            children: [
+                              if (toastMsg.senderId == hostId)
+                                const WidgetSpan(
+                                  alignment: PlaceholderAlignment.middle,
+                                  child: Padding(
+                                    padding: EdgeInsets.only(right: 4),
+                                    child: Icon(
+                                      Icons.sensors_rounded,
+                                      color: Color(0xFFFF2D55),
+                                      size: 13,
+                                    ),
+                                  ),
+                                ),
+                              TextSpan(
+                                text: '${toastMsg.senderName}: ',
+                                style: TextStyle(
+                                  color: toastMsg.senderId == hostId
+                                      ? const Color(0xFFFF2D55)
+                                      : const Color(0xFF00FF88),
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                              TextSpan(
+                                text: toastMsg.message,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          // 2. Scrolling Transparent Live Chat Overlay
           SizedBox(
-            height: 210,
+            height: 200,
             width: MediaQuery.of(context).size.width * 0.78,
             child: _messages.isEmpty
                 ? Align(
@@ -1841,7 +2416,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                           Colors.black,
                           Colors.black,
                         ],
-                        stops: [0.0, 0.18, 1.0],
+                        stops: [0.0, 0.16, 1.0],
                       ).createShader(rect);
                     },
                     blendMode: BlendMode.dstIn,
@@ -1852,7 +2427,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                       itemBuilder: (context, index) {
                         final msg = _messages[index];
                         final isHostSender =
-                            msg.senderId == (_activeStream?.hostId ?? '');
+                            hostId.isNotEmpty && msg.senderId == hostId;
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 6),
                           child: Align(
@@ -1863,56 +2438,72 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                                 vertical: 6,
                               ),
                               decoration: BoxDecoration(
-                                color: Colors.black.withOpacity(0.48),
+                                color: Colors.black.withOpacity(0.55),
                                 borderRadius: BorderRadius.circular(14),
-                                border: isHostSender
-                                    ? Border.all(
-                                        color: const Color(0xFFFF2D55)
-                                            .withOpacity(0.6),
-                                        width: 0.9,
-                                      )
-                                    : null,
-                              ),
-                              child: RichText(
-                                text: TextSpan(
-                                  children: [
-                                    if (isHostSender)
-                                      const WidgetSpan(
-                                        alignment: PlaceholderAlignment.middle,
-                                        child: Padding(
-                                          padding: EdgeInsets.only(right: 4),
-                                          child: Icon(
-                                            Icons.sensors_rounded,
-                                            color: Color(0xFFFF2D55),
-                                            size: 13,
-                                          ),
-                                        ),
-                                      ),
-                                    TextSpan(
-                                      text: '${msg.senderName}: ',
-                                      style: TextStyle(
-                                        color: isHostSender
-                                            ? const Color(0xFFFF2D55)
-                                            : const Color(0xFF00FF88),
-                                        fontWeight: FontWeight.w900,
-                                        fontSize: 12.5,
-                                      ),
-                                    ),
-                                    TextSpan(
-                                      text: msg.message,
-                                      style: TextStyle(
-                                        color: msg.isJoinNotice
-                                            ? Colors.white70
-                                            : Colors.white,
-                                        fontStyle: msg.isJoinNotice
-                                            ? FontStyle.italic
-                                            : FontStyle.normal,
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ],
+                                border: Border.all(
+                                  color: isHostSender
+                                      ? const Color(0xFFFF2D55)
+                                          .withOpacity(0.65)
+                                      : Colors.white12,
+                                  width: 0.9,
                                 ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  GamerAvatar(
+                                    photoUrl: msg.senderAvatar,
+                                    displayName: msg.senderName,
+                                    radius: 10,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: RichText(
+                                      text: TextSpan(
+                                        children: [
+                                          if (isHostSender)
+                                            const WidgetSpan(
+                                              alignment:
+                                                  PlaceholderAlignment.middle,
+                                              child: Padding(
+                                                padding:
+                                                    EdgeInsets.only(right: 4),
+                                                child: Icon(
+                                                  Icons.sensors_rounded,
+                                                  color: Color(0xFFFF2D55),
+                                                  size: 13,
+                                                ),
+                                              ),
+                                            ),
+                                          TextSpan(
+                                            text: '${msg.senderName}: ',
+                                            style: TextStyle(
+                                              color: isHostSender
+                                                  ? const Color(0xFFFF2D55)
+                                                  : const Color(0xFF00FF88),
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 12.5,
+                                            ),
+                                          ),
+                                          TextSpan(
+                                            text: msg.message,
+                                            style: TextStyle(
+                                              color: msg.isJoinNotice
+                                                  ? Colors.white70
+                                                  : Colors.white,
+                                              fontStyle: msg.isJoinNotice
+                                                  ? FontStyle.italic
+                                                  : FontStyle.normal,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
@@ -1923,17 +2514,17 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           ),
           const SizedBox(height: 6),
 
-          // Bottom Input Bar + Host Controls + Floating Heart Trigger
+          // 3. Bottom Input Bar + Host Controls + Floating Heart Trigger
           Row(
             children: [
               Expanded(
                 child: Container(
                   height: 44,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  padding: const EdgeInsets.only(left: 14, right: 6),
                   decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.55),
+                    color: Colors.black.withOpacity(0.62),
                     borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: Colors.white24, width: 0.9),
+                    border: Border.all(color: Colors.white30, width: 0.9),
                   ),
                   child: Row(
                     children: [
@@ -1957,9 +2548,14 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                           ),
                         ),
                       ),
-                      GestureDetector(
-                        onTap: _handleSendChat,
-                        child: const Icon(
+                      IconButton(
+                        onPressed: _handleSendChat,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
+                        icon: const Icon(
                           Icons.send_rounded,
                           color: Color(0xFF00FF88),
                           size: 20,
@@ -1979,14 +2575,16 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                       : 'Switch to Back Camera',
                   onTap: _flipCamera,
                 ),
-                const SizedBox(width: 6),
-                _buildCircleControlBtn(
-                  icon: _isMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                  tooltip: _isMicMuted ? 'Unmute Mic' : 'Mute Mic',
-                  activeColor:
-                      _isMicMuted ? const Color(0xFFFF2D55) : Colors.black54,
-                  onTap: _toggleMicMute,
-                ),
+              ],
+              const SizedBox(width: 6),
+              _buildCircleControlBtn(
+                icon: _isMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                tooltip: _isMicMuted ? 'Turn Mic On' : 'Mute Mic',
+                activeColor:
+                    _isMicMuted ? const Color(0xFFFF2D55) : Colors.black54,
+                onTap: _toggleMicMute,
+              ),
+              if (widget.isHost) ...[
                 const SizedBox(width: 6),
                 _buildCircleControlBtn(
                   icon: _isCameraOff

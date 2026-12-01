@@ -69,7 +69,10 @@ async function signLiveKitJwt(params: {
   const videoGrant = {
     roomJoin: true,
     room: params.roomName,
-    canPublish: params.isHost,
+    canPublish: true,
+    canPublishSources: params.isHost
+      ? ["camera", "microphone", "screen_share", "screen_share_audio"]
+      : ["microphone"],
     canPublishData: true,
     canSubscribe: true,
     roomCreate: params.isHost,
