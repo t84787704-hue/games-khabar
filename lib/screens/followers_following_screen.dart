@@ -334,58 +334,6 @@ class _SquadAlliesScreenState extends State<SquadAlliesScreen>
               : Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (isOwnProfile) ...[
-                      Tooltip(
-                        message: dmUnlocked
-                            ? 'DM Unlocked (Tap to lock DM for this user)'
-                            : 'DM Locked (Tap to unlock DM for this user)',
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () => _toggleDmPermissionForUser(user),
-                          child: Container(
-                            height: 32,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            decoration: BoxDecoration(
-                              color: dmUnlocked
-                                  ? const Color(0xFF00C853).withOpacity(0.12)
-                                  : Colors.redAccent.withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: dmUnlocked
-                                    ? const Color(0xFF00C853).withOpacity(0.4)
-                                    : Colors.redAccent.withOpacity(0.4),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  dmUnlocked
-                                      ? Icons.lock_open_rounded
-                                      : Icons.lock_outline_rounded,
-                                  size: 14,
-                                  color: dmUnlocked
-                                      ? const Color(0xFF00C853)
-                                      : Colors.redAccent,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  dmUnlocked ? 'DM Open' : 'DM Locked',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: dmUnlocked
-                                        ? const Color(0xFF00C853)
-                                        : Colors.redAccent,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
                     StreamBuilder<bool>(
                       stream: _socialService.isAllyStream(currentUid, effectiveUserId),
                       builder: (context, snap) {

@@ -585,10 +585,15 @@ class _TeamsScreenState extends State<TeamsScreen>
                     );
                     return StreamBuilder<List<LiveStreamModel>>(
                       stream: _liveStreamService.watchActiveLiveStreams(),
-                      initialData: _liveStreamService.activeStreamsNotifier.value,
+                      initialData: _liveStreamService
+                          .sanitizeAndDeduplicateLiveStreams(
+                        _liveStreamService.activeStreamsNotifier.value,
+                      ),
                       builder: (context, liveStreamsSnap) {
-                        final activeLiveStreams =
-                            liveStreamsSnap.data ?? const <LiveStreamModel>[];
+                        final rawLiveStreams = liveStreamsSnap.data ??
+                            _liveStreamService.activeStreamsNotifier.value;
+                        final activeLiveStreams = _liveStreamService
+                            .sanitizeAndDeduplicateLiveStreams(rawLiveStreams);
                         final liveCount =
                             myActiveMatches.length + activeLiveStreams.length;
 
@@ -1154,11 +1159,19 @@ class _TeamsScreenState extends State<TeamsScreen>
     );
   }
 
-  void _openWatchLiveStream(LiveStreamModel stream) {
+  Future<void> _openWatchLiveStream(LiveStreamModel stream) async {
+    if (!stream.isLive ||
+        stream.status.trim().toLowerCase() != 'live' ||
+        _liveStreamService.isStreamEnded(stream.id)) {
+      _liveStreamService.markStreamEndedLocally(stream.id);
+      if (mounted) setState(() {});
+      return;
+    }
+
     final currentUid = _liveStreamService.currentUserId;
     final isOwnStream =
         currentUid.isNotEmpty && currentUid == stream.hostId;
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => LiveStreamRoomScreen(
           isHost: isOwnStream,
@@ -1166,6 +1179,8 @@ class _TeamsScreenState extends State<TeamsScreen>
         ),
       ),
     );
+    await _liveStreamService.fetchActiveLiveStreams();
+    if (mounted) setState(() {});
   }
 
   Widget _buildLiveMatchesTab({
@@ -1179,10 +1194,12 @@ class _TeamsScreenState extends State<TeamsScreen>
       'All',
       ...LiveStreamService.streamGameCategories,
     ];
+    final List<LiveStreamModel> strictlyLiveStreams =
+        _liveStreamService.sanitizeAndDeduplicateLiveStreams(activeLiveStreams);
     final List<LiveStreamModel> filteredStreams =
         _selectedLiveStreamGameFilter == 'All'
-            ? activeLiveStreams
-            : activeLiveStreams
+            ? strictlyLiveStreams
+            : strictlyLiveStreams
                 .where(
                   (s) =>
                       s.gameName.toLowerCase() ==
@@ -1252,9 +1269,9 @@ class _TeamsScreenState extends State<TeamsScreen>
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        activeLiveStreams.isEmpty
+                        strictlyLiveStreams.isEmpty
                             ? 'Live Gaming Broadcasts'
-                            : '${activeLiveStreams.length} Active Live ${activeLiveStreams.length == 1 ? 'Stream' : 'Streams'}',
+                            : '${strictlyLiveStreams.length} Active Live ${strictlyLiveStreams.length == 1 ? 'Stream' : 'Streams'}',
                         style: TextStyle(
                           color: ThemeService.textPrimary,
                           fontWeight: FontWeight.w900,
@@ -1527,6 +1544,7 @@ class _TeamsScreenState extends State<TeamsScreen>
         : stream.hostAvatar;
 
     return GestureDetector(
+      key: ValueKey('live_tab_stream_${stream.id}'),
       onTap: () => _openWatchLiveStream(stream),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(16),

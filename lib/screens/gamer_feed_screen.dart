@@ -1979,6 +1979,9 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
   Future<void> _handlePullToRefresh() async {
     HapticFeedback.mediumImpact();
+    if (mounted) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    }
     try {
       await Future.wait([
         _loadFeed(isPullToRefresh: true),
@@ -1986,29 +1989,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       ]);
       if (mounted) {
         HapticFeedback.lightImpact();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Row(
-              children: [
-                Icon(Icons.check_circle_rounded, color: Color(0xFF00FF88), size: 18),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Latest gaming updates fetched! 🎮',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 2),
-            backgroundColor: ThemeService.card,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-              side: BorderSide(color: ThemeService.border),
-            ),
-          ),
-        );
       }
     } catch (e) {
       debugPrint('[GamerFeed] Pull-to-refresh error: $e');
@@ -2158,6 +2138,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                             margin: const EdgeInsets.all(8),
                             elevation: 0,
                             color: ThemeService.card,
+                            surfaceTintColor: Colors.transparent,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(10),
                               side: BorderSide(color: ThemeService.border),
@@ -2247,7 +2228,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                         key: ValueKey('feed_card_$postId'),
                         margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 0),
                         elevation: 0,
-                        color: isSteamNews ? ThemeService.cardSecondary.withOpacity(0.5) : ThemeService.card,
+                        color: ThemeService.card,
+                        surfaceTintColor: Colors.transparent,
                         shape: Border(
                           top: BorderSide(color: ThemeService.border, width: 0.5),
                           bottom: BorderSide(color: ThemeService.border, width: 0.5),
@@ -2448,6 +2430,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                       width: double.infinity,
                                       fit: BoxFit.contain,
                                       filterQuality: FilterQuality.high,
+                                      fadeInDuration: Duration.zero,
+                                      fadeOutDuration: Duration.zero,
                                       placeholder: (context, url) => Container(
                                         height: 220,
                                         color: ThemeService.cardSecondary,

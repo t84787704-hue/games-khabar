@@ -143,10 +143,19 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         '${_liveService.currentUsername} Live • $_selectedGame';
 
     if (widget.isHost) {
+      if (widget.initialStream == null) {
+        _activeStream = null;
+        _liveService.clearActiveStreamState();
+      } else if (_activeStream != null) {
+        _liveService.activeStreamId = _activeStream!.id;
+      }
       _isMicMuted = false;
       _verifyHostAndInitPreview();
     } else {
-      // Viewers join with mic off by default and get prompted once to turn it on if desired
+      if (_activeStream != null) {
+        _liveService.activeStreamId = _activeStream!.id;
+      }
+      // Viewers join with mic off by default and get prompted once via the dark Microphone Enable Card
       _isMicMuted = true;
       _initViewerSession();
     }
@@ -205,8 +214,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   /// Initializes the local front/back camera preview for the Host before going live.
-  /// If microphone permission is not yet granted, still opens the camera preview
-  /// with `_isMicMuted = true` and prompts the user cleanly via the Mic-Off dialog.
+  /// If microphone permission is not yet granted or mic is muted, still opens the
+  /// camera preview with `_isMicMuted = true` and shows the dark Microphone Enable Card popup.
   Future<void> _initHostCameraPreview() async {
     setState(() {
       _isPreparingPreview = true;
@@ -214,11 +223,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     });
 
     final camGranted = await _requestCameraPermission();
-    final micStatus = await Permission.microphone.status;
-    bool micGranted = micStatus.isGranted;
-    if (!micGranted) {
-      micGranted = await _requestMicPermission();
-    }
+    bool micGranted = false;
+    try {
+      final micStatus = await Permission.microphone.status;
+      micGranted = micStatus.isGranted;
+    } catch (_) {}
 
     if (!camGranted) {
       if (!mounted) return;
@@ -227,7 +236,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         _isMicMuted = !micGranted;
         _connectionError = 'Camera permission is required to Go Live.';
       });
-      if (!micGranted) {
+      if (!micGranted || _isMicMuted) {
         _maybeShowMicOffPromptDialog();
       }
       return;
@@ -242,7 +251,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
 
       LocalAudioTrack? audioTrack = _localAudioTrack;
-      if (micGranted && audioTrack == null) {
+      if (micGranted && !_isMicMuted && audioTrack == null) {
         try {
           audioTrack = await LocalAudioTrack.create(
             const AudioCaptureOptions(
@@ -251,6 +260,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
               autoGainControl: true,
             ),
           );
+          await audioTrack.enable();
+          await audioTrack.unmute();
         } catch (_) {
           audioTrack = null;
         }
@@ -314,7 +325,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         return;
       }
 
-      if (_localVideoTrack == null || _localAudioTrack == null) {
+      if (_localVideoTrack == null) {
         await _initHostCameraPreview();
       }
 
@@ -329,6 +340,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
 
       _activeStream = createdStream;
+      _liveService.activeStreamId = createdStream.id;
       if (mounted) {
         setState(() {
           _isBroadcastLive = true;
@@ -352,6 +364,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
             cameraPosition: _cameraPosition,
             params: VideoParametersPresets.h720_169,
           ),
+          defaultAudioCaptureOptions: const AudioCaptureOptions(
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
+          ),
         ),
       );
 
@@ -365,26 +382,37 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         ),
       );
 
+      try {
+        await Hardware.instance.setSpeakerphoneOn(true);
+      } catch (_) {}
+
       if (_localVideoTrack != null && !_isCameraOff) {
         await room.localParticipant?.publishVideoTrack(_localVideoTrack!);
       } else {
         await room.localParticipant?.setCameraEnabled(true);
       }
 
-      if (_localAudioTrack != null && !_isMicMuted) {
-        await room.localParticipant?.publishAudioTrack(_localAudioTrack!);
-      } else {
-        await room.localParticipant?.setMicrophoneEnabled(!_isMicMuted);
+      if (!mounted) {
+        await room.disconnect();
+        await room.dispose();
+        return;
       }
 
-      _startElapsedTimer();
-
-      if (!mounted) return;
       setState(() {
         _room = room;
         _isBroadcastLive = true;
         _isStartingOrJoining = false;
       });
+
+      if (!_isMicMuted) {
+        await _publishOrEnableLocalAudioOnRoom(room);
+      } else {
+        try {
+          await room.localParticipant?.setMicrophoneEnabled(false);
+        } catch (_) {}
+      }
+
+      _startElapsedTimer();
       _maybeShowMicOffPromptDialog();
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Host broadcast start error: $e');
@@ -428,7 +456,13 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         }
       }
 
-      if (stream == null || !stream.isLive) {
+      if (stream == null ||
+          !stream.isLive ||
+          stream.status.trim().toLowerCase() != 'live' ||
+          _liveService.isStreamEnded(stream.id)) {
+        if (targetId.isNotEmpty) {
+          _liveService.markStreamEndedLocally(targetId);
+        }
         if (!mounted) return;
         setState(() {
           _isStartingOrJoining = false;
@@ -438,6 +472,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
 
       _activeStream = stream;
+      _liveService.activeStreamId = stream.id;
       _selectedGame = stream.gameName;
       _bindRealtimeStreams(stream.id);
       _startElapsedTimer();
@@ -447,7 +482,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       unawaited(_liveService.adjustViewerCount(stream.id, 1));
       unawaited(_liveService.sendViewerJoinedNotice(stream.id));
 
-      // Show one-time mic-off prompt for viewer if their mic is off or permission is not granted
+      // Show one-time dark Microphone Enable Card popup for viewer if their mic is off or permission is not granted
       _maybeShowMicOffPromptDialog();
 
       // Fetch viewer token from Supabase Edge Function
@@ -461,6 +496,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         roomOptions: const RoomOptions(
           adaptiveStream: true,
           dynacast: true,
+          defaultAudioCaptureOptions: AudioCaptureOptions(
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
+          ),
         ),
       );
 
@@ -474,24 +514,26 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         ),
       );
 
-      if (!_isMicMuted) {
-        if (_localAudioTrack != null) {
-          try {
-            await room.localParticipant?.publishAudioTrack(_localAudioTrack!);
-          } catch (_) {}
-        }
-        try {
-          await room.localParticipant?.setMicrophoneEnabled(true);
-        } catch (_) {}
+      try {
+        await Hardware.instance.setSpeakerphoneOn(true);
+      } catch (_) {}
+
+      if (!mounted) {
+        await room.disconnect();
+        await room.dispose();
+        return;
       }
 
-      _refreshRemoteHostVideoTrack(room);
-
-      if (!mounted) return;
       setState(() {
         _room = room;
         _isStartingOrJoining = false;
       });
+
+      if (!_isMicMuted) {
+        await _publishOrEnableLocalAudioOnRoom(room);
+      }
+
+      _refreshRemoteHostVideoTrack(room);
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Viewer join error: $e');
       if (!mounted) return;
@@ -567,7 +609,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     _streamStateSub =
         _liveService.watchSingleLiveStream(cleanStreamId).listen((updated) {
       if (!mounted) return;
-      if (updated == null || !updated.isLive) {
+      if (updated == null ||
+          !updated.isLive ||
+          updated.status.trim().toLowerCase() != 'live') {
+        _liveService.markStreamEndedLocally(cleanStreamId);
         setState(() {
           if (updated != null) _activeStream = updated;
           if (!widget.isHost) {
@@ -875,13 +920,22 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   /// Checks if the user's microphone is off/muted (or mic permission is not granted)
-  /// when starting or joining a live stream, and shows a clean one-time popup
-  /// prompting them to turn their mic on or keep it off (without spamming in a loop).
+  /// when starting or joining a live stream, and shows the dark Microphone Enable Card
+  /// popup once per stage without repeating in an infinite loop.
   Future<void> _maybeShowMicOffPromptDialog() async {
-    if (!mounted ||
-        _hasShownMicOffPrompt ||
-        _isShowingMicOffPrompt ||
-        _isStreamEnded) {
+    await _showMicrophoneEnableCardPopup(isAutoPrompt: true);
+  }
+
+  /// Displays a clean dark modal card styled as a microphone permission/enable prompt
+  /// with a mic icon, clear explanation that microphone access is needed for live audio,
+  /// a "Skip" button, and an "Enable microphone" button.
+  Future<void> _showMicrophoneEnableCardPopup({
+    required bool isAutoPrompt,
+  }) async {
+    if (!mounted || _isShowingMicOffPrompt || _isStreamEnded) {
+      return;
+    }
+    if (isAutoPrompt && _hasShownMicOffPrompt) {
       return;
     }
 
@@ -893,112 +947,240 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
     final bool isMicOffOrUnpermitted =
         _isMicMuted || !micPermissionGranted || _localAudioTrack == null;
-    if (!isMicOffOrUnpermitted) return;
+    if (isAutoPrompt && !isMicOffOrUnpermitted) {
+      return;
+    }
 
-    _hasShownMicOffPrompt = true;
+    if (isAutoPrompt) {
+      _hasShownMicOffPrompt = true;
+    }
     _isShowingMicOffPrompt = true;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
+    Future<void> presentDialog() async {
       if (!mounted || _isStreamEnded) {
         _isShowingMicOffPrompt = false;
         return;
       }
 
-      await showDialog<void>(
+      final bool? shouldEnable = await showDialog<bool>(
         context: context,
         barrierDismissible: true,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF161B26),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(
-              color: const Color(0xFFFF2D55).withOpacity(0.65),
-              width: 1.2,
-            ),
-          ),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFF2D55).withOpacity(0.18),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.mic_off_rounded,
-                  color: Color(0xFFFF2D55),
-                  size: 22,
-                ),
+        barrierColor: Colors.black.withOpacity(0.76),
+        builder: (ctx) => Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 26),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
+            decoration: BoxDecoration(
+              color: const Color(0xFF141923),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: Colors.white.withOpacity(0.14),
+                width: 1.2,
               ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text(
-                  'Your Microphone is Off',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 17,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.65),
+                  blurRadius: 28,
+                  offset: const Offset(0, 12),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Circular Mic Icon Badge
+                Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        const Color(0xFF00FF88).withOpacity(0.24),
+                        const Color(0xFF1877F2).withOpacity(0.22),
+                      ],
+                    ),
+                    border: Border.all(
+                      color: const Color(0xFF00FF88).withOpacity(0.65),
+                      width: 1.4,
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.mic_rounded,
+                    color: Color(0xFF00FF88),
+                    size: 32,
                   ),
                 ),
-              ),
-            ],
-          ),
-          content: Text(
-            widget.isHost
-                ? 'Your microphone is currently muted or turned off. Turn your mic on so viewers can hear your live voice and game commentary!'
-                : 'Your microphone is currently muted. Would you like to turn your mic on for this live stream, or keep it off?',
-            style: const TextStyle(
-              color: Colors.white70,
-              fontSize: 13.5,
-              height: 1.4,
+                const SizedBox(height: 18),
+                const Text(
+                  'Enable your microphone',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 19,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  widget.isHost
+                      ? 'Microphone access is needed so viewers can hear your live voice and gaming audio clearly during the stream.'
+                      : 'Microphone access is needed to capture your live voice audio in this stream. You can mute or unmute anytime.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 13.5,
+                    height: 1.45,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 22),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF00FF88),
+                      foregroundColor: const Color(0xFF0B0E14),
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    icon: const Icon(Icons.mic_rounded, size: 20),
+                    label: const Text(
+                      'Enable microphone',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 14.5,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 42,
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      backgroundColor: Colors.white.withOpacity(0.06),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: const Text(
+                      'Skip',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text(
-                'Keep Mic Off',
-                style: TextStyle(
-                  color: Colors.white70,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF00FF88),
-                foregroundColor: const Color(0xFF0B0E14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-              ),
-              onPressed: () async {
-                Navigator.of(ctx).pop();
-                await _turnMicrophoneOn();
-              },
-              icon: const Icon(Icons.mic_rounded, size: 18),
-              label: const Text(
-                'Turn Mic On',
-                style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-          ],
         ),
       );
 
       _isShowingMicOffPrompt = false;
-    });
+
+      if (shouldEnable == true && mounted && !_isStreamEnded) {
+        await _turnMicrophoneOn();
+      }
+    }
+
+    if (isAutoPrompt) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(presentDialog());
+      });
+    } else {
+      await presentDialog();
+    }
   }
 
-  /// Requests microphone permission if needed, creates/unmutes the local
-  /// LiveKit audio track, and enables the microphone on the connected room.
+  /// Ensures the local audio track is created, enabled, unmuted, and published
+  /// to the connected LiveKit [room] without duplicate publication conflicts.
+  Future<void> _publishOrEnableLocalAudioOnRoom(Room room) async {
+    final localParticipant = room.localParticipant;
+    if (localParticipant == null) return;
+
+    // 1. If localParticipant already has an audio track publication, enable & unmute it
+    if (localParticipant.audioTrackPublications.isNotEmpty) {
+      for (final pub in localParticipant.audioTrackPublications) {
+        final track = pub.track;
+        if (track != null) {
+          _localAudioTrack = track;
+          try {
+            await track.enable();
+          } catch (_) {}
+          try {
+            await track.unmute();
+          } catch (_) {}
+        }
+      }
+      try {
+        await localParticipant.setMicrophoneEnabled(true);
+      } catch (_) {}
+      return;
+    }
+
+    // 2. Otherwise create or unmute _localAudioTrack and publish it
+    if (_localAudioTrack == null) {
+      try {
+        _localAudioTrack = await LocalAudioTrack.create(
+          const AudioCaptureOptions(
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
+          ),
+        );
+      } catch (_) {}
+    }
+
+    if (_localAudioTrack != null) {
+      try {
+        await _localAudioTrack!.enable();
+      } catch (_) {}
+      try {
+        await _localAudioTrack!.unmute();
+      } catch (_) {}
+      try {
+        await localParticipant.publishAudioTrack(_localAudioTrack!);
+        return;
+      } catch (_) {}
+    }
+
+    // 3. Fallback to LiveKit's built-in setMicrophoneEnabled(true)
+    final pub = await localParticipant.setMicrophoneEnabled(
+      true,
+      audioCaptureOptions: const AudioCaptureOptions(
+        noiseSuppression: true,
+        echoCancellation: true,
+        autoGainControl: true,
+      ),
+    );
+    if (pub?.track != null) {
+      _localAudioTrack = pub!.track;
+      try {
+        await _localAudioTrack!.enable();
+      } catch (_) {}
+      try {
+        await _localAudioTrack!.unmute();
+      } catch (_) {}
+    }
+  }
+
+  /// Requests Android RECORD_AUDIO permission if missing, creates/unmutes local
+  /// audio capture, enables LiveKit microphone publishing, and updates `_isMicMuted`.
   Future<bool> _turnMicrophoneOn() async {
     HapticFeedback.selectionClick();
 
@@ -1011,10 +1193,13 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         final req = await Permission.microphone.request();
         granted = req.isGranted;
         if (!granted && req.isPermanentlyDenied && mounted) {
+          setState(() {
+            _isMicMuted = true;
+          });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: const Text(
-                'Microphone permission is disabled. Enable it in App Settings to speak.',
+                'Microphone permission is disabled. Enable it in App Settings to capture live audio.',
               ),
               backgroundColor: Colors.redAccent,
               action: SnackBarAction(
@@ -1031,9 +1216,14 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
     if (!granted) {
       if (mounted) {
+        setState(() {
+          _isMicMuted = true;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Microphone permission is required to turn on your mic.'),
+            content: Text(
+              'Microphone permission is required to enable live voice audio.',
+            ),
             backgroundColor: Colors.redAccent,
           ),
         );
@@ -1042,27 +1232,24 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
 
     try {
-      if (_localAudioTrack == null) {
-        _localAudioTrack = await LocalAudioTrack.create(
-          const AudioCaptureOptions(
-            noiseSuppression: true,
-            echoCancellation: true,
-            autoGainControl: true,
-          ),
-        );
-      } else {
-        await _localAudioTrack?.unmute();
-      }
+      try {
+        await Hardware.instance.setSpeakerphoneOn(true);
+      } catch (_) {}
 
       if (_room?.localParticipant != null) {
-        if (_localAudioTrack != null) {
-          try {
-            await _room!.localParticipant!.publishAudioTrack(_localAudioTrack!);
-          } catch (_) {}
+        await _publishOrEnableLocalAudioOnRoom(_room!);
+      } else {
+        if (_localAudioTrack == null) {
+          _localAudioTrack = await LocalAudioTrack.create(
+            const AudioCaptureOptions(
+              noiseSuppression: true,
+              echoCancellation: true,
+              autoGainControl: true,
+            ),
+          );
         }
-        try {
-          await _room!.localParticipant!.setMicrophoneEnabled(true);
-        } catch (_) {}
+        await _localAudioTrack?.enable();
+        await _localAudioTrack?.unmute();
       }
 
       if (mounted) {
@@ -1075,24 +1262,47 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       debugPrint('[LiveStreamRoomScreen] _turnMicrophoneOn error: $e');
       if (mounted) {
         setState(() {
-          _isMicMuted = false;
+          _isMicMuted = true;
         });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unable to enable microphone: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
       }
       return false;
     }
   }
 
   /// Toggles microphone mute/unmute for both Host and Viewers.
+  /// When the mic is off/muted or permission is missing, shows the dark
+  /// Microphone Enable Card popup with "Skip" and "Enable microphone".
   Future<void> _toggleMicMute() async {
     HapticFeedback.selectionClick();
-    if (_isMicMuted) {
-      await _turnMicrophoneOn();
+
+    bool micPermissionGranted = false;
+    try {
+      final status = await Permission.microphone.status;
+      micPermissionGranted = status.isGranted;
+    } catch (_) {}
+
+    if (_isMicMuted || !micPermissionGranted || _localAudioTrack == null) {
+      await _showMicrophoneEnableCardPopup(isAutoPrompt: false);
       return;
     }
 
     try {
       await _localAudioTrack?.mute();
-      await _room?.localParticipant?.setMicrophoneEnabled(false);
+      final localParticipant = _room?.localParticipant;
+      if (localParticipant != null) {
+        for (final pub in localParticipant.audioTrackPublications) {
+          try {
+            await pub.track?.mute();
+          } catch (_) {}
+        }
+        await localParticipant.setMicrophoneEnabled(false);
+      }
     } catch (_) {}
     if (mounted) {
       setState(() => _isMicMuted = true);
@@ -1311,8 +1521,19 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     _streamStateSub?.cancel();
     _messagesSub?.cancel();
 
-    final streamId = _activeStream?.id ?? '';
-    if (widget.isHost && streamId.isNotEmpty) {
+    final streamId =
+        (_activeStream?.id ?? widget.streamId ?? _liveService.activeStreamId ?? '')
+            .trim();
+    _activeStream = null;
+    _isBroadcastLive = false;
+    _isStreamEnded = true;
+    _liveService.clearActiveStreamState(streamId);
+
+    if (widget.isHost) {
+      _liveService.markStreamEndedLocally(
+        streamId,
+        hostId: _liveService.currentUserId,
+      );
       await _liveService.endLiveStream(streamId);
     } else if (!widget.isHost &&
         _viewerCountIncremented &&
@@ -1324,15 +1545,18 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     try {
       await _localVideoTrack?.stop();
       await _localVideoTrack?.dispose();
+      _localVideoTrack = null;
     } catch (_) {}
     try {
       await _localAudioTrack?.stop();
       await _localAudioTrack?.dispose();
+      _localAudioTrack = null;
     } catch (_) {}
     try {
       _roomListener?.dispose();
       await _room?.disconnect();
       await _room?.dispose();
+      _room = null;
     } catch (_) {}
   }
 
@@ -1373,32 +1597,34 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         body: Stack(
           fit: StackFit.expand,
           children: [
-            // 1. Full-Screen Vertical Video Layer (Host Local Camera or Viewer Remote Video)
-            _buildFullScreenVideoSurface(),
+            // 1. Full-Screen Vertical Video Layer (only when stream has not ended for viewer)
+            if (!(_isStreamEnded && !widget.isHost)) ...[
+              _buildFullScreenVideoSurface(),
 
-            // 2. Subtle top & bottom gradient scrims for TikTok / YouTube Live readability
-            IgnorePointer(
-              child: Container(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black.withOpacity(0.68),
-                      Colors.transparent,
-                      Colors.transparent,
-                      Colors.black.withOpacity(0.82),
-                    ],
-                    stops: const [0.0, 0.22, 0.55, 1.0],
+              // 2. Subtle top & bottom gradient scrims for TikTok / YouTube Live readability
+              IgnorePointer(
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withOpacity(0.68),
+                        Colors.transparent,
+                        Colors.transparent,
+                        Colors.black.withOpacity(0.82),
+                      ],
+                      stops: const [0.0, 0.22, 0.55, 1.0],
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
 
             // 3. If Host is NOT Verified (Blue Tick), show Verified-Only Broadcast Gate
             if (widget.isHost && !_isCheckingVerification && !_isHostVerified)
               _buildVerifiedRequiredOverlay()
-            // 4. If Stream Ended (Viewer Mode), show clean "Live Stream Ended" screen
+            // 4. If Stream Ended (Viewer Mode), show clean solid-background "Live Stream Ended" screen
             else if (_isStreamEnded && !widget.isHost)
               _buildStreamEndedOverlay()
             else ...[
@@ -2062,16 +2288,24 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                 ),
                 const SizedBox(width: 6),
                 IconButton(
-                  tooltip: _isMicMuted ? 'Unmute Mic' : 'Mute Mic',
+                  tooltip: _isMicMuted ? 'Enable Microphone' : 'Mute Microphone',
                   onPressed: _toggleMicMute,
                   style: IconButton.styleFrom(
                     backgroundColor: _isMicMuted
                         ? const Color(0xFFFF2D55).withOpacity(0.25)
-                        : const Color(0xFF1E293B),
+                        : const Color(0xFF00FF88).withOpacity(0.20),
+                    side: BorderSide(
+                      color: _isMicMuted
+                          ? const Color(0xFFFF2D55)
+                          : const Color(0xFF00FF88),
+                      width: 1.1,
+                    ),
                   ),
                   icon: Icon(
                     _isMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                    color: _isMicMuted ? const Color(0xFFFF2D55) : Colors.white,
+                    color: _isMicMuted
+                        ? const Color(0xFFFF2D55)
+                        : const Color(0xFF00FF88),
                     size: 20,
                   ),
                 ),
@@ -2513,9 +2747,15 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
               const SizedBox(width: 6),
               _buildCircleControlBtn(
                 icon: _isMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                tooltip: _isMicMuted ? 'Turn Mic On' : 'Mute Mic',
-                activeColor:
-                    _isMicMuted ? const Color(0xFFFF2D55) : Colors.black54,
+                tooltip: _isMicMuted ? 'Enable Microphone' : 'Mute Microphone',
+                activeColor: _isMicMuted
+                    ? const Color(0xFFFF2D55)
+                    : const Color(0xFF00FF88).withOpacity(0.22),
+                borderColor: _isMicMuted
+                    ? const Color(0xFFFF2D55)
+                    : const Color(0xFF00FF88),
+                iconColor:
+                    _isMicMuted ? Colors.white : const Color(0xFF00FF88),
                 onTap: _toggleMicMute,
               ),
               if (widget.isHost) ...[
@@ -2571,6 +2811,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     required String tooltip,
     required VoidCallback onTap,
     Color activeColor = Colors.black54,
+    Color borderColor = Colors.white24,
+    Color iconColor = Colors.white,
   }) {
     return GestureDetector(
       onTap: onTap,
@@ -2582,9 +2824,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           decoration: BoxDecoration(
             color: activeColor,
             shape: BoxShape.circle,
-            border: Border.all(color: Colors.white24, width: 0.9),
+            border: Border.all(color: borderColor, width: 1.1),
           ),
-          child: Icon(icon, color: Colors.white, size: 20),
+          child: Icon(icon, color: iconColor, size: 20),
         ),
       ),
     );
@@ -2686,62 +2928,149 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   /// Displayed to viewers automatically when the host ends the stream or disconnects.
+  /// Uses a 100% solid opaque background so underlying live screen text never bleeds through.
   Widget _buildStreamEndedOverlay() {
     final hostName = _activeStream?.hostName ?? 'Host';
     final hostAvatar = _activeStream?.hostAvatar ?? '';
 
-    return Container(
-      color: Colors.black.withOpacity(0.88),
-      padding: const EdgeInsets.symmetric(horizontal: 28),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            GamerAvatar(
-              photoUrl: hostAvatar,
-              displayName: hostName,
-              radius: 42,
-            ),
-            const SizedBox(height: 18),
-            const Text(
-              'Live Stream Ended',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '$hostName has ended the live broadcast. Thanks for watching!',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 13.5,
-                height: 1.4,
-              ),
-            ),
-            const SizedBox(height: 24),
-            SizedBox(
-              width: 200,
-              height: 44,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1877F2),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+    return SizedBox.expand(
+      child: Material(
+        color: const Color(0xFF0B0E14),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+              child: Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxWidth: 360),
+                padding: const EdgeInsets.fromLTRB(24, 28, 24, 26),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF151923),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                    color: Colors.white.withOpacity(0.10),
+                    width: 1.2,
                   ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.55),
+                      blurRadius: 28,
+                      offset: const Offset(0, 12),
+                    ),
+                  ],
                 ),
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                label: const Text(
-                  'Back to Live Streams',
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(3.5),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: const Color(0xFFFF2D55).withOpacity(0.75),
+                          width: 2.2,
+                        ),
+                      ),
+                      child: GamerAvatar(
+                        photoUrl: hostAvatar,
+                        displayName: hostName,
+                        radius: 40,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF2D55).withOpacity(0.16),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: const Color(0xFFFF2D55).withOpacity(0.45),
+                        ),
+                      ),
+                      child: const Text(
+                        'BROADCAST ENDED',
+                        style: TextStyle(
+                          color: Color(0xFFFF4D6D),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Live Stream Ended',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w900,
+                        height: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '$hostName has ended the live broadcast. Thanks for watching!',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Color(0xFFB8C2D1),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.45,
+                      ),
+                    ),
+                    const SizedBox(height: 26),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1877F2),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: () async {
+                          final streamId =
+                              _activeStream?.id ?? widget.initialStream?.id ?? '';
+                          if (streamId.isNotEmpty) {
+                            _liveService.markStreamEndedLocally(streamId);
+                          }
+                          _liveService.clearActiveStreamState(
+                            endedStreamId:
+                                streamId.isNotEmpty ? streamId : null,
+                          );
+                          await _cleanupAndEndIfNeeded();
+                          if (!mounted) return;
+                          Navigator.of(context).pop();
+                        },
+                        icon: const Icon(Icons.arrow_back_rounded, size: 19),
+                        label: const Text(
+                          'Back to Live',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

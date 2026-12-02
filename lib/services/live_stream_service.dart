@@ -32,6 +32,85 @@ class LiveStreamService {
   final ValueNotifier<List<LiveStreamModel>> activeStreamsNotifier =
       ValueNotifier<List<LiveStreamModel>>(<LiveStreamModel>[]);
 
+  /// Tracks the currently active stream ID (if hosting or watching) so it can
+  /// be cleared immediately when a stream ends.
+  String? activeStreamId;
+
+  /// Tracks stream IDs that have been ended locally or observed with
+  /// `status = 'ended'` so they never stay saved or reappear in the Live tab.
+  final Set<String> _endedStreamIds = <String>{};
+
+  bool isStreamEnded(String streamId) {
+    final cleanId = streamId.trim();
+    if (cleanId.isEmpty) return false;
+    return _endedStreamIds.contains(cleanId);
+  }
+
+  /// Clears any cached `activeStreamId` for the current session.
+  void clearActiveStreamState([String? streamId]) {
+    final cleanId = (streamId ?? '').trim();
+    if (cleanId.isEmpty || activeStreamId == cleanId) {
+      activeStreamId = null;
+    }
+  }
+
+  /// Immediately marks `streamId` as ended in local state and removes its card
+  /// from `activeStreamsNotifier` so all Live tab listeners update synchronously.
+  void markStreamEndedLocally(String streamId, {String? hostId}) {
+    final cleanId = streamId.trim();
+    final cleanHostId = (hostId ?? '').trim();
+    if (cleanId.isNotEmpty) {
+      _endedStreamIds.add(cleanId);
+    }
+    if (cleanId.isEmpty || activeStreamId == cleanId) {
+      activeStreamId = null;
+    }
+
+    final updated = activeStreamsNotifier.value.where((s) {
+      if (cleanId.isNotEmpty && s.id.trim() == cleanId) return false;
+      if (cleanHostId.isNotEmpty && s.hostId.trim() == cleanHostId) return false;
+      return s.isLive &&
+          s.status.trim().toLowerCase() == 'live' &&
+          !_endedStreamIds.contains(s.id.trim());
+    }).toList();
+
+    activeStreamsNotifier.value = sanitizeAndDeduplicateLiveStreams(updated);
+  }
+
+  /// Strictly filters for `status == 'live'` (excluding any ended stream IDs)
+  /// and deduplicates by `stream.id`.
+  List<LiveStreamModel> sanitizeAndDeduplicateLiveStreams(
+    Iterable<LiveStreamModel> streams,
+  ) {
+    final Set<String> seenIds = <String>{};
+    final List<LiveStreamModel> result = <LiveStreamModel>[];
+
+    for (final s in streams) {
+      final sid = s.id.trim();
+      if (sid.isEmpty) continue;
+      final normalizedStatus = s.status.trim().toLowerCase();
+      if (normalizedStatus != 'live' || !s.isLive || s.endedAt != null) {
+        _endedStreamIds.add(sid);
+        if (activeStreamId == sid) {
+          activeStreamId = null;
+        }
+        continue;
+      }
+      if (_endedStreamIds.contains(sid)) continue;
+      if (seenIds.add(sid)) {
+        result.add(s);
+      }
+    }
+
+    result.sort((a, b) {
+      final byViewers = b.viewerCount.compareTo(a.viewerCount);
+      if (byViewers != 0) return byViewers;
+      return b.startedAt.compareTo(a.startedAt);
+    });
+
+    return result;
+  }
+
   static const List<String> streamGameCategories = <String>[
     'Free Fire',
     'PUBG Mobile',
@@ -217,7 +296,14 @@ class LiveStreamService {
     final shortHost = hostUuid.replaceAll('-', '').substring(0, 8);
     final roomName = 'live_${shortHost}_${nowUtc.millisecondsSinceEpoch}';
 
-    // 1. Clean up any lingering 'live' streams by this host
+    // 1. Clean up any lingering 'live' streams by this host in local state & DB
+    for (final existing in activeStreamsNotifier.value) {
+      if (existing.hostId == hostUuid || existing.hostId == rawUid) {
+        _endedStreamIds.add(existing.id);
+      }
+    }
+    activeStreamId = null;
+
     try {
       await SupabaseService.client
           .from('live_streams')
@@ -280,46 +366,78 @@ class LiveStreamService {
       },
     );
 
+    _endedStreamIds.remove(streamModel.id);
+    activeStreamId = streamModel.id;
+
     _profileCache[hostUuid] = {
       'id': hostUuid,
       'username': hostName,
       'avatar_url': hostAvatar,
     };
 
+    // Immediately update local active streams list with the new live stream
+    final nextList = <LiveStreamModel>[
+      streamModel,
+      ...activeStreamsNotifier.value.where(
+        (s) => s.id != streamModel.id && s.hostId != hostUuid,
+      ),
+    ];
+    activeStreamsNotifier.value = sanitizeAndDeduplicateLiveStreams(nextList);
+
     // 3. Fire-and-forget push notification fan-out to followers & allies
     unawaited(_notifyFollowersAndAlliesOfLiveStream(streamModel));
 
-    // Refresh discovery cache
+    // Refresh discovery cache from database
     unawaited(fetchActiveLiveStreams());
 
     return streamModel;
   }
 
-  /// Marks a live stream as `'ended'` in `public.live_streams`.
+  /// Marks a live stream as `'ended'` in `public.live_streams` and immediately
+  /// purges it from `activeStreamsNotifier` and `activeStreamId`.
   /// Enforced by RLS (`auth.uid() = host_id`).
   Future<void> endLiveStream(String streamId) async {
     final cleanId = streamId.trim();
-    if (cleanId.isEmpty) return;
     final rawUid = currentUserId;
-    if (rawUid.isEmpty) return;
-    final hostUuid = SupabaseService.toUuid(rawUid);
+    final hostUuid = rawUid.isNotEmpty ? SupabaseService.toUuid(rawUid) : '';
+
+    // 1. Synchronously remove from local state & activeStreamsNotifier so UI cards disappear immediately
+    markStreamEndedLocally(
+      cleanId,
+      hostId: hostUuid.isNotEmpty ? hostUuid : null,
+    );
+
+    if (cleanId.isEmpty && hostUuid.isEmpty) return;
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
     try {
-      await SupabaseService.client
-          .from('live_streams')
-          .update({
-            'status': 'ended',
-            'ended_at': nowIso,
-          })
-          .eq('id', cleanId)
-          .eq('host_id', hostUuid);
+      if (cleanId.isNotEmpty) {
+        await SupabaseService.client
+            .from('live_streams')
+            .update({
+              'status': 'ended',
+              'ended_at': nowIso,
+            })
+            .eq('id', cleanId);
+      }
+      if (hostUuid.isNotEmpty) {
+        await SupabaseService.client
+            .from('live_streams')
+            .update({
+              'status': 'ended',
+              'ended_at': nowIso,
+            })
+            .eq('host_id', hostUuid)
+            .eq('status', 'live');
+      }
     } catch (e) {
       debugPrint('[LiveStreamService] endLiveStream error: $e');
     } finally {
-      activeStreamsNotifier.value = activeStreamsNotifier.value
-          .where((s) => s.id != cleanId)
-          .toList();
+      markStreamEndedLocally(
+        cleanId,
+        hostId: hostUuid.isNotEmpty ? hostUuid : null,
+      );
+      unawaited(fetchActiveLiveStreams());
     }
   }
 
@@ -515,7 +633,16 @@ class LiveStreamService {
           .limit(30);
 
       final List<Map<String, dynamic>> rawList =
-          List<Map<String, dynamic>>.from(rows);
+          List<Map<String, dynamic>>.from(rows).where((r) {
+        final id = (r['id'] ?? '').toString().trim();
+        final status = (r['status'] ?? '').toString().trim().toLowerCase();
+        if (status != 'live' || r['ended_at'] != null) {
+          if (id.isNotEmpty) _endedStreamIds.add(id);
+          return false;
+        }
+        return id.isNotEmpty && !_endedStreamIds.contains(id);
+      }).toList();
+
       await _hydrateProfilesForIds(
         rawList
             .map((r) => (r['host_id'] ?? '').toString().trim())
@@ -530,52 +657,109 @@ class LiveStreamService {
               hostProfile: _profileCache[(r['host_id'] ?? '').toString().trim()],
             ),
           )
-          .where((m) => m.isLive)
           .toList();
 
-      activeStreamsNotifier.value = models;
-      return models;
+      final sanitized = sanitizeAndDeduplicateLiveStreams(models);
+      activeStreamsNotifier.value = sanitized;
+      return sanitized;
     } catch (e) {
       debugPrint('[LiveStreamService] fetchActiveLiveStreams error: $e');
-      return activeStreamsNotifier.value;
+      final fallback =
+          sanitizeAndDeduplicateLiveStreams(activeStreamsNotifier.value);
+      activeStreamsNotifier.value = fallback;
+      return fallback;
     }
   }
 
   /// Real-time stream of active live streams (`status == 'live'`).
+  /// Combines immediate local updates from `activeStreamsNotifier` (so ending a
+  /// stream removes its card on the very same frame) with unfiltered Supabase
+  /// Realtime table events (so rows transitioning from `'live'` to `'ended'`
+  /// are always received and purged immediately).
   Stream<List<LiveStreamModel>> watchActiveLiveStreams() {
-    return SupabaseService.client
-        .from('live_streams')
-        .stream(primaryKey: ['id'])
-        .eq('status', 'live')
-        .order('started_at', ascending: false)
-        .asyncMap((rows) async {
-      final rawList = List<Map<String, dynamic>>.from(rows)
-          .where((r) =>
-              (r['status'] ?? 'live').toString().trim().toLowerCase() == 'live')
-          .toList();
+    return Stream<List<LiveStreamModel>>.multi((controller) {
+      void emitCurrentNotifierValue() {
+        if (!controller.isClosed) {
+          controller.add(
+            sanitizeAndDeduplicateLiveStreams(activeStreamsNotifier.value),
+          );
+        }
+      }
 
-      final hostIds = rawList
-          .map((r) => (r['host_id'] ?? '').toString().trim())
-          .where((id) => id.isNotEmpty)
-          .toSet();
-      await _hydrateProfilesForIds(hostIds);
+      // 1. Emit current sanitized state immediately
+      emitCurrentNotifierValue();
 
-      final models = rawList
-          .map(
-            (r) => LiveStreamModel.fromMap(
-              r,
-              hostProfile: _profileCache[(r['host_id'] ?? '').toString().trim()],
-            ),
-          )
-          .toList()
-        ..sort((a, b) {
-          final byViewers = b.viewerCount.compareTo(a.viewerCount);
-          if (byViewers != 0) return byViewers;
-          return b.startedAt.compareTo(a.startedAt);
-        });
+      // 2. Listen for synchronous local state updates (e.g. endLiveStream)
+      void notifierListener() {
+        emitCurrentNotifierValue();
+      }
 
-      activeStreamsNotifier.value = models;
-      return models;
+      activeStreamsNotifier.addListener(notifierListener);
+
+      // 3. Trigger a fresh database fetch to reconcile any missed changes
+      unawaited(fetchActiveLiveStreams());
+
+      // 4. Subscribe to public.live_streams without `.eq('status', 'live')` on the
+      //    Realtime filter so UPDATE events changing status -> 'ended' are always delivered.
+      final sub = SupabaseService.client
+          .from('live_streams')
+          .stream(primaryKey: ['id'])
+          .order('started_at', ascending: false)
+          .limit(60)
+          .asyncMap((rows) async {
+        final List<Map<String, dynamic>> liveRows = <Map<String, dynamic>>[];
+
+        for (final raw in rows) {
+          final r = Map<String, dynamic>.from(raw);
+          final id = (r['id'] ?? '').toString().trim();
+          if (id.isEmpty) continue;
+          final status = (r['status'] ?? '').toString().trim().toLowerCase();
+          final endedAt = r['ended_at'];
+          if (status != 'live' || endedAt != null) {
+            _endedStreamIds.add(id);
+            if (activeStreamId == id) {
+              activeStreamId = null;
+            }
+            continue;
+          }
+          if (_endedStreamIds.contains(id)) continue;
+          liveRows.add(r);
+        }
+
+        final hostIds = liveRows
+            .map((r) => (r['host_id'] ?? '').toString().trim())
+            .where((id) => id.isNotEmpty)
+            .toSet();
+        await _hydrateProfilesForIds(hostIds);
+
+        final models = liveRows
+            .map(
+              (r) => LiveStreamModel.fromMap(
+                r,
+                hostProfile:
+                    _profileCache[(r['host_id'] ?? '').toString().trim()],
+              ),
+            )
+            .toList();
+
+        final sanitized = sanitizeAndDeduplicateLiveStreams(models);
+        activeStreamsNotifier.value = sanitized;
+        return sanitized;
+      }).listen(
+        (sanitized) {
+          if (!controller.isClosed) {
+            controller.add(sanitized);
+          }
+        },
+        onError: (Object err) {
+          debugPrint('[LiveStreamService] watchActiveLiveStreams error: $err');
+        },
+      );
+
+      controller.onCancel = () {
+        activeStreamsNotifier.removeListener(notifierListener);
+        sub.cancel();
+      };
     });
   }
 
@@ -589,16 +773,25 @@ class LiveStreamService {
         .stream(primaryKey: ['id'])
         .eq('id', cleanId)
         .asyncMap((rows) async {
-      if (rows.isEmpty) return null;
+      if (rows.isEmpty) {
+        markStreamEndedLocally(cleanId);
+        return null;
+      }
       final row = Map<String, dynamic>.from(rows.first);
       final hostId = (row['host_id'] ?? '').toString().trim();
       if (hostId.isNotEmpty && !_profileCache.containsKey(hostId)) {
         await _hydrateProfilesForIds({hostId});
       }
-      return LiveStreamModel.fromMap(
+      final model = LiveStreamModel.fromMap(
         row,
         hostProfile: _profileCache[hostId],
       );
+      if (!model.isLive ||
+          model.status.trim().toLowerCase() != 'live' ||
+          model.endedAt != null) {
+        markStreamEndedLocally(cleanId);
+      }
+      return model;
     });
   }
 

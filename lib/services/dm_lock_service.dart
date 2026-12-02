@@ -50,25 +50,9 @@ class DmLockService {
   static String _cacheKey(String myUuid, String otherUuid) =>
       '${myUuid.trim().toLowerCase()}::${otherUuid.trim().toLowerCase()}';
 
-  /// Returns true if [error] represents the PostgreSQL `trg_enforce_dm_lock` exception (`42501` or `"Direct messages are locked"`).
+  /// Frontend DM lock restriction is disabled; always returns false on client.
   static bool isDmLockedError(Object? error) {
-    if (error == null) return false;
-    if (error is DmLockedException) return true;
-    if (error is PostgrestException) {
-      final code = (error.code ?? '').trim();
-      final msg = error.message.toLowerCase();
-      final details = (error.details ?? '').toString().toLowerCase();
-      if (msg.contains('direct messages are locked') ||
-          details.contains('direct messages are locked')) {
-        return true;
-      }
-      if (code == '42501' &&
-          (msg.contains('direct messages') || msg.contains('locked'))) {
-        return true;
-      }
-    }
-    final raw = error.toString().toLowerCase();
-    return raw.contains('direct messages are locked');
+    return false;
   }
 
   Future<String> _resolveCurrentUserId([String? explicitMyId]) async {
@@ -110,98 +94,17 @@ class DmLockService {
   }
 
   DmLockState? getCachedLockState(String otherUserId, {String? myUserId}) {
-    final rawMy = (myUserId != null && myUserId.trim().isNotEmpty)
-        ? myUserId.trim()
-        : (_client.auth.currentUser?.id ??
-            GamerAuthService().currentUid ??
-            GamerAuthService().currentGamer?.uid ??
-            '');
-    if (rawMy.isEmpty || otherUserId.trim().isEmpty) return null;
-    final myUuid = SupabaseService.toUuid(rawMy).toLowerCase();
-    final otherUuid = SupabaseService.toUuid(otherUserId.trim()).toLowerCase();
-    return _lockStateCache[_cacheKey(myUuid, otherUuid)];
+    return const DmLockState(iLockedThem: false, theyLockedMe: false);
   }
 
-  /// Queries `public.dm_locks` for both directions:
-  /// - `locker_id = myId AND locked_user_id = otherUserId` (`iLockedThem`)
-  /// - `locker_id = otherUserId AND locked_user_id = myId` (`theyLockedMe`)
+  /// Direct messages are open for all users on the frontend.
+  /// Always returns an unlocked [DmLockState] while keeping `public.dm_locks` untouched in the database.
   Future<DmLockState> getLockState(
     String otherUserId, {
     String? myUserId,
     bool forceRefresh = false,
   }) async {
-    final myUuid = await _resolveCurrentUserId(myUserId);
-    final otherUuid = await _resolveOtherUserId(otherUserId);
-
-    if (myUuid.isEmpty || otherUuid.isEmpty || myUuid == otherUuid) {
-      return const DmLockState(iLockedThem: false, theyLockedMe: false);
-    }
-
-    final key = _cacheKey(myUuid, otherUuid);
-    final cachedState = _lockStateCache[key];
-    final cachedAt = _lockStateCacheTime[key];
-
-    if (!forceRefresh &&
-        cachedState != null &&
-        cachedAt != null &&
-        DateTime.now().difference(cachedAt).inSeconds < 15) {
-      return cachedState;
-    }
-
-    bool iLockedThem = cachedState?.iLockedThem ?? false;
-    bool theyLockedMe = cachedState?.theyLockedMe ?? false;
-
-    try {
-      final rows = await _client
-          .from('dm_locks')
-          .select('locker_id, locked_user_id')
-          .or(
-            'and(locker_id.eq.$myUuid,locked_user_id.eq.$otherUuid),and(locker_id.eq.$otherUuid,locked_user_id.eq.$myUuid)',
-          )
-          .timeout(const Duration(seconds: 6));
-
-      iLockedThem = false;
-      theyLockedMe = false;
-      for (final raw in (rows as List)) {
-        if (raw is! Map) continue;
-        final locker = (raw['locker_id'] ?? '').toString().trim().toLowerCase();
-        final locked =
-            (raw['locked_user_id'] ?? '').toString().trim().toLowerCase();
-        if (locker == myUuid && locked == otherUuid) {
-          iLockedThem = true;
-        } else if (locker == otherUuid && locked == myUuid) {
-          theyLockedMe = true;
-        }
-      }
-
-      final state = DmLockState(
-        iLockedThem: iLockedThem,
-        theyLockedMe: theyLockedMe,
-      );
-      _lockStateCache[key] = state;
-      _lockStateCacheTime[key] = DateTime.now();
-      return state;
-    } catch (e) {
-      debugPrint('[DmLockService] getLockState fallback note: $e');
-      // Fallback: check local/profile per-user permission cache if offline or slow network
-      if (cachedState != null) {
-        return cachedState;
-      }
-      final fallbackUnlockedByMe =
-          DirectMessageService().isDmUnlockedForUserSync(
-        ownerId: myUuid,
-        targetUserId: otherUuid,
-      );
-      final fallbackUnlockedByThem =
-          DirectMessageService().isDmUnlockedForUserSync(
-        ownerId: otherUuid,
-        targetUserId: myUuid,
-      );
-      return DmLockState(
-        iLockedThem: !fallbackUnlockedByMe,
-        theyLockedMe: !fallbackUnlockedByThem,
-      );
-    }
+    return const DmLockState(iLockedThem: false, theyLockedMe: false);
   }
 
   /// Upserts `{'locker_id': myId, 'locked_user_id': otherUserId}` on conflict `locker_id,locked_user_id`

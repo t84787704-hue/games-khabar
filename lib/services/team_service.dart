@@ -213,18 +213,26 @@ class TeamService {
     final String teamNameLower = team.name.trim().toLowerCase();
 
     final Set<String> memberIdsLower = {};
+    final Set<String> distinctRosterUuids = {};
     if (team.leaderId.trim().isNotEmpty) {
       final lid = team.leaderId.trim();
+      final lidUuid = SupabaseService.toUuid(lid).toLowerCase();
       memberIdsLower.add(lid.toLowerCase());
-      memberIdsLower.add(SupabaseService.toUuid(lid).toLowerCase());
+      memberIdsLower.add(lidUuid);
+      distinctRosterUuids.add(lidUuid);
     }
     for (final m in team.cappedMembers) {
       final mid = m.trim();
       if (mid.isNotEmpty) {
+        final midUuid = SupabaseService.toUuid(mid).toLowerCase();
         memberIdsLower.add(mid.toLowerCase());
-        memberIdsLower.add(SupabaseService.toUuid(mid).toLowerCase());
+        memberIdsLower.add(midUuid);
+        if (distinctRosterUuids.length < maxTeamMembers) {
+          distinctRosterUuids.add(midUuid);
+        }
       }
     }
+    final int expectedMemberCount = distinctRosterUuids.length.clamp(1, maxTeamMembers);
 
     final List<Map<String, dynamic>> teamClaims = [];
     for (final c in allClaims) {
@@ -237,9 +245,13 @@ class TeamService {
       }
 
       final String cWeek = (c['week_key'] ?? '').toString().trim();
-      if (cWeek.isNotEmpty &&
-          cWeek != targetWeekKey &&
-          !cWeek.startsWith(targetWeekKey)) {
+      final String concludedWk = getConcludedWeekKey();
+      final bool matchesTargetOrConcluded = cWeek.isEmpty ||
+          cWeek == targetWeekKey ||
+          cWeek.startsWith(targetWeekKey) ||
+          (concludedWk.isNotEmpty &&
+              (cWeek == concludedWk || cWeek.startsWith(concludedWk)));
+      if (!matchesTargetOrConcluded) {
         continue;
       }
 
@@ -270,10 +282,27 @@ class TeamService {
 
     int latestDeliveredMs = 0;
     int deliveredCount = 0;
+    final Set<String> deliveredMemberUuids = {};
+    final Set<String> claimedOrDeliveredMemberUuids = {};
+    String activeCycleWeekKey = '';
+
     for (final c in teamClaims) {
       final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
+      final String cUid = (c['user_id'] ?? '').toString().trim();
+      final String cUidUuid =
+          cUid.isNotEmpty ? SupabaseService.toUuid(cUid).toLowerCase() : '';
+      final String cWeek = (c['week_key'] ?? '').toString().trim().split('_r').first;
+      if (activeCycleWeekKey.isEmpty && cWeek.isNotEmpty) {
+        activeCycleWeekKey = cWeek;
+      }
+      if (isRedeemedOrSubmittedClaim(c) && cUidUuid.isNotEmpty) {
+        claimedOrDeliveredMemberUuids.add(cUidUuid);
+      }
       if (status == 'delivered') {
         deliveredCount++;
+        if (cUidUuid.isNotEmpty) {
+          deliveredMemberUuids.add(cUidUuid);
+        }
         final int delMs = parseUtcMs(c['delivered_at']);
         final int updMs = parseUtcMs(c['updated_at']);
         final int creMs = parseUtcMs(c['created_at']);
@@ -292,7 +321,10 @@ class TeamService {
     if (deliveredCount > 0) {
       for (final c in teamClaims) {
         final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
-        if (status == 'pending' || status == 'unclaimed') {
+        if (status == 'pending' ||
+            status == 'claimed' ||
+            status == 'processing' ||
+            status == 'unclaimed') {
           final int creMs = parseUtcMs(c['created_at']);
           if (creMs <= 0 || creMs <= latestDeliveredMs) {
             hasUnfinishedPendingInBatch = true;
@@ -302,8 +334,12 @@ class TeamService {
       }
     }
 
+    // A team's reward round is ONLY completed when ALL eligible members (up to 4) have had
+    // their individual reward claims delivered and no member's claim remains pending/unclaimed.
+    final bool allMembersDelivered =
+        deliveredMemberUuids.length >= expectedMemberCount;
     final bool hasCompletedDeliveredRound =
-        deliveredCount > 0 && !hasUnfinishedPendingInBatch;
+        deliveredCount > 0 && allMembersDelivered && !hasUnfinishedPendingInBatch;
     final DateTime? latestDeliveredAtUtc = latestDeliveredMs > 1
         ? DateTime.fromMillisecondsSinceEpoch(latestDeliveredMs, isUtc: true)
         : null;
@@ -311,12 +347,19 @@ class TeamService {
         latestDeliveredAtUtc != null &&
         DateTime.now().toUtc().difference(latestDeliveredAtUtc) >=
             const Duration(hours: 24);
+    final bool hasActiveTeamRewardCycle =
+        teamClaims.isNotEmpty && !isDeliveredExpired24h;
 
     return {
       'hasCompletedDeliveredRound': hasCompletedDeliveredRound,
       'hasReset': hasCompletedDeliveredRound,
       'cutoffUtcMs': hasCompletedDeliveredRound ? latestDeliveredMs : 0,
       'deliveredCount': deliveredCount,
+      'deliveredMemberCount': deliveredMemberUuids.length,
+      'claimedMemberCount': claimedOrDeliveredMemberUuids.length,
+      'expectedMemberCount': expectedMemberCount,
+      'hasActiveTeamRewardCycle': hasActiveTeamRewardCycle,
+      'activeCycleWeekKey': activeCycleWeekKey,
       'latestDeliveredAtUtc': latestDeliveredAtUtc?.toIso8601String(),
       'isDeliveredExpired24h': isDeliveredExpired24h,
     };
@@ -941,6 +984,26 @@ class TeamService {
       } catch (e) {
         debugPrint("[TeamService] members fetch error: $e");
       }
+
+      try {
+        final squadRows = await SupabaseService.client
+            .from("squad_members")
+            .select()
+            .inFilter("team_id", lookupTeamIds.toList());
+        for (final m in squadRows) {
+          final tid = (m["team_id"] ?? m["squad_id"] ?? "").toString().trim();
+          final uid = (m["user_id"] ?? "").toString().trim();
+          if (tid.isEmpty || uid.isEmpty) continue;
+          for (final key in {
+            tid,
+            tid.toLowerCase(),
+            SupabaseService.toUuid(tid).toLowerCase()
+          }) {
+            final list = membersByTeam.putIfAbsent(key, () => []);
+            if (!list.contains(uid)) list.add(uid);
+          }
+        }
+      } catch (_) {}
 
       try {
         final reqRows = await SupabaseService.client
@@ -3045,8 +3108,10 @@ class TeamService {
         }
       } catch (_) {}
 
-      // Check if current viewer (or team members) has any unclaimed rewards in public.reward_claims
-      // across any concluded week or subsequent week.
+      // Check if current viewer (or any team member) has unclaimed rewards or an active team reward cycle
+      // in public.reward_claims so all up to 4 team members can claim their individual share even after
+      // the leader (or another member) has already claimed theirs.
+      bool isTeamCycleClaimUnlocked = concludedWeekRank == 1 && concludedWeekCoins > 0;
       try {
         final String currentUid = (await SupabaseService.getCurrentUserId() ?? '').trim();
         final List<Map<String, dynamic>> fetchedUnclaimed =
@@ -3056,6 +3121,39 @@ class TeamService {
           userId: currentUid,
         );
         unclaimedRewardsForTeam.addAll(fetchedUnclaimed);
+
+        // Also inspect public.reward_claims for this game to see if any teammate (e.g. leader)
+        // has already claimed for this team in the current or concluded cycle.
+        final List<Map<String, dynamic>> gameClaims = [];
+        try {
+          final rows = await SupabaseService.client
+              .from('reward_claims')
+              .select()
+              .eq('game_name', normalizeGameKey(normalizedGameDisplay))
+              .order('created_at', ascending: false)
+              .limit(100);
+          for (final r in rows) {
+            final map = Map<String, dynamic>.from(r);
+            SupabaseService.upsertCachedRewardClaim(map);
+            gameClaims.add(map);
+          }
+        } catch (_) {}
+        for (final c in SupabaseService.cachedRewardClaims) {
+          gameClaims.add(Map<String, dynamic>.from(c));
+        }
+
+        final cycleEval = evaluateTeamRewardCycleReset(
+          team: team,
+          allClaims: gameClaims,
+          weekKey: getWeekCycleKey(forDate),
+        );
+        if (cycleEval['hasActiveTeamRewardCycle'] == true) {
+          isTeamCycleClaimUnlocked = true;
+        }
+        final String activeCycleWk =
+            (cycleEval['activeCycleWeekKey'] ?? '').toString().trim().isNotEmpty
+                ? (cycleEval['activeCycleWeekKey']).toString().trim()
+                : concludedWeekKey;
 
         if (currentUid.isNotEmpty) {
           final String currentUuidLower = SupabaseService.toUuid(currentUid).toLowerCase();
@@ -3067,20 +3165,29 @@ class TeamService {
           });
           if (viewerHasUnclaimed) {
             isClaimEligible = true;
-          } else if (concludedWeekRank == 1 && concludedWeekCoins > 0) {
-            // Also check if viewer hasn't already redeemed the concludedWeekKey reward
-            final bool viewerAlreadyRedeemedConcluded =
+            isTeamCycleClaimUnlocked = true;
+          } else if (isTeamCycleClaimUnlocked) {
+            final bool viewerAlreadyRedeemed =
                 await hasUserRedeemedWeeklyReward(
               userId: currentUid,
               gameName: normalizedGameDisplay,
-              weekKey: concludedWeekKey,
+              weekKey: activeCycleWk.isNotEmpty ? activeCycleWk : concludedWeekKey,
             );
-            if (!viewerAlreadyRedeemedConcluded) {
+            if (!viewerAlreadyRedeemed) {
               isClaimEligible = true;
+              // Ensure persistent 'unclaimed' record exists for this logged-in member too
+              if (team.isMember(currentUid)) {
+                await ensurePersistentUnclaimedWeeklyRewardRecords(
+                  teamId: team.id,
+                  teamName: '${team.name} [${team.tag}]',
+                  gameName: normalizedGameDisplay,
+                  weekKey: activeCycleWk.isNotEmpty ? activeCycleWk : concludedWeekKey,
+                  memberIds: [currentUid],
+                );
+              }
             }
           }
-        } else if (unclaimedRewardsForTeam.isNotEmpty ||
-            (concludedWeekRank == 1 && concludedWeekCoins > 0)) {
+        } else if (unclaimedRewardsForTeam.isNotEmpty || isTeamCycleClaimUnlocked) {
           isClaimEligible = true;
         }
       } catch (_) {}
@@ -3351,6 +3458,24 @@ class TeamService {
         if (forDate == null) {
           final tid = (entries[i]['teamId'] ?? '').toString();
           if (tid.isNotEmpty) {
+            final existingCached = getCachedTeamWeeklyStats(tid);
+            if (existingCached != null) {
+              for (final preserveKey in const [
+                'isClaimEligible',
+                'isClaimWindowOpen',
+                'unclaimedRewards',
+                'unclaimedCount',
+                'concludedWeekRank',
+                'concludedWeekCoins',
+                'concludedWeekKey',
+                'concludedWeekRangeLabel',
+              ]) {
+                if (existingCached.containsKey(preserveKey) &&
+                    !entries[i].containsKey(preserveKey)) {
+                  entries[i][preserveKey] = existingCached[preserveKey];
+                }
+              }
+            }
             _storeTeamWeeklyStatsCache(tid, entries[i]);
           }
         }

@@ -154,36 +154,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     if (cachedShowOnline != null) {
       _otherUserShowOnlineLastSeen = cachedShowOnline;
     }
-    final cachedAccess = _dmService.getCachedDmAccess(
-      senderId: _effectiveMyId,
-      targetUserId: _effectiveOtherId,
-    );
-    if (cachedAccess != null) {
-      _otherUserAllowDirectMessages = cachedAccess.allowed;
-      _isPartnerFriendOrTeammate = cachedAccess.isFriendOrTeammate;
-      if (cachedAccess.reason.isNotEmpty) {
-        _dmBlockedReason = cachedAccess.reason;
-      }
-    }
-    _myDmUnlockedForPartner = _dmService.isDmUnlockedForUserSync(
-      ownerId: _effectiveMyId,
-      targetUserId: _effectiveOtherId,
-    );
-    final cachedLockState = _dmLockService.getCachedLockState(
-      _effectiveOtherId,
-      myUserId: _effectiveMyId,
-    );
-    if (cachedLockState != null) {
-      _iLockedThem = cachedLockState.iLockedThem;
-      _theyLockedMe = cachedLockState.theyLockedMe;
-      _myDmUnlockedForPartner = !_iLockedThem;
-      if (_theyLockedMe) {
-        _otherUserAllowDirectMessages = false;
-        _dmBlockedReason = 'Direct messages are locked for this user.';
-      }
-    } else {
-      _iLockedThem = !_myDmUnlockedForPartner;
-    }
+    _otherUserAllowDirectMessages = true;
+    _myDmUnlockedForPartner = true;
+    _iLockedThem = false;
+    _theyLockedMe = false;
     final cached = _dmService.getCachedMessages(
       userId1: _effectiveMyId,
       userId2: _effectiveOtherId,
@@ -254,32 +228,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   Future<void> _loadDmLockState({bool forceRefresh = false}) async {
-    final targetId =
-        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
-    final myAuthUid = _authService.currentUid ?? '';
-    final myGamerUid = _authService.currentGamer?.uid ?? '';
-    final myUid = _effectiveMyId.isNotEmpty
-        ? _effectiveMyId
-        : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
-    if (targetId.isEmpty || myUid.isEmpty) return;
-
-    try {
-      final lockState = await _dmLockService.getLockState(
-        targetId,
-        myUserId: myUid,
-        forceRefresh: forceRefresh,
-      );
-      if (!mounted) return;
-      setState(() {
-        _iLockedThem = lockState.iLockedThem;
-        _theyLockedMe = lockState.theyLockedMe;
-        _myDmUnlockedForPartner = !lockState.iLockedThem;
-        if (lockState.theyLockedMe) {
-          _otherUserAllowDirectMessages = false;
-          _dmBlockedReason = 'Direct messages are locked for this user.';
-        }
-      });
-    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _iLockedThem = false;
+      _theyLockedMe = false;
+      _myDmUnlockedForPartner = true;
+      _otherUserAllowDirectMessages = true;
+    });
   }
 
   Future<void> _fetchOtherUserStatus() async {
@@ -320,27 +275,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
       if (mounted) {
         final showOnlineLastSeen = status['showOnlineLastSeen'] == true;
-        final nextILockedThem = lockState != null
-            ? lockState.iLockedThem
-            : (myUid.isNotEmpty
-                ? !_dmService.isDmUnlockedForUserSync(
-                    ownerId: myUid,
-                    targetUserId: targetId,
-                  )
-                : _iLockedThem);
-        final nextTheyLockedMe = lockState?.theyLockedMe ?? _theyLockedMe;
-        final allowDirectMessages = nextTheyLockedMe
-            ? false
-            : (dmAccess != null
-                ? dmAccess.allowed
-                : (status['allowDirectMessages'] != false));
-        final blockedReason = nextTheyLockedMe
-            ? 'Direct messages are locked for this user.'
-            : ((dmAccess != null && dmAccess.reason.isNotEmpty)
-                ? dmAccess.reason
-                : 'Direct messages are locked. Only friends/allies and team members can message this gamer.');
-        final isFriendOrTeammate = dmAccess?.isFriendOrTeammate ?? false;
-        final myUnlockedForPartner = !nextILockedThem;
+        const bool nextILockedThem = false;
+        const bool nextTheyLockedMe = false;
+        const bool allowDirectMessages = true;
+        const String blockedReason = '';
+        final isFriendOrTeammate = dmAccess?.isFriendOrTeammate ?? true;
+        const bool myUnlockedForPartner = true;
 
         final online = showOnlineLastSeen &&
             (status['isOnline'] == true ||
@@ -2572,64 +2512,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 ),
               ),
             ),
-            actions: [
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: Tooltip(
-                  message: !_iLockedThem
-                      ? 'Your DM is Open for ${widget.otherUserName} (Tap to Lock)'
-                      : 'Your DM is Locked for ${widget.otherUserName} (Tap to Unlock)',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => _toggleMyDmPermissionForPartner(),
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(vertical: 11),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        color: !_iLockedThem
-                            ? const Color(0xFF00C853).withOpacity(0.14)
-                            : const Color(0xFFFF4655).withOpacity(0.14),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: !_iLockedThem
-                              ? const Color(0xFF00C853).withOpacity(0.45)
-                              : const Color(0xFFFF4655).withOpacity(0.45),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            !_iLockedThem
-                                ? Icons.lock_open_rounded
-                                : Icons.lock_outline_rounded,
-                            size: 15,
-                            color: !_iLockedThem
-                                ? const Color(0xFF00C853)
-                                : const Color(0xFFFF4655),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            !_iLockedThem ? 'DM Open' : 'DM Locked',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: !_iLockedThem
-                                  ? const Color(0xFF00C853)
-                                  : const Color(0xFFFF4655),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            actions: const [],
           ),
           body: Column(
             children: [
-              if (_iLockedThem || _theyLockedMe) _buildDmLockIndicatorBanner(),
               Expanded(
                 child: StreamBuilder<List<ChatMessage>>(
                   stream: _chatStream,
@@ -3821,45 +3707,6 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   Widget _buildInputBar() {
-    if (!_otherUserAllowDirectMessages) {
-      return Container(
-        width: double.infinity,
-        padding: EdgeInsets.only(
-          left: 16,
-          right: 16,
-          top: 14,
-          bottom: MediaQuery.of(context).padding.bottom + 14,
-        ),
-        decoration: BoxDecoration(
-          color: ThemeService.card,
-          border:
-              Border(top: BorderSide(color: ThemeService.border, width: 0.8)),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.lock_outline_rounded,
-              color: Color(0xFFFF4655),
-              size: 18,
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                _dmBlockedReason,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: ThemeService.textSecondary,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
     return Container(
       padding: EdgeInsets.only(
         left: 14,

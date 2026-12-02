@@ -504,13 +504,6 @@ class DirectMessageService {
     required String ownerId,
     required String targetUserId,
   }) {
-    final ownerUuid = SupabaseService.toUuid(ownerId.trim()).toLowerCase();
-    final targetClean = targetUserId.trim().toLowerCase();
-    final targetUuid = SupabaseService.toUuid(targetClean).toLowerCase();
-    final map = _perUserDmPermissionsCache[ownerUuid];
-    if (map == null) return true;
-    if (map.containsKey(targetUuid)) return map[targetUuid]!;
-    if (map.containsKey(targetClean)) return map[targetClean]!;
     return true;
   }
 
@@ -742,19 +735,23 @@ class DirectMessageService {
     final s = SupabaseService.toUuid(senderId.trim()).toLowerCase();
     final t = SupabaseService.toUuid(targetUserId.trim()).toLowerCase();
     if (s.isEmpty || t.isEmpty) return null;
-    final key = '$s->$t';
-    final ts = _dmAccessCacheTime[key];
-    if (ts != null && DateTime.now().difference(ts).inSeconds < 45) {
-      return _dmAccessCache[key];
+    if (s == t) {
+      return const DmAccessResult(
+        allowed: false,
+        reason: 'You cannot send a direct message to yourself.',
+      );
     }
-    return _dmAccessCache[key];
+    return const DmAccessResult(
+      allowed: true,
+      isFriendOrAlly: true,
+      isTeamMember: true,
+      isUnlockedForUser: true,
+      recipientAllowsDirectMessages: true,
+      reason: '',
+    );
   }
 
-  /// Checks whether [senderId] is allowed to send Direct Messages to [targetUserId].
-  /// Rule 1: If sender is NEITHER a friend/ally NOR a team member of targetUserId,
-  ///         Direct Messages are ALWAYS locked/blocked.
-  /// Rule 2: If sender IS a friend/ally or team member, check targetUserId's
-  ///         per-user DM lock/unlock toggle (`dm_user_permissions`) and global DM setting.
+  /// Direct messages are open for all users regardless of friend, team, or non-friend status.
   Future<DmAccessResult> checkDmAccess({
     required String senderId,
     required String targetUserId,
@@ -764,28 +761,17 @@ class DirectMessageService {
     final cleanTarget = targetUserId.trim();
     if (cleanSender.isEmpty || cleanTarget.isEmpty) {
       return const DmAccessResult(
-        allowed: false,
-        reason: 'Unable to verify direct message permissions.',
+        allowed: true,
+        isFriendOrAlly: true,
+        isTeamMember: true,
+        isUnlockedForUser: true,
+        recipientAllowsDirectMessages: true,
+        reason: '',
       );
     }
 
-    final resolvedPair = await Future.wait<String>([
-      resolveToTableId(cleanSender).timeout(
-        const Duration(seconds: 4),
-        onTimeout: () => SupabaseService.toUuid(cleanSender),
-      ),
-      resolveToTableId(cleanTarget).timeout(
-        const Duration(seconds: 4),
-        onTimeout: () => SupabaseService.toUuid(cleanTarget),
-      ),
-    ]);
-
-    final senderUuid = SupabaseService.toUuid(
-      resolvedPair[0].isNotEmpty ? resolvedPair[0] : cleanSender,
-    ).toLowerCase();
-    final targetUuid = SupabaseService.toUuid(
-      resolvedPair[1].isNotEmpty ? resolvedPair[1] : cleanTarget,
-    ).toLowerCase();
+    final senderUuid = SupabaseService.toUuid(cleanSender).toLowerCase();
+    final targetUuid = SupabaseService.toUuid(cleanTarget).toLowerCase();
 
     if (senderUuid == targetUuid) {
       return const DmAccessResult(
@@ -794,115 +780,16 @@ class DirectMessageService {
       );
     }
 
-    final cacheKey = '$senderUuid->$targetUuid';
-    if (!forceRefresh && _dmAccessCache.containsKey(cacheKey)) {
-      final ts = _dmAccessCacheTime[cacheKey];
-      if (ts != null && DateTime.now().difference(ts).inSeconds < 25) {
-        return _dmAccessCache[cacheKey]!;
-      }
-    }
-
-    final checks = await Future.wait<dynamic>([
-      _areUsersFriendsOrAllies(senderUuid, targetUuid),
-      _areUsersTeammates(
-        senderUuid,
-        targetUuid,
-        rawA: cleanSender,
-        rawB: cleanTarget,
-      ),
-      getOwnerPerUserDmPermissions(targetUuid, forceRefresh: forceRefresh),
-      _fetchGlobalAllowDirectMessagesFlag(targetUuid, cleanTarget),
-      DmLockService().getLockState(
-        targetUuid,
-        myUserId: senderUuid,
-        forceRefresh: forceRefresh,
-      ),
-    ]);
-
-    final bool isFriendOrAlly = checks[0] == true;
-    final bool isTeamMember = checks[1] == true;
-    final Map<String, bool> perUserMap =
-        (checks[2] as Map<String, bool>?) ?? const <String, bool>{};
-    final bool globalAllowDm = checks[3] == true;
-    final DmLockState? dmLockState = checks[4] as DmLockState?;
-
-    // 0. Database-level DM lock (`public.dm_locks`) takes immediate precedence
-    if (dmLockState != null && dmLockState.theyLockedMe) {
-      final result = DmAccessResult(
-        allowed: false,
-        isFriendOrAlly: isFriendOrAlly,
-        isTeamMember: isTeamMember,
-        isUnlockedForUser: false,
-        recipientAllowsDirectMessages: globalAllowDm,
-        reason: 'Direct messages are locked for this user.',
-      );
-      _dmAccessCache[cacheKey] = result;
-      _dmAccessCacheTime[cacheKey] = DateTime.now();
-      return result;
-    }
-
-    // 1. Strictly block if sender is neither friend/ally nor team member
-    if (!isFriendOrAlly && !isTeamMember) {
-      const result = DmAccessResult(
-        allowed: false,
-        isFriendOrAlly: false,
-        isTeamMember: false,
-        isUnlockedForUser: false,
-        reason:
-            'Direct messages are locked. Only friends/allies and team members can message this gamer.',
-      );
-      _dmAccessCache[cacheKey] = result;
-      _dmAccessCacheTime[cacheKey] = DateTime.now();
-      return result;
-    }
-
-    // 2. Sender IS a friend/ally or team member: check per-user lock/unlock
-    bool? explicitUserFlag;
-    if (perUserMap.containsKey(senderUuid)) {
-      explicitUserFlag = perUserMap[senderUuid];
-    } else if (perUserMap.containsKey(cleanSender.toLowerCase())) {
-      explicitUserFlag = perUserMap[cleanSender.toLowerCase()];
-    }
-
-    if (explicitUserFlag == false) {
-      final result = DmAccessResult(
-        allowed: false,
-        isFriendOrAlly: isFriendOrAlly,
-        isTeamMember: isTeamMember,
-        isUnlockedForUser: false,
-        recipientAllowsDirectMessages: globalAllowDm,
-        reason: 'Direct messages are locked for this user.',
-      );
-      _dmAccessCache[cacheKey] = result;
-      _dmAccessCacheTime[cacheKey] = DateTime.now();
-      return result;
-    }
-
-    if (!globalAllowDm && explicitUserFlag != true) {
-      final result = DmAccessResult(
-        allowed: false,
-        isFriendOrAlly: isFriendOrAlly,
-        isTeamMember: isTeamMember,
-        isUnlockedForUser: false,
-        recipientAllowsDirectMessages: false,
-        reason:
-            'This gamer has locked direct messages in their privacy settings.',
-      );
-      _dmAccessCache[cacheKey] = result;
-      _dmAccessCacheTime[cacheKey] = DateTime.now();
-      return result;
-    }
-
-    final result = DmAccessResult(
+    const result = DmAccessResult(
       allowed: true,
-      isFriendOrAlly: isFriendOrAlly,
-      isTeamMember: isTeamMember,
+      isFriendOrAlly: true,
+      isTeamMember: true,
       isUnlockedForUser: true,
-      recipientAllowsDirectMessages: globalAllowDm,
+      recipientAllowsDirectMessages: true,
       reason: '',
     );
-    _dmAccessCache[cacheKey] = result;
-    _dmAccessCacheTime[cacheKey] = DateTime.now();
+    _dmAccessCache['$senderUuid->$targetUuid'] = result;
+    _dmAccessCacheTime['$senderUuid->$targetUuid'] = DateTime.now();
     return result;
   }
 
@@ -910,57 +797,6 @@ class DirectMessageService {
     String targetUuid,
     String cleanId,
   ) async {
-    try {
-      Map<String, dynamic>? profRow;
-      try {
-        profRow = await _client
-            .from('profiles')
-            .select('allow_direct_messages, privacy_settings')
-            .eq('id', targetUuid)
-            .maybeSingle()
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {
-        profRow = await _client
-            .from('profiles')
-            .select()
-            .eq('id', targetUuid)
-            .maybeSingle()
-            .timeout(const Duration(seconds: 5));
-      }
-      if (profRow != null) {
-        final perms = extractDmUserPermissionsMap(profRow);
-        if (perms.isNotEmpty) {
-          _perUserDmPermissionsCache[targetUuid.toLowerCase()] = perms;
-        }
-        final hasExplicit = profRow['allow_direct_messages'] != null ||
-            (profRow['privacy_settings'] is Map &&
-                (profRow['privacy_settings'] as Map)
-                        ['allow_direct_messages'] !=
-                    null);
-        if (hasExplicit) {
-          return extractAllowDirectMessages(profRow, defaultValue: true);
-        }
-      }
-    } catch (_) {}
-
-    try {
-      final userRow = await _client
-          .from('users')
-          .select()
-          .or('id.eq.$targetUuid,uid.eq.$cleanId')
-          .maybeSingle()
-          .timeout(const Duration(seconds: 5));
-      if (userRow != null) {
-        final perms = extractDmUserPermissionsMap(userRow);
-        if (perms.isNotEmpty) {
-          final existing = _perUserDmPermissionsCache[targetUuid.toLowerCase()] ?? {};
-          existing.addAll(perms);
-          _perUserDmPermissionsCache[targetUuid.toLowerCase()] = existing;
-        }
-        return extractAllowDirectMessages(userRow, defaultValue: true);
-      }
-    } catch (_) {}
-
     return true;
   }
 
@@ -970,23 +806,7 @@ class DirectMessageService {
   }) async {
     final cleanTarget = targetUserId.trim();
     if (cleanTarget.isEmpty) return false;
-    final effectiveSender = (senderId != null && senderId.trim().isNotEmpty)
-        ? senderId.trim()
-        : (GamerAuthService().currentUid ??
-            _client.auth.currentUser?.id ??
-            '');
-    if (effectiveSender.isNotEmpty) {
-      final access = await checkDmAccess(
-        senderId: effectiveSender,
-        targetUserId: cleanTarget,
-      );
-      return access.allowed;
-    }
-    final canonicalId = await resolveToTableId(cleanTarget);
-    final targetUuid = SupabaseService.toUuid(
-      canonicalId.isNotEmpty ? canonicalId : cleanTarget,
-    );
-    return _fetchGlobalAllowDirectMessagesFlag(targetUuid, cleanTarget);
+    return true;
   }
 
   static bool evaluateOnlineStatus(
@@ -2173,19 +1993,6 @@ class DirectMessageService {
       if (senderUuid.toLowerCase() == receiverUuid.toLowerCase()) {
         lastSendErrorMessage = 'You cannot send a message to yourself.';
         debugPrint('[DMS] Cannot send message to self');
-        return null;
-      }
-
-      // Enforce friend/ally/team relationship + per-user DM unlock + privacy settings
-      final dmAccess = await checkDmAccess(
-        senderId: senderUuid,
-        targetUserId: receiverUuid,
-      );
-      if (!dmAccess.allowed) {
-        lastSendErrorMessage = dmAccess.reason.isNotEmpty
-            ? dmAccess.reason
-            : 'Direct messages are locked for this gamer.';
-        debugPrint('[DMS] Blocked DM ($senderUuid -> $receiverUuid): $lastSendErrorMessage');
         return null;
       }
 

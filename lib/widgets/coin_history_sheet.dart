@@ -809,7 +809,7 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
                 child: Text(
                   isDelivered
                       ? '✅ Reward Sent'
-                      : (isRejected ? '❌ Rejected' : '⏳ Pending Delivery (24–48 hrs)'),
+                      : (isRejected ? '❌ Rejected' : '⏳ Pending Delivery (Top-up within 4 hrs)'),
                   style: TextStyle(
                     color: accentColor,
                     fontSize: 10,
@@ -907,7 +907,7 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
                   ? 'Reward Sent! آپ کا ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ چیک کر لیں۔\n(Claim ID: $claimCode • Game UID: $playerUid)${adminNote.isNotEmpty ? '\nNote: $adminNote' : ''}'
                   : (isRejected
                       ? 'Claim Status: Rejected${adminNote.isNotEmpty ? ' • Note: $adminNote' : ''}'
-                      : '⏳ Status: Pending Delivery (24–48 hrs) • Claim ID: $claimCode • Game UID: $playerUid'),
+                      : '⏳ Status: Pending Delivery (Top-up within 4 hrs) • Claim ID: $claimCode • Game UID: $playerUid'),
               style: TextStyle(
                 color: isDelivered ? GamerTheme.neonGreen : accentColor,
                 fontWeight: FontWeight.w800,

@@ -281,7 +281,7 @@ class CoinWalletScreen extends StatefulWidget {
           }
         }
 
-        // If no unclaimed reward exists, check if the current/concluded week is already redeemed
+        // If no unclaimed reward exists, check if the current/concluded week is already redeemed by this user
         if (targetUnclaimedClaim == null) {
           for (final row in candidateRows) {
             final String rowUid = (row['user_id'] ?? '').toString().trim();
@@ -431,7 +431,7 @@ class CoinWalletScreen extends StatefulWidget {
                 child: Text(
                   isDelivered
                       ? '✅ Status: Claim Done (Delivered — آپ کا ریوارڈ بھیج دیا گیا ہے)'
-                      : '✅ Status: Claim Done — Delivery in Progress (Top-up within 24–48 hrs)',
+                      : '✅ Status: Claim Done — Delivery in Progress (Top-up within 4 hrs)',
                   style: TextStyle(
                     color: isDelivered ? greenTextColor : amberTextColor,
                     fontWeight: FontWeight.w900,
@@ -457,12 +457,24 @@ class CoinWalletScreen extends StatefulWidget {
       return;
     }
 
-    // Evaluate eligibility: unlocked whenever user has an unclaimed reward OR won a concluded week
+    // Evaluate eligibility: unlocked whenever user has an unclaimed reward, won a concluded week,
+    // or another member of this team (e.g. leader) already has an active claim for this team's cycle.
     final Map<String, dynamic> teamStats =
         TeamService().getCachedTeamWeeklyStats(activeTeam.id) ??
             await TeamService().getTeamWeeklyCoinStats(activeTeam);
-    final bool isClaimEligible =
-        targetUnclaimedClaim != null || (teamStats['isClaimEligible'] == true);
+    final Map<String, dynamic> teamCycleEval =
+        TeamService.evaluateTeamRewardCycleReset(
+      team: activeTeam,
+      allClaims: SupabaseService.cachedRewardClaims,
+      weekKey: weekKey,
+    );
+    final bool hasActiveTeamRewardCycle =
+        teamCycleEval['hasActiveTeamRewardCycle'] == true;
+    final String activeTeamCycleWeekKey =
+        (teamCycleEval['activeCycleWeekKey'] ?? '').toString().trim();
+    final bool isClaimEligible = targetUnclaimedClaim != null ||
+        (teamStats['isClaimEligible'] == true) ||
+        hasActiveTeamRewardCycle;
     final int liveRank =
         (teamStats['weeklyRank'] as num?)?.toInt() ?? activeTeam.weeklyRank;
     final int liveCoins =
@@ -533,7 +545,7 @@ class CoinWalletScreen extends StatefulWidget {
     final String activeRedeemWeekKey = targetUnclaimedClaim != null &&
             (targetUnclaimedClaim['week_key'] ?? '').toString().trim().isNotEmpty
         ? (targetUnclaimedClaim['week_key']).toString().trim()
-        : targetClaimWeekKey;
+        : (activeTeamCycleWeekKey.isNotEmpty ? activeTeamCycleWeekKey : targetClaimWeekKey);
     final int activeRedeemSharePkr = targetUnclaimedClaim != null
         ? ((targetUnclaimedClaim['share_amount_pkr'] as num?)?.toInt() ?? equalPkrShare)
         : equalPkrShare;
@@ -937,7 +949,7 @@ class CoinWalletScreen extends StatefulWidget {
           type: 'game_currency_redemption',
           title: '🎁 #1 Team Claimed $gameName - $activeRedeemRewardLabel',
           description:
-              'Claim $claimCode • Game UID: $playerGameUid$ignSuffix • Your Share: $activeRedeemSharePkr PKR / 1,500 PKR Total Team Prize • Team: $fullTeamName (Week: $activeRedeemWeekKey) • Status: Claim Done (Delivery in 24–48 hrs)',
+              'Claim $claimCode • Game UID: $playerGameUid$ignSuffix • Your Share: $activeRedeemSharePkr PKR / 1,500 PKR Total Team Prize • Team: $fullTeamName (Week: $activeRedeemWeekKey) • Status: Claim Done (Top-up within 4 hrs)',
         );
       } catch (_) {}
 
@@ -1030,7 +1042,7 @@ class CoinWalletScreen extends StatefulWidget {
                   ),
                 ),
                 child: Text(
-                  '✅ Status: Claim Done — Delivery in Progress (Top-up within 24–48 hrs)',
+                  '✅ Status: Claim Done — Delivery in Progress (Top-up within 4 hrs)',
                   style: TextStyle(
                     color: greenTextColor,
                     fontWeight: FontWeight.w900,
@@ -2022,7 +2034,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         child: Text(
                           isDelivered
                               ? '✅ Status: Claim Done (Delivered — آپ کا ریوارڈ بھیج دیا گیا ہے)'
-                              : '✅ Status: Claim Done — Delivery in Progress (Top-up within 24–48 hrs)',
+                              : '✅ Status: Claim Done — Delivery in Progress (Top-up within 4 hrs)',
                           style: TextStyle(
                             color: isDelivered ? greenTextColor : amberTextColor,
                             fontWeight: FontWeight.w900,
@@ -2060,8 +2072,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       return;
     }
 
+      final Map<String, dynamic> teamCycleEval =
+          TeamService.evaluateTeamRewardCycleReset(
+        team: activeTeam,
+        allClaims: SupabaseService.cachedRewardClaims,
+        weekKey: weekKey,
+      );
+      final bool hasActiveTeamRewardCycle =
+          matchesSelectedGame && (teamCycleEval['hasActiveTeamRewardCycle'] == true);
+      final String activeTeamCycleWeekKey =
+          (teamCycleEval['activeCycleWeekKey'] ?? '').toString().trim();
+
       final bool effectiveClaimEligible =
-          targetUnclaimedClaim != null || isClaimEligible;
+          targetUnclaimedClaim != null || isClaimEligible || hasActiveTeamRewardCycle;
       if (!effectiveClaimEligible) {
         _showWinnerOnlyRedemptionDialog(
           gameName: gameName,
@@ -2075,7 +2098,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       final String activeRedeemWeekKey = targetUnclaimedClaim != null &&
               (targetUnclaimedClaim['week_key'] ?? '').toString().trim().isNotEmpty
           ? (targetUnclaimedClaim['week_key']).toString().trim()
-          : targetClaimWeekKey;
+          : (activeTeamCycleWeekKey.isNotEmpty ? activeTeamCycleWeekKey : targetClaimWeekKey);
       final int activeRedeemSharePkr = targetUnclaimedClaim != null
           ? ((targetUnclaimedClaim['share_amount_pkr'] as num?)?.toInt() ?? equalPkrShare)
           : equalPkrShare;
@@ -2481,7 +2504,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           type: 'game_currency_redemption',
           title: '🎁 #1 Team Claimed $gameName - $activeRedeemRewardLabel',
           description:
-              'Claim $claimCode • Game UID: $playerGameUid$ignSuffix • Your Share: $activeRedeemSharePkr PKR / 1,500 PKR Total Team Prize • Team: $fullTeamName (Week: $activeRedeemWeekKey) • Status: Claim Done (Delivery in 24–48 hrs)',
+              'Claim $claimCode • Game UID: $playerGameUid$ignSuffix • Your Share: $activeRedeemSharePkr PKR / 1,500 PKR Total Team Prize • Team: $fullTeamName (Week: $activeRedeemWeekKey) • Status: Claim Done (Top-up within 4 hrs)',
         );
       } catch (_) {}
 
@@ -2645,7 +2668,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         ),
                       ),
                       child: Text(
-                        '✅ Status: Claim Done — Delivery in Progress (Top-up within 24–48 hrs)',
+                        '✅ Status: Claim Done — Delivery in Progress (Top-up within 4 hrs)',
                         style: TextStyle(
                           color: greenTextColor,
                           fontWeight: FontWeight.w900,
@@ -3829,8 +3852,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                           allClaims: allClaims,
                           weekKey: currentWeekKey,
                         );
-                        final bool isTeamDeliveredRoundExpired24h =
-                            (resetInfo['isDeliveredExpired24h'] as bool?) ?? false;
+                        final bool hasActiveTeamRewardCycle =
+                            (resetInfo['hasActiveTeamRewardCycle'] as bool?) ?? false;
+                        final bool effectiveTeamClaimUnlocked =
+                            isClaimUnlocked || hasActiveTeamRewardCycle;
 
                         Map<String, dynamic>? findRawMemberClaim(String memberId) {
                           final cleanM = memberId.trim();
@@ -3905,16 +3930,6 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                             }
                           }
                           return null;
-                        }
-
-                        bool anyMemberDeliveredExpired24h = isTeamDeliveredRoundExpired24h;
-                        for (final m in memberBreakdown) {
-                          final String mUid = (m['userId'] ?? '').toString().trim();
-                          final rawC = findRawMemberClaim(mUid);
-                          if (TeamService.isDeliveredClaimExpired24h(rawC)) {
-                            anyMemberDeliveredExpired24h = true;
-                            break;
-                          }
                         }
 
                         return Column(
@@ -4013,13 +4028,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                             final bool isMemberClaimDelivered =
                                 (memberClaim?['status'] ?? '').toString().toLowerCase() ==
                                     'delivered';
-                            final bool isMemberEligibleToRedeem =
-                                hasMemberUnclaimedReward || (isClaimUnlocked && !hasMemberClaimed);
+                            final bool isMemberEligibleToRedeem = !hasMemberClaimed &&
+                                (hasMemberUnclaimedReward || effectiveTeamClaimUnlocked);
                             final bool hideMemberRewardShareSection =
-                                isMemberClaimExpired24h ||
-                                    (anyMemberDeliveredExpired24h &&
-                                        !isMemberEligibleToRedeem &&
-                                        !hasMemberClaimed);
+                                isMemberClaimExpired24h &&
+                                    !isMemberEligibleToRedeem &&
+                                    !hasMemberClaimed;
 
                             return Container(
                               margin: const EdgeInsets.only(bottom: 10),
@@ -4272,7 +4286,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                 child: Text(
                                                   isMemberClaimDelivered
                                                       ? '✅ Claim Done (Delivered)'
-                                                      : '✅ Claim Done',
+                                                      : '✅ Claim Done (Top-up within 4 hrs)',
                                                   style: TextStyle(
                                                     color: isDark
                                                         ? GamerTheme.neonGreen
@@ -4321,21 +4335,21 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                               ),
                                               decoration: BoxDecoration(
                                                 color: isDark
-                                                    ? const Color(0xFFFFB800).withOpacity(0.14)
-                                                    : const Color(0xFFFEF3C7),
+                                                    ? GamerTheme.neonGreen.withOpacity(0.14)
+                                                    : const Color(0xFFD1FAE5),
                                                 borderRadius: BorderRadius.circular(8),
                                                 border: Border.all(
                                                   color: isDark
-                                                      ? const Color(0xFFFFB800).withOpacity(0.45)
-                                                      : const Color(0xFFD97706),
+                                                      ? GamerTheme.neonGreen.withOpacity(0.45)
+                                                      : const Color(0xFF059669),
                                                 ),
                                               ),
                                               child: Text(
-                                                '⏳ Pending Claim',
+                                                '🎁 Claim Ready (Member)',
                                                 style: TextStyle(
                                                   color: isDark
-                                                      ? const Color(0xFFFFB800)
-                                                      : const Color(0xFF92400E),
+                                                      ? GamerTheme.neonGreen
+                                                      : const Color(0xFF065F46),
                                                   fontSize: 10.5,
                                                   fontWeight: FontWeight.w900,
                                                 ),
@@ -5567,11 +5581,38 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           !redeemedSelectedGameWeeks.contains(wKey);
     });
 
-    final bool isClaimUnlockedInSelectedGame = hasUnclaimedRewardInSelectedGame ||
-        (hasTeam &&
+    final teamCycleEval = (hasTeam &&
             evaluatedTeam != null &&
-            TeamService.matchesGameName(evaluatedTeam.game, _selectedGameTab) &&
-            (cachedTeamStats?['isClaimEligible'] == true));
+            TeamService.matchesGameName(evaluatedTeam.game, _selectedGameTab))
+        ? TeamService.evaluateTeamRewardCycleReset(
+            allClaims: SupabaseService.cachedRewardClaims,
+            teamId: evaluatedTeam.id,
+            teamName: evaluatedTeam.name,
+            teamTag: evaluatedTeam.tag,
+            rosterMemberIds: evaluatedTeam.cappedMembers,
+            targetBaseWeekKeys: <String>{
+              TeamService.getPreviousWeekKey(),
+              TeamService.getCurrentWeekKey(),
+            },
+          )
+        : null;
+
+    final String activeCycleWeekInSelectedGame =
+        (teamCycleEval != null && teamCycleEval.activeCycleWeekKey.isNotEmpty)
+            ? teamCycleEval.activeCycleWeekKey
+            : TeamService.getPreviousWeekKey();
+    final bool hasCurrentUserClaimedCurrentCycleInSelectedGame =
+        redeemedSelectedGameWeeks.contains(activeCycleWeekInSelectedGame);
+
+    final bool isClaimUnlockedInSelectedGame =
+        !hasCurrentUserClaimedCurrentCycleInSelectedGame &&
+            (hasUnclaimedRewardInSelectedGame ||
+                (teamCycleEval?.hasActiveTeamRewardCycle ?? false) ||
+                (hasTeam &&
+                    evaluatedTeam != null &&
+                    TeamService.matchesGameName(
+                        evaluatedTeam.game, _selectedGameTab) &&
+                    (cachedTeamStats?['isClaimEligible'] == true)));
 
     final Color amberText = ThemeService.isDarkMode
         ? const Color(0xFFFFB800)
@@ -5624,13 +5665,20 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               )
             else
               Text(
-                isClaimUnlockedInSelectedGame
-                    ? '🥇 #1 Team Unlocked'
-                    : (isRankOneInSelectedGame
-                        ? '🥇 Live #1 • Unlocks Week End 🔒'
-                        : (hasTeam ? 'Requires Rank #1 🏆' : 'Requires #1 Team 🔒')),
+                hasCurrentUserClaimedCurrentCycleInSelectedGame
+                    ? '✅ Claim Done (Top-up within 4 hrs)'
+                    : (isClaimUnlockedInSelectedGame
+                        ? '🥇 #1 Team Unlocked'
+                        : (isRankOneInSelectedGame
+                            ? '🥇 Live #1 • Unlocks Week End 🔒'
+                            : (hasTeam
+                                ? 'Requires Rank #1 🏆'
+                                : 'Requires #1 Team 🔒'))),
                 style: TextStyle(
-                  color: isClaimUnlockedInSelectedGame ? greenText : amberText,
+                  color: (isClaimUnlockedInSelectedGame ||
+                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                      ? greenText
+                      : amberText,
                   fontSize: 11,
                   fontWeight: FontWeight.bold,
                 ),
@@ -5683,7 +5731,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 color: ThemeService.card,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: canRedeem
+                  color: (canRedeem ||
+                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
                       ? GamerTheme.neonGreen.withOpacity(0.45)
                       : ThemeService.border,
                 ),
@@ -5718,17 +5767,20 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         Text(
                           isLoadingTeams
                               ? '⏳ Checking active team rank...'
-                              : (!hasTeam && !isClaimUnlockedInSelectedGame
-                                  ? '🛡️ Join a 4-Member Team • Weekly #1 Team Only (1,500 PKR Pool)'
-                                  : (isClaimUnlockedInSelectedGame
-                                      ? '🥇 Rank #1 Unlocked • Your Current Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members • 1,500 PKR Pool)'
-                                      : (isRankOneInSelectedGame
-                                          ? '🥇 Live Rank #1 • Unlocks at Week End (Mon) • Your Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members)'
-                                          : '🏆 Weekly Rank #1 Team Only (Unlocks Week End) • Your Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members • 1,500 PKR Pool)'))),
+                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                  ? '✅ Claim Done (Top-up within 4 hrs) • Tap Claimed to view your receipt'
+                                  : (!hasTeam && !isClaimUnlockedInSelectedGame
+                                      ? '🛡️ Join a 4-Member Team • Weekly #1 Team Only (1,500 PKR Pool)'
+                                      : (isClaimUnlockedInSelectedGame
+                                          ? '🥇 Rank #1 Unlocked • Your Current Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members • 1,500 PKR Pool)'
+                                          : (isRankOneInSelectedGame
+                                              ? '🥇 Live Rank #1 • Unlocks at Week End (Mon) • Your Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members)'
+                                              : '🏆 Weekly Rank #1 Team Only (Unlocks Week End) • Your Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members • 1,500 PKR Pool)')))),
                           style: TextStyle(
                             color: isLoadingTeams
                                 ? ThemeService.textSecondary
-                                : (isClaimUnlockedInSelectedGame
+                                : ((isClaimUnlockedInSelectedGame ||
+                                        hasCurrentUserClaimedCurrentCycleInSelectedGame)
                                     ? greenText
                                     : amberText),
                             fontSize: 11.3,
@@ -5746,18 +5798,31 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                           ? ThemeService.cardSecondary
                           : (canRedeem
                               ? GamerTheme.neonGreen
-                              : (ThemeService.isDarkMode
-                                  ? const Color(0xFFFFB800).withOpacity(0.18)
-                                  : const Color(0xFFFEF3C7))),
+                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                  ? (ThemeService.isDarkMode
+                                      ? GamerTheme.neonGreen.withOpacity(0.18)
+                                      : const Color(0xFFD1FAE5))
+                                  : (ThemeService.isDarkMode
+                                      ? const Color(0xFFFFB800).withOpacity(0.18)
+                                      : const Color(0xFFFEF3C7)))),
                       foregroundColor: isLoadingTeams
                           ? ThemeService.textSecondary
-                          : (canRedeem ? Colors.black : amberText),
+                          : (canRedeem
+                              ? Colors.black
+                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                  ? greenText
+                                  : amberText)),
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8),
                         side: canRedeem
                             ? BorderSide.none
-                            : BorderSide(color: amberText.withOpacity(0.5)),
+                            : BorderSide(
+                                color: (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                        ? greenText
+                                        : amberText)
+                                    .withOpacity(0.5),
+                              ),
                       ),
                       elevation: 0,
                     ),
@@ -5773,15 +5838,21 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     child: Text(
                       isLoadingTeams
                           ? '...'
-                          : (!hasTeam && !canRedeem
-                              ? 'Join Team'
-                              : (canRedeem ? 'Redeem' : 'Week End #1')),
+                          : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                              ? '✓ Claimed'
+                              : (!hasTeam && !canRedeem
+                                  ? 'Join Team'
+                                  : (canRedeem ? 'Redeem' : 'Week End #1'))),
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 12,
                         color: isLoadingTeams
                             ? ThemeService.textSecondary
-                            : (canRedeem ? Colors.black : amberText),
+                            : (canRedeem
+                                ? Colors.black
+                                : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                    ? greenText
+                                    : amberText)),
                       ),
                     ),
                   ),
@@ -6073,7 +6144,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 child: Text(
                   isDelivered
                       ? '✅ Claim Done (Delivered)'
-                      : (isRejected ? '❌ Rejected' : '✅ Claim Done (24–48 hrs)'),
+                      : (isRejected ? '❌ Rejected' : '✅ Claim Done (Top-up within 4 hrs)'),
                   style: TextStyle(
                     color: accentColor,
                     fontSize: 10.5,
@@ -6182,7 +6253,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       ? 'Reward Sent! آپ کا ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ چیک کر لیں۔\n(Claim ID: $claimCode • Game UID: $playerUid)'
                       : (isRejected
                           ? 'Claim Status: Rejected${adminNote.isNotEmpty ? ' • Note: $adminNote' : ''}'
-                          : '✅ Claim Done • Pending Delivery (24–48 hrs) • Claim ID: $claimCode • Game UID: $playerUid'),
+                          : '✅ Claim Done • Pending Delivery (Top-up within 4 hrs) • Claim ID: $claimCode • Game UID: $playerUid'),
                   style: TextStyle(
                     color: isDelivered ? greenColor : accentColor,
                     fontWeight: FontWeight.w800,
@@ -6406,7 +6477,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     } else if (isTeamContribution) {
       statusLabel = 'Contributed to Team';
     } else if (isRedemption) {
-      statusLabel = 'Claim Done (24–48 hrs)';
+      statusLabel = 'Claim Done (Top-up within 4 hrs)';
     }
 
     return Container(

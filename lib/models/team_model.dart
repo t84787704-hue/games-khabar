@@ -55,9 +55,49 @@ class TeamModel {
     this.memberWeeklyCoins = const {},
   });
 
-  /// Enforces up to 4 active members per team
-  List<String> get cappedMembers =>
-      members.length > maxMembers ? members.sublist(0, maxMembers) : members;
+  /// Enforces up to 4 active members per team (including leader + all member lists/maps)
+  List<String> get cappedMembers {
+    final List<String> roster = [];
+    final Set<String> seenKeys = {};
+
+    void addCandidate(String? rawUid) {
+      final clean = (rawUid ?? '').trim();
+      if (clean.isEmpty || clean.toLowerCase() == 'null' || roster.length >= maxMembers) {
+        return;
+      }
+      final lower = clean.toLowerCase();
+      String uuidKey = lower;
+      try {
+        uuidKey = SupabaseService.toUuid(clean).toLowerCase();
+      } catch (_) {}
+      if (seenKeys.contains(lower) || seenKeys.contains(uuidKey)) {
+        return;
+      }
+      seenKeys.add(lower);
+      seenKeys.add(uuidKey);
+      roster.add(clean);
+    }
+
+    if (leaderId.isNotEmpty) {
+      addCandidate(leaderId);
+    }
+    for (final m in members) {
+      addCandidate(m);
+    }
+    for (final detail in memberDetails) {
+      final dUid = (detail['id'] ??
+              detail['uid'] ??
+              detail['userId'] ??
+              detail['user_id'] ??
+              '')
+          .toString();
+      addCandidate(dUid);
+    }
+    for (final k in memberNames.keys) {
+      addCandidate(k);
+    }
+    return roster;
+  }
 
   int get memberCount => cappedMembers.length;
   bool get isFull => memberCount >= maxMembers;

@@ -140,26 +140,6 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       return;
     }
 
-    final dmAccess = await _dmService.checkDmAccess(
-      senderId: effectiveUid,
-      targetUserId: finalOtherId,
-    );
-    if (!dmAccess.allowed) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              dmAccess.reason.isNotEmpty
-                  ? dmAccess.reason
-                  : 'Direct messages are locked. Only friends/allies and team members can message this gamer.',
-            ),
-            backgroundColor: Colors.redAccent,
-          ),
-        );
-      }
-      return;
-    }
-
     if (!mounted) return;
     await Navigator.push(
       context,

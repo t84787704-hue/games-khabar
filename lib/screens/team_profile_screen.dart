@@ -2379,133 +2379,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        if (isUserInThisTeam &&
-                                            currentUid.isNotEmpty &&
-                                            memberId.isNotEmpty &&
-                                            SupabaseService.toUuid(memberId)
-                                                    .toLowerCase() !=
-                                                SupabaseService.toUuid(
-                                                        currentUid)
-                                                    .toLowerCase()) ...[
-                                          Builder(
-                                            builder: (context) {
-                                              final dmUnlocked =
-                                                  DirectMessageService()
-                                                      .isDmUnlockedForUserSync(
-                                                ownerId: currentUid,
-                                                targetUserId: memberId,
-                                              );
-                                              return Padding(
-                                                padding: const EdgeInsets.only(
-                                                    right: 6),
-                                                child: Tooltip(
-                                                  message: dmUnlocked
-                                                      ? 'Direct Messages Open (Tap to Lock DM)'
-                                                      : 'Direct Messages Locked (Tap to Unlock DM)',
-                                                  child: InkWell(
-                                                    borderRadius:
-                                                        BorderRadius.circular(6),
-                                                    onTap: () async {
-                                                      final nextVal = !dmUnlocked;
-                                                      await DirectMessageService()
-                                                          .setDmUnlockedForUser(
-                                                        ownerId: currentUid,
-                                                        targetUserId: memberId,
-                                                        unlocked: nextVal,
-                                                      );
-                                                      if (!mounted) return;
-                                                      setState(() {});
-                                                      ScaffoldMessenger.of(
-                                                              context)
-                                                          .showSnackBar(
-                                                        SnackBar(
-                                                          content: Text(
-                                                            nextVal
-                                                                ? 'Direct Messages unlocked for $resolvedName'
-                                                                : 'Direct Messages locked for $resolvedName',
-                                                          ),
-                                                          backgroundColor: nextVal
-                                                              ? const Color(
-                                                                  0xFF00C853)
-                                                              : const Color(
-                                                                  0xFFFF8A00),
-                                                          duration:
-                                                              const Duration(
-                                                                  seconds: 2),
-                                                        ),
-                                                      );
-                                                    },
-                                                    child: Container(
-                                                      padding: const EdgeInsets
-                                                          .symmetric(
-                                                        horizontal: 7,
-                                                        vertical: 3,
-                                                      ),
-                                                      decoration: BoxDecoration(
-                                                        color: dmUnlocked
-                                                            ? const Color(
-                                                                    0xFF00C853)
-                                                                .withOpacity(0.14)
-                                                            : Colors.redAccent
-                                                                .withOpacity(
-                                                                    0.14),
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                                6),
-                                                        border: Border.all(
-                                                          color: dmUnlocked
-                                                              ? const Color(
-                                                                      0xFF00C853)
-                                                                  .withOpacity(
-                                                                      0.4)
-                                                              : Colors.redAccent
-                                                                  .withOpacity(
-                                                                      0.4),
-                                                        ),
-                                                      ),
-                                                      child: Row(
-                                                        mainAxisSize:
-                                                            MainAxisSize.min,
-                                                        children: [
-                                                          Icon(
-                                                            dmUnlocked
-                                                                ? Icons
-                                                                    .lock_open_rounded
-                                                                : Icons
-                                                                    .lock_outline_rounded,
-                                                            size: 11.5,
-                                                            color: dmUnlocked
-                                                                ? const Color(
-                                                                    0xFF00C853)
-                                                                : Colors
-                                                                    .redAccent,
-                                                          ),
-                                                          const SizedBox(
-                                                              width: 3.5),
-                                                          Text(
-                                                            dmUnlocked
-                                                                ? 'DM Open'
-                                                                : 'DM Locked',
-                                                            style: TextStyle(
-                                                              fontSize: 10,
-                                                              fontWeight:
-                                                                  FontWeight.w800,
-                                                              color: dmUnlocked
-                                                                  ? const Color(
-                                                                      0xFF00C853)
-                                                                  : Colors
-                                                                      .redAccent,
-                                                            ),
-                                                          ),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              );
-                                            },
-                                          ),
-                                        ],
                                         Container(
                                           padding: const EdgeInsets.symmetric(
                                               horizontal: 8, vertical: 3),
@@ -3507,14 +3380,49 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                     );
                     final bool isTeamDeliveredRoundExpired24h =
                         (resetInfo['isDeliveredExpired24h'] as bool?) ?? false;
+                    final bool hasActiveTeamRewardCycle =
+                        (resetInfo['hasActiveTeamRewardCycle'] as bool?) ?? false;
+                    final bool effectiveTeamClaimUnlocked =
+                        isClaimUnlocked || hasActiveTeamRewardCycle;
 
                     final String viewerUid = _uid.trim();
                     final String viewerLower = viewerUid.toLowerCase();
                     final String viewerUuidLower = viewerUid.isNotEmpty
                         ? SupabaseService.toUuid(viewerUid).toLowerCase()
                         : '';
-                    final bool isViewerTeamMember =
-                        viewerUid.isNotEmpty && team.isMember(viewerUid);
+                    final String teamIdLower = team.id.trim().toLowerCase();
+                    final String teamUuidLower = teamIdLower.isNotEmpty
+                        ? SupabaseService.toUuid(team.id.trim()).toLowerCase()
+                        : '';
+                    final bool inBreakdown = viewerUid.isNotEmpty &&
+                        memberBreakdown.any((m) {
+                          final mUid = (m['userId'] ?? '').toString().trim();
+                          if (mUid.isEmpty) return false;
+                          return mUid.toLowerCase() == viewerLower ||
+                              SupabaseService.toUuid(mUid).toLowerCase() == viewerUuidLower;
+                        });
+                    final bool inStatsMemberIds = viewerUid.isNotEmpty &&
+                        (data?['memberIds'] is List) &&
+                        (data!['memberIds'] as List).any((rawM) {
+                          final mUid = rawM.toString().trim();
+                          if (mUid.isEmpty) return false;
+                          return mUid.toLowerCase() == viewerLower ||
+                              SupabaseService.toUuid(mUid).toLowerCase() == viewerUuidLower;
+                        });
+                    final bool inCachedUserTeams = viewerUid.isNotEmpty &&
+                        (_teamService.getCachedUserTeams(viewerUid) ?? const <TeamModel>[])
+                            .any((ut) {
+                          final utLower = ut.id.trim().toLowerCase();
+                          if (utLower.isEmpty) return false;
+                          return utLower == teamIdLower ||
+                              SupabaseService.toUuid(ut.id.trim()).toLowerCase() ==
+                                  teamUuidLower;
+                        });
+                    final bool isViewerTeamMember = viewerUid.isNotEmpty &&
+                        (team.isMember(viewerUid) ||
+                            inBreakdown ||
+                            inStatsMemberIds ||
+                            inCachedUserTeams);
 
                     Map<String, dynamic>? findRawMemberClaim(String memberId) {
                       final cleanM = memberId.trim();
@@ -3615,16 +3523,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                 };
                               }).toList();
 
-                    bool anyMemberDeliveredExpired24h = isTeamDeliveredRoundExpired24h;
-                    for (final m in rowsToRender) {
-                      final String mUid = (m['userId'] ?? '').toString().trim();
-                      final rawC = findRawMemberClaim(mUid);
-                      if (isClaimDeliveredAndExpired24h(rawC)) {
-                        anyMemberDeliveredExpired24h = true;
-                        break;
-                      }
-                    }
-
                     final Map<String, dynamic>? rawViewerClaim =
                         isViewerTeamMember ? findRawMemberClaim(viewerUid) : null;
                     final bool isViewerDeliveredExpired24h =
@@ -3635,36 +3533,37 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         TeamService.isUnclaimedRewardClaim(viewerClaim);
                     final bool hasViewerClaimed =
                         TeamService.isRedeemedOrSubmittedClaim(viewerClaim);
-                    final bool isViewerEligibleToRedeem =
-                        hasViewerUnclaimedReward || (isClaimUnlocked && !hasViewerClaimed);
+                    final bool isViewerEligibleToRedeem = isViewerTeamMember &&
+                        !hasViewerClaimed &&
+                        (hasViewerUnclaimedReward || effectiveTeamClaimUnlocked);
                     final bool isViewerClaimDelivered =
                         (viewerClaim?['status'] ?? '').toString().toLowerCase() == 'delivered';
                     final bool isSectionUnlocked =
-                        isClaimUnlocked || isViewerEligibleToRedeem || hasViewerClaimed;
+                        effectiveTeamClaimUnlocked || isViewerEligibleToRedeem || hasViewerClaimed;
                     final bool shouldHideWeeklyRedeemCard =
-                        (isViewerDeliveredExpired24h || anyMemberDeliveredExpired24h) &&
-                            !isClaimUnlocked &&
+                        (isViewerDeliveredExpired24h || isTeamDeliveredRoundExpired24h) &&
+                            !effectiveTeamClaimUnlocked &&
                             !isViewerEligibleToRedeem &&
                             !hasViewerClaimed;
 
                     final String statusBadgeLabel = hasViewerClaimed
-                        ? (isViewerClaimDelivered ? 'Delivered' : 'Claimed')
-                        : ((isClaimUnlocked || isViewerEligibleToRedeem)
+                        ? (isViewerClaimDelivered ? 'Delivered' : 'Claim Done (4 hrs)')
+                        : ((effectiveTeamClaimUnlocked || isViewerEligibleToRedeem)
                             ? (isViewerTeamMember ? 'Claimable' : 'Unlocked')
                             : (isTopRank ? 'Unlocks Week End' : 'Rank #1 Required'));
 
                     final IconData statusBadgeIcon = hasViewerClaimed
                         ? Icons.check_circle_rounded
-                        : ((isClaimUnlocked || isViewerEligibleToRedeem)
+                        : ((effectiveTeamClaimUnlocked || isViewerEligibleToRedeem)
                             ? Icons.lock_open_rounded
                             : Icons.lock_outline_rounded);
 
                     final String conciseRewardSubtitle = hasViewerClaimed
                         ? (isViewerClaimDelivered
                             ? 'Your equal reward share for ${team.name} has been delivered.'
-                            : 'Your weekly #1 reward claim is submitted and being processed.')
-                        : ((isClaimUnlocked || isViewerEligibleToRedeem)
-                            ? 'Rank #1 prize unlocked! Each active member can claim $primaryRewardAmount ($pkrShareText).'
+                            : 'Your weekly #1 reward claim is submitted (Top-up within 4 hrs). Other eligible team members can still claim their own share.')
+                        : ((effectiveTeamClaimUnlocked || isViewerEligibleToRedeem)
+                            ? 'Rank #1 prize unlocked for all $memberCount/${TeamModel.maxMembers} team members! Each member claims their own $primaryRewardAmount ($pkrShareText).'
                             : 'Finish Rank #1 on the $displayGameLabel weekly leaderboard to unlock $primaryRewardAmount ($pkrShareText) per member.');
 
                     return Column(
@@ -3696,17 +3595,15 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               TeamService.isUnclaimedRewardClaim(memberClaim);
                           final bool hasMemberClaimed =
                               TeamService.isRedeemedOrSubmittedClaim(memberClaim);
-                          final bool isMemberEligibleToRedeem =
-                              hasMemberUnclaimedReward || (isClaimUnlocked && !hasMemberClaimed);
+                          final bool isMemberEligibleToRedeem = !hasMemberClaimed &&
+                              (hasMemberUnclaimedReward || effectiveTeamClaimUnlocked);
                           final bool isMemberClaimDelivered =
                               (memberClaim?['status'] ?? '').toString().toLowerCase() ==
                                   'delivered';
                           final bool hideMemberRewardShareSection =
-                              isMemberClaimExpired24h ||
-                                  (anyMemberDeliveredExpired24h &&
-                                      !isClaimUnlocked &&
-                                      !isMemberEligibleToRedeem &&
-                                      !hasMemberClaimed);
+                              isMemberClaimExpired24h &&
+                                  !isMemberEligibleToRedeem &&
+                                  !hasMemberClaimed;
 
                           return _buildMemberContributionRow(
                             memberUid: mUid,
@@ -3718,7 +3615,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             textSec: textSec,
                             cardSec: cardSec,
                             isTopRank: isTopRank,
-                            isClaimUnlocked: isClaimUnlocked || isMemberEligibleToRedeem,
+                            isClaimUnlocked: effectiveTeamClaimUnlocked || isMemberEligibleToRedeem,
                             isViewerTeamMember: isViewerTeamMember,
                             isCurrentUser: isCurrentUser,
                             shareRewardLabel: shareRewardLabel,
@@ -3854,7 +3751,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 12),
-                                if (isViewerTeamMember && (isViewerEligibleToRedeem || hasViewerClaimed))
+                                if (isViewerTeamMember && isViewerEligibleToRedeem && !hasViewerClaimed)
                                   SizedBox(
                                     width: double.infinity,
                                     child: ElevatedButton.icon(
@@ -3867,19 +3764,13 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                           if (mounted) setState(() {});
                                         },
                                       ),
-                                      icon: Icon(
-                                        hasViewerClaimed
-                                            ? Icons.receipt_long_rounded
-                                            : Icons.redeem_rounded,
+                                      icon: const Icon(
+                                        Icons.redeem_rounded,
                                         size: 17,
                                         color: Colors.black,
                                       ),
                                       label: Text(
-                                        hasViewerClaimed
-                                            ? (isViewerClaimDelivered
-                                                ? 'Reward Delivered • View Receipt'
-                                                : 'Claim Submitted • View Receipt')
-                                            : 'Claim $primaryRewardAmount ($pkrShareText)',
+                                        'Claim $primaryRewardAmount ($pkrShareText)',
                                         textAlign: TextAlign.center,
                                         style: const TextStyle(
                                           color: Colors.black,
@@ -3903,7 +3794,58 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       ),
                                     ),
                                   )
-                                else if (!isClaimUnlocked && !isViewerEligibleToRedeem)
+                                else if (isViewerTeamMember && hasViewerClaimed)
+                                  InkWell(
+                                    onTap: () =>
+                                        CoinWalletScreen.openWinnerTeamMemberClaimDialog(
+                                      context: context,
+                                      activeTeam: team,
+                                      userId: viewerUid,
+                                      onClaimSubmitted: () {
+                                        if (mounted) setState(() {});
+                                      },
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: greenBg,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: greenBorder),
+                                      ),
+                                      child: Row(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            isViewerClaimDelivered
+                                                ? Icons.verified_rounded
+                                                : Icons.check_circle_rounded,
+                                            size: 16,
+                                            color: greenBadgeText,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Flexible(
+                                            child: Text(
+                                              isViewerClaimDelivered
+                                                  ? 'Reward Delivered • Tap for Receipt'
+                                                  : 'Claim Done (Top-up within 4 hrs) • Tap for Receipt',
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                color: greenBadgeText,
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 11.8,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  )
+                                else if (!effectiveTeamClaimUnlocked && !isViewerEligibleToRedeem)
                                   SizedBox(
                                     width: double.infinity,
                                     child: OutlinedButton.icon(
@@ -4226,7 +4168,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                   ],
                 ),
               ),
-              if ((hasMemberClaimed || (isCurrentUser && (hasMemberUnclaimedReward || isClaimUnlocked))) &&
+              if ((hasMemberClaimed || hasMemberUnclaimedReward || isClaimUnlocked) &&
                   !hideRewardShareSection) ...[
                 InkWell(
                   onTap: isCurrentUser ? onTapClaim : null,
@@ -4235,16 +4177,35 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                     margin: const EdgeInsets.only(right: 8),
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
                     decoration: BoxDecoration(
-                      color: greenBg,
+                      color: hasMemberClaimed
+                          ? greenBg
+                          : (isCurrentUser
+                              ? const Color(0xFF00FF88)
+                              : (isDark
+                                  ? const Color(0xFFFFD700).withOpacity(0.16)
+                                  : const Color(0xFFFEF3C7))),
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: greenBorder, width: 0.8),
+                      border: Border.all(
+                        color: hasMemberClaimed || isCurrentUser
+                            ? greenBorder
+                            : (isDark
+                                ? const Color(0xFFFFD700).withOpacity(0.55)
+                                : const Color(0xFFD97706)),
+                        width: 0.8,
+                      ),
                     ),
                     child: Text(
                       hasMemberClaimed
                           ? (isMemberClaimDelivered ? '✓ Delivered' : '✓ Claimed')
-                          : '🎁 Redeem',
+                          : (isCurrentUser ? '🎁 Redeem' : '🎁 Claim Ready'),
                       style: TextStyle(
-                        color: greenBadgeText,
+                        color: hasMemberClaimed
+                            ? greenBadgeText
+                            : (isCurrentUser
+                                ? Colors.black
+                                : (isDark
+                                    ? const Color(0xFFFFD700)
+                                    : const Color(0xFF92400E))),
                         fontSize: 9.5,
                         fontWeight: FontWeight.w900,
                       ),

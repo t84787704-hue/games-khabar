@@ -1371,33 +1371,6 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     final finalOtherId =
         resolvedTargetId.isNotEmpty ? resolvedTargetId : user.uid;
 
-    final dmAccess = await _dmService.checkDmAccess(
-      senderId: currentUid,
-      targetUserId: finalOtherId,
-      forceRefresh: true,
-    );
-
-    if (mounted) {
-      setState(() {
-        _dmAccessForViewer = dmAccess;
-      });
-    }
-
-    if (!dmAccess.allowed) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            dmAccess.reason.isNotEmpty
-                ? dmAccess.reason
-                : 'Direct messages are locked. Only friends/allies and team members can message this gamer.',
-          ),
-          backgroundColor: const Color(0xFFFF4655),
-        ),
-      );
-      return;
-    }
-
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -2948,50 +2921,23 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                           Expanded(
                                             child:
                                                 _buildCompactProfileActionButton(
-                                              label: isDmUnlockedState
-                                                  ? 'Lock DM'
-                                                  : 'DM Locked',
-                                              icon: isDmUnlockedState
-                                                  ? Icons.lock_open_rounded
-                                                  : Icons.lock_rounded,
-                                              iconColor: isDmUnlockedState
-                                                  ? const Color(0xFF00C853)
-                                                  : const Color(0xFFFF4655),
-                                              isLoading:
-                                                  _togglingMyDmForProfileUser,
-                                              backgroundColor: isDmUnlockedState
-                                                  ? const Color(0xFF00C853)
-                                                      .withOpacity(0.10)
-                                                  : const Color(0xFFFF4655)
-                                                      .withOpacity(0.12),
-                                              foregroundColor: isDmUnlockedState
-                                                  ? ThemeService.textPrimary
-                                                  : const Color(0xFFFF4655),
-                                              borderColor: isDmUnlockedState
-                                                  ? const Color(0xFF00C853)
-                                                      .withOpacity(0.45)
-                                                  : const Color(0xFFFF4655)
-                                                      .withOpacity(0.55),
-                                              tooltip: isDmUnlockedState
-                                                  ? 'Direct messages are open (Tap to Lock DM)'
-                                                  : (!_myDmUnlockedForProfileUser ||
-                                                          canManageDmLock
-                                                      ? 'Direct messages are locked (Tap to Unlock DM)'
-                                                      : 'Direct messages are locked'),
-                                              onTap: () {
-                                                if (canManageDmLock ||
-                                                    !_myDmUnlockedForProfileUser) {
-                                                  _toggleMyDmPermissionForProfileUser(
-                                                    user,
-                                                    currentUid,
-                                                  );
-                                                } else {
-                                                  _openDirectMessage(
-                                                    user,
-                                                    currentUid,
-                                                  );
-                                                }
-                                              },
+                                              label: 'Message',
+                                              icon: Icons
+                                                  .chat_bubble_outline_rounded,
+                                              iconColor:
+                                                  const Color(0xFF1877F2),
+                                              backgroundColor:
+                                                  ThemeService.cardSecondary,
+                                              foregroundColor:
+                                                  ThemeService.textPrimary,
+                                              borderColor:
+                                                  const Color(0xFF1877F2)
+                                                      .withOpacity(0.5),
+                                              tooltip: 'Send Direct Message',
+                                              onTap: () => _openDirectMessage(
+                                                user,
+                                                currentUid,
+                                              ),
                                             ),
                                           ),
                                           if (canAllowChallenges) ...[
