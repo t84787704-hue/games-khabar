@@ -1803,6 +1803,8 @@ class SupabaseService {
       normalizedClaim['delivered_at'] = existingDeliveredAt.isNotEmpty
           ? existingDeliveredAt
           : DateTime.now().toUtc().toIso8601String();
+    } else if (status == 'pending' || status == 'unclaimed') {
+      normalizedClaim['delivered_at'] = null;
     }
 
     if (idx >= 0) {
@@ -1822,19 +1824,29 @@ class SupabaseService {
     sorted.sort((a, b) {
       final aStatus = (a['status'] ?? 'pending').toString().trim().toLowerCase();
       final bStatus = (b['status'] ?? 'pending').toString().trim().toLowerCase();
-      int statusRank(String s) {
-        if (s == 'delivered') return 3;
-        if (s == 'pending' || s == 'processing' || s == 'claimed' || s == 'redeemed') return 2;
+      int statusTier(String s) {
+        if (s == 'delivered' ||
+            s == 'pending' ||
+            s == 'processing' ||
+            s == 'claimed' ||
+            s == 'redeemed') {
+          return 2;
+        }
         if (s == 'unclaimed') return 1;
         return 0; // rejected
       }
-      // Prefer delivered > pending/claimed > unclaimed > rejected when collapsing duplicate claims from the same week
-      final int aRank = statusRank(aStatus);
-      final int bRank = statusRank(bStatus);
-      if (aRank != bRank) return bRank.compareTo(aRank);
+      // Keep active/redeemed claims above unclaimed/rejected, and order active claims by newest timestamp first
+      // so a newly submitted 'pending' claim is never overwritten by an older 'delivered' claim.
+      final int aTier = statusTier(aStatus);
+      final int bTier = statusTier(bStatus);
+      if (aTier != bTier) return bTier.compareTo(aTier);
       final aTime = (a['redeemed_at'] ?? a['created_at'] ?? '').toString();
       final bTime = (b['redeemed_at'] ?? b['created_at'] ?? '').toString();
-      return bTime.compareTo(aTime);
+      final int timeCmp = bTime.compareTo(aTime);
+      if (timeCmp != 0) return timeCmp;
+      if (aStatus == 'delivered' && bStatus != 'delivered') return -1;
+      if (bStatus == 'delivered' && aStatus != 'delivered') return 1;
+      return 0;
     });
 
     final Set<String> seenUserGameWeekKeys = <String>{};
@@ -1845,10 +1857,9 @@ class SupabaseService {
       final String uid = (item['user_id'] ?? '').toString().trim().toLowerCase();
       final String game = (item['game_name'] ?? '').toString().trim().toLowerCase();
       final String rawWeek = (item['week_key'] ?? '').toString().trim();
-      final String baseWeek = rawWeek.contains('_r') ? rawWeek.split('_r').first : rawWeek;
 
-      if (status != 'rejected' && uid.isNotEmpty && baseWeek.isNotEmpty) {
-        final String cycleKey = '$uid|$game|$baseWeek';
+      if (status != 'rejected' && uid.isNotEmpty && rawWeek.isNotEmpty) {
+        final String cycleKey = '$uid|$game|$rawWeek';
         if (seenUserGameWeekKeys.contains(cycleKey)) {
           continue;
         }
@@ -1858,8 +1869,8 @@ class SupabaseService {
     }
 
     deduplicated.sort((a, b) {
-      final aTime = (a['created_at'] ?? '').toString();
-      final bTime = (b['created_at'] ?? '').toString();
+      final aTime = (a['redeemed_at'] ?? a['created_at'] ?? '').toString();
+      final bTime = (b['redeemed_at'] ?? b['created_at'] ?? '').toString();
       return bTime.compareTo(aTime);
     });
     return deduplicated;

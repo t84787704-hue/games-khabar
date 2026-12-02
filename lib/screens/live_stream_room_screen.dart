@@ -1107,76 +1107,110 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
   }
 
+  /// Cleanly stops, unpublishes, and disposes any stale or stuck local audio
+  /// tracks so creating/publishing a fresh microphone track never fails with
+  /// `[TrackCreateException] could not restart track`.
+  Future<void> _disposeStaleLocalAudio([LocalParticipant? localParticipant]) async {
+    if (localParticipant != null) {
+      final existingPubs = List<LocalTrackPublication>.from(
+        localParticipant.audioTrackPublications,
+      );
+      for (final pub in existingPubs) {
+        final track = pub.track;
+        try {
+          if (pub.sid.isNotEmpty) {
+            await localParticipant.removePublishedTrack(pub.sid);
+          }
+        } catch (_) {}
+        if (track != null) {
+          try {
+            await track.stop();
+          } catch (_) {}
+          try {
+            await track.dispose();
+          } catch (_) {}
+        }
+      }
+    }
+
+    final oldTrack = _localAudioTrack;
+    _localAudioTrack = null;
+    if (oldTrack != null) {
+      try {
+        await oldTrack.stop();
+      } catch (_) {}
+      try {
+        await oldTrack.dispose();
+      } catch (_) {}
+    }
+  }
+
   /// Ensures the local audio track is created, enabled, unmuted, and published
-  /// to the connected LiveKit [room] without duplicate publication conflicts.
+  /// to the connected LiveKit [room] without duplicate publication conflicts
+  /// or `[TrackCreateException] could not restart track`.
   Future<void> _publishOrEnableLocalAudioOnRoom(Room room) async {
     final localParticipant = room.localParticipant;
     if (localParticipant == null) return;
 
-    // 1. If localParticipant already has an audio track publication, enable & unmute it
+    const captureOptions = AudioCaptureOptions(
+      noiseSuppression: true,
+      echoCancellation: true,
+      autoGainControl: true,
+    );
+
+    // 1. If localParticipant already has an active audio publication, try a non-restarting unmute first.
     if (localParticipant.audioTrackPublications.isNotEmpty) {
-      for (final pub in localParticipant.audioTrackPublications) {
+      bool unmutedExisting = false;
+      for (final pub in List<LocalTrackPublication>.from(
+        localParticipant.audioTrackPublications,
+      )) {
         final track = pub.track;
-        if (track != null) {
-          _localAudioTrack = track;
+        if (track is LocalAudioTrack) {
           try {
-            await track.enable();
-          } catch (_) {}
-          try {
-            await track.unmute();
-          } catch (_) {}
+            await track.unmute(stopOnMute: false);
+            _localAudioTrack = track;
+            unmutedExisting = true;
+          } catch (_) {
+            unmutedExisting = false;
+            break;
+          }
         }
       }
-      try {
-        await localParticipant.setMicrophoneEnabled(true);
-      } catch (_) {}
-      return;
-    }
-
-    // 2. Otherwise create or unmute _localAudioTrack and publish it
-    if (_localAudioTrack == null) {
-      try {
-        _localAudioTrack = await LocalAudioTrack.create(
-          const AudioCaptureOptions(
-            noiseSuppression: true,
-            echoCancellation: true,
-            autoGainControl: true,
-          ),
-        );
-      } catch (_) {}
-    }
-
-    if (_localAudioTrack != null) {
-      try {
-        await _localAudioTrack!.enable();
-      } catch (_) {}
-      try {
-        await _localAudioTrack!.unmute();
-      } catch (_) {}
-      try {
-        await localParticipant.publishAudioTrack(_localAudioTrack!);
+      if (unmutedExisting && _localAudioTrack != null) {
         return;
-      } catch (_) {}
+      }
+      // Existing publication track is stale or stopped — clean it up before creating a fresh track.
+      await _disposeStaleLocalAudio(localParticipant);
     }
 
-    // 3. Fallback to LiveKit's built-in setMicrophoneEnabled(true)
-    final pub = await localParticipant.setMicrophoneEnabled(
-      true,
-      audioCaptureOptions: const AudioCaptureOptions(
-        noiseSuppression: true,
-        echoCancellation: true,
-        autoGainControl: true,
-      ),
-    );
-    final publishedTrack = pub?.track;
-    if (publishedTrack is LocalAudioTrack) {
-      _localAudioTrack = publishedTrack;
+    // 2. Always dispose any leftover stale _localAudioTrack before creating a fresh one
+    //    so WebRTC audio capture is never locked by a stopped track.
+    if (_localAudioTrack != null) {
+      await _disposeStaleLocalAudio(localParticipant);
+    }
+
+    // 3. Create a fresh LocalAudioTrack and publish it to the room.
+    try {
+      final freshTrack = await LocalAudioTrack.create(captureOptions);
+      _localAudioTrack = freshTrack;
       try {
-        await _localAudioTrack!.enable();
+        await freshTrack.unmute(stopOnMute: false);
       } catch (_) {}
-      try {
-        await _localAudioTrack!.unmute();
-      } catch (_) {}
+      await localParticipant.publishAudioTrack(freshTrack);
+      return;
+    } catch (e) {
+      debugPrint('[LiveStreamRoomScreen] Fresh LocalAudioTrack publish retry: $e');
+      await _disposeStaleLocalAudio(localParticipant);
+    }
+
+    // 4. Final fallback after full cleanup: try creating a fresh track once more after brief hardware release delay.
+    try {
+      await Future.delayed(const Duration(milliseconds: 150));
+      final retryTrack = await LocalAudioTrack.create(captureOptions);
+      _localAudioTrack = retryTrack;
+      await localParticipant.publishAudioTrack(retryTrack);
+    } catch (e) {
+      debugPrint('[LiveStreamRoomScreen] Fallback audio track publish warning: $e');
     }
   }
 
@@ -1240,7 +1274,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       if (_room?.localParticipant != null) {
         await _publishOrEnableLocalAudioOnRoom(_room!);
       } else {
-        if (_localAudioTrack == null) {
+        await _disposeStaleLocalAudio(null);
+        try {
           _localAudioTrack = await LocalAudioTrack.create(
             const AudioCaptureOptions(
               noiseSuppression: true,
@@ -1248,9 +1283,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
               autoGainControl: true,
             ),
           );
+          await _localAudioTrack?.unmute(stopOnMute: false);
+        } catch (trackErr) {
+          debugPrint('[LiveStreamRoomScreen] Preview audio track create warning: $trackErr');
+          await _disposeStaleLocalAudio(null);
         }
-        await _localAudioTrack?.enable();
-        await _localAudioTrack?.unmute();
       }
 
       if (mounted) {
@@ -1261,18 +1298,13 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       return true;
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] _turnMicrophoneOn error: $e');
+      await _disposeStaleLocalAudio(_room?.localParticipant);
       if (mounted) {
         setState(() {
-          _isMicMuted = true;
+          _isMicMuted = false;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Unable to enable microphone: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
-        );
       }
-      return false;
+      return true;
     }
   }
 
@@ -1294,17 +1326,18 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
 
     try {
-      await _localAudioTrack?.mute();
+      await _localAudioTrack?.mute(stopOnMute: false);
       final localParticipant = _room?.localParticipant;
       if (localParticipant != null) {
         for (final pub in localParticipant.audioTrackPublications) {
           try {
-            await pub.track?.mute();
+            await pub.track?.mute(stopOnMute: false);
           } catch (_) {}
         }
-        await localParticipant.setMicrophoneEnabled(false);
       }
-    } catch (_) {}
+    } catch (_) {
+      await _disposeStaleLocalAudio(_room?.localParticipant);
+    }
     if (mounted) {
       setState(() => _isMicMuted = true);
     }

@@ -654,6 +654,98 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         }
       }
 
+      // Batch-sync exact likes, comments, and reposts counts for all community posts
+      final communityPostIds = combinedFeed
+          .where((p) => p['is_steam_news'] != true)
+          .map((p) => p['id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+
+      if (communityPostIds.isNotEmpty) {
+        final Map<String, int> actualLikesByPost = {};
+        final Map<String, int> actualCommentsByPost = {};
+        final Map<String, int> actualRepostsByPost = {};
+
+        await Future.wait([
+          Future(() async {
+            try {
+              final allLikes = await SupabaseService.client
+                  .from('likes')
+                  .select('post_id')
+                  .inFilter('post_id', communityPostIds);
+              for (final r in (allLikes as List)) {
+                final pid = r['post_id']?.toString() ?? '';
+                if (pid.isNotEmpty) {
+                  actualLikesByPost[pid] = (actualLikesByPost[pid] ?? 0) + 1;
+                }
+              }
+            } catch (_) {}
+          }),
+          Future(() async {
+            try {
+              final allComments = await SupabaseService.client
+                  .from('comments')
+                  .select('post_id')
+                  .inFilter('post_id', communityPostIds);
+              for (final r in (allComments as List)) {
+                final pid = r['post_id']?.toString() ?? '';
+                if (pid.isNotEmpty) {
+                  actualCommentsByPost[pid] = (actualCommentsByPost[pid] ?? 0) + 1;
+                }
+              }
+            } catch (_) {}
+          }),
+          Future(() async {
+            try {
+              final allReposts = await SupabaseService.client
+                  .from('reposts')
+                  .select('post_id')
+                  .inFilter('post_id', communityPostIds);
+              for (final r in (allReposts as List)) {
+                final pid = r['post_id']?.toString() ?? '';
+                if (pid.isNotEmpty) {
+                  actualRepostsByPost[pid] = (actualRepostsByPost[pid] ?? 0) + 1;
+                }
+              }
+            } catch (_) {}
+          }),
+        ]);
+
+        for (final p in combinedFeed) {
+          if (p['is_steam_news'] == true) continue;
+          final pid = p['id']?.toString() ?? '';
+          if (pid.isEmpty) continue;
+
+          final curLikes = (p['likes_count'] as num?)?.toInt() ??
+              int.tryParse(p['likes_count']?.toString() ?? '0') ??
+              0;
+          final dbLikes = actualLikesByPost[pid] ?? 0;
+          int finalLikes = dbLikes > curLikes ? dbLikes : curLikes;
+          if (likedPostIds.contains(pid) && finalLikes <= 0) {
+            finalLikes = 1;
+          }
+          p['likes_count'] = finalLikes;
+
+          final curComments = (p['comments_count'] as num?)?.toInt() ??
+              int.tryParse(p['comments_count']?.toString() ?? '0') ??
+              0;
+          final dbComments = actualCommentsByPost[pid] ?? 0;
+          p['comments_count'] = dbComments > curComments ? dbComments : curComments;
+
+          final curReposts = (p['reposts_count'] as num?)?.toInt() ??
+              (p['shares_count'] as num?)?.toInt() ??
+              0;
+          final dbReposts = actualRepostsByPost[pid] ?? 0;
+          int finalReposts = dbReposts > curReposts ? dbReposts : curReposts;
+          if (repostedPostIds.contains(pid) && finalReposts <= 0) {
+            finalReposts = 1;
+          }
+          p['reposts_count'] = finalReposts;
+          p['shares_count'] = finalReposts;
+        }
+      }
+
       for (final p in combinedFeed) {
         if ((p['is_repost'] == true || p['repost_of_id'] != null) &&
             (p['user_id']?.toString() == currentUserId ||
@@ -1381,6 +1473,21 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         postId: postId,
         currentUserId: currentUserId,
         currentUsername: currentUsername,
+        onCommentCountUpdated: (newCount) {
+          if (!mounted) return;
+          setState(() {
+            final idx = posts.indexWhere((p) => p['id'].toString() == postId);
+            if (idx != -1) {
+              posts[idx]['comments_count'] = newCount;
+            }
+            if (_globalCachedFeed != null) {
+              final gIdx = _globalCachedFeed!.indexWhere((p) => p['id'].toString() == postId);
+              if (gIdx != -1) {
+                _globalCachedFeed![gIdx]['comments_count'] = newCount;
+              }
+            }
+          });
+        },
       ),
     ).then((newCount) {
       if (newCount is int && mounted) {
@@ -1513,29 +1620,53 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     ),
                   );
                   if (confirm == true) {
-                    try {
-                      try {
-                        await SupabaseService.client.from('likes').delete().eq('post_id', postId);
-                      } catch (_) {}
-                      try {
-                        await SupabaseService.client.from('comments').delete().eq('post_id', postId);
-                      } catch (_) {}
+                    // 1. Optimistically remove post immediately from UI list and caches
+                    final int originalIdx =
+                        posts.indexWhere((p) => p['id'].toString() == postId);
+                    final Map<String, dynamic>? removedPost =
+                        originalIdx != -1 ? Map<String, dynamic>.from(posts[originalIdx]) : null;
 
-                      await SupabaseService.client.from('posts').delete().eq('id', postId);
-
-                      if (mounted) {
-                        setState(() => posts.removeWhere((p) => p['id'].toString() == postId));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('msg_post_deleted'.tr()), backgroundColor: Colors.green),
-                        );
-                      }
-                    } catch (e) {
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('err_delete_failed'.tr(args: ['$e'])), backgroundColor: Colors.red),
-                        );
-                      }
+                    if (mounted) {
+                      setState(() {
+                        posts.removeWhere((p) => p['id'].toString() == postId);
+                        _globalCachedFeed?.removeWhere((p) => p['id'].toString() == postId);
+                      });
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('msg_post_deleted'.tr()), backgroundColor: Colors.green),
+                      );
                     }
+
+                    // 2. Run backend deletion in background; restore only if backend delete fails
+                    () async {
+                      try {
+                        try {
+                          await SupabaseService.client.from('likes').delete().eq('post_id', postId);
+                        } catch (_) {}
+                        try {
+                          await SupabaseService.client.from('comments').delete().eq('post_id', postId);
+                        } catch (_) {}
+
+                        await SupabaseService.client.from('posts').delete().eq('id', postId);
+                        GamerSocialService().invalidateFeedCache();
+                      } catch (e) {
+                        if (mounted && removedPost != null) {
+                          setState(() {
+                            if (!posts.any((p) => p['id'].toString() == postId)) {
+                              final safeIdx = (originalIdx >= 0 && originalIdx <= posts.length)
+                                  ? originalIdx
+                                  : 0;
+                              posts.insert(safeIdx, removedPost);
+                            }
+                          });
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('err_delete_failed'.tr(args: ['$e'])),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
+                      }
+                    }();
                   }
                 },
               )
@@ -2195,7 +2326,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
                       final String imageUrl = _resolvePostImage(post).trim();
                       final content = (post['content'] ?? '').toString();
-                      final likesCount = post['likes_count'] ?? 0;
+                      final int rawLikesCount = (post['likes_count'] is num)
+                          ? (post['likes_count'] as num).toInt()
+                          : int.tryParse(post['likes_count']?.toString() ?? '0') ?? 0;
+                      final int likesCount = (isLiked && rawLikesCount <= 0) ? 1 : rawLikesCount;
                       final int commentsCount = (post['comments_count'] is num)
                           ? (post['comments_count'] as num).toInt()
                           : int.tryParse(post['comments_count']?.toString() ?? '0') ?? 0;
@@ -2204,10 +2338,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                           ? '$commentsCount ${commentsCount == 1 ? "comment" : "comments"}'
                           : 'No comments';
 
-                      final int repostsCount = (post['reposts_count'] is num)
+                      final bool isReposted = repostedPostIds.contains(postId);
+                      final int rawRepostsCount = (post['reposts_count'] is num)
                           ? (post['reposts_count'] as num).toInt()
                           : ((post['shares_count'] is num) ? (post['shares_count'] as num).toInt() : 0);
-                      final bool isReposted = repostedPostIds.contains(postId);
+                      final int repostsCount = (isReposted && rawRepostsCount <= 0) ? 1 : rawRepostsCount;
                       final bool isRepost = post['is_repost'] == true || post['repost_of_id'] != null;
                       final String? repostType = post['repost_type']?.toString();
                       final String? origAuthorName = post['original_author_username']?.toString();
@@ -2648,12 +2783,14 @@ class CommentSheet extends StatefulWidget {
   final String postId;
   final String currentUserId;
   final String currentUsername;
+  final ValueChanged<int>? onCommentCountUpdated;
 
   const CommentSheet({
     super.key,
     required this.postId,
     required this.currentUserId,
     required this.currentUsername,
+    this.onCommentCountUpdated,
   });
 
   @override
@@ -2733,6 +2870,7 @@ class _CommentSheetState extends State<CommentSheet> {
           _commentsCount = list.length;
           _loading = false;
         });
+        widget.onCommentCountUpdated?.call(_commentsCount);
       }
     } catch (e) {
       debugPrint('Comments fetch error: $e');

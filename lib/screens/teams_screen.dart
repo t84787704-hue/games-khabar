@@ -78,6 +78,20 @@ class _TeamsScreenState extends State<TeamsScreen>
   List<TeamModel>? _cachedTeams;
   TeamModel? _highlightedTargetTeam;
 
+  Stream<List<TeamModel>>? _userTeamsStream;
+  String? _userTeamsStreamUid;
+
+  Stream<List<TeamModel>>? _teamsStream;
+  String? _teamsStreamFilter;
+  String? _teamsStreamQuery;
+  int? _teamsStreamRetryKey;
+
+  Stream<List<Map<String, dynamic>>>? _challengesStream;
+  String? _challengesStreamTeamId;
+
+  Stream<List<Map<String, dynamic>>>? _activeMatchesStream;
+  String? _activeMatchesStreamTeamId;
+
   static const Color neonBlue = Color(0xFF00E5FF);
   static const Color neonCyan = Color(0xFF1877F2);
 
@@ -91,8 +105,66 @@ class _TeamsScreenState extends State<TeamsScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _cachedTeams = _teamService.getCachedAllTeams(
+      gameFilter: _selectedGameFilter,
+      searchQuery: _searchQuery,
+    );
+    _ensureTeamsStream();
     _loadLastReadTimes();
     _loadMyMembershipsAndTargetTeam();
+  }
+
+  void _ensureUserTeamsStream(String uid) {
+    if (_userTeamsStream == null || _userTeamsStreamUid != uid) {
+      _userTeamsStreamUid = uid;
+      _userTeamsStream = uid.isNotEmpty
+          ? _teamService.getUserTeamsStream(uid)
+          : Stream.value(const <TeamModel>[]);
+    }
+  }
+
+  void _ensureTeamsStream() {
+    if (_teamsStream == null ||
+        _teamsStreamFilter != _selectedGameFilter ||
+        _teamsStreamQuery != _searchQuery ||
+        _teamsStreamRetryKey != _teamsRetryKey) {
+      _teamsStreamFilter = _selectedGameFilter;
+      _teamsStreamQuery = _searchQuery;
+      _teamsStreamRetryKey = _teamsRetryKey;
+      final immediateCached = _teamService.getCachedAllTeams(
+        gameFilter: _selectedGameFilter,
+        searchQuery: _searchQuery,
+      );
+      if (immediateCached != null && immediateCached.isNotEmpty) {
+        _cachedTeams = immediateCached;
+      }
+      _teamsStream = _teamService.getTeamsStream(
+        gameFilter: _selectedGameFilter,
+        searchQuery: _searchQuery,
+      );
+    }
+  }
+
+  void _ensureChallengesStream(String myTeamId) {
+    if (_challengesStream == null || _challengesStreamTeamId != myTeamId) {
+      _challengesStreamTeamId = myTeamId;
+      _challengesStream = myTeamId.isNotEmpty
+          ? SupabaseService.client
+              .from("challenges")
+              .stream(primaryKey: ["id"]).asBroadcastStream()
+          : Stream.value(const <Map<String, dynamic>>[]);
+    }
+  }
+
+  void _ensureActiveMatchesStream(String myTeamId) {
+    if (_activeMatchesStream == null || _activeMatchesStreamTeamId != myTeamId) {
+      _activeMatchesStreamTeamId = myTeamId;
+      _activeMatchesStream = myTeamId.isNotEmpty
+          ? SupabaseService.client
+              .from("active_matches")
+              .stream(primaryKey: ["id"]).asBroadcastStream()
+          : Stream.value(const <Map<String, dynamic>>[]);
+    }
   }
 
   @override
@@ -231,7 +303,7 @@ class _TeamsScreenState extends State<TeamsScreen>
     if (mounted) {
       setState(() {
         _teamsRetryKey++;
-        _cachedTeams = null;
+        _ensureTeamsStream();
       });
     }
   }
@@ -537,16 +609,22 @@ class _TeamsScreenState extends State<TeamsScreen>
   @override
   Widget build(BuildContext context) {
     final currentUid = _currentUid;
+    _ensureUserTeamsStream(currentUid);
 
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
       builder: (context, _, __) {
         return StreamBuilder<List<TeamModel>>(
-          stream: currentUid.isNotEmpty
-              ? _teamService.getUserTeamsStream(currentUid)
-              : Stream.value([]),
+          stream: _userTeamsStream,
+          initialData: currentUid.isNotEmpty
+              ? _teamService.getCachedUserTeams(currentUid)
+              : const <TeamModel>[],
           builder: (context, userTeamsSnap) {
-            final userTeams = userTeamsSnap.data ?? [];
+            final userTeams = userTeamsSnap.data ??
+                (currentUid.isNotEmpty
+                    ? (_teamService.getCachedUserTeams(currentUid) ??
+                        const <TeamModel>[])
+                    : const <TeamModel>[]);
             final myLeaderTeams =
                 userTeams.where((t) => t.isLeader(currentUid)).toList();
             final myTeam = myLeaderTeams.isNotEmpty
@@ -556,6 +634,8 @@ class _TeamsScreenState extends State<TeamsScreen>
             final String myTeamName = myTeam?.name ?? "";
             final String myTeamUuid =
                 myTeamId.isNotEmpty ? SupabaseService.toUuid(myTeamId) : "";
+
+            _ensureActiveMatchesStream(myTeamId);
 
             return StreamBuilder<CoinWallet>(
               stream: currentUid.isNotEmpty
@@ -571,11 +651,7 @@ class _TeamsScreenState extends State<TeamsScreen>
                     myLeaderTeams.isNotEmpty && myCoins < 1000;
 
                 return StreamBuilder<List<Map<String, dynamic>>>(
-                  stream: myTeamId.isNotEmpty
-                      ? SupabaseService.client
-                          .from("active_matches")
-                          .stream(primaryKey: ["id"])
-                      : Stream.value([]),
+                  stream: _activeMatchesStream,
                   builder: (context, matchSnap) {
                     final rawMatches = matchSnap.data ?? [];
                     final myActiveMatches = _filterMyActiveMatches(
@@ -814,7 +890,10 @@ class _TeamsScreenState extends State<TeamsScreen>
                                   ),
                                   onPressed: () {
                                     _searchController.clear();
-                                    setState(() => _searchQuery = "");
+                                    setState(() {
+                                      _searchQuery = "";
+                                      _ensureTeamsStream();
+                                    });
                                   },
                                 )
                               : null,
@@ -822,8 +901,10 @@ class _TeamsScreenState extends State<TeamsScreen>
                           contentPadding:
                               const EdgeInsets.symmetric(vertical: 10),
                         ),
-                        onChanged: (val) =>
-                            setState(() => _searchQuery = val.trim()),
+                        onChanged: (val) => setState(() {
+                          _searchQuery = val.trim();
+                          _ensureTeamsStream();
+                        }),
                       ),
                     ),
                   ),
@@ -905,7 +986,12 @@ class _TeamsScreenState extends State<TeamsScreen>
                           color: isSel ? neonCyan : ThemeService.border,
                         ),
                         onSelected: (val) {
-                          if (val) setState(() => _selectedGameFilter = game);
+                          if (val) {
+                            setState(() {
+                              _selectedGameFilter = game;
+                              _ensureTeamsStream();
+                            });
+                          }
                         },
                       ),
                     );
@@ -918,38 +1004,44 @@ class _TeamsScreenState extends State<TeamsScreen>
 
         // Teams List Stream with Live Pending Challenges
         Expanded(
-          child: StreamBuilder<List<Map<String, dynamic>>>(
-            stream: myTeamId.isNotEmpty
-                ? SupabaseService.client
-                    .from("challenges")
-                    .stream(primaryKey: ["id"])
-                : Stream.value([]),
-            builder: (context, challengesSnap) {
-              final allChallenges = challengesSnap.data ?? [];
+          child: Builder(
+            builder: (context) {
+              _ensureChallengesStream(myTeamId);
+              _ensureTeamsStream();
 
-              return StreamBuilder<List<TeamModel>>(
-                key: ValueKey(
-                  "teams_stream_${_selectedGameFilter}_${_searchQuery}_$_teamsRetryKey",
-                ),
-                stream: _teamService.getTeamsStream(
-                  gameFilter: _selectedGameFilter,
-                  searchQuery: _searchQuery,
-                ),
-                builder: (context, snapshot) {
-                  if (snapshot.hasData && snapshot.data != null) {
-                    _cachedTeams = snapshot.data;
-                  }
+              return StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _challengesStream,
+                builder: (context, challengesSnap) {
+                  final allChallenges = challengesSnap.data ?? [];
 
-                  final teams = snapshot.data ?? _cachedTeams;
+                  return StreamBuilder<List<TeamModel>>(
+                    stream: _teamsStream,
+                    initialData: _teamService.getCachedAllTeams(
+                          gameFilter: _selectedGameFilter,
+                          searchQuery: _searchQuery,
+                        ) ??
+                        _cachedTeams,
+                    builder: (context, snapshot) {
+                      if (snapshot.hasData && snapshot.data != null) {
+                        _cachedTeams = snapshot.data;
+                      }
 
-                  if (teams == null &&
-                      userTeams.isEmpty &&
-                      (snapshot.connectionState == ConnectionState.waiting ||
-                          (!snapshot.hasData && !snapshot.hasError))) {
-                    return const Center(
-                      child: CircularProgressIndicator(color: neonCyan),
-                    );
-                  }
+                      final teams = snapshot.data ??
+                          _teamService.getCachedAllTeams(
+                            gameFilter: _selectedGameFilter,
+                            searchQuery: _searchQuery,
+                          ) ??
+                          _cachedTeams;
+
+                      if (teams == null &&
+                          userTeams.isEmpty &&
+                          (snapshot.connectionState ==
+                                  ConnectionState.waiting ||
+                              (!snapshot.hasData && !snapshot.hasError))) {
+                        return const Center(
+                          child: CircularProgressIndicator(color: neonCyan),
+                        );
+                      }
 
                   // Merge user's own teams + notification target team + stream teams without duplicates
                   final List<TeamModel> mergedTeams = [];
@@ -1153,10 +1245,12 @@ class _TeamsScreenState extends State<TeamsScreen>
                 },
               );
             },
-          ),
-        ),
-      ],
-    );
+          );
+        },
+      ),
+    ),
+  ],
+);
   }
 
   Future<void> _openWatchLiveStream(LiveStreamModel stream) async {

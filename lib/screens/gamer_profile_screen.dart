@@ -3061,13 +3061,13 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                 if (!mounted) return;
                                 if (_livePostsCount != loadedCount ||
                                     (_cachedUser != null &&
-                                        loadedCount > _cachedUser!.postsCount)) {
+                                        loadedCount != _cachedUser!.postsCount)) {
                                   WidgetsBinding.instance.addPostFrameCallback((_) {
                                     if (!mounted) return;
                                     setState(() {
                                       _livePostsCount = loadedCount;
                                       if (_cachedUser != null &&
-                                          loadedCount > _cachedUser!.postsCount) {
+                                          loadedCount != _cachedUser!.postsCount) {
                                         _cachedUser = _cachedUser!.copyWith(
                                           postsCount: loadedCount,
                                         );

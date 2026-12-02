@@ -10,6 +10,7 @@ import '../constants/gamer_theme.dart';
 import '../models/gamer_post_model.dart';
 import '../models/gamer_user_model.dart';
 import '../services/gamer_auth_service.dart';
+import '../services/gamer_social_service.dart';
 import '../services/block_service.dart';
 import '../services/profile_service.dart';
 import '../services/theme_service.dart';
@@ -271,9 +272,65 @@ class _PostsTabState extends State<PostsTab>
             gameTag: item.gameTag,
             likesCount: item.likesCount,
             commentsCount: item.commentsCount,
+            repostsCount: item.sharesCount,
             isVerified: item.isVerified,
             createdAt: item.createdAt,
           );
+  }
+
+  Future<void> _handleDeletePostOptimistically(ProfileFeedItem item) async {
+    final postId = item.id.trim();
+    if (postId.isEmpty) return;
+
+    final int originalIndex = _posts.indexWhere((p) => p.id == postId);
+    if (originalIndex == -1) return;
+    final ProfileFeedItem removedItem = _posts[originalIndex];
+
+    // 1. Immediately remove from UI list & cache without waiting on backend
+    setState(() {
+      _posts.removeAt(originalIndex);
+    });
+    _profileService.removePostFromCache(postId, widget.user.uid);
+    widget.onPostsCountChanged?.call(_posts.length);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Post deleted'),
+          backgroundColor: Color(0xFF2E7D32),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+
+    // 2. Perform backend deletion in background; restore only if backend delete fails
+    try {
+      await GamerSocialService().deletePostStrict(
+        postId: postId,
+        userId: item.userId,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          if (!_posts.any((p) => p.id == postId)) {
+            final insertIdx = originalIndex.clamp(0, _posts.length);
+            _posts.insert(insertIdx, removedItem);
+          }
+        });
+        _profileService.restorePostToCache(
+          removedItem,
+          originalIndex,
+          widget.user.uid,
+        );
+        widget.onPostsCountChanged?.call(_posts.length);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not delete post: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -349,7 +406,12 @@ class _PostsTabState extends State<PostsTab>
               ),
             );
           }
-          return PostCard(post: _resolveGamerPost(items[index]));
+          final item = items[index];
+          return PostCard(
+            key: ValueKey('profile_post_${item.id}'),
+            post: _resolveGamerPost(item),
+            onDeleteTap: () => _handleDeletePostOptimistically(item),
+          );
         },
       );
     }
@@ -380,7 +442,12 @@ class _PostsTabState extends State<PostsTab>
                 ),
               );
             }
-            return PostCard(post: _resolveGamerPost(items[index]));
+            final item = items[index];
+            return PostCard(
+              key: ValueKey('profile_post_${item.id}'),
+              post: _resolveGamerPost(item),
+              onDeleteTap: () => _handleDeletePostOptimistically(item),
+            );
           },
         ),
       ),

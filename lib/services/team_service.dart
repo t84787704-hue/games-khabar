@@ -753,21 +753,22 @@ class TeamService {
         }
       }
 
-      // Attach synced weekly team coins, rank, and member breakdown so CoinWalletScreen
-      // and TeamProfileScreen always show the exact same Weekly Team Coins total immediately.
+      // Attach cached weekly team coins immediately if available, and refresh weekly stats
+      // asynchronously in the background so getUserTeams returns in <500ms instead of blocking TeamsScreen!
       final result = <TeamModel>[];
+      final List<TeamModel> teamsNeedingAsyncStats = [];
       for (final t in rawResult) {
-        try {
-          final stats = await getTeamWeeklyCoinStats(t);
-          final int syncedWeeklyCoins = (stats['weeklyCoins'] as num?)?.toInt() ?? t.weeklyCoins;
-          final int syncedWeeklyRank = (stats['weeklyRank'] as num?)?.toInt() ?? t.weeklyRank;
-          final Map<String, int> syncedMemberCoins = stats['memberCoins'] is Map
-              ? (stats['memberCoins'] as Map).map(
+        final cachedStats = getCachedTeamWeeklyStats(t.id);
+        if (cachedStats != null) {
+          final int syncedWeeklyCoins = (cachedStats['weeklyCoins'] as num?)?.toInt() ?? t.weeklyCoins;
+          final int syncedWeeklyRank = (cachedStats['weeklyRank'] as num?)?.toInt() ?? t.weeklyRank;
+          final Map<String, int> syncedMemberCoins = cachedStats['memberCoins'] is Map
+              ? (cachedStats['memberCoins'] as Map).map(
                   (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
                 )
               : t.memberWeeklyCoins;
-          final Map<String, String> syncedMemberNames = stats['memberNames'] is Map
-              ? (stats['memberNames'] as Map).map(
+          final Map<String, String> syncedMemberNames = cachedStats['memberNames'] is Map
+              ? (cachedStats['memberNames'] as Map).map(
                   (k, v) => MapEntry(k.toString(), v.toString()),
                 )
               : t.memberNames;
@@ -779,9 +780,10 @@ class TeamService {
           );
           _storeTeamCache(updatedTeam);
           result.add(updatedTeam);
-        } catch (_) {
+        } else {
           _storeTeamCache(t);
           result.add(t);
+          teamsNeedingAsyncStats.add(t);
         }
       }
 
@@ -789,6 +791,36 @@ class TeamService {
       _userTeamsCache[cleanUid.toLowerCase()] = result;
       _userTeamsCache[userUuid] = result;
       _userTeamsCache[userUuid.toLowerCase()] = result;
+
+      if (teamsNeedingAsyncStats.isNotEmpty) {
+        unawaited(Future(() async {
+          for (final t in teamsNeedingAsyncStats) {
+            try {
+              final stats = await getTeamWeeklyCoinStats(t);
+              final int syncedWeeklyCoins = (stats['weeklyCoins'] as num?)?.toInt() ?? t.weeklyCoins;
+              final int syncedWeeklyRank = (stats['weeklyRank'] as num?)?.toInt() ?? t.weeklyRank;
+              final Map<String, int> syncedMemberCoins = stats['memberCoins'] is Map
+                  ? (stats['memberCoins'] as Map).map(
+                      (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
+                    )
+                  : t.memberWeeklyCoins;
+              final Map<String, String> syncedMemberNames = stats['memberNames'] is Map
+                  ? (stats['memberNames'] as Map).map(
+                      (k, v) => MapEntry(k.toString(), v.toString()),
+                    )
+                  : t.memberNames;
+              final updatedTeam = t.copyWith(
+                weeklyCoins: syncedWeeklyCoins,
+                weeklyRank: syncedWeeklyRank,
+                memberWeeklyCoins: syncedMemberCoins,
+                memberNames: syncedMemberNames,
+              );
+              _storeTeamCache(updatedTeam);
+            } catch (_) {}
+          }
+        }));
+      }
+
       return result;
     } catch (e) {
       debugPrint("[TeamService] getUserTeams error: $e");
@@ -819,6 +851,77 @@ class TeamService {
       }
       await Future.delayed(const Duration(seconds: 30));
     }
+  }
+
+  List<TeamModel>? _allTeamsCache;
+
+  /// Returns cached enriched teams filtered by optional [gameFilter] and [searchQuery] immediately.
+  List<TeamModel>? getCachedAllTeams({
+    String? gameFilter,
+    String? searchQuery,
+  }) {
+    final base = _allTeamsCache;
+    if (base == null || base.isEmpty) return null;
+    return _filterAndSortTeams(
+      base,
+      gameFilter: gameFilter,
+      searchQuery: searchQuery,
+    );
+  }
+
+  List<TeamModel> _filterAndSortTeams(
+    List<TeamModel> source, {
+    String? gameFilter,
+    String? searchQuery,
+    Set<String>? myJoinedTeamKeys,
+  }) {
+    final String currentUid = (GamerAuthService().currentUid ??
+            SupabaseService.client.auth.currentUser?.id ??
+            "")
+        .trim();
+
+    final filtered = source.where((t) {
+      if (gameFilter != null && gameFilter.isNotEmpty && gameFilter != "All") {
+        if (!matchesGameName(t.game, gameFilter)) return false;
+      }
+      if (searchQuery != null && searchQuery.trim().isNotEmpty) {
+        final q = searchQuery.trim().toLowerCase();
+        if (!t.name.toLowerCase().contains(q) &&
+            !t.tag.toLowerCase().contains(q)) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+
+    if (currentUid.isNotEmpty) {
+      filtered.sort((a, b) {
+        final bool aIsLeader = a.isLeader(currentUid);
+        final bool bIsLeader = b.isLeader(currentUid);
+        final bool aIsMyTeam = aIsLeader ||
+            a.isMember(currentUid) ||
+            (myJoinedTeamKeys != null &&
+                (myJoinedTeamKeys.contains(a.id.trim().toLowerCase()) ||
+                    myJoinedTeamKeys.contains(
+                        SupabaseService.toUuid(a.id.trim()).toLowerCase())));
+        final bool bIsMyTeam = bIsLeader ||
+            b.isMember(currentUid) ||
+            (myJoinedTeamKeys != null &&
+                (myJoinedTeamKeys.contains(b.id.trim().toLowerCase()) ||
+                    myJoinedTeamKeys.contains(
+                        SupabaseService.toUuid(b.id.trim()).toLowerCase())));
+
+        if (aIsMyTeam && !bIsMyTeam) return -1;
+        if (!aIsMyTeam && bIsMyTeam) return 1;
+        if (aIsLeader && !bIsLeader) return -1;
+        if (!aIsLeader && bIsLeader) return 1;
+        return b.points.compareTo(a.points);
+      });
+    } else {
+      filtered.sort((a, b) => b.points.compareTo(a.points));
+    }
+
+    return filtered;
   }
 
   /// Fetch all enriched teams with optional gameFilter and searchQuery
@@ -853,62 +956,90 @@ class TeamService {
     final Set<String> myJoinedTeamKeys = {};
     final Set<String> myLookupTeamIds = {};
 
-    if (currentUid.isNotEmpty) {
-      try {
-        final myMemRows = await SupabaseService.client
-            .from("team_members")
-            .select("team_id")
-            .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
-        for (final r in myMemRows) {
-          final tid = (r["team_id"] ?? "").toString().trim();
-          if (tid.isNotEmpty) {
-            myLookupTeamIds.add(tid);
-            myLookupTeamIds.add(SupabaseService.toUuid(tid));
-            myJoinedTeamKeys.add(tid.toLowerCase());
-            myJoinedTeamKeys.add(SupabaseService.toUuid(tid).toLowerCase());
+    // Phase 1: Run user memberships + leader teams + top 50 teams queries in parallel!
+    await Future.wait([
+      if (currentUid.isNotEmpty)
+        Future(() async {
+          try {
+            final myMemRows = await SupabaseService.client
+                .from("team_members")
+                .select("team_id")
+                .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
+            for (final r in myMemRows) {
+              final tid = (r["team_id"] ?? "").toString().trim();
+              if (tid.isNotEmpty) {
+                myLookupTeamIds.add(tid);
+                myLookupTeamIds.add(SupabaseService.toUuid(tid));
+                myJoinedTeamKeys.add(tid.toLowerCase());
+                myJoinedTeamKeys.add(SupabaseService.toUuid(tid).toLowerCase());
+              }
+            }
+          } catch (_) {}
+        }),
+      if (currentUid.isNotEmpty)
+        Future(() async {
+          try {
+            final mySquadRows = await SupabaseService.client
+                .from("squad_members")
+                .select()
+                .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
+            for (final r in mySquadRows) {
+              final tid =
+                  (r["team_id"] ?? r["squad_id"] ?? "").toString().trim();
+              if (tid.isNotEmpty) {
+                myLookupTeamIds.add(tid);
+                myLookupTeamIds.add(SupabaseService.toUuid(tid));
+                myJoinedTeamKeys.add(tid.toLowerCase());
+                myJoinedTeamKeys.add(SupabaseService.toUuid(tid).toLowerCase());
+              }
+            }
+          } catch (_) {}
+        }),
+      if (currentUid.isNotEmpty)
+        Future(() async {
+          try {
+            final myLeaderRows = await SupabaseService.client
+                .from("teams")
+                .select()
+                .or("leader_id.eq.$currentUid,leader_id.eq.$currentUuid");
+            for (final r in myLeaderRows) {
+              final mapRow = Map<String, dynamic>.from(r);
+              final tid = (mapRow["id"] ?? "").toString().trim();
+              if (tid.isNotEmpty) {
+                myJoinedTeamKeys.add(tid.toLowerCase());
+                myJoinedTeamKeys.add(SupabaseService.toUuid(tid).toLowerCase());
+                addRawTeamRow(mapRow);
+              }
+            }
+          } catch (_) {}
+        }),
+      Future(() async {
+        try {
+          final topRows = await SupabaseService.client
+              .from("teams")
+              .select()
+              .order("points", ascending: false)
+              .limit(50);
+          for (final r in topRows) {
+            addRawTeamRow(Map<String, dynamic>.from(r));
           }
+        } catch (e) {
+          debugPrint("[TeamService] _fetchAllTeamsEnriched topRows error: $e");
         }
-      } catch (_) {}
+      }),
+    ]);
 
-      try {
-        final mySquadRows = await SupabaseService.client
-            .from("squad_members")
-            .select()
-            .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
-        for (final r in mySquadRows) {
-          final tid =
-              (r["team_id"] ?? r["squad_id"] ?? "").toString().trim();
-          if (tid.isNotEmpty) {
-            myLookupTeamIds.add(tid);
-            myLookupTeamIds.add(SupabaseService.toUuid(tid));
-            myJoinedTeamKeys.add(tid.toLowerCase());
-            myJoinedTeamKeys.add(SupabaseService.toUuid(tid).toLowerCase());
-          }
-        }
-      } catch (_) {}
-
-      try {
-        final myLeaderRows = await SupabaseService.client
-            .from("teams")
-            .select()
-            .or("leader_id.eq.$currentUid,leader_id.eq.$currentUuid");
-        for (final r in myLeaderRows) {
-          final mapRow = Map<String, dynamic>.from(r);
-          final tid = (mapRow["id"] ?? "").toString().trim();
-          if (tid.isNotEmpty) {
-            myJoinedTeamKeys.add(tid.toLowerCase());
-            myJoinedTeamKeys.add(SupabaseService.toUuid(tid).toLowerCase());
-            addRawTeamRow(mapRow);
-          }
-        }
-      } catch (_) {}
-
-      if (myLookupTeamIds.isNotEmpty) {
+    if (currentUid.isNotEmpty && myLookupTeamIds.isNotEmpty) {
+      final missingIds = myLookupTeamIds.where((id) {
+        final lower = id.toLowerCase();
+        return !seenRowKeys.contains(lower);
+      }).toList();
+      if (missingIds.isNotEmpty) {
         try {
           final joinedTeamRows = await SupabaseService.client
               .from("teams")
               .select()
-              .inFilter("id", myLookupTeamIds.toList());
+              .inFilter("id", missingIds);
           for (final r in joinedTeamRows) {
             addRawTeamRow(Map<String, dynamic>.from(r));
           }
@@ -916,37 +1047,12 @@ class TeamService {
       }
     }
 
-    try {
-      final topRows = await SupabaseService.client
-          .from("teams")
-          .select()
-          .order("points", ascending: false)
-          .limit(50);
-      for (final r in topRows) {
-        addRawTeamRow(Map<String, dynamic>.from(r));
-      }
-    } catch (e) {
-      debugPrint("[TeamService] _fetchAllTeamsEnriched topRows error: $e");
+    if (allRows.isEmpty) {
+      return getCachedAllTeams(gameFilter: gameFilter, searchQuery: searchQuery) ?? <TeamModel>[];
     }
 
-    if (allRows.isEmpty) return <TeamModel>[];
-
-    // Filter rows early by gameFilter / searchQuery so we only enrich relevant teams
-    final rows = allRows.where((rawRow) {
-      if (gameFilter != null && gameFilter.isNotEmpty && gameFilter != "All") {
-        final rowGame = (rawRow["game"] ?? "Free Fire").toString();
-        if (!matchesGameName(rowGame, gameFilter)) return false;
-      }
-      if (searchQuery != null && searchQuery.trim().isNotEmpty) {
-        final q = searchQuery.trim().toLowerCase();
-        final name = (rawRow["name"] ?? "").toString().toLowerCase();
-        final tag = (rawRow["tag"] ?? "").toString().toLowerCase();
-        if (!name.contains(q) && !tag.contains(q)) return false;
-      }
-      return true;
-    }).toList();
-
-    if (rows.isEmpty) return <TeamModel>[];
+    // Enrich all fetched rows at once in parallel so _allTeamsCache holds all teams across all games!
+    final rows = allRows;
 
     final lookupTeamIds = <String>{};
     for (final r in rows) {
@@ -959,126 +1065,135 @@ class TeamService {
       }
     }
 
-    final Map<String, List<String>> membersByTeam = {};
-    final Map<String, List<String>> pendingByTeam = {};
-
-    if (lookupTeamIds.isNotEmpty) {
-      try {
-        final memberRows = await SupabaseService.client
-            .from("team_members")
-            .select("team_id, user_id, role")
-            .inFilter("team_id", lookupTeamIds.toList());
-        for (final m in memberRows) {
-          final tid = (m["team_id"] ?? "").toString().trim();
-          final uid = (m["user_id"] ?? "").toString().trim();
-          if (tid.isEmpty || uid.isEmpty) continue;
-          for (final key in {
-            tid,
-            tid.toLowerCase(),
-            SupabaseService.toUuid(tid).toLowerCase()
-          }) {
-            final list = membersByTeam.putIfAbsent(key, () => []);
-            if (!list.contains(uid)) list.add(uid);
-          }
-        }
-      } catch (e) {
-        debugPrint("[TeamService] members fetch error: $e");
-      }
-
-      try {
-        final squadRows = await SupabaseService.client
-            .from("squad_members")
-            .select()
-            .inFilter("team_id", lookupTeamIds.toList());
-        for (final m in squadRows) {
-          final tid = (m["team_id"] ?? m["squad_id"] ?? "").toString().trim();
-          final uid = (m["user_id"] ?? "").toString().trim();
-          if (tid.isEmpty || uid.isEmpty) continue;
-          for (final key in {
-            tid,
-            tid.toLowerCase(),
-            SupabaseService.toUuid(tid).toLowerCase()
-          }) {
-            final list = membersByTeam.putIfAbsent(key, () => []);
-            if (!list.contains(uid)) list.add(uid);
-          }
-        }
-      } catch (_) {}
-
-      try {
-        final reqRows = await SupabaseService.client
-            .from("team_join_requests")
-            .select("team_id, user_id, status")
-            .inFilter("team_id", lookupTeamIds.toList());
-        for (final r in reqRows) {
-          final tid = (r["team_id"] ?? "").toString().trim();
-          final uid = (r["user_id"] ?? "").toString().trim();
-          final status = (r["status"] ?? "pending").toString().toLowerCase();
-          if (tid.isEmpty || uid.isEmpty || status != "pending") continue;
-          for (final key in {
-            tid,
-            tid.toLowerCase(),
-            SupabaseService.toUuid(tid).toLowerCase()
-          }) {
-            final list = pendingByTeam.putIfAbsent(key, () => []);
-            if (!list.contains(uid)) list.add(uid);
-          }
-        }
-      } catch (e) {
-        debugPrint("[TeamService] team_join_requests batch fetch error: $e");
-      }
-    }
-
     final leaderIds = rows
         .map((r) => (r["leader_id"] ?? r["leaderId"] ?? "").toString().trim())
         .where((id) => id.isNotEmpty)
         .toSet()
         .toList();
 
+    final Map<String, List<String>> membersByTeam = {};
+    final Map<String, List<String>> pendingByTeam = {};
     final Map<String, String> leaderNameById = {};
     final Map<String, String> leaderAvatarById = {};
-    if (leaderIds.isNotEmpty) {
-      try {
-        final validUuidLeaderIds = leaderIds
-            .map((id) => isValidUuid(id) ? id : SupabaseService.toUuid(id))
-            .toSet()
-            .toList();
-        final userRows = await SupabaseService.client
-            .from("users")
-            .select()
-            .inFilter("id", validUuidLeaderIds);
-        for (final u in userRows) {
-          final id = (u["id"] ?? "").toString().trim();
-          final uid = (u["uid"] ?? "").toString().trim();
-          final un = (u["username"] ?? "").toString().trim();
-          final gid = (u["gamer_id"] ?? u["game_id"] ?? "").toString().trim();
-          final d = (u["display_name"] ?? "").toString().trim();
-          final rawHandle = (un.isNotEmpty && un.toLowerCase() != "null")
-              ? un
-              : ((gid.isNotEmpty && gid.toLowerCase() != "null")
-                  ? gid
-                  : ((d.isNotEmpty && d.toLowerCase() != "null")
-                      ? d
-                      : "Leader"));
-          final name = sanitizePublicHandle(rawHandle, fallback: "Leader");
-          final avatar = (u["avatar_url"] ?? "").toString();
-          if (id.isNotEmpty) {
-            leaderNameById[id] = name;
-            leaderNameById[id.toLowerCase()] = name;
-            leaderAvatarById[id] = avatar;
-            leaderAvatarById[id.toLowerCase()] = avatar;
+
+    // Phase 2: Fetch team_members, squad_members, team_join_requests, and leader users in parallel!
+    final lookupIdList = lookupTeamIds.toList();
+    await Future.wait([
+      if (lookupIdList.isNotEmpty)
+        Future(() async {
+          try {
+            final memberRows = await SupabaseService.client
+                .from("team_members")
+                .select("team_id, user_id, role")
+                .inFilter("team_id", lookupIdList);
+            for (final m in memberRows) {
+              final tid = (m["team_id"] ?? "").toString().trim();
+              final uid = (m["user_id"] ?? "").toString().trim();
+              if (tid.isEmpty || uid.isEmpty) continue;
+              for (final key in {
+                tid,
+                tid.toLowerCase(),
+                SupabaseService.toUuid(tid).toLowerCase()
+              }) {
+                final list = membersByTeam.putIfAbsent(key, () => []);
+                if (!list.contains(uid)) list.add(uid);
+              }
+            }
+          } catch (e) {
+            debugPrint("[TeamService] members fetch error: $e");
           }
-          if (uid.isNotEmpty) {
-            leaderNameById[uid] = name;
-            leaderNameById[uid.toLowerCase()] = name;
-            leaderAvatarById[uid] = avatar;
-            leaderAvatarById[uid.toLowerCase()] = avatar;
+        }),
+      if (lookupIdList.isNotEmpty)
+        Future(() async {
+          try {
+            final squadRows = await SupabaseService.client
+                .from("squad_members")
+                .select()
+                .inFilter("team_id", lookupIdList);
+            for (final m in squadRows) {
+              final tid = (m["team_id"] ?? m["squad_id"] ?? "").toString().trim();
+              final uid = (m["user_id"] ?? "").toString().trim();
+              if (tid.isEmpty || uid.isEmpty) continue;
+              for (final key in {
+                tid,
+                tid.toLowerCase(),
+                SupabaseService.toUuid(tid).toLowerCase()
+              }) {
+                final list = membersByTeam.putIfAbsent(key, () => []);
+                if (!list.contains(uid)) list.add(uid);
+              }
+            }
+          } catch (_) {}
+        }),
+      if (lookupIdList.isNotEmpty)
+        Future(() async {
+          try {
+            final reqRows = await SupabaseService.client
+                .from("team_join_requests")
+                .select("team_id, user_id, status")
+                .inFilter("team_id", lookupIdList);
+            for (final r in reqRows) {
+              final tid = (r["team_id"] ?? "").toString().trim();
+              final uid = (r["user_id"] ?? "").toString().trim();
+              final status = (r["status"] ?? "pending").toString().toLowerCase();
+              if (tid.isEmpty || uid.isEmpty || status != "pending") continue;
+              for (final key in {
+                tid,
+                tid.toLowerCase(),
+                SupabaseService.toUuid(tid).toLowerCase()
+              }) {
+                final list = pendingByTeam.putIfAbsent(key, () => []);
+                if (!list.contains(uid)) list.add(uid);
+              }
+            }
+          } catch (e) {
+            debugPrint("[TeamService] team_join_requests batch fetch error: $e");
           }
-        }
-      } catch (e) {
-        debugPrint("[TeamService] leader fetch error: $e");
-      }
-    }
+        }),
+      if (leaderIds.isNotEmpty)
+        Future(() async {
+          try {
+            final validUuidLeaderIds = leaderIds
+                .map((id) => isValidUuid(id) ? id : SupabaseService.toUuid(id))
+                .toSet()
+                .toList();
+            final userRows = await SupabaseService.client
+                .from("users")
+                .select()
+                .inFilter("id", validUuidLeaderIds);
+            for (final u in userRows) {
+              final id = (u["id"] ?? "").toString().trim();
+              final uid = (u["uid"] ?? "").toString().trim();
+              final un = (u["username"] ?? "").toString().trim();
+              final gid = (u["gamer_id"] ?? u["game_id"] ?? "").toString().trim();
+              final d = (u["display_name"] ?? "").toString().trim();
+              final rawHandle = (un.isNotEmpty && un.toLowerCase() != "null")
+                  ? un
+                  : ((gid.isNotEmpty && gid.toLowerCase() != "null")
+                      ? gid
+                      : ((d.isNotEmpty && d.toLowerCase() != "null")
+                          ? d
+                          : "Leader"));
+              final name = sanitizePublicHandle(rawHandle, fallback: "Leader");
+              final avatar = (u["avatar_url"] ?? "").toString();
+              if (id.isNotEmpty) {
+                leaderNameById[id] = name;
+                leaderNameById[id.toLowerCase()] = name;
+                leaderAvatarById[id] = avatar;
+                leaderAvatarById[id.toLowerCase()] = avatar;
+              }
+              if (uid.isNotEmpty) {
+                leaderNameById[uid] = name;
+                leaderNameById[uid.toLowerCase()] = name;
+                leaderAvatarById[uid] = avatar;
+                leaderAvatarById[uid.toLowerCase()] = avatar;
+              }
+            }
+          } catch (e) {
+            debugPrint("[TeamService] leader fetch error: $e");
+          }
+        }),
+    ]);
 
     final enriched = rows.map((rawRow) {
       final tid = (rawRow["id"] ?? "").toString().trim();
@@ -1178,31 +1293,14 @@ class TeamService {
       return t;
     }).toList();
 
-    // Sort so any team where currentUid is leader or member appears at the very top
-    if (currentUid.isNotEmpty) {
-      enriched.sort((a, b) {
-        final bool aIsLeader = a.isLeader(currentUid);
-        final bool bIsLeader = b.isLeader(currentUid);
-        final bool aIsMyTeam = aIsLeader ||
-            a.isMember(currentUid) ||
-            myJoinedTeamKeys.contains(a.id.trim().toLowerCase()) ||
-            myJoinedTeamKeys
-                .contains(SupabaseService.toUuid(a.id.trim()).toLowerCase());
-        final bool bIsMyTeam = bIsLeader ||
-            b.isMember(currentUid) ||
-            myJoinedTeamKeys.contains(b.id.trim().toLowerCase()) ||
-            myJoinedTeamKeys
-                .contains(SupabaseService.toUuid(b.id.trim()).toLowerCase());
+    _allTeamsCache = enriched;
 
-        if (aIsMyTeam && !bIsMyTeam) return -1;
-        if (!aIsMyTeam && bIsMyTeam) return 1;
-        if (aIsLeader && !bIsLeader) return -1;
-        if (!aIsLeader && bIsLeader) return 1;
-        return b.points.compareTo(a.points);
-      });
-    }
-
-    return enriched;
+    return _filterAndSortTeams(
+      enriched,
+      gameFilter: gameFilter,
+      searchQuery: searchQuery,
+      myJoinedTeamKeys: myJoinedTeamKeys,
+    );
   }
 
   /// Get stream of all teams with optional game filter and search query
@@ -1220,6 +1318,13 @@ class TeamService {
     String? gameFilter,
     String? searchQuery,
   }) async* {
+    final cached = getCachedAllTeams(
+      gameFilter: gameFilter,
+      searchQuery: searchQuery,
+    );
+    if (cached != null && cached.isNotEmpty) {
+      yield cached;
+    }
     while (true) {
       try {
         final list = await _fetchAllTeamsEnriched(
@@ -2670,11 +2775,53 @@ class TeamService {
 
     if (allUserLookupIds.isEmpty) return resultByTeam;
 
-    // 0. Check public.reward_claims to determine if any team has already completed a delivered
-    //    weekly reward cycle in this weekKey. Any contribution made at or before the team's
-    //    delivered reward timestamp is reset to 0 so new rounds/weeks start cleanly from 0.
+    // 0, 1, 2: Query reward_claims, team_coin_contributions, and coin_transactions in parallel!
     final Map<String, bool> teamHasDeliveredReset = {};
     final Map<String, int> teamResetCutoffMs = {};
+    bool dbQuerySucceeded = false;
+    final int weekStartMs = weekStart.millisecondsSinceEpoch;
+    final int weekEndMs = weekEnd.millisecondsSinceEpoch;
+    final DateTime queryEndBound =
+        forDate != null ? weekEnd : weekEnd.add(const Duration(hours: 2));
+
+    List<dynamic> rawDbClaims = const [];
+    List<dynamic> rawContribRows = const [];
+    List<dynamic> rawTxRows = const [];
+
+    await Future.wait([
+      Future(() async {
+        try {
+          rawDbClaims = await SupabaseService.client
+              .from('reward_claims')
+              .select()
+              .order('created_at', ascending: false)
+              .limit(500);
+        } catch (_) {}
+      }),
+      Future(() async {
+        try {
+          rawContribRows = await SupabaseService.client
+              .from('team_coin_contributions')
+              .select()
+              .eq('week_key', weekKey);
+        } catch (_) {}
+      }),
+      Future(() async {
+        try {
+          rawTxRows = await SupabaseService.client
+              .from('coin_transactions')
+              .select()
+              .inFilter('user_id', allUserLookupIds)
+              .eq('type', 'team_weekly_contribution')
+              .gte('created_at', weekStart.toIso8601String())
+              .lte('created_at', queryEndBound.toIso8601String());
+          dbQuerySucceeded = true;
+        } catch (e) {
+          debugPrint('[TeamService] _getTeamsWeeklyContributionsByMember Supabase query note: $e');
+        }
+      }),
+    ]);
+
     try {
       final List<Map<String, dynamic>> mergedClaims = [];
       final Set<String> seenClaimKeys = {};
@@ -2684,27 +2831,20 @@ class TeamService {
           mergedClaims.add(c);
         }
       }
-      try {
-        final dbClaims = await SupabaseService.client
-            .from('reward_claims')
-            .select()
-            .order('created_at', ascending: false)
-            .limit(500);
-        for (final raw in dbClaims) {
-          final c = Map<String, dynamic>.from(raw);
-          final k = ((c['id'] ?? c['claim_code']) ?? '').toString().trim();
-          if (k.isNotEmpty) {
-            if (seenClaimKeys.add(k)) {
-              mergedClaims.add(c);
-            } else {
-              final idx = mergedClaims.indexWhere(
-                (x) => ((x['id'] ?? x['claim_code']) ?? '').toString().trim() == k,
-              );
-              if (idx >= 0) mergedClaims[idx] = c;
-            }
+      for (final raw in rawDbClaims) {
+        final c = Map<String, dynamic>.from(raw);
+        final k = ((c['id'] ?? c['claim_code']) ?? '').toString().trim();
+        if (k.isNotEmpty) {
+          if (seenClaimKeys.add(k)) {
+            mergedClaims.add(c);
+          } else {
+            final idx = mergedClaims.indexWhere(
+              (x) => ((x['id'] ?? x['claim_code']) ?? '').toString().trim() == k,
+            );
+            if (idx >= 0) mergedClaims[idx] = c;
           }
         }
-      } catch (_) {}
+      }
 
       for (final t in teams) {
         final rawTid = t.id.trim().toLowerCase();
@@ -2724,14 +2864,8 @@ class TeamService {
       }
     } catch (_) {}
 
-    // 1. Query dedicated team_coin_contributions table if provisioned in Supabase
-    bool dbQuerySucceeded = false;
     try {
-      final contribRows = await SupabaseService.client
-          .from('team_coin_contributions')
-          .select()
-          .eq('week_key', weekKey);
-      for (final r in contribRows) {
+      for (final r in rawContribRows) {
         final rawAmount = (r['amount'] as num?)?.toInt() ?? 0;
         final amount = rawAmount.abs();
         if (amount <= 0) continue;
@@ -2760,22 +2894,8 @@ class TeamService {
       }
     } catch (_) {}
 
-    // 2. Query coin_transactions for manual team_weekly_contribution records in this weekly cycle
-    final int weekStartMs = weekStart.millisecondsSinceEpoch;
-    final int weekEndMs = weekEnd.millisecondsSinceEpoch;
     try {
-      final DateTime queryEndBound =
-          forDate != null ? weekEnd : weekEnd.add(const Duration(hours: 2));
-      final txRows = await SupabaseService.client
-          .from('coin_transactions')
-          .select()
-          .inFilter('user_id', allUserLookupIds)
-          .eq('type', 'team_weekly_contribution')
-          .gte('created_at', weekStart.toIso8601String())
-          .lte('created_at', queryEndBound.toIso8601String());
-      dbQuerySucceeded = true;
-
-      for (final r in txRows) {
+      for (final r in rawTxRows) {
         final type = (r['type'] ?? '').toString().trim().toLowerCase();
         if (type != 'team_weekly_contribution') continue;
 
@@ -3318,9 +3438,15 @@ class TeamService {
     DateTime? forDate,
   }) async {
     try {
-      final rawTeams = await _fetchAllTeamsEnriched(
-        gameFilter: (game.isEmpty || game == 'All') ? null : game,
-      );
+      final String? filterArg = (game.isEmpty || game == 'All') ? null : game;
+      List<TeamModel> rawTeams =
+          getCachedAllTeams(gameFilter: filterArg) ?? const <TeamModel>[];
+      if (rawTeams.isEmpty) {
+        rawTeams = await _fetchAllTeamsEnriched(gameFilter: filterArg);
+      } else {
+        // Trigger background refresh of _allTeamsCache without blocking leaderboard rendering
+        unawaited(_fetchAllTeamsEnriched(gameFilter: filterArg));
+      }
       if (rawTeams.isEmpty) return [];
 
       // Normalize every team's display game label ('PUBG Mobile' instead of 'BGMI', 'Free Fire')
@@ -3336,11 +3462,15 @@ class TeamService {
         }
       }
 
-      final contribsByTeam = await _getTeamsWeeklyContributionsByMember(
-        allTeams,
-        forDate: forDate,
-      );
-      final handlesByUser = await _fetchPublicHandlesForUsers(allMemberIds.toList());
+      final parallelResults = await Future.wait([
+        _getTeamsWeeklyContributionsByMember(
+          allTeams,
+          forDate: forDate,
+        ),
+        _fetchPublicHandlesForUsers(allMemberIds.toList()),
+      ]);
+      final contribsByTeam = parallelResults[0] as Map<String, Map<String, int>>;
+      final handlesByUser = parallelResults[1] as Map<String, Map<String, String>>;
 
       final List<Map<String, dynamic>> entries = [];
       for (final t in allTeams) {

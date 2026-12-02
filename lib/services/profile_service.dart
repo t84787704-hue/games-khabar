@@ -73,11 +73,36 @@ class ProfileFeedItem {
       commentsCount: (data['comments_count'] as num?)?.toInt() ??
           (data['commentsCount'] as num?)?.toInt() ??
           0,
-      sharesCount: (data['shares_count'] as num?)?.toInt() ??
+      sharesCount: (data['reposts_count'] as num?)?.toInt() ??
+          (data['repostsCount'] as num?)?.toInt() ??
+          (data['shares_count'] as num?)?.toInt() ??
           (data['sharesCount'] as num?)?.toInt() ??
           0,
       isVerified: data['is_verified'] == true || data['isVerified'] == true,
       createdAt: created,
+    );
+  }
+
+  ProfileFeedItem copyWithCounts({
+    int? likesCount,
+    int? commentsCount,
+    int? sharesCount,
+  }) {
+    return ProfileFeedItem(
+      id: id,
+      userId: userId,
+      username: username,
+      displayName: displayName,
+      userPhoto: userPhoto,
+      text: text,
+      mediaUrl: mediaUrl,
+      gameTag: gameTag,
+      likesCount: likesCount ?? this.likesCount,
+      commentsCount: commentsCount ?? this.commentsCount,
+      sharesCount: sharesCount ?? this.sharesCount,
+      isVerified: isVerified,
+      createdAt: createdAt,
+      originalPost: originalPost,
     );
   }
 }
@@ -113,6 +138,31 @@ class ProfileService {
     _cacheTimestamp.remove(uuid);
   }
 
+  /// Immediately removes [postId] from in-memory profile caches so UI updates without delay.
+  void removePostFromCache(String postId, [String? userId]) {
+    final cleanPostId = postId.trim();
+    if (cleanPostId.isEmpty) return;
+    if (userId != null && userId.trim().isNotEmpty) {
+      final uuid = SupabaseService.toUuid(userId.trim());
+      _userPostsCache[uuid]?.removeWhere((p) => p.id == cleanPostId);
+    } else {
+      for (final list in _userPostsCache.values) {
+        list.removeWhere((p) => p.id == cleanPostId);
+      }
+    }
+  }
+
+  /// Restores a post into in-memory profile cache if backend deletion fails.
+  void restorePostToCache(ProfileFeedItem item, int index, [String? userId]) {
+    final uid = (userId != null && userId.trim().isNotEmpty) ? userId.trim() : item.userId.trim();
+    if (uid.isEmpty) return;
+    final uuid = SupabaseService.toUuid(uid);
+    final list = _userPostsCache.putIfAbsent(uuid, () => <ProfileFeedItem>[]);
+    if (list.any((p) => p.id == item.id)) return;
+    final safeIdx = index.clamp(0, list.length);
+    list.insert(safeIdx, item);
+  }
+
   /// Paginated fetch of user posts from Supabase `posts` table.
   /// Guarded by [page] and [pageSize] (default 15) to reduce mobile data usage.
   Future<List<ProfileFeedItem>> fetchUserPostsPage({
@@ -141,9 +191,73 @@ class ProfileService {
           .order('created_at', ascending: false)
           .range(start, end);
 
-      final items = (rows as List)
+      var items = (rows as List)
           .map((r) => ProfileFeedItem.fromMap(Map<String, dynamic>.from(r)))
           .toList();
+
+      // Sync exact counts from likes, comments, and reposts tables in parallel
+      final postIds = items.map((e) => e.id).where((id) => id.isNotEmpty).toList();
+      if (postIds.isNotEmpty) {
+        final Map<String, int> actualLikes = {};
+        final Map<String, int> actualComments = {};
+        final Map<String, int> actualReposts = {};
+
+        await Future.wait([
+          Future(() async {
+            try {
+              final lRows = await SupabaseService.client
+                  .from('likes')
+                  .select('post_id')
+                  .inFilter('post_id', postIds);
+              for (final r in (lRows as List)) {
+                final pid = r['post_id']?.toString() ?? '';
+                if (pid.isNotEmpty) {
+                  actualLikes[pid] = (actualLikes[pid] ?? 0) + 1;
+                }
+              }
+            } catch (_) {}
+          }),
+          Future(() async {
+            try {
+              final cRows = await SupabaseService.client
+                  .from('comments')
+                  .select('post_id')
+                  .inFilter('post_id', postIds);
+              for (final r in (cRows as List)) {
+                final pid = r['post_id']?.toString() ?? '';
+                if (pid.isNotEmpty) {
+                  actualComments[pid] = (actualComments[pid] ?? 0) + 1;
+                }
+              }
+            } catch (_) {}
+          }),
+          Future(() async {
+            try {
+              final rpRows = await SupabaseService.client
+                  .from('reposts')
+                  .select('post_id')
+                  .inFilter('post_id', postIds);
+              for (final r in (rpRows as List)) {
+                final pid = r['post_id']?.toString() ?? '';
+                if (pid.isNotEmpty) {
+                  actualReposts[pid] = (actualReposts[pid] ?? 0) + 1;
+                }
+              }
+            } catch (_) {}
+          }),
+        ]);
+
+        items = items.map((item) {
+          final dbLikes = actualLikes[item.id] ?? 0;
+          final dbComments = actualComments[item.id] ?? 0;
+          final dbReposts = actualReposts[item.id] ?? 0;
+          return item.copyWithCounts(
+            likesCount: dbLikes > item.likesCount ? dbLikes : item.likesCount,
+            commentsCount: dbComments > item.commentsCount ? dbComments : item.commentsCount,
+            sharesCount: dbReposts > item.sharesCount ? dbReposts : item.sharesCount,
+          );
+        }).toList();
+      }
 
       if (page == 0) {
         _userPostsCache[uuid] = items;

@@ -66,6 +66,10 @@ class _PostCardState extends State<PostCard> {
   bool _isAuthorVerified = false;
   bool _isRepostedByMe = false;
   int _repostsCountDelta = 0;
+  bool? _optimisticIsLiked;
+  int? _liveLikesCount;
+  int? _liveCommentsCount;
+  int? _liveRepostsCount;
   Stream<bool>? _likeStream;
   String? _likeStreamKey;
 
@@ -241,19 +245,89 @@ class _PostCardState extends State<PostCard> {
   @override
   void initState() {
     super.initState();
+    _liveLikesCount = likesCount;
+    _liveCommentsCount = commentsCount;
+    _liveRepostsCount = repostsCount;
     _isAuthorVerified = (widget.post is GamerPost && (widget.post as GamerPost).isVerified) ||
         VerificationService.isVerifiedCached(userId);
     _checkVerification();
     _checkIfReposted();
+    _syncLiveEngagementCounts();
   }
 
   @override
   void didUpdateWidget(covariant PostCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.post != widget.post) {
+      if (likesCount > (_liveLikesCount ?? 0)) {
+        _liveLikesCount = likesCount;
+      }
+      if (commentsCount > (_liveCommentsCount ?? 0)) {
+        _liveCommentsCount = commentsCount;
+      }
+      if (repostsCount > (_liveRepostsCount ?? 0)) {
+        _liveRepostsCount = repostsCount;
+      }
       _checkVerification();
       _checkIfReposted();
+      _syncLiveEngagementCounts();
     }
+  }
+
+  Future<void> _syncLiveEngagementCounts() async {
+    final pid = postId.trim();
+    if (pid.isEmpty || pid.startsWith('steam_')) return;
+    try {
+      int? fetchedLikes;
+      int? fetchedComments;
+      int? fetchedReposts;
+
+      await Future.wait([
+        Future(() async {
+          try {
+            final lRows = await SupabaseService.client
+                .from('likes')
+                .select('id')
+                .eq('post_id', pid);
+            fetchedLikes = (lRows as List).length;
+          } catch (_) {}
+        }),
+        Future(() async {
+          try {
+            final cRows = await SupabaseService.client
+                .from('comments')
+                .select('id')
+                .eq('post_id', pid);
+            fetchedComments = (cRows as List).length;
+          } catch (_) {}
+        }),
+        Future(() async {
+          try {
+            final rRows = await SupabaseService.client
+                .from('reposts')
+                .select('id')
+                .eq('post_id', pid);
+            fetchedReposts = (rRows as List).length;
+          } catch (_) {}
+        }),
+      ]);
+
+      if (!mounted) return;
+      setState(() {
+        if (fetchedLikes != null) {
+          final baseLikes = _liveLikesCount ?? likesCount;
+          _liveLikesCount = fetchedLikes! > baseLikes ? fetchedLikes! : baseLikes;
+        }
+        if (fetchedComments != null) {
+          final baseComments = _liveCommentsCount ?? commentsCount;
+          _liveCommentsCount = fetchedComments! > baseComments ? fetchedComments! : baseComments;
+        }
+        if (fetchedReposts != null) {
+          final baseReposts = _liveRepostsCount ?? repostsCount;
+          _liveRepostsCount = fetchedReposts! > baseReposts ? fetchedReposts! : baseReposts;
+        }
+      });
+    } catch (_) {}
   }
 
   Future<void> _checkIfReposted() async {
@@ -373,24 +447,25 @@ class _PostCardState extends State<PostCard> {
             style: ElevatedButton.styleFrom(backgroundColor: GamerTheme.redAccent),
             onPressed: () async {
               Navigator.pop(ctx);
-              // 1. Immediately pause and dispose audio / video
-              await _stopAndDisposeVideo();
+              // 1. Immediately pause and dispose audio / video without blocking UI removal
+              _stopAndDisposeVideo();
 
-              // 2. Call custom onDeleteTap or standard database deletion
+              // 2. If parent provided an optimistic delete callback, invoke it immediately!
               if (widget.onDeleteTap != null) {
                 widget.onDeleteTap!();
-              } else {
-                await _socialService.deletePost(
-                  postId: postId,
-                  userId: userId,
-                );
+                return;
               }
 
+              // Fallback when no parent list handler is provided
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text('msg_post_deleted'.tr()), backgroundColor: GamerTheme.cardHover),
                 );
               }
+              await _socialService.deletePost(
+                postId: postId,
+                userId: userId,
+              );
             },
             child: Text('delete'.tr(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
@@ -778,7 +853,17 @@ class _PostCardState extends State<PostCard> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (_) => _CommentsSheet(postId: postId, postAuthorId: userId),
+      builder: (_) => _CommentsSheet(
+        postId: postId,
+        postAuthorId: userId,
+        onCommentsCountChanged: (newCount) {
+          if (mounted && _liveCommentsCount != newCount) {
+            setState(() {
+              _liveCommentsCount = newCount;
+            });
+          }
+        },
+      ),
     );
   }
 
@@ -1157,10 +1242,21 @@ class _PostCardState extends State<PostCard> {
                 StreamBuilder<bool>(
                   stream: _getLikeStream(currentUid),
                   builder: (context, snapshot) {
-                    final isLiked = snapshot.data ?? false;
+                    final streamLiked = snapshot.data;
+                    final bool isLiked = _optimisticIsLiked ?? streamLiked ?? false;
+                    final int rawLikes = _liveLikesCount ?? likesCount;
+                    final int displayedLikes = isLiked && rawLikes <= 0 ? 1 : (rawLikes < 0 ? 0 : rawLikes);
                     return InkWell(
                       onTap: () {
                         if (currentUid.isEmpty) return;
+                        final bool nextLiked = !isLiked;
+                        final int currentVal = displayedLikes;
+                        setState(() {
+                          _optimisticIsLiked = nextLiked;
+                          _liveLikesCount = nextLiked
+                              ? currentVal + 1
+                              : (currentVal > 0 ? currentVal - 1 : 0);
+                        });
                         _socialService.toggleLike(
                           postId: postId,
                           userId: currentUid,
@@ -1179,7 +1275,7 @@ class _PostCardState extends State<PostCard> {
                             ),
                             const SizedBox(width: 5),
                             Text(
-                              '$likesCount',
+                              '$displayedLikes',
                               style: TextStyle(
                                 color: isLiked ? GamerTheme.redAccent : GamerTheme.textGray,
                                 fontWeight: FontWeight.bold,
@@ -1208,7 +1304,7 @@ class _PostCardState extends State<PostCard> {
                         ),
                         const SizedBox(width: 5),
                         Text(
-                          '$commentsCount',
+                          '${_liveCommentsCount ?? commentsCount}',
                           style: const TextStyle(
                             color: GamerTheme.textGray,
                             fontWeight: FontWeight.bold,
@@ -1221,30 +1317,40 @@ class _PostCardState extends State<PostCard> {
                 ),
 
                 // Repost Button
-                InkWell(
-                  onTap: _showRepostSheet,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.repeat_rounded,
-                          color: _isRepostedByMe ? const Color(0xFF00FF88) : GamerTheme.textGray,
-                          size: 19,
+                Builder(
+                  builder: (context) {
+                    final int baseReposts = _liveRepostsCount ?? repostsCount;
+                    final int calcReposts = (baseReposts + _repostsCountDelta) < 0
+                        ? 0
+                        : (baseReposts + _repostsCountDelta);
+                    final int displayedReposts =
+                        _isRepostedByMe && calcReposts <= 0 ? 1 : calcReposts;
+                    return InkWell(
+                      onTap: _showRepostSheet,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.repeat_rounded,
+                              color: _isRepostedByMe ? const Color(0xFF00FF88) : GamerTheme.textGray,
+                              size: 19,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              '$displayedReposts',
+                              style: TextStyle(
+                                color: _isRepostedByMe ? const Color(0xFF00FF88) : GamerTheme.textGray,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '${(repostsCount + _repostsCountDelta) < 0 ? 0 : (repostsCount + _repostsCountDelta)}',
-                          style: TextStyle(
-                            color: _isRepostedByMe ? const Color(0xFF00FF88) : GamerTheme.textGray,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                      ),
+                    );
+                  },
                 ),
 
                 // Share Button
@@ -1285,10 +1391,12 @@ class _PostCardState extends State<PostCard> {
 class _CommentsSheet extends StatefulWidget {
   final String postId;
   final String postAuthorId;
+  final ValueChanged<int>? onCommentsCountChanged;
 
   const _CommentsSheet({
     required this.postId,
     required this.postAuthorId,
+    this.onCommentsCountChanged,
   });
 
   @override
@@ -1393,6 +1501,11 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                   }
 
                   final comments = snapshot.data ?? [];
+                  if (snapshot.hasData && widget.onCommentsCountChanged != null) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      widget.onCommentsCountChanged?.call(comments.length);
+                    });
+                  }
                   if (comments.isEmpty) {
                     return Center(
                       child: Column(

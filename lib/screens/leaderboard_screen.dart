@@ -28,60 +28,173 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   @override
   void initState() {
     super.initState();
-    _teamService.checkAndDistributeWeeklyGameRewards();
+    _primeFromCache();
     _fetchLeaderboard();
+  }
+
+  List<Map<String, dynamic>> _buildProvisionalWeeklyFromCachedTeams(String game) {
+    final cachedTeams = _teamService.getCachedAllTeams(gameFilter: game);
+    if (cachedTeams == null || cachedTeams.isEmpty) return [];
+    final entries = <Map<String, dynamic>>[];
+    for (final t in cachedTeams) {
+      final cachedStats = _teamService.getCachedTeamWeeklyStats(t.id);
+      if (cachedStats != null) {
+        entries.add(Map<String, dynamic>.from(cachedStats));
+      } else {
+        final roster = <String>[
+          if (t.leaderId.isNotEmpty) t.leaderId,
+          ...t.cappedMembers.where((m) => m != t.leaderId),
+        ];
+        final mCount = roster.isNotEmpty ? roster.length : 1;
+        entries.add({
+          'team': t,
+          'teamId': t.id,
+          'teamName': t.name,
+          'teamTag': t.tag,
+          'game': TeamService.displayGameLabel(t.game),
+          'wins': t.wins,
+          'points': t.points,
+          'weeklyCoins': t.weeklyCoins,
+          'memberCount': mCount,
+          'maxMembers': TeamService.maxTeamMembers,
+          'equalRewardShare': (TeamService.weeklyGameRewardPool / mCount).floor(),
+          'rewardPool': TeamService.weeklyGameRewardPool,
+          'leaderHandle': TeamService.sanitizePublicHandle(t.leaderName, fallback: 'Leader'),
+          'memberIds': roster,
+          'memberNames': t.memberNames,
+          'memberCoins': t.memberWeeklyCoins,
+          'memberBreakdown': <Map<String, dynamic>>[],
+        });
+      }
+    }
+    entries.sort((a, b) {
+      final wcComp = ((b['weeklyCoins'] as num?)?.toInt() ?? 0)
+          .compareTo((a['weeklyCoins'] as num?)?.toInt() ?? 0);
+      if (wcComp != 0) return wcComp;
+      final ptComp = ((b['points'] as num?)?.toInt() ?? 0)
+          .compareTo((a['points'] as num?)?.toInt() ?? 0);
+      if (ptComp != 0) return ptComp;
+      return ((b['wins'] as num?)?.toInt() ?? 0)
+          .compareTo((a['wins'] as num?)?.toInt() ?? 0);
+    });
+    for (int i = 0; i < entries.length; i++) {
+      entries[i]['weeklyRank'] = i + 1;
+      entries[i]['rank'] = i + 1;
+    }
+    return entries;
+  }
+
+  void _primeFromCache() {
+    final cachedWeekly = _teamService.getCachedGameWeeklyLeaderboard(_selectedGame) ??
+        _buildProvisionalWeeklyFromCachedTeams(_selectedGame);
+    if (cachedWeekly.isNotEmpty) {
+      _weeklyGameLeaderboard = cachedWeekly;
+    }
+
+    final cachedAllTeams = _teamService.getCachedAllTeams();
+    if (cachedAllTeams != null && cachedAllTeams.isNotEmpty) {
+      final provisionalAllTime = cachedAllTeams
+          .where((t) => t.points > 0 || t.wins > 0)
+          .map((t) => <String, dynamic>{
+                'id': t.id,
+                'name': t.name,
+                'tag': t.tag,
+                'game': t.game,
+                'wins': t.wins,
+                'points': t.points,
+              })
+          .toList()
+        ..sort((a, b) {
+          final comp = ((b['points'] as int?) ?? 0).compareTo((a['points'] as int?) ?? 0);
+          if (comp != 0) return comp;
+          return ((b['wins'] as int?) ?? 0).compareTo((a['wins'] as int?) ?? 0);
+        });
+      if (provisionalAllTime.isNotEmpty) {
+        _allTimeTopTeams = provisionalAllTime;
+      }
+    }
+
+    if (_weeklyGameLeaderboard.isNotEmpty || _allTimeTopTeams.isNotEmpty) {
+      _isLoading = false;
+    }
   }
 
   Future<void> _fetchLeaderboard() async {
     try {
-      setState(() {
-        _isLoading = true;
-        _errorMessage = null;
+      if (_weeklyGameLeaderboard.isEmpty && _allTimeTopTeams.isEmpty) {
+        setState(() {
+          _isLoading = true;
+          _errorMessage = null;
+        });
+      } else {
+        setState(() {
+          _errorMessage = null;
+        });
+      }
+
+      final weeklyFuture = _teamService.getGameWeeklyLeaderboard(_selectedGame).then((weeklyList) {
+        if (mounted) {
+          setState(() {
+            _weeklyGameLeaderboard = weeklyList;
+            if (_selectedMode == 0) {
+              _isLoading = false;
+            }
+          });
+        }
       });
 
-      final weeklyFuture = _teamService.getGameWeeklyLeaderboard(_selectedGame);
       final allTimeFuture = SupabaseService.client
           .from('teams')
           .select('id, name, tag, game, wins, points')
           .order('points', ascending: false)
           .order('wins', ascending: false)
-          .limit(100);
+          .limit(100)
+          .then((allTimeRes) {
+        if (mounted) {
+          final List<Map<String, dynamic>> loadedTeams =
+              List<Map<String, dynamic>>.from(allTimeRes);
 
-      final results = await Future.wait([weeklyFuture, allTimeFuture]);
-      final weeklyList = results[0] as List<Map<String, dynamic>>;
-      final allTimeRes = results[1] as List;
+          final filteredTeams = loadedTeams.where((t) {
+            final pts = (t['points'] as num?)?.toInt() ?? 0;
+            final w = (t['wins'] as num?)?.toInt() ?? 0;
+            return pts > 0 || w > 0;
+          }).toList();
 
-      if (mounted) {
-        final List<Map<String, dynamic>> loadedTeams =
-            List<Map<String, dynamic>>.from(allTimeRes);
+          filteredTeams.sort((a, b) {
+            final ptsA = (a['points'] as num?)?.toInt() ?? 0;
+            final ptsB = (b['points'] as num?)?.toInt() ?? 0;
+            final comp = ptsB.compareTo(ptsA);
+            if (comp != 0) return comp;
 
-        final filteredTeams = loadedTeams.where((t) {
-          final pts = (t['points'] as num?)?.toInt() ?? 0;
-          final w = (t['wins'] as num?)?.toInt() ?? 0;
-          return pts > 0 || w > 0;
-        }).toList();
+            final winsA = (a['wins'] as num?)?.toInt() ?? 0;
+            final winsB = (b['wins'] as num?)?.toInt() ?? 0;
+            return winsB.compareTo(winsA);
+          });
 
-        filteredTeams.sort((a, b) {
-          final ptsA = (a['points'] as num?)?.toInt() ?? 0;
-          final ptsB = (b['points'] as num?)?.toInt() ?? 0;
-          final comp = ptsB.compareTo(ptsA);
-          if (comp != 0) return comp;
+          setState(() {
+            _allTimeTopTeams = filteredTeams;
+            if (_selectedMode == 1) {
+              _isLoading = false;
+            }
+          });
+        }
+      });
 
-          final winsA = (a['wins'] as num?)?.toInt() ?? 0;
-          final winsB = (b['wins'] as num?)?.toInt() ?? 0;
-          return winsB.compareTo(winsA);
-        });
-
+      await Future.wait([weeklyFuture, allTimeFuture]);
+      if (mounted && _isLoading) {
         setState(() {
-          _weeklyGameLeaderboard = weeklyList;
-          _allTimeTopTeams = filteredTeams;
           _isLoading = false;
         });
       }
+
+      // Run background weekly reward check after leaderboard UI is already loaded
+      _teamService.checkAndDistributeWeeklyGameRewards();
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorMessage = e.toString();
+          if (_weeklyGameLeaderboard.isEmpty && _allTimeTopTeams.isEmpty) {
+            _errorMessage = e.toString();
+          }
           _isLoading = false;
         });
       }
@@ -90,13 +203,20 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
 
   Future<void> _onGameSelected(String game) async {
     if (_selectedGame == game) return;
+    final cachedForGame = _teamService.getCachedGameWeeklyLeaderboard(game) ??
+        _buildProvisionalWeeklyFromCachedTeams(game);
     setState(() {
       _selectedGame = game;
-      _isLoading = true;
+      if (cachedForGame.isNotEmpty) {
+        _weeklyGameLeaderboard = cachedForGame;
+        _isLoading = false;
+      } else {
+        _isLoading = true;
+      }
     });
     try {
       final weeklyList = await _teamService.getGameWeeklyLeaderboard(game);
-      if (mounted) {
+      if (mounted && _selectedGame == game) {
         setState(() {
           _weeklyGameLeaderboard = weeklyList;
           _isLoading = false;
@@ -105,7 +225,9 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorMessage = e.toString();
+          if (_weeklyGameLeaderboard.isEmpty) {
+            _errorMessage = e.toString();
+          }
           _isLoading = false;
         });
       }

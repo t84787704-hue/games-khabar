@@ -243,8 +243,18 @@ class CoinWalletScreen extends StatefulWidget {
           candidateRows.add(Map<String, dynamic>.from(cached));
         }
 
-        // First collect all weeks already redeemed by this user in this game
-        final Set<String> redeemedBaseWeeks = {};
+        final Map<String, dynamic> preCycleEval =
+            TeamService.evaluateTeamRewardCycleReset(
+          team: activeTeam,
+          allClaims: candidateRows,
+          weekKey: weekKey,
+        );
+        final bool isCycleResetComplete = preCycleEval['isResetComplete'] == true;
+        final String activeCycleWeekFromEval =
+            (preCycleEval['activeCycleWeekKey'] ?? '').toString().trim();
+
+        // First collect all weeks already redeemed by this user in this game (excluding expired/completed delivered rounds)
+        final Set<String> redeemedExactWeeks = {};
         for (final row in candidateRows) {
           final String rowUid = (row['user_id'] ?? '').toString().trim();
           final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
@@ -255,9 +265,15 @@ class CoinWalletScreen extends StatefulWidget {
           final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isRedeemedOrSubmittedClaim(row)) {
-            final String rWeek = (row['week_key'] ?? '').toString().trim().split('_r').first;
+            final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
+            final String rWeek = (row['week_key'] ?? '').toString().trim();
+            if (rStatus == 'delivered' &&
+                (TeamService.isDeliveredClaimExpired24h(row) ||
+                    (isCycleResetComplete && rWeek != activeCycleWeekFromEval))) {
+              continue;
+            }
             if (rWeek.isNotEmpty) {
-              redeemedBaseWeeks.add(rWeek);
+              redeemedExactWeeks.add(rWeek);
             }
           }
         }
@@ -273,15 +289,15 @@ class CoinWalletScreen extends StatefulWidget {
           final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isUnclaimedRewardClaim(row)) {
-            final String rWeek = (row['week_key'] ?? '').toString().trim().split('_r').first;
-            if (rWeek.isEmpty || !redeemedBaseWeeks.contains(rWeek)) {
+            final String rWeek = (row['week_key'] ?? '').toString().trim();
+            if (rWeek.isEmpty || !redeemedExactWeeks.contains(rWeek)) {
               targetUnclaimedClaim = row;
               break;
             }
           }
         }
 
-        // If no unclaimed reward exists, check if the current/concluded week is already redeemed by this user
+        // If no unclaimed reward exists, check if the current active cycle is already redeemed by this user
         if (targetUnclaimedClaim == null) {
           for (final row in candidateRows) {
             final String rowUid = (row['user_id'] ?? '').toString().trim();
@@ -304,8 +320,8 @@ class CoinWalletScreen extends StatefulWidget {
             if (!matchesCurrentOrConcluded) continue;
             final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
             if (rStatus == 'delivered' &&
-                !matchesTargetWeek &&
-                TeamService.isDeliveredClaimExpired24h(row)) {
+                (TeamService.isDeliveredClaimExpired24h(row) ||
+                    (isCycleResetComplete && rWeek != activeCycleWeekFromEval))) {
               continue;
             }
             existingRedeemedClaim = row;
@@ -431,7 +447,7 @@ class CoinWalletScreen extends StatefulWidget {
                 child: Text(
                   isDelivered
                       ? '✅ Status: Claim Done (Delivered — آپ کا ریوارڈ بھیج دیا گیا ہے)'
-                      : '✅ Status: Claim Done — Delivery in Progress (Top-up within 4 hrs)',
+                      : '✅ Status: Claim Done — Your reward will be delivered within 4 hours (under 4 hrs)',
                   style: TextStyle(
                     color: isDelivered ? greenTextColor : amberTextColor,
                     fontWeight: FontWeight.w900,
@@ -928,12 +944,16 @@ class CoinWalletScreen extends StatefulWidget {
       }
       if (insertedRows.isNotEmpty) {
         final savedMap = Map<String, dynamic>.from(insertedRows.first);
+        savedMap['status'] = 'pending';
+        savedMap['delivered_at'] = null;
         savedMap['redeemed_at'] = redeemedAtIso;
         SupabaseService.upsertCachedRewardClaim(savedMap);
       } else {
         SupabaseService.upsertCachedRewardClaim({
           if (existingUnclaimedDbRow != null) ...existingUnclaimedDbRow,
           ...newClaimPayload,
+          'status': 'pending',
+          'delivered_at': null,
           'redeemed_at': redeemedAtIso,
           'created_at': DateTime.now().toUtc().toIso8601String(),
         });
@@ -1042,7 +1062,7 @@ class CoinWalletScreen extends StatefulWidget {
                   ),
                 ),
                 child: Text(
-                  '✅ Status: Claim Done — Delivery in Progress (Top-up within 4 hrs)',
+                  '✅ Status: Claim Done — Your reward will be delivered within 4 hours (Top-up under 4 hrs)',
                   style: TextStyle(
                     color: greenTextColor,
                     fontWeight: FontWeight.w900,
@@ -1787,7 +1807,17 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           candidateRows.add(Map<String, dynamic>.from(cached));
         }
 
-        final Set<String> redeemedBaseWeeks = {};
+        final Map<String, dynamic> preCycleEval =
+            TeamService.evaluateTeamRewardCycleReset(
+          team: activeTeam,
+          allClaims: candidateRows,
+          weekKey: weekKey,
+        );
+        final bool isCycleResetComplete = preCycleEval['isResetComplete'] == true;
+        final String activeCycleWeekFromEval =
+            (preCycleEval['activeCycleWeekKey'] ?? '').toString().trim();
+
+        final Set<String> redeemedExactWeeks = {};
         for (final row in candidateRows) {
           final String rowUid = (row['user_id'] ?? '').toString().trim();
           final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
@@ -1798,9 +1828,15 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isRedeemedOrSubmittedClaim(row)) {
-            final String rWeek = (row['week_key'] ?? '').toString().trim().split('_r').first;
+            final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
+            final String rWeek = (row['week_key'] ?? '').toString().trim();
+            if (rStatus == 'delivered' &&
+                (TeamService.isDeliveredClaimExpired24h(row) ||
+                    (isCycleResetComplete && rWeek != activeCycleWeekFromEval))) {
+              continue;
+            }
             if (rWeek.isNotEmpty) {
-              redeemedBaseWeeks.add(rWeek);
+              redeemedExactWeeks.add(rWeek);
             }
           }
         }
@@ -1815,8 +1851,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isUnclaimedRewardClaim(row)) {
-            final String rWeek = (row['week_key'] ?? '').toString().trim().split('_r').first;
-            if (rWeek.isEmpty || !redeemedBaseWeeks.contains(rWeek)) {
+            final String rWeek = (row['week_key'] ?? '').toString().trim();
+            if (rWeek.isEmpty || !redeemedExactWeeks.contains(rWeek)) {
               targetUnclaimedClaim = row;
               break;
             }
@@ -1845,8 +1881,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             if (!matchesCurrentOrConcluded) continue;
             final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
             if (rStatus == 'delivered' &&
-                !matchesTargetWeek &&
-                TeamService.isDeliveredClaimExpired24h(row)) {
+                (TeamService.isDeliveredClaimExpired24h(row) ||
+                    (isCycleResetComplete && rWeek != activeCycleWeekFromEval))) {
               continue;
             }
             existingRedeemedClaim = row;
@@ -2034,7 +2070,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         child: Text(
                           isDelivered
                               ? '✅ Status: Claim Done (Delivered — آپ کا ریوارڈ بھیج دیا گیا ہے)'
-                              : '✅ Status: Claim Done — Delivery in Progress (Top-up within 4 hrs)',
+                              : '✅ Status: Claim Done — Your reward will be delivered within 4 hours (under 4 hrs)',
                           style: TextStyle(
                             color: isDelivered ? greenTextColor : amberTextColor,
                             fontWeight: FontWeight.w900,
@@ -2480,12 +2516,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         }
         if (insertedRows.isNotEmpty) {
           final savedMap = Map<String, dynamic>.from(insertedRows.first);
+          savedMap['status'] = 'pending';
+          savedMap['delivered_at'] = null;
           savedMap['redeemed_at'] = redeemedAtIso;
           SupabaseService.upsertCachedRewardClaim(savedMap);
         } else {
           SupabaseService.upsertCachedRewardClaim({
             if (existingUnclaimedDbRow != null) ...existingUnclaimedDbRow,
             ...newClaimPayload,
+            'status': 'pending',
+            'delivered_at': null,
             'redeemed_at': redeemedAtIso,
             'created_at': DateTime.now().toUtc().toIso8601String(),
           });
@@ -2668,7 +2708,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         ),
                       ),
                       child: Text(
-                        '✅ Status: Claim Done — Delivery in Progress (Top-up within 4 hrs)',
+                        '✅ Status: Claim Done — Your reward will be delivered within 4 hours (Top-up under 4 hrs)',
                         style: TextStyle(
                           color: greenTextColor,
                           fontWeight: FontWeight.w900,

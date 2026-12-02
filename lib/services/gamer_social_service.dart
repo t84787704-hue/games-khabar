@@ -1064,12 +1064,24 @@ class GamerSocialService {
   Future<void> deletePost(
       {required String postId, required String userId}) async {
     try {
-      await _supabase.from('posts').delete().eq('id', postId);
-      invalidateFeedCache();
-      feedRefreshNotifier.value++;
+      await deletePostStrict(postId: postId, userId: userId);
     } catch (e) {
       debugPrint('[GamerSocialService] Error deleting post: $e');
     }
+  }
+
+  /// Deletes a post and its associated likes/comments, rethrowing only if the post deletion itself fails.
+  Future<void> deletePostStrict(
+      {required String postId, required String userId}) async {
+    try {
+      await _supabase.from('likes').delete().eq('post_id', postId);
+    } catch (_) {}
+    try {
+      await _supabase.from('comments').delete().eq('post_id', postId);
+    } catch (_) {}
+    await _supabase.from('posts').delete().eq('id', postId);
+    invalidateFeedCache();
+    feedRefreshNotifier.value++;
   }
 
   // ==========================================
@@ -1374,6 +1386,19 @@ class GamerSocialService {
           } catch (_) {}
         }
       }
+
+      // Sync exact likes_count on posts table (best-effort)
+      try {
+        final likeRows = await _supabase
+            .from('likes')
+            .select('id')
+            .eq('post_id', postId);
+        final int exactLikes = (likeRows as List).length;
+        await _supabase
+            .from('posts')
+            .update({'likes_count': exactLikes})
+            .eq('id', postId);
+      } catch (_) {}
     } catch (e) {
       debugPrint('[GamerSocialService] toggleLike error: $e');
     }
@@ -1433,15 +1458,40 @@ class GamerSocialService {
     String? userPhoto,
   }) async {
     try {
-      await _supabase.from('comments').insert({
-        'post_id': postId,
-        'user_id': userId,
-        'content': text,
-      });
+      bool inserted = false;
+      try {
+        await _supabase.from('comments').insert({
+          'post_id': postId,
+          'user_id': userId,
+          'username': username,
+          'content': text,
+        });
+        inserted = true;
+      } catch (_) {}
+      if (!inserted) {
+        await _supabase.from('comments').insert({
+          'post_id': postId,
+          'user_id': userId,
+          'content': text,
+        });
+      }
 
       if (!_commentUpdatesController.isClosed) {
         _commentUpdatesController.add(postId);
       }
+
+      // Sync exact comments_count on posts table (best-effort)
+      try {
+        final commentRows = await _supabase
+            .from('comments')
+            .select('id')
+            .eq('post_id', postId);
+        final int exactComments = (commentRows as List).length;
+        await _supabase
+            .from('posts')
+            .update({'comments_count': exactComments})
+            .eq('id', postId);
+      } catch (_) {}
 
       if (postAuthorId != null && postAuthorId.isNotEmpty && postAuthorId != userId) {
         try {
