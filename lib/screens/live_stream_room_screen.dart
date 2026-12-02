@@ -1168,8 +1168,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         autoGainControl: true,
       ),
     );
-    if (pub?.track != null) {
-      _localAudioTrack = pub!.track;
+    final publishedTrack = pub?.track;
+    if (publishedTrack is LocalAudioTrack) {
+      _localAudioTrack = publishedTrack;
       try {
         await _localAudioTrack!.enable();
       } catch (_) {}
@@ -3046,8 +3047,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                             _liveService.markStreamEndedLocally(streamId);
                           }
                           _liveService.clearActiveStreamState(
-                            endedStreamId:
-                                streamId.isNotEmpty ? streamId : null,
+                            streamId.isNotEmpty ? streamId : null,
                           );
                           await _cleanupAndEndIfNeeded();
                           if (!mounted) return;

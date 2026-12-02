@@ -5581,33 +5581,33 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           !redeemedSelectedGameWeeks.contains(wKey);
     });
 
-    final teamCycleEval = (hasTeam &&
+    final Map<String, dynamic>? teamCycleEval = (hasTeam &&
             evaluatedTeam != null &&
             TeamService.matchesGameName(evaluatedTeam.game, _selectedGameTab))
         ? TeamService.evaluateTeamRewardCycleReset(
+            team: evaluatedTeam,
             allClaims: SupabaseService.cachedRewardClaims,
-            teamId: evaluatedTeam.id,
-            teamName: evaluatedTeam.name,
-            teamTag: evaluatedTeam.tag,
-            rosterMemberIds: evaluatedTeam.cappedMembers,
-            targetBaseWeekKeys: <String>{
-              TeamService.getPreviousWeekKey(),
-              TeamService.getCurrentWeekKey(),
-            },
+            weekKey: TeamService.getWeekCycleKey(),
           )
         : null;
 
+    final String evalActiveCycleWeek =
+        (teamCycleEval?['activeCycleWeekKey'] ?? '').toString().trim();
+    final String concludedWk = TeamService.getConcludedWeekKey();
     final String activeCycleWeekInSelectedGame =
-        (teamCycleEval != null && teamCycleEval.activeCycleWeekKey.isNotEmpty)
-            ? teamCycleEval.activeCycleWeekKey
-            : TeamService.getPreviousWeekKey();
+        evalActiveCycleWeek.isNotEmpty
+            ? evalActiveCycleWeek
+            : (concludedWk.isNotEmpty
+                ? concludedWk
+                : TeamService.getWeekCycleKey());
     final bool hasCurrentUserClaimedCurrentCycleInSelectedGame =
         redeemedSelectedGameWeeks.contains(activeCycleWeekInSelectedGame);
 
     final bool isClaimUnlockedInSelectedGame =
         !hasCurrentUserClaimedCurrentCycleInSelectedGame &&
             (hasUnclaimedRewardInSelectedGame ||
-                (teamCycleEval?.hasActiveTeamRewardCycle ?? false) ||
+                ((teamCycleEval?['hasActiveTeamRewardCycle'] as bool?) ??
+                    false) ||
                 (hasTeam &&
                     evaluatedTeam != null &&
                     TeamService.matchesGameName(
