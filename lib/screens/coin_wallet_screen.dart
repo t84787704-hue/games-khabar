@@ -9,6 +9,7 @@
 // ===============================================================================
 
 import 'dart:async';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -958,6 +959,16 @@ class CoinWalletScreen extends StatefulWidget {
           'created_at': DateTime.now().toUtc().toIso8601String(),
         });
       }
+
+      TeamService.markUserClaimedInSession(
+        userId: cleanUid,
+        gameKey: gameName,
+        weekKeys: [
+          activeRedeemWeekKey,
+          currentWeekKey,
+          TeamService.getConcludedWeekKey(),
+        ],
+      );
 
       // Refresh team weekly stats cache so the button state updates immediately
       TeamService().invalidateWeeklyCaches();
@@ -2531,6 +2542,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           });
         }
 
+        TeamService.markUserClaimedInSession(
+          userId: _userId,
+          gameKey: gameName,
+          weekKeys: [
+            activeRedeemWeekKey,
+            currentWeekKey,
+            TeamService.getConcludedWeekKey(),
+          ],
+        );
+
         // Invalidate weekly stats cache so the button hides for that claimed reward
         _teamService.invalidateWeeklyCaches();
         _cachedStatsTeamId = null;
@@ -3897,6 +3918,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         final bool effectiveTeamClaimUnlocked =
                             isClaimUnlocked || hasActiveTeamRewardCycle;
 
+                        final String activeCycleWeekKey =
+                            (resetInfo['activeCycleWeekKey'] ?? '').toString().trim();
+
                         Map<String, dynamic>? findRawMemberClaim(String memberId) {
                           final cleanM = memberId.trim();
                           if (cleanM.isEmpty) return null;
@@ -3918,12 +3942,57 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                             final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
                             if (cGame.isNotEmpty && cGame != normalizedTeamGameKey) continue;
                             if (TeamService.isRedeemedOrSubmittedClaim(c)) {
-                              final cWeek = (c['week_key'] ?? '').toString().trim().split('_r').first;
-                              if (cWeek.isNotEmpty) redeemedWeeksForMember.add(cWeek);
+                              final rawW = (c['week_key'] ?? '').toString().trim();
+                              final baseW = rawW.split('_r').first.trim();
+                              if (rawW.isNotEmpty) redeemedWeeksForMember.add(rawW);
+                              if (baseW.isNotEmpty) redeemedWeeksForMember.add(baseW);
                             }
                           }
 
-                          // 1. Check if member has any persistent 'unclaimed' reward (across any week!)
+                          // 1. Check first if this specific member has already claimed in the active/current/concluded week cycle
+                          for (final c in allClaims) {
+                            final cUid = (c['user_id'] ?? '').toString().trim();
+                            final cLower = cUid.toLowerCase();
+                            final cUuidLower = cUid.isNotEmpty
+                                ? SupabaseService.toUuid(cUid).toLowerCase()
+                                : '';
+                            final bool userMatches = cUid == cleanM ||
+                                cLower == cleanMLower ||
+                                (cleanMUuidLower.isNotEmpty && cUuidLower == cleanMUuidLower);
+                            if (!userMatches) continue;
+                            final cWeek = (c['week_key'] ?? '').toString().trim();
+                            final String baseW = cWeek.split('_r').first.trim();
+                            final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
+                            if (!TeamService.isRedeemedOrSubmittedClaim(c)) continue;
+                            final bool weekMatches = cWeek.isEmpty ||
+                                cWeek == currentWeekKey ||
+                                baseW == currentWeekKey ||
+                                (concludedWeekKey.isNotEmpty &&
+                                    (cWeek == concludedWeekKey || baseW == concludedWeekKey)) ||
+                                (activeCycleWeekKey.isNotEmpty &&
+                                    (cWeek == activeCycleWeekKey || baseW == activeCycleWeekKey));
+                            if (weekMatches &&
+                                (cGame.isEmpty || cGame == normalizedTeamGameKey)) {
+                              return c;
+                            }
+                          }
+
+                          if (TeamService.hasUserClaimedInSession(
+                            userId: cleanM,
+                            gameKey: normalizedTeamGameKey,
+                            weekKeys: [currentWeekKey, concludedWeekKey, activeCycleWeekKey],
+                          )) {
+                            return <String, dynamic>{
+                              'user_id': cleanMUuidLower,
+                              'game_name': displayGameName,
+                              'week_key': activeCycleWeekKey.isNotEmpty
+                                  ? activeCycleWeekKey
+                                  : currentWeekKey,
+                              'status': 'pending',
+                            };
+                          }
+
+                          // 2. Otherwise check if member has any persistent 'unclaimed' reward
                           for (final c in allClaims) {
                             final cUid = (c['user_id'] ?? '').toString().trim();
                             final cLower = cUid.toLowerCase();
@@ -3937,38 +4006,15 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                             final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
                             if (cGame.isNotEmpty && cGame != normalizedTeamGameKey) continue;
                             if (TeamService.isUnclaimedRewardClaim(c)) {
-                              final cWeek = (c['week_key'] ?? '').toString().trim().split('_r').first;
-                              if (cWeek.isEmpty || !redeemedWeeksForMember.contains(cWeek)) {
+                              final rawW = (c['week_key'] ?? '').toString().trim();
+                              final cWeek = rawW.split('_r').first.trim();
+                              if ((cWeek.isEmpty || !redeemedWeeksForMember.contains(cWeek)) &&
+                                  (rawW.isEmpty || !redeemedWeeksForMember.contains(rawW))) {
                                 return c;
                               }
                             }
                           }
 
-                          // 2. Otherwise check for redeemed/submitted claim in current or concluded week
-                          for (final c in allClaims) {
-                            final cUid = (c['user_id'] ?? '').toString().trim();
-                            final cLower = cUid.toLowerCase();
-                            final cUuidLower = cUid.isNotEmpty
-                                ? SupabaseService.toUuid(cUid).toLowerCase()
-                                : '';
-                            final bool userMatches = cUid == cleanM ||
-                                cLower == cleanMLower ||
-                                (cleanMUuidLower.isNotEmpty && cUuidLower == cleanMUuidLower);
-                            if (!userMatches) continue;
-                            final cWeek = (c['week_key'] ?? '').toString().trim();
-                            final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
-                            if (!TeamService.isRedeemedOrSubmittedClaim(c)) continue;
-                            final bool weekMatches = cWeek.isEmpty ||
-                                cWeek == currentWeekKey ||
-                                cWeek.startsWith('${currentWeekKey}_r') ||
-                                (concludedWeekKey.isNotEmpty &&
-                                    (cWeek == concludedWeekKey ||
-                                        cWeek.startsWith('${concludedWeekKey}_r')));
-                            if (weekMatches &&
-                                (cGame.isEmpty || cGame == normalizedTeamGameKey)) {
-                              return c;
-                            }
-                          }
                           return null;
                         }
 
@@ -4296,43 +4342,61 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                               ),
                                             )
                                           else if (hasMemberClaimed)
-                                            InkWell(
-                                              onTap: isCurrentUser
-                                                  ? () => _handleRedeemItem(
-                                                        displayGameName,
-                                                        shareRewardLabel,
-                                                        0,
-                                                        wallet,
-                                                        activeTeams,
-                                                      )
-                                                  : null,
-                                              borderRadius: BorderRadius.circular(8),
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(
-                                                  horizontal: 10,
-                                                  vertical: 5,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: isDark
-                                                      ? GamerTheme.neonGreen.withOpacity(0.16)
-                                                      : const Color(0xFFD1FAE5),
-                                                  borderRadius: BorderRadius.circular(8),
-                                                  border: Border.all(
-                                                    color: isDark
-                                                        ? GamerTheme.neonGreen.withOpacity(0.6)
-                                                        : const Color(0xFF059669),
-                                                  ),
-                                                ),
-                                                child: Text(
-                                                  isMemberClaimDelivered
-                                                      ? '✅ Claim Done (Delivered)'
-                                                      : '✅ Claim Done (Top-up within 4 hrs)',
-                                                  style: TextStyle(
-                                                    color: isDark
-                                                        ? GamerTheme.neonGreen
-                                                        : const Color(0xFF065F46),
-                                                    fontSize: 11,
-                                                    fontWeight: FontWeight.w900,
+                                            IgnorePointer(
+                                              ignoring: true,
+                                              child: ClipRRect(
+                                                borderRadius: BorderRadius.circular(8),
+                                                child: ImageFiltered(
+                                                  imageFilter: ImageFilter.blur(sigmaX: 1.4, sigmaY: 1.4),
+                                                  child: Opacity(
+                                                    opacity: 0.48,
+                                                    child: SizedBox(
+                                                      height: 32,
+                                                      child: ElevatedButton.icon(
+                                                        onPressed: null,
+                                                        icon: Icon(
+                                                          isMemberClaimDelivered
+                                                              ? Icons.verified_rounded
+                                                              : Icons.check_circle_rounded,
+                                                          size: 14,
+                                                          color: isDark
+                                                              ? GamerTheme.neonGreen
+                                                              : const Color(0xFF065F46),
+                                                        ),
+                                                        label: Text(
+                                                          isMemberClaimDelivered
+                                                              ? 'Claimed (Delivered)'
+                                                              : 'Claimed (Top-up within 4 hrs)',
+                                                          style: TextStyle(
+                                                            color: isDark
+                                                                ? GamerTheme.neonGreen
+                                                                : const Color(0xFF065F46),
+                                                            fontSize: 10.8,
+                                                            fontWeight: FontWeight.w900,
+                                                          ),
+                                                        ),
+                                                        style: ElevatedButton.styleFrom(
+                                                          disabledBackgroundColor: isDark
+                                                              ? GamerTheme.neonGreen.withOpacity(0.16)
+                                                              : const Color(0xFFD1FAE5),
+                                                          disabledForegroundColor: isDark
+                                                              ? GamerTheme.neonGreen
+                                                              : const Color(0xFF065F46),
+                                                          elevation: 0,
+                                                          padding: const EdgeInsets.symmetric(
+                                                            horizontal: 10,
+                                                          ),
+                                                          shape: RoundedRectangleBorder(
+                                                            borderRadius: BorderRadius.circular(8),
+                                                            side: BorderSide(
+                                                              color: isDark
+                                                                  ? GamerTheme.neonGreen.withOpacity(0.6)
+                                                                  : const Color(0xFF059669),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
                                                   ),
                                                 ),
                                               ),
@@ -5640,8 +5704,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             : (concludedWk.isNotEmpty
                 ? concludedWk
                 : TeamService.getWeekCycleKey());
+    final String currentWk = TeamService.getWeekCycleKey();
     final bool hasCurrentUserClaimedCurrentCycleInSelectedGame =
-        redeemedSelectedGameWeeks.contains(activeCycleWeekInSelectedGame);
+        redeemedSelectedGameWeeks.contains(activeCycleWeekInSelectedGame) ||
+            redeemedSelectedGameWeeks.contains(currentWk) ||
+            (concludedWk.isNotEmpty && redeemedSelectedGameWeeks.contains(concludedWk)) ||
+            TeamService.hasUserClaimedInSession(
+              userId: cleanUid,
+              gameKey: normalizedSelectedGameKey,
+              weekKeys: [activeCycleWeekInSelectedGame, currentWk, concludedWk],
+            );
 
     final bool isClaimUnlockedInSelectedGame =
         !hasCurrentUserClaimedCurrentCycleInSelectedGame &&
@@ -5832,67 +5904,90 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     ),
                   ),
                   const SizedBox(width: 12),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: isLoadingTeams
-                          ? ThemeService.cardSecondary
-                          : (canRedeem
-                              ? GamerTheme.neonGreen
-                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                  IgnorePointer(
+                    ignoring: hasCurrentUserClaimedCurrentCycleInSelectedGame,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: hasCurrentUserClaimedCurrentCycleInSelectedGame ? 1.5 : 0.0,
+                          sigmaY: hasCurrentUserClaimedCurrentCycleInSelectedGame ? 1.5 : 0.0,
+                        ),
+                        child: Opacity(
+                          opacity: hasCurrentUserClaimedCurrentCycleInSelectedGame ? 0.48 : 1.0,
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: isLoadingTeams
+                                  ? ThemeService.cardSecondary
+                                  : (canRedeem
+                                      ? GamerTheme.neonGreen
+                                      : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                          ? (ThemeService.isDarkMode
+                                              ? GamerTheme.neonGreen.withOpacity(0.18)
+                                              : const Color(0xFFD1FAE5))
+                                          : (ThemeService.isDarkMode
+                                              ? const Color(0xFFFFB800).withOpacity(0.18)
+                                              : const Color(0xFFFEF3C7)))),
+                              disabledBackgroundColor: hasCurrentUserClaimedCurrentCycleInSelectedGame
                                   ? (ThemeService.isDarkMode
                                       ? GamerTheme.neonGreen.withOpacity(0.18)
                                       : const Color(0xFFD1FAE5))
-                                  : (ThemeService.isDarkMode
-                                      ? const Color(0xFFFFB800).withOpacity(0.18)
-                                      : const Color(0xFFFEF3C7)))),
-                      foregroundColor: isLoadingTeams
-                          ? ThemeService.textSecondary
-                          : (canRedeem
-                              ? Colors.black
-                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                  : ThemeService.cardSecondary,
+                              foregroundColor: isLoadingTeams
+                                  ? ThemeService.textSecondary
+                                  : (canRedeem
+                                      ? Colors.black
+                                      : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                          ? greenText
+                                          : amberText)),
+                              disabledForegroundColor: hasCurrentUserClaimedCurrentCycleInSelectedGame
                                   ? greenText
-                                  : amberText)),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        side: canRedeem
-                            ? BorderSide.none
-                            : BorderSide(
-                                color: (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                        ? greenText
-                                        : amberText)
-                                    .withOpacity(0.5),
+                                  : ThemeService.textSecondary,
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                side: canRedeem
+                                    ? BorderSide.none
+                                    : BorderSide(
+                                        color: (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                ? greenText
+                                                : amberText)
+                                            .withOpacity(0.5),
+                                      ),
                               ),
-                      ),
-                      elevation: 0,
-                    ),
-                    onPressed: isLoadingTeams
-                        ? null
-                        : () => _redeemPack(
-                              _selectedGameTab,
-                              title,
-                              cost,
-                              wallet,
-                              activeTeams,
+                              elevation: 0,
                             ),
-                    child: Text(
-                      isLoadingTeams
-                          ? '...'
-                          : (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                              ? '✓ Claimed'
-                              : (!hasTeam && !canRedeem
-                                  ? 'Join Team'
-                                  : (canRedeem ? 'Redeem' : 'Week End #1'))),
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
-                        color: isLoadingTeams
-                            ? ThemeService.textSecondary
-                            : (canRedeem
-                                ? Colors.black
-                                : (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                    ? greenText
-                                    : amberText)),
+                            onPressed: (isLoadingTeams || hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                                ? null
+                                : () => _redeemPack(
+                                      _selectedGameTab,
+                                      title,
+                                      cost,
+                                      wallet,
+                                      activeTeams,
+                                    ),
+                            child: Text(
+                              isLoadingTeams
+                                  ? '...'
+                                  : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                      ? '✓ Claimed'
+                                      : (!hasTeam && !canRedeem
+                                          ? 'Join Team'
+                                          : (canRedeem ? 'Redeem' : 'Week End #1'))),
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                                color: isLoadingTeams
+                                    ? ThemeService.textSecondary
+                                    : (canRedeem
+                                        ? Colors.black
+                                        : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                            ? greenText
+                                            : amberText)),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),

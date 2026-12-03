@@ -4,9 +4,10 @@
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import '../../services/supabase_service.dart';
-import '../../services/theme_service.dart';
-import '../tournament_bracket_screen.dart';
+import '../services/supabase_service.dart';
+import '../services/team_service.dart';
+import '../services/theme_service.dart';
+import 'tournament_bracket_screen.dart';
 
 class AdminTournamentsTab extends StatefulWidget {
   const AdminTournamentsTab({super.key});
@@ -445,9 +446,19 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
           const SizedBox(height: 8),
           Row(
             children: [
-              const Text('🪙 Prize: ', style: TextStyle(color: Colors.grey, fontSize: 12)),
-              Text('$prizePool G-Coins', style: const TextStyle(color: Color(0xFFFFD700), fontWeight: FontWeight.bold, fontSize: 12)),
-              const SizedBox(width: 12),
+              const Text('💎 Win: ', style: TextStyle(color: Colors.grey, fontSize: 12)),
+              Flexible(
+                child: Text(
+                  TeamService.getTournamentUcDiamondsPoolLabel(
+                    game,
+                    rawScaleOrPool: int.tryParse(prizePool.toString()) ?? 1500,
+                    includePoints: true,
+                  ),
+                  style: const TextStyle(color: Color(0xFFFFD700), fontWeight: FontWeight.bold, fontSize: 11.5),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 10),
               const Text('🎟️ Fee: ', style: TextStyle(color: Colors.grey, fontSize: 12)),
               Text('$entryFee', style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 12)),
               const Spacer(),
@@ -551,7 +562,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
   void _openCreateEditTournamentModal({Map<String, dynamic>? existingData, String? initialGame}) {
     final isEdit = existingData != null;
     final titleController = TextEditingController(text: existingData?['title'] ?? '');
-    final prizeController = TextEditingController(text: existingData?['prize_pool']?.toString() ?? '1000');
+    final prizeController = TextEditingController(text: existingData?['prize_pool']?.toString() ?? '1500');
     final feeController = TextEditingController(text: existingData?['entry_fee']?.toString() ?? 'Free');
     final slotsController = TextEditingController(text: existingData?['max_slots']?.toString() ?? '16');
     final rulesController = TextEditingController(
@@ -682,14 +693,27 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   ),
                   const SizedBox(height: 10),
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
                         child: TextField(
                           controller: prizeController,
                           keyboardType: TextInputType.number,
+                          onChanged: (_) => setModalState(() {}),
                           style: TextStyle(color: ThemeService.textPrimary, fontSize: 13),
                           decoration: InputDecoration(
-                            labelText: 'Prize Pool (G-Coins)',
+                            labelText: 'UC / Diamonds Scale (1500 Basis)',
+                            helperText: TeamService.getTournamentUcDiamondsPoolLabel(
+                              selectedGame,
+                              rawScaleOrPool: int.tryParse(prizeController.text.trim()) ?? 1500,
+                              includePoints: true,
+                            ),
+                            helperMaxLines: 2,
+                            helperStyle: const TextStyle(
+                              color: Color(0xFF00FF88),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                            ),
                             filled: true,
                             fillColor: ThemeService.cardSecondary,
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),

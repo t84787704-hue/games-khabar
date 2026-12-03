@@ -13,6 +13,8 @@ import '../services/supabase_service.dart';
 import '../services/team_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/theme_service.dart';
+import '../models/team_model.dart';
+import 'coin_wallet_screen.dart';
 import 'team_profile_screen.dart';
 import '../services/app_share_service.dart';
 
@@ -905,6 +907,22 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
   void _showChampionsCeremonyDialog(String teamName, int prize) {
     final isDark = ThemeService.isDarkMode;
+    final String gameRaw =
+        (_tournament?['game'] ?? _tournament?['game_name'] ?? 'Free Fire')
+            .toString();
+    final int memberCount =
+        (_winnerMemberIds.isNotEmpty ? _winnerMemberIds.length : 4).clamp(1, 4);
+    final String poolRewardText = TeamService.getTournamentUcDiamondsPoolLabel(
+      gameRaw,
+      rawScaleOrPool: TeamService.tournamentWinRewardScaleBasis,
+    );
+    final String memberShareText =
+        TeamService.getTournamentUcDiamondsMemberShareLabel(
+      gameRaw,
+      memberCount: memberCount,
+      scaleBasis: TeamService.tournamentWinRewardScaleBasis,
+    );
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -956,19 +974,19 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                     Border.all(color: const Color(0xFF00FF88).withOpacity(0.4)),
               ),
               child: Text(
-                '🪙 ${NumberFormat('#,###').format(prize)} G-Coins Distributed to Squad Members! 🪙',
+                '💎 $poolRewardText Unlocked ($memberShareText / member) • +25 Leaderboard Points Added! 🏆',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color:
                       isDark ? const Color(0xFF00FF88) : const Color(0xFF00A855),
                   fontWeight: FontWeight.bold,
-                  fontSize: 13,
+                  fontSize: 12.5,
                 ),
               ),
             ),
             const SizedBox(height: 12),
             Text(
-              '+25 Points added to Team Profile and Top 100 Leaderboard!',
+              '+25 Points added to Team Profile & Leaderboard (ranked descending by points). Claim your UC / Diamonds reward share on the 1,500 calculation scale!',
               textAlign: TextAlign.center,
               style: TextStyle(color: ThemeService.textSecondary, fontSize: 12),
             ),
@@ -1448,18 +1466,27 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                 .toString();
         final prizePool = (_tournament?['prize_pool'] is num)
             ? (_tournament?['prize_pool'] as num).toInt()
-            : int.tryParse(_tournament?['prize_pool']?.toString() ?? '0') ?? 0;
+            : int.tryParse(_tournament?['prize_pool']?.toString() ?? '1500') ??
+                1500;
         final entryFeeRaw = _tournament?['entry_fee'];
         final entryFeeCoins = _parseEntryFeeCoins(entryFeeRaw);
         final entryFeeText = _formatEntryFeeLabel(entryFeeRaw);
-        final prizePoolText = prizePool > 0
-            ? '${NumberFormat('#,###').format(prizePool)} G-Coins'
-            : 'Free Practice • 0 G-Coins';
-        final topRightCoinBadgeText = prizePool > 0
-            ? 'Prize Pool: ${NumberFormat('#,###').format(prizePool)} G-Coins'
-            : (entryFeeCoins > 0
-                ? 'Entry: ${NumberFormat('#,###').format(entryFeeCoins)} G-Coins'
-                : 'Free Entry • 0 G-Coins');
+        final String ucDiamondsPoolLabel =
+            TeamService.getTournamentUcDiamondsPoolLabel(
+          game,
+          rawScaleOrPool: TeamService.tournamentWinRewardScaleBasis,
+        );
+        final String ucDiamondsMemberShareLabel =
+            TeamService.getTournamentUcDiamondsMemberShareLabel(
+          game,
+          memberCount:
+              (_winnerMemberIds.isNotEmpty ? _winnerMemberIds.length : 4)
+                  .clamp(1, 4),
+          scaleBasis: TeamService.tournamentWinRewardScaleBasis,
+        );
+        final prizePoolText = '$ucDiamondsPoolLabel • +25 Pts';
+        final topRightCoinBadgeText =
+            'Win Reward: $ucDiamondsPoolLabel • +25 Pts';
 
         final rawStatus =
             (_tournament?['status'] ?? 'upcoming').toString().toLowerCase();
@@ -2057,10 +2084,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                     Expanded(
                                       child: _buildGridItem(
                                         icon: Icons.map_outlined,
-                                        label: 'Map',
+                                        label: 'Map & Win Reward',
                                         value: mapName,
                                         subValue:
-                                            'Prize: ${prizePool > 0 ? "${NumberFormat('#,###').format(prizePool)} G-Coins" : "0 G-Coins"}',
+                                            'Win: $ucDiamondsPoolLabel • +25 Pts',
                                         isDark: isDark,
                                       ),
                                     ),
@@ -2466,11 +2493,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        '• ${NumberFormat('#,###').format(prizePool)} G-Coins Awarded • +25 Points Added to Team Profile & Leaderboard',
+                                        '• +25 Points Added to Team Profile & Leaderboard • $ucDiamondsPoolLabel ($ucDiamondsMemberShareLabel / member)',
                                         style: TextStyle(
                                           color: accentGreen,
                                           fontSize: 11.5,
-                                          fontWeight: FontWeight.w600,
+                                          fontWeight: FontWeight.w700,
                                         ),
                                       ),
                                       const SizedBox(height: 8),
@@ -2600,7 +2627,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                           child: ElevatedButton.icon(
                                             style: ElevatedButton.styleFrom(
                                               backgroundColor:
-                                                  const Color(0xFFFFD700),
+                                                  const Color(0xFF00FF88),
                                               foregroundColor: Colors.black,
                                               padding:
                                                   const EdgeInsets.symmetric(
@@ -2610,7 +2637,85 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                 borderRadius:
                                                     BorderRadius.circular(10),
                                               ),
-                                              elevation: 3,
+                                              elevation: 2,
+                                            ),
+                                            icon: const Icon(
+                                              Icons.redeem_rounded,
+                                              size: 18,
+                                              color: Colors.black,
+                                            ),
+                                            label: Text(
+                                              'Claim $ucDiamondsMemberShareLabel (1,500 Scale)',
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                            onPressed: () {
+                                              final String resolvedTid =
+                                                  (_tournament?['winner_team_id'] ??
+                                                          _tournament?['proof_team_id'] ??
+                                                          _myTeamId ??
+                                                          '')
+                                                      .toString()
+                                                      .trim();
+                                              final TeamModel? cachedWinnerTeam =
+                                                  resolvedTid.isNotEmpty
+                                                      ? TeamService()
+                                                          .getCachedTeam(
+                                                              resolvedTid)
+                                                      : null;
+                                              final TeamModel activeWinnerTeam =
+                                                  cachedWinnerTeam ??
+                                                      TeamModel(
+                                                        id: resolvedTid.isNotEmpty
+                                                            ? resolvedTid
+                                                            : 'winner_team',
+                                                        name: winnerDisplay,
+                                                        tag: _winnerTeamTag ??
+                                                            'WIN',
+                                                        leaderId: _winnerLeaderId ??
+                                                            currentUid,
+                                                        leaderName:
+                                                            winnerDisplay,
+                                                        game: game.contains(
+                                                                'PUBG')
+                                                            ? 'PUBG Mobile'
+                                                            : 'Free Fire',
+                                                        members: _winnerMemberIds
+                                                                .isNotEmpty
+                                                            ? _winnerMemberIds
+                                                            : [currentUid],
+                                                      );
+                                              CoinWalletScreen
+                                                  .openWinnerTeamMemberClaimDialog(
+                                                context: context,
+                                                activeTeam: activeWinnerTeam,
+                                                userId: currentUid,
+                                                onClaimSubmitted: () {
+                                                  if (mounted) setState(() {});
+                                                },
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        SizedBox(
+                                          width: double.infinity,
+                                          child: ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor:
+                                                  const Color(0xFFFFD700),
+                                              foregroundColor: Colors.black,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 11,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                              ),
+                                              elevation: 2,
                                             ),
                                             icon: const Text(
                                               '✨',
@@ -2620,7 +2725,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                               'View Champions Ceremony 👑',
                                               style: TextStyle(
                                                 fontWeight: FontWeight.w900,
-                                                fontSize: 13,
+                                                fontSize: 12.5,
                                               ),
                                             ),
                                             onPressed: () =>

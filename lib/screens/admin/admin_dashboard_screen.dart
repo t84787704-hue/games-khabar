@@ -2799,7 +2799,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
 
       final prizePool = (tournament['prize_pool'] is num)
           ? (tournament['prize_pool'] as num).toInt()
-          : int.tryParse(tournament['prize_pool']?.toString() ?? '1000') ?? 1000;
+          : int.tryParse(tournament['prize_pool']?.toString() ?? '1500') ?? 1500;
       final tournamentTitle = tournament['title']?.toString() ?? 'Tournament';
 
       final Map<String, dynamic> updatePayload = {
@@ -2812,7 +2812,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
 
       await _supabase.from('tournaments').update(updatePayload).eq('id', tournamentId);
 
-      // Award Tournament Winner: +1 win, +25 points to team, and distribute prize coins equally
+      // Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward
       if (winningTeamId != null && winningTeamId.isNotEmpty) {
         await TeamService().awardTournamentWinner(
           tournamentId: tournamentId,

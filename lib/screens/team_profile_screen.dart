@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -3434,6 +3435,9 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             inStatsMemberIds ||
                             inCachedUserTeams);
 
+                    final String activeCycleWeekKey =
+                        (resetInfo['activeCycleWeekKey'] ?? '').toString().trim();
+
                     Map<String, dynamic>? findRawMemberClaim(String memberId) {
                       final cleanM = memberId.trim();
                       if (cleanM.isEmpty) return null;
@@ -3470,8 +3474,41 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         }
                       }
 
-                      // 1. Prioritize any persistent 'unclaimed' reward across ANY week
-                      // that hasn't been redeemed yet so the Redeem button never expires until redeemed.
+                      // 1. Check first if this specific user has already claimed in the active/current/concluded cycle
+                      for (final c in memberGameClaims) {
+                        if (!TeamService.isRedeemedOrSubmittedClaim(c)) continue;
+                        final cWeek = (c['week_key'] ?? '').toString().trim();
+                        final String baseW = cWeek.contains('_r')
+                            ? cWeek.split('_r').first.trim()
+                            : cWeek;
+                        final bool weekMatches = cWeek.isEmpty ||
+                            cWeek == currentWeekKey ||
+                            baseW == currentWeekKey ||
+                            (concludedWeekKey.isNotEmpty &&
+                                (cWeek == concludedWeekKey || baseW == concludedWeekKey)) ||
+                            (activeCycleWeekKey.isNotEmpty &&
+                                (cWeek == activeCycleWeekKey || baseW == activeCycleWeekKey));
+                        if (weekMatches) {
+                          return c;
+                        }
+                      }
+
+                      if (TeamService.hasUserClaimedInSession(
+                        userId: cleanM,
+                        gameKey: normalizedTeamGameKey,
+                        weekKeys: [currentWeekKey, concludedWeekKey, activeCycleWeekKey],
+                      )) {
+                        return <String, dynamic>{
+                          'user_id': cleanMUuidLower,
+                          'game_name': team.game,
+                          'week_key': activeCycleWeekKey.isNotEmpty
+                              ? activeCycleWeekKey
+                              : currentWeekKey,
+                          'status': 'pending',
+                        };
+                      }
+
+                      // 2. Otherwise check for any persistent 'unclaimed' reward for this specific user
                       for (final c in memberGameClaims) {
                         if (TeamService.isUnclaimedRewardClaim(c)) {
                           final cWeek = (c['week_key'] ?? '').toString().trim();
@@ -3485,20 +3522,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         }
                       }
 
-                      // 2. Otherwise check for a redeemed/submitted claim in the current or concluded week
-                      for (final c in memberGameClaims) {
-                        if (!TeamService.isRedeemedOrSubmittedClaim(c)) continue;
-                        final cWeek = (c['week_key'] ?? '').toString().trim();
-                        final bool weekMatches = cWeek.isEmpty ||
-                            cWeek == currentWeekKey ||
-                            cWeek.startsWith('${currentWeekKey}_r') ||
-                            (concludedWeekKey.isNotEmpty &&
-                                (cWeek == concludedWeekKey ||
-                                    cWeek.startsWith('${concludedWeekKey}_r')));
-                        if (weekMatches) {
-                          return c;
-                        }
-                      }
                       return null;
                     }
 
@@ -3633,7 +3656,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             hasMemberUnclaimedReward: hasMemberUnclaimedReward,
                             isMemberClaimDelivered: isMemberClaimDelivered,
                             hideRewardShareSection: hideMemberRewardShareSection,
-                            onTapClaim: isCurrentUser && (isMemberEligibleToRedeem || hasMemberClaimed)
+                            onTapClaim: isCurrentUser && isMemberEligibleToRedeem && !hasMemberClaimed
                                 ? () => CoinWalletScreen.openWinnerTeamMemberClaimDialog(
                                       context: context,
                                       activeTeam: team,
@@ -3805,53 +3828,53 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                     ),
                                   )
                                 else if (isViewerTeamMember && hasViewerClaimed)
-                                  InkWell(
-                                    onTap: () =>
-                                        CoinWalletScreen.openWinnerTeamMemberClaimDialog(
-                                      context: context,
-                                      activeTeam: team,
-                                      userId: viewerUid,
-                                      onClaimSubmitted: () {
-                                        if (mounted) setState(() {});
-                                      },
-                                    ),
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                        vertical: 10,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: greenBg,
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(color: greenBorder),
-                                      ),
-                                      child: Row(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        children: [
-                                          Icon(
-                                            isViewerClaimDelivered
-                                                ? Icons.verified_rounded
-                                                : Icons.check_circle_rounded,
-                                            size: 16,
-                                            color: greenBadgeText,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Flexible(
-                                            child: Text(
-                                              isViewerClaimDelivered
-                                                  ? 'Reward Delivered • Tap for Receipt'
-                                                  : 'Claim Done (Top-up within 4 hrs) • Tap for Receipt',
-                                              textAlign: TextAlign.center,
-                                              style: TextStyle(
+                                  IgnorePointer(
+                                    ignoring: true,
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: ImageFiltered(
+                                        imageFilter: ImageFilter.blur(sigmaX: 1.5, sigmaY: 1.5),
+                                        child: Opacity(
+                                          opacity: 0.48,
+                                          child: SizedBox(
+                                            width: double.infinity,
+                                            child: ElevatedButton.icon(
+                                              onPressed: null,
+                                              icon: Icon(
+                                                isViewerClaimDelivered
+                                                    ? Icons.verified_rounded
+                                                    : Icons.check_circle_rounded,
+                                                size: 16,
                                                 color: greenBadgeText,
-                                                fontWeight: FontWeight.w900,
-                                                fontSize: 11.8,
+                                              ),
+                                              label: Text(
+                                                isViewerClaimDelivered
+                                                    ? 'Reward Claimed & Delivered'
+                                                    : 'Claimed $primaryRewardAmount (Top-up within 4 hrs)',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  color: greenBadgeText,
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 12.0,
+                                                ),
+                                              ),
+                                              style: ElevatedButton.styleFrom(
+                                                disabledBackgroundColor: greenBg,
+                                                disabledForegroundColor: greenBadgeText,
+                                                minimumSize: const Size(double.infinity, 42),
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 14,
+                                                  vertical: 10,
+                                                ),
+                                                elevation: 0,
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius: BorderRadius.circular(10),
+                                                  side: BorderSide(color: greenBorder),
+                                                ),
                                               ),
                                             ),
                                           ),
-                                        ],
+                                        ),
                                       ),
                                     ),
                                   )
@@ -4180,48 +4203,76 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
               ),
               if ((hasMemberClaimed || hasMemberUnclaimedReward || isClaimUnlocked) &&
                   !hideRewardShareSection) ...[
-                InkWell(
-                  onTap: isCurrentUser ? onTapClaim : null,
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    margin: const EdgeInsets.only(right: 8),
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                    decoration: BoxDecoration(
-                      color: hasMemberClaimed
-                          ? greenBg
-                          : (isCurrentUser
-                              ? const Color(0xFF00FF88)
-                              : (isDark
-                                  ? const Color(0xFFFFD700).withOpacity(0.16)
-                                  : const Color(0xFFFEF3C7))),
+                if (hasMemberClaimed)
+                  IgnorePointer(
+                    ignoring: true,
+                    child: ClipRRect(
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: hasMemberClaimed || isCurrentUser
-                            ? greenBorder
-                            : (isDark
-                                ? const Color(0xFFFFD700).withOpacity(0.55)
-                                : const Color(0xFFD97706)),
-                        width: 0.8,
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 1.2, sigmaY: 1.2),
+                        child: Opacity(
+                          opacity: 0.48,
+                          child: Container(
+                            margin: const EdgeInsets.only(right: 8),
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                            decoration: BoxDecoration(
+                              color: greenBg,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: greenBorder,
+                                width: 0.8,
+                              ),
+                            ),
+                            child: Text(
+                              isMemberClaimDelivered ? '✓ Delivered' : '✓ Claimed',
+                              style: TextStyle(
+                                color: greenBadgeText,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    child: Text(
-                      hasMemberClaimed
-                          ? (isMemberClaimDelivered ? '✓ Delivered' : '✓ Claimed')
-                          : (isCurrentUser ? '🎁 Redeem' : '🎁 Claim Ready'),
-                      style: TextStyle(
-                        color: hasMemberClaimed
-                            ? greenBadgeText
-                            : (isCurrentUser
-                                ? Colors.black
-                                : (isDark
-                                    ? const Color(0xFFFFD700)
-                                    : const Color(0xFF92400E))),
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w900,
+                  )
+                else
+                  InkWell(
+                    onTap: isCurrentUser ? onTapClaim : null,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      margin: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                      decoration: BoxDecoration(
+                        color: isCurrentUser
+                            ? const Color(0xFF00FF88)
+                            : (isDark
+                                ? const Color(0xFFFFD700).withOpacity(0.16)
+                                : const Color(0xFFFEF3C7)),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: isCurrentUser
+                              ? greenBorder
+                              : (isDark
+                                  ? const Color(0xFFFFD700).withOpacity(0.55)
+                                  : const Color(0xFFD97706)),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Text(
+                        isCurrentUser ? '🎁 Redeem' : '🎁 Claim Ready',
+                        style: TextStyle(
+                          color: isCurrentUser
+                              ? Colors.black
+                              : (isDark
+                                  ? const Color(0xFFFFD700)
+                                  : const Color(0xFF92400E)),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
               Text(
                 '+${NumberFormat('#,###').format(coins)} Coins',

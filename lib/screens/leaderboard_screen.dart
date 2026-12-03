@@ -108,14 +108,14 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
       }
     }
     entries.sort((a, b) {
-      final wcComp = ((b['weeklyCoins'] as num?)?.toInt() ?? 0)
-          .compareTo((a['weeklyCoins'] as num?)?.toInt() ?? 0);
-      if (wcComp != 0) return wcComp;
       final ptComp = ((b['points'] as num?)?.toInt() ?? 0)
           .compareTo((a['points'] as num?)?.toInt() ?? 0);
       if (ptComp != 0) return ptComp;
-      return ((b['wins'] as num?)?.toInt() ?? 0)
+      final winComp = ((b['wins'] as num?)?.toInt() ?? 0)
           .compareTo((a['wins'] as num?)?.toInt() ?? 0);
+      if (winComp != 0) return winComp;
+      return ((b['weeklyCoins'] as num?)?.toInt() ?? 0)
+          .compareTo((a['weeklyCoins'] as num?)?.toInt() ?? 0);
     });
     for (int i = 0; i < entries.length; i++) {
       entries[i]['weeklyRank'] = i + 1;
@@ -201,17 +201,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
             _hasMoreAllTime = false;
           }
 
-          final filteredTeams = loadedTeams.where((t) {
-            final pts = (t['points'] as num?)?.toInt() ?? 0;
-            final w = (t['wins'] as num?)?.toInt() ?? 0;
-            return pts > 0 || w > 0;
-          }).toList();
-
-          if (filteredTeams.length < loadedTeams.length) {
-            _hasMoreAllTime = false;
-          }
-
-          filteredTeams.sort((a, b) {
+          loadedTeams.sort((a, b) {
             final ptsA = (a['points'] as num?)?.toInt() ?? 0;
             final ptsB = (b['points'] as num?)?.toInt() ?? 0;
             final comp = ptsB.compareTo(ptsA);
@@ -223,7 +213,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
           });
 
           setState(() {
-            _allTimeTopTeams = filteredTeams;
+            _allTimeTopTeams = loadedTeams;
             if (_selectedMode == 1) {
               _isLoading = false;
             }
@@ -303,24 +293,25 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
       if (loaded.length < _pageSize) {
         _hasMoreAllTime = false;
       }
-      final filtered = loaded.where((t) {
-        final pts = (t['points'] as num?)?.toInt() ?? 0;
-        final w = (t['wins'] as num?)?.toInt() ?? 0;
-        return pts > 0 || w > 0;
-      }).toList();
-      if (filtered.length < loaded.length) {
-        _hasMoreAllTime = false;
-      }
       _allTimePage = nextPage;
-      if (mounted && filtered.isNotEmpty) {
+      if (mounted && loaded.isNotEmpty) {
         final existingIds = _allTimeTopTeams.map((t) => t['id']?.toString() ?? '').toSet();
         setState(() {
-          for (final item in filtered) {
+          for (final item in loaded) {
             final id = item['id']?.toString() ?? '';
             if (id.isEmpty || !existingIds.contains(id)) {
               _allTimeTopTeams.add(item);
             }
           }
+          _allTimeTopTeams.sort((a, b) {
+            final ptsA = (a['points'] as num?)?.toInt() ?? 0;
+            final ptsB = (b['points'] as num?)?.toInt() ?? 0;
+            final comp = ptsB.compareTo(ptsA);
+            if (comp != 0) return comp;
+            final winsA = (a['wins'] as num?)?.toInt() ?? 0;
+            final winsB = (b['wins'] as num?)?.toInt() ?? 0;
+            return winsB.compareTo(winsA);
+          });
         });
       }
     } catch (_) {
@@ -663,6 +654,8 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
         final int weeklyCoins = team.cappedMembers.isNotEmpty
             ? computedTeamCoins
             : ((entry['weeklyCoins'] as num?)?.toInt() ?? 0);
+        final int teamPoints = (entry['points'] as num?)?.toInt() ?? team.points;
+        final int teamWins = (entry['wins'] as num?)?.toInt() ?? team.wins;
 
         final String displayGameLabel = TeamService.displayGameLabel(team.game);
         final sanitizedName =
@@ -718,7 +711,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            '$displayGameLabel • $memberCount/${TeamModel.maxMembers} Members',
+                            '$displayGameLabel • $teamWins Wins • $memberCount/${TeamModel.maxMembers} Members',
                             style: TextStyle(
                               color: ThemeService.textSecondary,
                               fontSize: 11.5,
@@ -731,23 +724,53 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF00FF88).withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: const Color(0xFF00FF88).withOpacity(0.45),
+                              width: 0.9,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text('🏆', style: TextStyle(fontSize: 11.5)),
+                              const SizedBox(width: 4),
+                              Text(
+                                '${NumberFormat('#,###').format(teamPoints)} Pts',
+                                style: const TextStyle(
+                                  color: Color(0xFF00FF88),
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 4),
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text('🪙', style: TextStyle(fontSize: 13)),
-                            const SizedBox(width: 4),
+                            const Text('🪙', style: TextStyle(fontSize: 11)),
+                            const SizedBox(width: 3),
                             Text(
                               '${NumberFormat('#,###').format(weeklyCoins)} Coins',
-                              style: const TextStyle(
-                                color: Color(0xFF00FF88),
-                                fontWeight: FontWeight.w900,
-                                fontSize: 13.5,
+                              style: TextStyle(
+                                color: ThemeService.textSecondary,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 11,
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 3),
-                        if (rank == 1)
+                        if (rank == 1) ...[
+                          const SizedBox(height: 3),
                           Container(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 6, vertical: 2),
@@ -764,6 +787,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
                               ),
                             ),
                           ),
+                        ],
                       ],
                     ),
                   ],
@@ -919,47 +943,40 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '$wins Wins',
-                        style: const TextStyle(
-                          color: Color(0xFF00FF88),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      const Text('🏆', style: TextStyle(fontSize: 12)),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
                   Container(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFF6B00).withOpacity(0.18),
+                      color: const Color(0xFF00FF88).withOpacity(0.16),
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(
-                        color: const Color(0xFFFF6B00).withOpacity(0.4),
-                        width: 0.8,
+                        color: const Color(0xFF00FF88).withOpacity(0.45),
+                        width: 0.9,
                       ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Text('🪙', style: TextStyle(fontSize: 10)),
-                        const SizedBox(width: 3),
+                        const Text('🏆', style: TextStyle(fontSize: 11.5)),
+                        const SizedBox(width: 4),
                         Text(
-                          '$points Pts',
+                          '${NumberFormat('#,###').format(points)} Pts',
                           style: const TextStyle(
-                            color: Color(0xFFFF6B00),
+                            color: Color(0xFF00FF88),
                             fontWeight: FontWeight.w900,
-                            fontSize: 11,
+                            fontSize: 13,
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '$wins Wins (+25 Pts/Win)',
+                    style: TextStyle(
+                      color: ThemeService.textSecondary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11,
                     ),
                   ),
                 ],

@@ -17,10 +17,67 @@ class TeamService {
   static const int maxTeamMembers = TeamModel.maxMembers; // 4 members max
   static const int weeklyGameRewardPkr = 1500; // 1,500 PKR equivalent in-game currency per game every week (updated from 3,000 PKR)
   static const int weeklyGameRewardPool = 1500; // 1,500 PKR equivalent prize pool per game
+  static const int tournamentWinRewardScaleBasis = 1500; // 1,500 scale calculation basis for UC / Diamonds tournament win rewards
+  static const int tournamentWinPointsAward = 25; // +25 points awarded to the winning team per tournament win
   static const List<String> supportedGames = [
     'Free Fire',
     'PUBG Mobile',
   ];
+
+  /// Per-user in-memory tracking of weekly/cycle reward claims so that once a specific user
+  /// claims their reward, their claim button immediately blurs and disables for them without
+  /// affecting other teammates who have not claimed yet.
+  static final Set<String> _claimedUserCycleKeys = <String>{};
+
+  static String _buildUserCycleClaimKey(String userId, String gameKey, String weekKey) {
+    final String cleanUid = userId.trim();
+    final String uidUuid = cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
+    final String normGame = normalizeGameKey(gameKey);
+    final String cleanWeek = weekKey.trim().toLowerCase();
+    return '$uidUuid|$normGame|$cleanWeek';
+  }
+
+  /// Marks a specific [userId] as having claimed their reward for [gameKey] and [weekKeys].
+  static void markUserClaimedInSession({
+    required String userId,
+    required String gameKey,
+    required Iterable<String> weekKeys,
+  }) {
+    final String cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return;
+    for (final wk in weekKeys) {
+      final String cleanWk = wk.trim();
+      if (cleanWk.isEmpty) continue;
+      _claimedUserCycleKeys.add(_buildUserCycleClaimKey(cleanUid, gameKey, cleanWk));
+      final String baseWk = cleanWk.contains('_r') ? cleanWk.split('_r').first : cleanWk;
+      if (baseWk.isNotEmpty) {
+        _claimedUserCycleKeys.add(_buildUserCycleClaimKey(cleanUid, gameKey, baseWk));
+      }
+    }
+  }
+
+  /// Checks whether [userId] has already claimed their reward in this session for [gameKey] and any of [weekKeys].
+  static bool hasUserClaimedInSession({
+    required String userId,
+    required String gameKey,
+    required Iterable<String> weekKeys,
+  }) {
+    final String cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return false;
+    for (final wk in weekKeys) {
+      final String cleanWk = wk.trim();
+      if (cleanWk.isEmpty) continue;
+      if (_claimedUserCycleKeys.contains(_buildUserCycleClaimKey(cleanUid, gameKey, cleanWk))) {
+        return true;
+      }
+      final String baseWk = cleanWk.contains('_r') ? cleanWk.split('_r').first : cleanWk;
+      if (baseWk.isNotEmpty &&
+          _claimedUserCycleKeys.contains(_buildUserCycleClaimKey(cleanUid, gameKey, baseWk))) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// Returns the in-game currency name for a supported weekly game
   static String getGameCurrencyLabel(String game) {
@@ -28,6 +85,45 @@ class TeamService {
       return 'PUBG UC';
     }
     return 'Free Fire Diamonds';
+  }
+
+  /// Calculates the tournament win UC or Diamonds pool label on the 1,500 calculation scale basis.
+  /// On the 1,500 scale basis:
+  /// - PUBG Mobile / BGMI: 660 UC (1,500 Scale)
+  /// - Free Fire: 520 Diamonds (1,500 Scale)
+  static String getTournamentUcDiamondsPoolLabel(
+    String game, {
+    int? rawScaleOrPool,
+    bool includePoints = false,
+  }) {
+    final int parsedScale = (rawScaleOrPool != null && rawScaleOrPool > 0)
+        ? rawScaleOrPool
+        : tournamentWinRewardScaleBasis;
+    final int effectiveScale =
+        parsedScale == 1500 || parsedScale < 375 ? tournamentWinRewardScaleBasis : parsedScale;
+    final bool isPubg = matchesGameName(game, 'PUBG Mobile');
+    final int totalUnits = isPubg
+        ? ((660 * effectiveScale) / tournamentWinRewardScaleBasis).round()
+        : ((520 * effectiveScale) / tournamentWinRewardScaleBasis).round();
+    final String unitName = isPubg ? 'UC' : 'Diamonds';
+    final String baseLabel = '$totalUnits $unitName (1,500 Scale)';
+    if (includePoints) {
+      return '$baseLabel • +$tournamentWinPointsAward Pts';
+    }
+    return baseLabel;
+  }
+
+  /// Calculates each winning squad member's UC or Diamonds share on the 1,500 scale calculation basis.
+  static String getTournamentUcDiamondsMemberShareLabel(
+    String game, {
+    int memberCount = 4,
+    int scaleBasis = tournamentWinRewardScaleBasis,
+  }) {
+    final int clampedMembers = memberCount.clamp(1, maxTeamMembers);
+    final int effectiveScale =
+        scaleBasis <= 0 ? tournamentWinRewardScaleBasis : scaleBasis;
+    final int shareOn1500Scale = (effectiveScale / clampedMembers).floor();
+    return getConsistentRewardLabelForShare(game, shareOn1500Scale);
   }
 
   /// Calculates each active member's equal PKR-equivalent share of the 1,500 PKR weekly #1 team prize
@@ -1943,7 +2039,14 @@ class TeamService {
         debugPrint('[TeamService] Note: team_rankings table update: $e');
       }
 
-      // 4. Gather all team member IDs (Leader + Members)
+      // Update cached team entry & invalidate leaderboard caches so +25 points appear immediately
+      final cachedTeam = getCachedTeam(teamId);
+      if (cachedTeam != null) {
+        _storeTeamCache(cachedTeam.copyWith(wins: newWins, points: newPoints));
+      }
+      invalidateWeeklyCaches();
+
+      // 4. Gather all team member IDs (Leader + Members, capped to maxTeamMembers = 4)
       final List<String> memberIds = [];
       if (leaderId.isNotEmpty) {
         memberIds.add(leaderId);
@@ -1955,7 +2058,7 @@ class TeamService {
             .or('team_id.eq.$teamUuid,team_id.eq.$teamId');
         for (final m in memberRows) {
           final uid = (m['user_id'] ?? '').toString().trim();
-          if (uid.isNotEmpty && !memberIds.contains(uid)) {
+          if (uid.isNotEmpty && !memberIds.contains(uid) && memberIds.length < maxTeamMembers) {
             memberIds.add(uid);
           }
         }
@@ -1967,40 +2070,87 @@ class TeamService {
         memberIds.add(leaderId);
       }
 
-      // 5. Distribute prize coins equally
-      if (prizePool > 0 && memberIds.isNotEmpty) {
-        final int share = (prizePool / memberIds.length).floor();
-        for (final uid in memberIds) {
-          if (share > 0) {
-            try {
-              await CoinWalletService.updateCoins(
-                userId: uid,
-                amount: share,
-                type: 'tournament_win',
-                roomId: tournamentId,
-                description: '🏆 Tournament Win Prize ($share Coins): $tournamentTitle',
-              );
-            } catch (e) {
-              debugPrint('[TeamService] Error updating coins for $uid: $e');
-            }
+      // 5. Provision UC / Diamonds tournament win reward on the 1,500 scale calculation basis (NO coins awarded)
+      if (memberIds.isNotEmpty) {
+        final int memberCount = memberIds.length.clamp(1, maxTeamMembers);
+        final int equalScaleShare = (tournamentWinRewardScaleBasis / memberCount).floor();
+        final String memberRewardLabel = getTournamentUcDiamondsMemberShareLabel(
+          game,
+          memberCount: memberCount,
+          scaleBasis: tournamentWinRewardScaleBasis,
+        );
+        final String poolRewardLabel = getTournamentUcDiamondsPoolLabel(
+          game,
+          rawScaleOrPool: tournamentWinRewardScaleBasis,
+        );
+        final String displayGame = matchesGameName(game, 'PUBG Mobile') ? 'PUBG Mobile' : 'Free Fire';
+        final String tournWeekKey = 'tourn_$tournamentId';
+        final String teamTag = (teamRow?['tag'] ?? '').toString().trim();
+        final String fullTeamDisplayName = teamTag.isNotEmpty ? '$teamName [$teamTag]' : teamName;
 
-            try {
-              await NotificationService().sendNotification(
-                userId: uid,
-                type: 'tournament_result',
-                title: '🏆 Tournament Champion! ($share Coins Added)',
-                body: 'Your team "$teamName" won "$tournamentTitle"! Your $share coins prize share has been credited to your wallet.',
-                data: {
-                  'tournament_id': tournamentId,
-                  'tournament_title': tournamentTitle,
-                  'prize': share,
-                  'team_id': teamId,
-                  'team_name': teamName,
-                },
-                priority: 'high',
-              );
-            } catch (_) {}
+        for (final uid in memberIds) {
+          final String memberUuid = SupabaseService.toUuid(uid);
+          final String deterministicCode =
+              '#TRW-${tournamentId.replaceAll('-', '').toUpperCase().padRight(4, '0').substring(0, 4)}-${memberUuid.substring(0, 4).toUpperCase()}';
+          final Map<String, dynamic> claimPayload = {
+            'claim_code': deterministicCode,
+            'user_id': memberUuid,
+            'username': 'Squad Champion',
+            'team_id': teamUuid,
+            'team_name': fullTeamDisplayName,
+            'game_name': displayGame,
+            'game_uid': 'PENDING_CLAIM',
+            'ign': 'PENDING_CLAIM',
+            'reward_label': '$memberRewardLabel • $tournamentTitle',
+            'share_amount_pkr': equalScaleShare,
+            'pool_amount_pkr': tournamentWinRewardScaleBasis,
+            'member_count': memberCount,
+            'weekly_coins': newPoints,
+            'rank': 1,
+            'week_key': tournWeekKey,
+            'status': 'unclaimed',
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          };
+
+          try {
+            final existingRows = await SupabaseService.client
+                .from('reward_claims')
+                .select('id, status')
+                .eq('user_id', memberUuid)
+                .eq('week_key', tournWeekKey)
+                .limit(1);
+            if (existingRows.isEmpty) {
+              final inserted = await SupabaseService.client
+                  .from('reward_claims')
+                  .insert(claimPayload)
+                  .select()
+                  .maybeSingle();
+              SupabaseService.upsertCachedRewardClaim(inserted ?? claimPayload);
+            }
+          } catch (_) {
+            SupabaseService.upsertCachedRewardClaim(claimPayload);
           }
+
+          try {
+            await NotificationService().sendNotification(
+              userId: uid,
+              type: 'tournament_result',
+              title: '🏆 Tournament Champion! (+$tournamentWinPointsAward Pts & $memberRewardLabel)',
+              body:
+                  'Your team "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Points added to Leaderboard & $memberRewardLabel ($poolRewardLabel Pool) unlocked.',
+              data: {
+                'tournament_id': tournamentId,
+                'tournament_title': tournamentTitle,
+                'points_awarded': tournamentWinPointsAward,
+                'reward_label': memberRewardLabel,
+                'reward_scale': tournamentWinRewardScaleBasis,
+                'team_id': teamId,
+                'team_name': teamName,
+              },
+              priority: 'high',
+            );
+          } catch (_) {}
         }
       }
 
@@ -2296,57 +2446,7 @@ class TeamService {
               });
             } catch (_) {}
 
-            // Ensure equal coin prize split among all members
-            if (prizePool > 0 && memberIds.isNotEmpty) {
-              bool alreadyDistributed = false;
-              try {
-                final existingTx = await SupabaseService.client
-                    .from('coin_transactions')
-                    .select('id')
-                    .or('room_id.eq.$tId,reference_id.eq.$tId')
-                    .eq('type', 'tournament_win')
-                    .limit(1);
-                if (existingTx is List && existingTx.isNotEmpty) {
-                  alreadyDistributed = true;
-                }
-              } catch (_) {
-                try {
-                  final existingRefTx = await SupabaseService.client
-                      .from('coin_transactions')
-                      .select('id')
-                      .eq('reference_id', tId)
-                      .eq('type', 'tournament_win')
-                      .limit(1);
-                  if (existingRefTx is List && existingRefTx.isNotEmpty) {
-                    alreadyDistributed = true;
-                  }
-                } catch (_) {
-                  final distributedKey = 'tourn_prize_distributed_$tId';
-                  alreadyDistributed = prefs.getBool(distributedKey) ?? false;
-                }
-              }
-
-              if (!alreadyDistributed) {
-                final int share = (prizePool / memberIds.length).floor();
-                if (share > 0) {
-                  for (final uid in memberIds) {
-                    try {
-                      await CoinWalletService.updateCoins(
-                        userId: uid,
-                        amount: share,
-                        type: 'tournament_win',
-                        roomId: tId,
-                        title: '🏆 Tournament Win Prize ($share Coins): $tTitle',
-                        description: '🏆 Tournament Win Prize ($share Coins): $tTitle',
-                      );
-                    } catch (err) {
-                      debugPrint('[TeamService] Coin credit error for $uid: $err');
-                    }
-                  }
-                  await prefs.setBool('tourn_prize_distributed_$tId', true);
-                }
-              }
-            }
+            // Note: Tournament victories award +25 Leaderboard Points and 1,500-scale UC/Diamonds rewards (no G-Coins distributed).
           }
         } catch (e) {
           debugPrint('[TeamService] Error syncing team $rawTeamId: $e');
@@ -3606,15 +3706,16 @@ class TeamService {
         });
       }
 
-      // Sort by weeklyCoins descending, then points descending, then wins descending
+      // Sort in descending order by points (highest points at the top), then wins descending, then weeklyCoins descending
       entries.sort((a, b) {
-        final wcComp = ((b['weeklyCoins'] as int?) ?? 0)
-            .compareTo((a['weeklyCoins'] as int?) ?? 0);
-        if (wcComp != 0) return wcComp;
         final ptComp = ((b['points'] as int?) ?? 0)
             .compareTo((a['points'] as int?) ?? 0);
         if (ptComp != 0) return ptComp;
-        return ((b['wins'] as int?) ?? 0).compareTo((a['wins'] as int?) ?? 0);
+        final winComp = ((b['wins'] as int?) ?? 0)
+            .compareTo((a['wins'] as int?) ?? 0);
+        if (winComp != 0) return winComp;
+        return ((b['weeklyCoins'] as int?) ?? 0)
+            .compareTo((a['weeklyCoins'] as int?) ?? 0);
       });
 
       for (int i = 0; i < entries.length; i++) {

@@ -1871,6 +1871,47 @@ class SupabaseService {
     } else {
       updated.insert(0, normalizedClaim);
     }
+
+    // If this claim has been submitted/redeemed/delivered by the user, purge any stale
+    // 'unclaimed' placeholder rows for the same user + game + base week cycle so the
+    // user's claim button immediately stays disabled/blurred and never reverts to active.
+    if (status.isNotEmpty && status != 'unclaimed' && status != 'rejected') {
+      final String targetUid = (normalizedClaim['user_id'] ?? '').toString().trim().toLowerCase();
+      final String targetUidUuid =
+          targetUid.isNotEmpty ? toUuid(targetUid).toLowerCase() : '';
+      final String targetGame =
+          (normalizedClaim['game_name'] ?? '').toString().trim().toLowerCase();
+      final String rawWk = (normalizedClaim['week_key'] ?? '').toString().trim();
+      final String baseWk = rawWk.contains('_r') ? rawWk.split('_r').first : rawWk;
+
+      if (targetUid.isNotEmpty) {
+        updated.removeWhere((c) {
+          final String cStatus =
+              (c['status'] ?? '').toString().trim().toLowerCase();
+          if (cStatus != 'unclaimed') return false;
+          final String cUid = (c['user_id'] ?? '').toString().trim().toLowerCase();
+          if (cUid.isEmpty) return false;
+          final String cUidUuid = toUuid(cUid).toLowerCase();
+          final bool sameUser = cUid == targetUid ||
+              (targetUidUuid.isNotEmpty && cUidUuid == targetUidUuid);
+          if (!sameUser) return false;
+
+          final String cGame =
+              (c['game_name'] ?? '').toString().trim().toLowerCase();
+          if (targetGame.isNotEmpty && cGame.isNotEmpty && cGame != targetGame) {
+            return false;
+          }
+
+          final String cWk = (c['week_key'] ?? '').toString().trim();
+          final String cBaseWk = cWk.contains('_r') ? cWk.split('_r').first : cWk;
+          if (baseWk.isNotEmpty && cBaseWk.isNotEmpty && cBaseWk != baseWk) {
+            return false;
+          }
+          return true;
+        });
+      }
+    }
+
     _cachedRewardClaims = updated;
     _cacheTimestamps.removeWhere((k, _) => k.startsWith('reward_claims'));
   }

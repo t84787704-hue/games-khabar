@@ -115,18 +115,24 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     return 'Entry: ${NumberFormat('#,###').format(coins)} G-Coins';
   }
 
-  String _formatPrizePoolBadge(dynamic rawPrize, dynamic rawFee) {
+  String _formatPrizePoolBadge(
+    dynamic rawPrize,
+    dynamic rawFee, {
+    String gameName = 'Free Fire',
+  }) {
     final prize = (rawPrize is num)
         ? rawPrize.toInt()
         : int.tryParse(rawPrize?.toString() ?? '0') ?? 0;
-    if (prize > 0) {
-      return 'Prize Pool: ${NumberFormat('#,###').format(prize)} G-Coins';
-    }
-    final fee = _parseEntryFeeCoins(rawFee);
-    if (fee > 0) {
-      return 'Entry: ${NumberFormat('#,###').format(fee)} G-Coins';
-    }
-    return 'Free Entry • 0 G-Coins';
+    final String cleanGame = gameName.trim().toLowerCase();
+    final bool isPubg = cleanGame.contains('pubg') ||
+        cleanGame.contains('bgmi') ||
+        cleanGame.contains('battleground');
+    final int scaleBasis = (prize <= 0 || prize == 1000 || prize == 1500) ? 1500 : prize;
+    final int totalUnits = isPubg
+        ? ((660 * scaleBasis) / 1500).round()
+        : ((520 * scaleBasis) / 1500).round();
+    final String unitLabel = isPubg ? 'UC' : 'Diamonds';
+    return 'Win: $totalUnits $unitLabel (1,500 Scale) • +25 Pts';
   }
 
   DateTime? _parseMatchTimeUtc(dynamic rawMatchTime) {
@@ -896,8 +902,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                               _parseEntryFeeCoins(item['entry_fee']);
                           final entryFeeBadge =
                               _formatEntryFeeBadge(item['entry_fee']);
+                          final itemGameName =
+                              (item['game_name'] ?? item['game'] ?? widget.gameName ?? 'Free Fire')
+                                  .toString();
                           final prizeBadge = _formatPrizePoolBadge(
-                              item['prize_pool'], item['entry_fee']);
+                            item['prize_pool'],
+                            item['entry_fee'],
+                            gameName: itemGameName,
+                          );
 
                           final status = (item['status'] ?? 'upcoming')
                               .toString()

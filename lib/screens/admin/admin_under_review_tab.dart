@@ -63,7 +63,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
 
       final prizePool = (tournData?['prize_pool'] is num)
           ? (tournData!['prize_pool'] as num).toInt()
-          : int.tryParse(tournData?['prize_pool']?.toString() ?? '1000') ?? 1000;
+          : int.tryParse(tournData?['prize_pool']?.toString() ?? '1500') ?? 1500;
       final tournamentTitle = tournData?['title']?.toString() ?? 'Tournament';
 
       final updateData = <String, dynamic>{
@@ -81,7 +81,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           .update(updateData)
           .eq('id', tournamentId);
 
-      // Award Tournament Winner: +1 win, +25 points to team & leaderboard, and distribute equal coins split!
+      // Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward!
       if (status == 'approved' && winningTeamId != null && winningTeamId.isNotEmpty) {
         await TeamService().awardTournamentWinner(
           tournamentId: tournamentId,

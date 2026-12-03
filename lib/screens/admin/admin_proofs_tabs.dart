@@ -858,12 +858,12 @@ class _AdminProofCardState extends State<AdminProofCard> {
         'winner_team_id': teamId,
       }).eq('id', tournamentId);
 
-      // 2. Award Tournament Winner: +1 win, +25 points to team & leaderboard, and distribute equal coins split
+      // 2. Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward
       if (teamId != null && teamId.toString().isNotEmpty) {
         await TeamService().awardTournamentWinner(
           tournamentId: tournamentId,
           teamId: teamId.toString(),
-          prizePool: prize,
+          prizePool: prize > 0 ? prize : 1500,
           tournamentTitle: widget.match['title']?.toString() ?? 'Tournament',
         );
       }
@@ -871,7 +871,7 @@ class _AdminProofCardState extends State<AdminProofCard> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Tournament proof accepted & prize split distributed! 🎉'),
+            content: Text('Tournament proof accepted! +25 Points & 1,500-Scale UC/Diamonds reward unlocked! 🎉'),
             backgroundColor: Color(0xFF00FF88),
           ),
         );
