@@ -355,9 +355,11 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final bool isEntryWindowClosed = matchTimeUtc != null &&
         !DateTime.now()
             .toUtc()
-            .isBefore(matchTimeUtc.subtract(const Duration(minutes: 15)));
+            .isBefore(matchTimeUtc.subtract(const Duration(minutes: 3)));
     final bool isCancelledUnder2 = (status != 'completed' &&
             isEntryWindowClosed &&
+            roomId.isEmpty &&
+            joinedSlots < 2 &&
             (status == 'cancelled' || joinedSlots < 2)) ||
         (matchTimeUtc == null && status == 'cancelled');
 
@@ -433,7 +435,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               const SizedBox(width: 4),
               const Expanded(
                 child: Text(
-                  'Locks 15m before start (Min 2 slots)',
+                  'Room 10–15m • Locks 2–3m before • Win Proof +20m',
                   style: TextStyle(color: Color(0xFFFF8A00), fontSize: 11, fontWeight: FontWeight.w600),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -554,7 +556,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final slotsController = TextEditingController(text: existingData?['max_slots']?.toString() ?? '16');
     final rulesController = TextEditingController(
       text: existingData?['rules'] ??
-          '$kLastTeamStandingRule\n• Entries lock 15 minutes before start or when Slots Full.\n• Minimum 2 slots/teams required; otherwise cancelled.',
+          '$kLastTeamStandingRule\n• Room ID & Password shared 10–15 minutes before match start.\n• Entries lock 2–3 minutes before custom room start or when Slots Full.\n• Win Proof submission unlocks automatically 20 minutes after match start.\n• Minimum 2 squads/slots required.',
     );
     final roomIdController = TextEditingController(text: existingData?['room_id'] ?? '');
     final roomPassController = TextEditingController(text: existingData?['room_password'] ?? '');

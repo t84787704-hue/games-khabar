@@ -1004,20 +1004,21 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ) ??
         0;
 
+    final roomIdStr = (tournamentMap['room_id'] ?? '').toString().trim();
     final bool hasEntryLockPassed = matchTimeUtc != null &&
-        (nowUtc.isAfter(matchTimeUtc.subtract(const Duration(minutes: 15))) ||
+        (nowUtc.isAfter(matchTimeUtc.subtract(const Duration(minutes: 3))) ||
             nowUtc.isAtSameMomentAs(
-                matchTimeUtc.subtract(const Duration(minutes: 15))));
+                matchTimeUtc.subtract(const Duration(minutes: 3))));
 
     final bool isEndedOrExpired = rawStatus == 'completed' ||
-        rawStatus == 'cancelled' ||
+        (rawStatus == 'cancelled' && currentTeams < 2 && roomIdStr.isEmpty) ||
         rawStatus == 'ended' ||
         rawStatus == 'expired' ||
         rawProofStatus == 'approved' ||
         rawProofStatus == 'accepted' ||
-        (hasEntryLockPassed && currentTeams < 2) ||
+        (hasEntryLockPassed && currentTeams < 2 && roomIdStr.isEmpty) ||
         (matchTimeUtc != null &&
-            nowUtc.isAfter(matchTimeUtc.add(const Duration(hours: 3)))) ||
+            nowUtc.isAfter(matchTimeUtc.add(const Duration(hours: 24)))) ||
         (matchTimeUtc == null &&
             nowUtc.difference(notif.createdAt.toUtc()).inDays >= 2);
 

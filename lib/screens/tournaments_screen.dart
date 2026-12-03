@@ -138,7 +138,8 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   bool _isWithin15MinEntryLock(Map<String, dynamic> item) {
     final matchTimeUtc = _parseMatchTimeUtc(item['match_time']);
     if (matchTimeUtc == null) return false;
-    final lockCutoffUtc = matchTimeUtc.subtract(const Duration(minutes: 15));
+    // Entry lock 2-3 minutes before custom room start
+    final lockCutoffUtc = matchTimeUtc.subtract(const Duration(minutes: 3));
     final nowUtc = DateTime.now().toUtc();
     return nowUtc.isAfter(lockCutoffUtc) ||
         nowUtc.isAtSameMomentAs(lockCutoffUtc);
@@ -157,27 +158,31 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
         final matchTimeUtc = _parseMatchTimeUtc(item['match_time']);
         final isEntryClosed = _isWithin15MinEntryLock(item);
-        if (!isEntryClosed) {
-          // If a future tournament before entry lock was erroneously marked 'cancelled', restore it to 'upcoming'
-          if (status == 'cancelled' && matchTimeUtc != null) {
-            item['status'] = 'upcoming';
-            try {
-              await _supabase
-                  .from('tournaments')
-                  .update({'status': 'upcoming'}).eq('id', tId);
-            } catch (_) {}
-          }
-          continue;
-        }
-
         final currentTeams = int.tryParse(
               item['current_teams']?.toString() ??
                   item['joined_teams_count']?.toString() ??
                   '0',
             ) ??
             0;
+        final roomId = (item['room_id'] ?? '').toString().trim();
 
-        if (currentTeams < 2) {
+        if (!isEntryClosed || currentTeams >= 2 || roomId.isNotEmpty) {
+          // Restore any tournament erroneously marked 'cancelled' before 3m entry lock or when >=2 teams / room is active
+          if (status == 'cancelled' && matchTimeUtc != null) {
+            final nowUtc = DateTime.now().toUtc();
+            final restoredStatus =
+                nowUtc.isAfter(matchTimeUtc) ? 'live' : 'upcoming';
+            item['status'] = restoredStatus;
+            try {
+              await _supabase
+                  .from('tournaments')
+                  .update({'status': restoredStatus}).eq('id', tId);
+            } catch (_) {}
+          }
+          continue;
+        }
+
+        if (currentTeams < 2 && roomId.isEmpty) {
           if (status != 'cancelled') {
             item['status'] = 'cancelled';
             try {
@@ -212,7 +217,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                       type: 'refund',
                       title: 'Tournament Cancelled Refund',
                       description:
-                          'Auto-refunded $entryFeeCoins G-Coins: fewer than 2 teams joined "${item['title'] ?? 'Tournament'}" before entry lock (15m rule).',
+                          'Auto-refunded $entryFeeCoins G-Coins: fewer than 2 teams joined "${item['title'] ?? 'Tournament'}" before entry lock (3m rule).',
                       roomId: tId,
                     );
                   }
@@ -566,9 +571,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           content: Text(
             currentTeams < 2
                 ? (entryFeeCoins > 0
-                    ? 'Tournament cancelled (< 2 teams joined 15m before start). Entry fees auto-refunded.'
-                    : 'Tournament cancelled (< 2 teams joined 15m before start).')
-                : 'Entry Locked! Registrations close 15 minutes before match start.',
+                    ? 'Tournament cancelled (< 2 teams joined 3m before start). Entry fees auto-refunded.'
+                    : 'Tournament cancelled (< 2 teams joined 3m before start).')
+                : 'Entry Locked! Registrations close 2–3 minutes before custom room start.',
           ),
           backgroundColor: const Color(0xFFFF4655),
         ),
@@ -903,8 +908,12 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                               _parseMatchTimeUtc(item['match_time']);
                           final isEntryWindowClosed =
                               _isWithin15MinEntryLock(item);
+                          final roomIdStr =
+                              (item['room_id'] ?? '').toString().trim();
                           final isCancelled = (!isCompleted &&
                                   isEntryWindowClosed &&
+                                  roomIdStr.isEmpty &&
+                                  currentTeams < 2 &&
                                   (status == 'cancelled' || currentTeams < 2)) ||
                               (matchTimeUtc == null && status == 'cancelled');
                           final isEntryLocked = !isCompleted &&
@@ -1066,7 +1075,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                         const SizedBox(width: 6),
                                         Expanded(
                                           child: Text(
-                                            '$kLastTeamStandingRule Min 2 squads required • Max $maxTeams slots (locks 15m before start).',
+                                            '$kLastTeamStandingRule Min 2 squads • Max $maxTeams slots (Room ID 10–15m before • Entry locks 2–3m before • Win Proof unlocks 20m after start).',
                                             style: TextStyle(
                                               color: ThemeService.textPrimary,
                                               fontSize: 11.5,
@@ -1268,7 +1277,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                           : isFull
                                                               ? 'Slots Full ($currentTeams / $maxTeams)'
                                                               : isEntryWindowClosed
-                                                                  ? 'Entry Locked (15m Before Start • Match Proceeding)'
+                                                                  ? 'Entry Locked (2–3m Before Start • Match Proceeding)'
                                                                   : (entryFeeCoins <=
                                                                           0
                                                                       ? 'Register / Join Squad (Free Entry)'
@@ -1356,8 +1365,8 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
             Expanded(
               child: Text(
                 entryFeeCoins > 0
-                    ? 'Fewer than 2 teams joined 15m before start • Tournament Cancelled & Entry Fee Auto-Refunded to G-Coins Wallet'
-                    : 'Fewer than 2 teams joined 15m before start • Tournament Cancelled (< 2 Teams)',
+                    ? 'Fewer than 2 teams joined 3m before start • Tournament Cancelled & Entry Fee Auto-Refunded to G-Coins Wallet'
+                    : 'Fewer than 2 teams joined 3m before start • Tournament Cancelled (< 2 Teams)',
                 style: const TextStyle(
                   color: Color(0xFFFF4655),
                   fontSize: 11.5,
@@ -1384,15 +1393,23 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     final now = DateTime.now();
     final difference = matchTime != null ? matchTime.difference(now) : null;
     final bool isPassed = difference != null && difference.isNegative;
-    final bool isWithin10Mins = difference != null &&
-        difference.inMinutes <= 10 &&
+    final int elapsedMinutesSinceStart =
+        matchTime != null ? now.difference(matchTime).inMinutes : 0;
+    final bool isWinProofUnlocked =
+        isPassed && elapsedMinutesSinceStart >= 20;
+    final int minsLeftForWinProof =
+        (20 - elapsedMinutesSinceStart).clamp(1, 20);
+    // Room ID & password sharing available 10-15 minutes before match start
+    final bool isWithinRoomShareWindow = difference != null &&
+        difference.inMinutes <= 15 &&
         difference.inMinutes >= -180;
     final String formattedDate = matchTime != null
         ? DateFormat('dd MMM, hh:mm a').format(matchTime)
         : 'Scheduled';
 
-    final bool canReveal =
-        isRegistered && (isWithin10Mins || isPassed) && roomId.isNotEmpty;
+    final bool canReveal = isRegistered &&
+        (isWithinRoomShareWindow || isPassed) &&
+        roomId.isNotEmpty;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1421,7 +1438,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Match Time: $formattedDate • Entry locks 15m before start (Min 2 • Max $maxTeams teams)',
+                  'Match Time: $formattedDate • Entry locks 2–3m before start (Min 2 • Max $maxTeams teams)',
                   style: TextStyle(
                     color: ThemeService.textSecondary,
                     fontSize: 11,
@@ -1438,6 +1455,21 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                       fontFamily: 'monospace',
                     ),
                   ),
+                  if (isPassed) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      isWinProofUnlocked
+                          ? '📸 Win Proof Unlocked • Tap card to submit winning screenshot'
+                          : '⏳ Match in Progress • Win Proof unlocks in ${minsLeftForWinProof}m (20m after start)',
+                      style: TextStyle(
+                        color: isWinProofUnlocked
+                            ? const Color(0xFF00FF88)
+                            : const Color(0xFF38BDF8),
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
                 ] else if (isEntryWindowClosed &&
                     currentTeams >= 2 &&
                     !isRegistered) ...[
@@ -1451,16 +1483,18 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                   ),
                 ] else if (!isRegistered) ...[
                   Text(
-                    'Register before 15m cutoff to view Room Credentials',
+                    'Register before 2–3m cutoff to view Room ID (10–15m before start)',
                     style: TextStyle(
                       color: ThemeService.textSecondary.withOpacity(0.8),
                       fontSize: 11,
                     ),
                   ),
                 ] else if (isPassed) ...[
-                  const Text(
-                    'Match in Progress / Waiting for Result',
-                    style: TextStyle(
+                  Text(
+                    isWinProofUnlocked
+                        ? '📸 Win Proof Unlocked (20m elapsed) • Tap to upload winning screenshot'
+                        : '⏳ Match in Progress • Win Proof unlocks in ${minsLeftForWinProof}m (20m after start)',
+                    style: const TextStyle(
                       color: Color(0xFF00FF88),
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
@@ -1469,7 +1503,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                 ] else ...[
                   Text(
                     difference != null && difference.inMinutes > 0
-                        ? '🔒 Room ID unlocks 10m before match (${difference.inMinutes}m left)'
+                        ? '🔒 Room ID shares 10–15m before match (${difference.inMinutes}m left)'
                         : '🔒 Waiting for Admin to drop Room ID',
                     style: const TextStyle(
                       color: Color(0xFFFF8A00),

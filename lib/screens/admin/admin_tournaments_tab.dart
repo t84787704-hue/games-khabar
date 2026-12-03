@@ -480,10 +480,12 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final bool isWithin15Mins = matchTimeUtc != null &&
         !DateTime.now()
             .toUtc()
-            .isBefore(matchTimeUtc.subtract(const Duration(minutes: 15)));
+            .isBefore(matchTimeUtc.subtract(const Duration(minutes: 3)));
     final bool isEntryLocked = isFull || isWithin15Mins;
     final bool isCancelledUnder2 = (status != 'completed' &&
             isWithin15Mins &&
+            roomId.isEmpty &&
+            joinedSlots < 2 &&
             (status == 'cancelled' || joinedSlots < 2)) ||
         (matchTimeUtc == null && status == 'cancelled');
 
@@ -564,7 +566,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               const SizedBox(width: 5),
               Expanded(
                 child: Text(
-                  '$formattedDate • ${isEntryLocked ? "Entry Locked" : "Entry locks 15m before start"}',
+                  '$formattedDate • ${isEntryLocked ? "Entry Locked" : "Room 10–15m • Locks 2–3m before • Win Proof +20m"}',
                   style: TextStyle(color: ThemeService.textSecondary, fontSize: 11.5, fontWeight: FontWeight.w600),
                 ),
               ),
@@ -694,7 +696,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final slotsController = TextEditingController(text: existingData?['max_slots']?.toString() ?? '16');
     final rulesController = TextEditingController(
       text: existingData?['rules'] ??
-          '$kLastTeamStandingRule Entry locks 15 minutes before start or when slots are full. Minimum 2 joined slots/teams required or tournament cancels.',
+          '$kLastTeamStandingRule Room ID & Password shared 10–15 minutes before start. Entry locks 2–3 minutes before custom room start or when slots are full. Win Proof unlocks automatically 20 minutes after match start. Minimum 2 squads required.',
     );
     final roomIdController = TextEditingController(text: existingData?['room_id'] ?? '');
     final roomPassController = TextEditingController(text: existingData?['room_password'] ?? '');
@@ -763,7 +765,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
 
             final DateTime matchTimeUtc = selectedDateTime.toUtc();
             final DateTime lockCutoffUtc =
-                matchTimeUtc.subtract(const Duration(minutes: 15));
+                matchTimeUtc.subtract(const Duration(minutes: 3));
             final bool isBeforeEntryLock =
                 DateTime.now().toUtc().isBefore(lockCutoffUtc);
             final String existingStatus = (existingData?['status'] ?? 'upcoming')
