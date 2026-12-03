@@ -965,7 +965,7 @@ class CoinWalletScreen extends StatefulWidget {
         gameKey: gameName,
         weekKeys: [
           activeRedeemWeekKey,
-          currentWeekKey,
+          TeamService.getWeekCycleKey(),
           TeamService.getConcludedWeekKey(),
         ],
       );
@@ -2547,7 +2547,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           gameKey: gameName,
           weekKeys: [
             activeRedeemWeekKey,
-            currentWeekKey,
+            TeamService.getWeekCycleKey(),
             TeamService.getConcludedWeekKey(),
           ],
         );

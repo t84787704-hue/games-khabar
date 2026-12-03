@@ -2682,6 +2682,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                                 'PUBG')
                                                             ? 'PUBG Mobile'
                                                             : 'Free Fire',
+                                                        createdAt:
+                                                            DateTime.now(),
                                                         members: _winnerMemberIds
                                                                 .isNotEmpty
                                                             ? _winnerMemberIds
