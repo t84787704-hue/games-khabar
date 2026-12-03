@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:easy_localization/easy_localization.dart';
 import '../models/team_model.dart';
 import '../services/gamer_auth_service.dart';
+import '../services/image_compression_service.dart';
 import '../services/team_service.dart';
 import '../services/supabase_service.dart';
 
@@ -72,10 +73,18 @@ class _CreateTeamDialogState extends State<CreateTeamDialog> {
 
   Future<void> _pickLogo() async {
     final picker = ImagePicker();
-    final picked =
-        await picker.pickImage(source: ImageSource.gallery, imageQuality: 85);
+    final picked = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 400,
+      maxHeight: 400,
+      imageQuality: 78,
+    );
     if (picked != null) {
-      setState(() => _logoFile = File(picked.path));
+      final compressed = await ImageCompressionService.compressAvatarOrLogo(
+        File(picked.path),
+      );
+      if (!mounted) return;
+      setState(() => _logoFile = compressed);
     }
   }
 

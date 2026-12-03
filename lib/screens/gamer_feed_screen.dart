@@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../data/fallback_images.dart';
 import '../services/app_share_service.dart';
 import '../services/gamer_social_service.dart';
+import '../services/image_compression_service.dart';
 import '../services/language_service.dart';
 import '../services/news_image_resolver.dart';
 import '../services/notification_service.dart';
@@ -54,6 +55,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   static List<Map<String, dynamic>>? _globalCachedFeed;
   static DateTime? _globalFeedCacheTime;
 
+  static const int _feedPageSize = 12;
+  static const int _postsDbBatchSize = 12;
+  int _visibleFeedCount = 12;
+  int _postsDbPage = 0;
+  bool _hasMoreDbPosts = true;
+  bool _isLoadingMoreFeed = false;
+  final ScrollController _feedScrollController = ScrollController();
+
   Map<String, dynamic>? _announcement;
   Timer? _timeAgoRefreshTimer;
   Timer? _thirtyMinAutoFeedTimer;
@@ -87,8 +96,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   @override
   void initState() {
     super.initState();
+    _feedScrollController.addListener(_onFeedScroll);
     if (_globalCachedFeed != null && _globalCachedFeed!.isNotEmpty) {
       posts = _globalCachedFeed!.map(_sanitizeCommunityPostMap).toList();
+      _visibleFeedCount = _feedPageSize;
       isLoading = false;
     } else {
       _loadCachedFeedFromDisk();
@@ -102,6 +113,21 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     _thirtyMinAutoFeedTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       _runThirtyMinuteAutoFeedCycle();
     });
+  }
+
+  void _onFeedScroll() {
+    if (!_feedScrollController.hasClients) return;
+    final pos = _feedScrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 350) {
+      if (_visibleFeedCount < posts.length) {
+        setState(() {
+          _visibleFeedCount = (_visibleFeedCount + _feedPageSize).clamp(0, posts.length);
+        });
+      }
+      if (_visibleFeedCount >= posts.length - 4 && _hasMoreDbPosts && !_isLoadingMoreFeed) {
+        _loadMoreDbPosts();
+      }
+    }
   }
 
   void _onSocialFeedRefreshed() {
@@ -163,6 +189,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
   @override
   void dispose() {
+    _feedScrollController.dispose();
     NewsImageResolver.onImageResolved.removeListener(_onNewsImageResolved);
     GamerSocialService().feedRefreshNotifier.removeListener(_onSocialFeedRefreshed);
     _timeAgoRefreshTimer?.cancel();
@@ -176,6 +203,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
   Future<void> _initScreen() async {
     await _loadCurrentUserInfo();
+    final bool hasFreshMemoryCache = _globalCachedFeed != null &&
+        _globalCachedFeed!.isNotEmpty &&
+        _globalFeedCacheTime != null &&
+        DateTime.now().difference(_globalFeedCacheTime!).inSeconds < 120;
+    if (hasFreshMemoryCache) {
+      _loadAnnouncement();
+      return;
+    }
     await Future.wait([_loadFeed(), _loadAnnouncement()]);
   }
 
@@ -183,12 +218,19 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     try {
       final res = await SupabaseService.client
           .from('app_announcements')
-          .select()
+          .select('id, title, message, subtitle, action_url, is_active, updated_at')
           .eq('id', 'home_banner')
           .maybeSingle();
       if (mounted) setState(() => _announcement = res);
     } catch (e) {
-      debugPrint('Error fetching announcement banner: $e');
+      try {
+        final res = await SupabaseService.client
+            .from('app_announcements')
+            .select()
+            .eq('id', 'home_banner')
+            .maybeSingle();
+        if (mounted) setState(() => _announcement = res);
+      } catch (_) {}
     }
   }
 
@@ -412,6 +454,95 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     }
   }
 
+  static const String _postSelectColumns =
+      'id, user_id, username, user_avatar, content, title, description, image_url, media_url, '
+      'likes_count, comments_count, reposts_count, shares_count, is_repost, repost_of_id, '
+      'original_post_id, original_user_id, original_username, original_content, original_image_url, '
+      'category, type, created_at';
+
+  Future<List<dynamic>> _queryPostsBatch(int start, int end) async {
+    try {
+      return await SupabaseService.client
+          .from('posts')
+          .select(_postSelectColumns)
+          .order('created_at', ascending: false)
+          .range(start, end);
+    } catch (_) {
+      return await SupabaseService.client
+          .from('posts')
+          .select()
+          .order('created_at', ascending: false)
+          .range(start, end);
+    }
+  }
+
+  Future<void> _loadMoreDbPosts() async {
+    if (_isLoadingMoreFeed || !_hasMoreDbPosts) return;
+    _isLoadingMoreFeed = true;
+    if (mounted) setState(() {});
+
+    try {
+      final nextPage = _postsDbPage + 1;
+      final start = nextPage * _postsDbBatchSize;
+      final end = start + _postsDbBatchSize - 1;
+      final rawBatch = await _queryPostsBatch(start, end);
+      if (rawBatch.length < _postsDbBatchSize) {
+        _hasMoreDbPosts = false;
+      }
+      _postsDbPage = nextPage;
+
+      final existingIds = posts.map((p) => p['id']?.toString() ?? '').toSet();
+      final newPosts = List<Map<String, dynamic>>.from(rawBatch)
+          .where((p) => !_isRewardOrInvalidNewsPost(p))
+          .map(_sanitizeCommunityPostMap)
+          .where((p) {
+            final id = p['id']?.toString() ?? '';
+            return id.isNotEmpty && !existingIds.contains(id);
+          })
+          .toList();
+
+      if (newPosts.isNotEmpty) {
+        final newUserIds = newPosts
+            .map((p) => p['user_id']?.toString())
+            .where((id) =>
+                id != null &&
+                id.isNotEmpty &&
+                _uuidRegex.hasMatch(id) &&
+                !userProfiles.containsKey(id))
+            .cast<String>()
+            .toSet()
+            .toList();
+
+        if (newUserIds.isNotEmpty) {
+          try {
+            final usersData = await SupabaseService.client
+                .from('users')
+                .select('id, username, avatar_url')
+                .inFilter('id', newUserIds);
+            for (final u in (usersData as List)) {
+              if (u is Map<String, dynamic> && u['id'] != null) {
+                userProfiles[u['id'].toString()] = u;
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (mounted) {
+          setState(() {
+            posts.addAll(newPosts);
+            _visibleFeedCount = (_visibleFeedCount + _feedPageSize).clamp(0, posts.length);
+            _globalCachedFeed = posts;
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('Load more posts error: $e');
+    } finally {
+      _isLoadingMoreFeed = false;
+      if (mounted) setState(() {});
+    }
+  }
+
   Future<void> _loadFeed({bool isPullToRefresh = false}) async {
     if (mounted && posts.isEmpty && !isPullToRefresh) {
       setState(() => isLoading = true);
@@ -422,24 +553,28 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     }
 
     try {
-      final postsFuture = SupabaseService.client
-          .from('posts')
-          .select('*')
-          .order('created_at', ascending: false)
-          .limit(30);
+      _postsDbPage = 0;
+      _hasMoreDbPosts = true;
+
+      final postsFuture = _queryPostsBatch(0, _postsDbBatchSize - 1);
 
       final steamNewsFuture = SupabaseService.getSteamNews(
-        limit: 54,
+        limit: 24,
         forceRefresh: isPullToRefresh,
       );
 
       final results = await Future.wait([postsFuture, steamNewsFuture]);
 
-      final fetchedPosts = List<Map<String, dynamic>>.from(results[0] as List)
+      final rawPostsBatch = results[0] as List;
+      if (rawPostsBatch.length < _postsDbBatchSize) {
+        _hasMoreDbPosts = false;
+      }
+
+      final fetchedPosts = List<Map<String, dynamic>>.from(rawPostsBatch)
           .where((p) => !_isRewardOrInvalidNewsPost(p))
           .map(_sanitizeCommunityPostMap)
           .toList();
-      final steamNewsList = results[1];
+      final steamNewsList = results[1] as List<Map<String, dynamic>>;
 
       final validNewsList = steamNewsList.where((news) {
         if (_isRewardOrInvalidNewsPost(news)) return false;
@@ -624,12 +759,23 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         }
       }
 
-      if (currentUserId.isNotEmpty && _uuidRegex.hasMatch(currentUserId)) {
+      // Batch-sync exact likes, comments, and reposts counts for visible community posts
+      final communityPostIds = combinedFeed
+          .where((p) => p['is_steam_news'] != true)
+          .map((p) => p['id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+
+      if (currentUserId.isNotEmpty &&
+          _uuidRegex.hasMatch(currentUserId) &&
+          communityPostIds.isNotEmpty) {
         try {
           final likesData = await SupabaseService.client
               .from('likes')
               .select('post_id')
-              .eq('user_id', currentUserId);
+              .eq('user_id', currentUserId)
+              .inFilter('post_id', communityPostIds);
 
           likedPostIds = (likesData as List)
               .map((e) => e['post_id']?.toString() ?? '')
@@ -643,7 +789,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           final repostsData = await SupabaseService.client
               .from('reposts')
               .select('post_id')
-              .eq('user_id', currentUserId);
+              .eq('user_id', currentUserId)
+              .inFilter('post_id', communityPostIds);
 
           repostedPostIds = (repostsData as List)
               .map((e) => e['post_id']?.toString() ?? '')
@@ -653,14 +800,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           debugPrint('Reposts fetch warning (ignored): $e');
         }
       }
-
-      // Batch-sync exact likes, comments, and reposts counts for all community posts
-      final communityPostIds = combinedFeed
-          .where((p) => p['is_steam_news'] != true)
-          .map((p) => p['id']?.toString() ?? '')
-          .where((id) => id.isNotEmpty)
-          .toSet()
-          .toList();
 
       if (communityPostIds.isNotEmpty) {
         final Map<String, int> actualLikesByPost = {};
@@ -769,6 +908,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       if (mounted) {
         setState(() {
           posts = combinedFeed;
+          _visibleFeedCount = _feedPageSize.clamp(0, combinedFeed.length);
           isLoading = false;
         });
       }
@@ -1715,12 +1855,15 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               final picker = ImagePicker();
               final picked = await picker.pickImage(
                 source: source,
-                maxWidth: 1440,
-                maxHeight: 1440,
-                imageQuality: 85,
+                maxWidth: 1080,
+                maxHeight: 1080,
+                imageQuality: 78,
               );
               if (picked != null) {
-                setSheetState(() => selectedImage = File(picked.path));
+                final compressed = await ImageCompressionService.compressPostImage(
+                  File(picked.path),
+                );
+                setSheetState(() => selectedImage = compressed);
               }
             } catch (e) {
               debugPrint('Error picking image: $e');
@@ -2254,8 +2397,13 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     ],
                   )
                 : ListView.builder(
+                    controller: _feedScrollController,
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-                    itemCount: posts.isEmpty ? 3 : posts.length + 2,
+                    itemCount: posts.isEmpty
+                        ? 3
+                        : (posts.length < _visibleFeedCount ? posts.length : _visibleFeedCount) +
+                            2 +
+                            (_isLoadingMoreFeed ? 1 : 0),
                     itemBuilder: (context, index) {
                       if (index == 0) {
                         return _buildTournamentAnnouncementBanner();
@@ -2307,6 +2455,24 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                       }
 
                       if (posts.isEmpty) return _buildEmptyFeedState();
+
+                      final int visibleCount =
+                          posts.length < _visibleFeedCount ? posts.length : _visibleFeedCount;
+                      if (index - 2 >= visibleCount) {
+                        return const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 16),
+                          child: Center(
+                            child: SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Color(0xFF1877F2),
+                              ),
+                            ),
+                          ),
+                        );
+                      }
 
                       final post = posts[index - 2];
                       final postUserId = post['user_id']?.toString() ?? '';
@@ -2538,6 +2704,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                           borderRadius: BorderRadius.circular(8),
                                           child: CachedNetworkImage(
                                             imageUrl: origImage,
+                                            cacheKey: origImage,
+                                            useOldImageOnUrlChange: true,
+                                            memCacheWidth: 720,
+                                            maxWidthDiskCache: 1080,
                                             height: 140,
                                             width: double.infinity,
                                             fit: BoxFit.cover,
@@ -2562,6 +2732,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                     color: ThemeService.cardSecondary,
                                     child: CachedNetworkImage(
                                       imageUrl: imageUrl,
+                                      cacheKey: imageUrl,
+                                      useOldImageOnUrlChange: true,
+                                      memCacheWidth: 800,
+                                      maxWidthDiskCache: 1080,
                                       width: double.infinity,
                                       fit: BoxFit.contain,
                                       filterQuality: FilterQuality.high,
@@ -2577,18 +2751,25 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                           ),
                                         ),
                                       ),
-                                      errorWidget: (context, url, error) => isSteamNews
-                                          ? Image.network(
-                                              getGameFallbackImage(
-                                                category: post['category']?.toString(),
-                                                title: post['title']?.toString(),
-                                                content: post['description']?.toString(),
-                                                docId: post['id']?.toString(),
-                                              ),
-                                              fit: BoxFit.cover,
-                                              width: double.infinity,
-                                            )
-                                          : const SizedBox.shrink(),
+                                      errorWidget: (context, url, error) {
+                                        if (!isSteamNews) return const SizedBox.shrink();
+                                        final fallbackUrl = getGameFallbackImage(
+                                          category: post['category']?.toString(),
+                                          title: post['title']?.toString(),
+                                          content: post['description']?.toString(),
+                                          docId: post['id']?.toString(),
+                                        );
+                                        return CachedNetworkImage(
+                                          imageUrl: fallbackUrl,
+                                          cacheKey: fallbackUrl,
+                                          useOldImageOnUrlChange: true,
+                                          memCacheWidth: 800,
+                                          maxWidthDiskCache: 1080,
+                                          fit: BoxFit.cover,
+                                          width: double.infinity,
+                                          errorWidget: (_, __, ___) => const SizedBox.shrink(),
+                                        );
+                                      },
                                     ),
                                   ),
                                 ),
@@ -2798,9 +2979,14 @@ class CommentSheet extends StatefulWidget {
 }
 
 class _CommentSheetState extends State<CommentSheet> {
+  static const int _commentsPageSize = 15;
   List<Map<String, dynamic>> comments = [];
   final TextEditingController _ctrl = TextEditingController();
+  final ScrollController _commentsScrollController = ScrollController();
   bool _loading = true;
+  bool _isLoadingMore = false;
+  bool _hasMoreComments = true;
+  int _commentsPage = 0;
   bool _isPosting = false;
   int _commentsCount = 0;
 
@@ -2811,24 +2997,64 @@ class _CommentSheetState extends State<CommentSheet> {
   @override
   void initState() {
     super.initState();
+    _commentsScrollController.addListener(_onCommentsScroll);
     _loadComments();
+  }
+
+  void _onCommentsScroll() {
+    if (!_commentsScrollController.hasClients) return;
+    final pos = _commentsScrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 150 &&
+        _hasMoreComments &&
+        !_isLoadingMore &&
+        !_loading) {
+      _loadComments(loadMore: true);
+    }
   }
 
   @override
   void dispose() {
+    _commentsScrollController.dispose();
     _ctrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadComments() async {
-    try {
-      final data = await SupabaseService.client
-          .from('comments')
-          .select('*')
-          .eq('post_id', widget.postId)
-          .order('created_at', ascending: true);
+  Future<void> _loadComments({bool loadMore = false}) async {
+    if (loadMore) {
+      if (_isLoadingMore || !_hasMoreComments) return;
+      setState(() => _isLoadingMore = true);
+    } else {
+      _commentsPage = 0;
+      _hasMoreComments = true;
+    }
 
-      final list = List<Map<String, dynamic>>.from(data as List);
+    try {
+      final int targetPage = loadMore ? _commentsPage + 1 : 0;
+      final int start = targetPage * _commentsPageSize;
+      final int end = start + _commentsPageSize - 1;
+
+      List<dynamic> data;
+      try {
+        data = await SupabaseService.client
+            .from('comments')
+            .select('id, post_id, user_id, username, content, created_at')
+            .eq('post_id', widget.postId)
+            .order('created_at', ascending: true)
+            .range(start, end);
+      } catch (_) {
+        data = await SupabaseService.client
+            .from('comments')
+            .select()
+            .eq('post_id', widget.postId)
+            .order('created_at', ascending: true)
+            .range(start, end);
+      }
+
+      final list = List<Map<String, dynamic>>.from(data);
+      if (list.length < _commentsPageSize) {
+        _hasMoreComments = false;
+      }
+      _commentsPage = targetPage;
 
       final missingUserIds = list
           .where((c) => c['username'] == null || c['username'].toString().isEmpty)
@@ -2866,15 +3092,31 @@ class _CommentSheetState extends State<CommentSheet> {
 
       if (mounted) {
         setState(() {
-          comments = list;
-          _commentsCount = list.length;
+          if (loadMore) {
+            final existingIds = comments.map((c) => c['id']?.toString() ?? '').toSet();
+            for (final c in list) {
+              final cid = c['id']?.toString() ?? '';
+              if (cid.isEmpty || !existingIds.contains(cid)) {
+                comments.add(c);
+              }
+            }
+          } else {
+            comments = list;
+          }
+          _commentsCount = comments.length;
           _loading = false;
+          _isLoadingMore = false;
         });
         widget.onCommentCountUpdated?.call(_commentsCount);
       }
     } catch (e) {
       debugPrint('Comments fetch error: $e');
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _isLoadingMore = false;
+        });
+      }
     }
   }
 
@@ -3116,8 +3358,21 @@ class _CommentSheetState extends State<CommentSheet> {
                                 ),
                               )
                             : ListView.builder(
-                                itemCount: comments.length,
+                                controller: _commentsScrollController,
+                                itemCount: comments.length + (_isLoadingMore ? 1 : 0),
                                 itemBuilder: (_, i) {
+                                  if (i >= comments.length) {
+                                    return const Padding(
+                                      padding: EdgeInsets.symmetric(vertical: 12),
+                                      child: Center(
+                                        child: SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(strokeWidth: 2),
+                                        ),
+                                      ),
+                                    );
+                                  }
                                   final c = comments[i];
                                   final username = (c['username'] ?? 'user_gamer'.tr()).toString();
                                   final content = (c['content'] ?? '').toString();

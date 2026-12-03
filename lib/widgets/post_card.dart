@@ -824,6 +824,8 @@ class _PostCardState extends State<PostCard> {
                             borderRadius: BorderRadius.circular(8),
                             child: CachedNetworkImage(
                               imageUrl: imageUrl!,
+                              cacheKey: imageUrl!,
+                              useOldImageOnUrlChange: true,
                               height: 100,
                               width: double.infinity,
                               fit: BoxFit.cover,
@@ -1133,6 +1135,8 @@ class _PostCardState extends State<PostCard> {
                   borderRadius: BorderRadius.circular(12),
                   child: CachedNetworkImage(
                     imageUrl: imageUrl!,
+                    cacheKey: imageUrl!,
+                    useOldImageOnUrlChange: true,
                     width: double.infinity,
                     height: 200,
                     fit: BoxFit.cover,
@@ -1210,6 +1214,8 @@ class _PostCardState extends State<PostCard> {
                           borderRadius: BorderRadius.circular(8),
                           child: CachedNetworkImage(
                             imageUrl: originalImageUrl!,
+                            cacheKey: originalImageUrl!,
+                            useOldImageOnUrlChange: true,
                             height: 120,
                             width: double.infinity,
                             fit: BoxFit.cover,

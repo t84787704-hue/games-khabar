@@ -23,6 +23,7 @@ import '../constants/mobile_games_rank_data.dart';
 import '../models/gamer_user_model.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
+import '../services/image_compression_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../services/language_service.dart';
@@ -347,12 +348,16 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
       final picker = ImagePicker();
       final picked = await picker.pickImage(
         source: ImageSource.gallery,
-        maxWidth: 600,
-        maxHeight: 600,
-        imageQuality: 80,
+        maxWidth: 400,
+        maxHeight: 400,
+        imageQuality: 78,
       );
       if (picked != null) {
-        setState(() => _pickedImageFile = File(picked.path));
+        final compressed = await ImageCompressionService.compressAvatarOrLogo(
+          File(picked.path),
+        );
+        if (!mounted) return;
+        setState(() => _pickedImageFile = compressed);
       }
     } catch (_) {}
   }
@@ -362,12 +367,16 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
       final picker = ImagePicker();
       final picked = await picker.pickImage(
         source: ImageSource.gallery,
-        maxWidth: 1200,
+        maxWidth: 1080,
         maxHeight: 600,
-        imageQuality: 85,
+        imageQuality: 78,
       );
       if (picked != null) {
-        setState(() => _pickedCoverFile = File(picked.path));
+        final compressed = await ImageCompressionService.compressPostImage(
+          File(picked.path),
+        );
+        if (!mounted) return;
+        setState(() => _pickedCoverFile = compressed);
       }
     } catch (_) {}
   }

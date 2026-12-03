@@ -114,8 +114,8 @@ class ProfileService {
   factory ProfileService() => _instance;
   ProfileService._internal();
 
-  static const int defaultPageSize = 15;
-  static const Duration _cacheTtl = Duration(seconds: 60);
+  static const int defaultPageSize = 12;
+  static const Duration _cacheTtl = Duration(seconds: 120);
 
   final Map<String, List<ProfileFeedItem>> _userPostsCache = {};
   final Map<String, DateTime> _cacheTimestamp = {};
@@ -184,14 +184,29 @@ class ProfileService {
       final int start = page * pageSize;
       final int end = start + pageSize - 1;
 
-      final rows = await SupabaseService.client
-          .from('posts')
-          .select()
-          .eq('user_id', uuid)
-          .order('created_at', ascending: false)
-          .range(start, end);
+      List<dynamic> rows;
+      try {
+        rows = await SupabaseService.client
+            .from('posts')
+            .select(
+              'id, user_id, username, display_name, user_avatar, content, image_url, media_url, '
+              'game, likes_count, comments_count, reposts_count, shares_count, is_verified, '
+              'is_repost, repost_of_id, original_post_id, original_user_id, original_username, '
+              'original_content, original_image_url, created_at',
+            )
+            .eq('user_id', uuid)
+            .order('created_at', ascending: false)
+            .range(start, end);
+      } catch (_) {
+        rows = await SupabaseService.client
+            .from('posts')
+            .select()
+            .eq('user_id', uuid)
+            .order('created_at', ascending: false)
+            .range(start, end);
+      }
 
-      var items = (rows as List)
+      var items = rows
           .map((r) => ProfileFeedItem.fromMap(Map<String, dynamic>.from(r)))
           .toList();
 

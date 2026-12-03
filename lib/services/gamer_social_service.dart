@@ -470,7 +470,7 @@ class GamerSocialService {
             : 'id.eq.$allySourceUuid,uid.eq.$allySourceUuid';
         final actorRow = await _supabase
             .from('users')
-            .select()
+            .select('id, following_count')
             .or(actorFilter)
             .maybeSingle();
         if (actorRow != null) {
@@ -511,8 +511,13 @@ class GamerSocialService {
     }
   }
 
-  static const Duration _cacheTtl = Duration(seconds: 60);
-  static const int defaultPageSize = 15;
+  static const Duration _cacheTtl = Duration(seconds: 120);
+  static const int defaultPageSize = 12;
+  static const String _postSelectColumns =
+      'id, user_id, username, display_name, user_avatar, content, title, description, '
+      'image_url, media_url, video_url, game, likes_count, comments_count, reposts_count, '
+      'shares_count, is_verified, is_repost, repost_of_id, original_post_id, original_user_id, '
+      'original_username, original_content, original_image_url, created_at';
 
   final Map<String, List<String>> _alliesIdsCache = {};
   final Map<String, DateTime> _alliesCacheTime = {};
@@ -581,7 +586,7 @@ class GamerSocialService {
       } catch (e) {
         yield _alliesIdsCache[playerUuid] ?? [];
       }
-      await Future.delayed(const Duration(seconds: 60));
+      await Future.delayed(const Duration(seconds: 180));
     }
   }
 
@@ -919,14 +924,21 @@ class GamerSocialService {
     try {
       final int start = page * pageSize;
       final int end = start + pageSize - 1;
-      var query = _supabase.from('posts').select();
-      if (gameTag != null && gameTag != 'All') {
-        query = query.eq('game', gameTag);
+      List<dynamic> data;
+      try {
+        var query = _supabase.from('posts').select(_postSelectColumns);
+        if (gameTag != null && gameTag != 'All') {
+          query = query.eq('game', gameTag);
+        }
+        data = await query.order('created_at', ascending: false).range(start, end);
+      } catch (_) {
+        var query = _supabase.from('posts').select();
+        if (gameTag != null && gameTag != 'All') {
+          query = query.eq('game', gameTag);
+        }
+        data = await query.order('created_at', ascending: false).range(start, end);
       }
-      final data =
-          await query.order('created_at', ascending: false).range(start, end);
-      final list =
-          (data as List).map((map) => GamerPost.fromMap(map)).toList();
+      final list = data.map((map) => GamerPost.fromMap(map)).toList();
 
       if (page == 0) {
         _feedPostsCache[cacheKey] = list;
@@ -970,7 +982,7 @@ class GamerSocialService {
             query = query.eq('game', gameTag);
           }
           final data =
-              await query.order('created_at', ascending: false).limit(20);
+              await query.order('created_at', ascending: false).range(0, defaultPageSize - 1);
           final list =
               (data as List).map((map) => GamerPost.fromMap(map)).toList();
           _feedPostsCache[cacheKey] = list;
@@ -983,7 +995,7 @@ class GamerSocialService {
           yield _feedPostsCache[cacheKey]!;
         }
       }
-      await Future.delayed(const Duration(seconds: 60));
+      await Future.delayed(const Duration(seconds: 180));
     }
   }
 
@@ -1006,7 +1018,7 @@ class GamerSocialService {
             query = query.eq('game', gameTag);
           }
           final data =
-              await query.order('created_at', ascending: false).limit(20);
+              await query.order('created_at', ascending: false).range(0, defaultPageSize - 1);
           final list = (data as List)
               .map((map) => GamerPost.fromMap(map))
               .where((p) => p.videoUrl != null && p.videoUrl!.trim().isNotEmpty)
@@ -1021,7 +1033,7 @@ class GamerSocialService {
           yield _videoPostsCache[cacheKey]!;
         }
       }
-      await Future.delayed(const Duration(seconds: 60));
+      await Future.delayed(const Duration(seconds: 180));
     }
   }
 
@@ -1044,7 +1056,7 @@ class GamerSocialService {
               .select()
               .eq('user_id', uuid)
               .order('created_at', ascending: false)
-              .limit(20);
+              .range(0, defaultPageSize - 1);
           final list =
               (data as List).map((map) => GamerPost.fromMap(map)).toList();
           _userPostsCache[uuid] = list;
@@ -1057,7 +1069,7 @@ class GamerSocialService {
           yield _userPostsCache[uuid]!;
         }
       }
-      await Future.delayed(const Duration(seconds: 60));
+      await Future.delayed(const Duration(seconds: 180));
     }
   }
 
@@ -1418,14 +1430,23 @@ class GamerSocialService {
     }
 
     Future<List<PostComment>> fetchComments() async {
-      final data = await _supabase
-          .from('comments')
-          .select()
-          .eq('post_id', postId)
-          .order('created_at', ascending: true)
-          .limit(50);
-      final list =
-          (data as List).map((map) => PostComment.fromMap(map)).toList();
+      List<dynamic> data;
+      try {
+        data = await _supabase
+            .from('comments')
+            .select('id, post_id, user_id, username, content, created_at')
+            .eq('post_id', postId)
+            .order('created_at', ascending: true)
+            .range(0, 14);
+      } catch (_) {
+        data = await _supabase
+            .from('comments')
+            .select()
+            .eq('post_id', postId)
+            .order('created_at', ascending: true)
+            .range(0, 14);
+      }
+      final list = data.map((map) => PostComment.fromMap(map)).toList();
       _commentsCache[postId] = list;
       return list;
     }

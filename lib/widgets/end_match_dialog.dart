@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:easy_localization/easy_localization.dart';
+import '../services/image_compression_service.dart';
 import '../services/supabase_service.dart';
 import 'coin_or_ad_popup.dart';
 
@@ -81,12 +82,17 @@ class _EndMatchBottomSheetState extends State<EndMatchBottomSheet> {
     try {
       final picked = await _picker.pickImage(
         source: ImageSource.gallery,
-        imageQuality: 85,
-        maxWidth: 1920,
+        imageQuality: 78,
+        maxWidth: 1080,
+        maxHeight: 1080,
       );
       if (picked != null) {
+        final compressed = await ImageCompressionService.compressPostImage(
+          File(picked.path),
+        );
+        if (!mounted) return;
         setState(() {
-          _pickedImage = File(picked.path);
+          _pickedImage = compressed;
         });
       }
     } catch (e) {

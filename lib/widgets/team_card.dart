@@ -4,6 +4,7 @@
 // ===============================================================================
 
 import 'dart:io';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -665,7 +666,12 @@ class _TeamCardState extends State<TeamCard> {
                           ),
                           image: team.logo.isNotEmpty
                               ? DecorationImage(
-                                  image: NetworkImage(team.logo),
+                                  image: CachedNetworkImageProvider(
+                                    team.logo,
+                                    cacheKey: team.logo,
+                                    maxWidth: 160,
+                                    maxHeight: 160,
+                                  ),
                                   fit: BoxFit.cover,
                                 )
                               : null,

@@ -2,6 +2,8 @@ package com.gameskhabar.games_khabar
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaRecorder
 import android.os.Build
 import android.view.LayoutInflater
@@ -16,11 +18,15 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.googlemobileads.GoogleMobileAdsPlugin
+import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val VOICE_CHANNEL = "com.gameskhabar.games_khabar/voice_recorder"
+        private const val IMAGE_COMPRESSOR_CHANNEL = "com.gameskhabar.games_khabar/image_compressor"
         private const val REQ_RECORD_AUDIO = 4409
     }
 
@@ -34,6 +40,46 @@ class MainActivity : FlutterActivity() {
         val factory = ListTileNativeAdFactory(layoutInflater)
         GoogleMobileAdsPlugin.registerNativeAdFactory(flutterEngine, "listTile", factory)
         GoogleMobileAdsPlugin.registerNativeAdFactory(flutterEngine, "list_tile_native_ad", factory)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, IMAGE_COMPRESSOR_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "compressImage" -> {
+                        try {
+                            val inputBytes = call.argument<ByteArray>("bytes")
+                            val inputPath = call.argument<String>("path")
+                            val maxDimension = (call.argument<Int>("maxDimension") ?: 1080).coerceIn(120, 2048)
+                            val initialQuality = (call.argument<Int>("quality") ?: 78).coerceIn(40, 92)
+                            val maxBytes = (call.argument<Int>("maxBytes") ?: (250 * 1024)).coerceAtLeast(40 * 1024)
+
+                            val rawBytes: ByteArray? = when {
+                                inputBytes != null && inputBytes.isNotEmpty() -> inputBytes
+                                !inputPath.isNullOrBlank() -> {
+                                    val f = File(inputPath)
+                                    if (f.exists()) f.readBytes() else null
+                                }
+                                else -> null
+                            }
+
+                            if (rawBytes == null || rawBytes.isEmpty()) {
+                                result.error("EMPTY_INPUT", "No image bytes or file found", null)
+                                return@setMethodCallHandler
+                            }
+
+                            val compressed = compressImageNative(
+                                rawBytes = rawBytes,
+                                maxDimension = maxDimension,
+                                initialQuality = initialQuality,
+                                maxBytes = maxBytes
+                            )
+                            result.success(compressed)
+                        } catch (e: Exception) {
+                            result.error("COMPRESS_FAILED", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -204,6 +250,65 @@ class MainActivity : FlutterActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             pendingPermissionResult?.success(granted)
             pendingPermissionResult = null
+        }
+    }
+
+    private fun compressImageNative(
+        rawBytes: ByteArray,
+        maxDimension: Int,
+        initialQuality: Int,
+        maxBytes: Int
+    ): ByteArray {
+        val boundsOpts = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+        val srcW = boundsOpts.outWidth
+        val srcH = boundsOpts.outHeight
+        if (srcW <= 0 || srcH <= 0) {
+            return rawBytes
+        }
+
+        var sampleSize = 1
+        while ((srcW / (sampleSize * 2)) >= maxDimension && (srcH / (sampleSize * 2)) >= maxDimension) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+            ?: return rawBytes
+
+        val longest = max(decoded.width, decoded.height)
+        val targetBitmap = if (longest > maxDimension) {
+            val scale = maxDimension.toFloat() / longest.toFloat()
+            val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+            val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled != decoded) {
+                decoded.recycle()
+            }
+            scaled
+        } else {
+            decoded
+        }
+
+        try {
+            var currentQuality = initialQuality
+            var outBytes: ByteArray
+            do {
+                val out = ByteArrayOutputStream()
+                targetBitmap.compress(Bitmap.CompressFormat.JPEG, currentQuality, out)
+                outBytes = out.toByteArray()
+                currentQuality -= 10
+            } while (outBytes.size > maxBytes && currentQuality >= 50)
+            return outBytes
+        } finally {
+            if (!targetBitmap.isRecycled) {
+                targetBitmap.recycle()
+            }
         }
     }
 

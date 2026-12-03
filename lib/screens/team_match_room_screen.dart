@@ -668,7 +668,15 @@ class _TeamMatchRoomScreenState extends State<TeamMatchRoomScreen> with SingleTi
                           color: const Color(0xFF26334D),
                           border: Border.all(color: const Color(0xFFFF6B00), width: 2),
                           image: match.team1Avatar.isNotEmpty
-                              ? DecorationImage(image: NetworkImage(match.team1Avatar), fit: BoxFit.cover)
+                              ? DecorationImage(
+                                  image: CachedNetworkImageProvider(
+                                    match.team1Avatar,
+                                    cacheKey: match.team1Avatar,
+                                    maxWidth: 180,
+                                    maxHeight: 180,
+                                  ),
+                                  fit: BoxFit.cover,
+                                )
                               : null,
                         ),
                         child: match.team1Avatar.isEmpty
@@ -730,7 +738,15 @@ class _TeamMatchRoomScreenState extends State<TeamMatchRoomScreen> with SingleTi
                           color: const Color(0xFF26334D),
                           border: Border.all(color: const Color(0xFF38BDF8), width: 2),
                           image: match.team2Avatar.isNotEmpty
-                              ? DecorationImage(image: NetworkImage(match.team2Avatar), fit: BoxFit.cover)
+                              ? DecorationImage(
+                                  image: CachedNetworkImageProvider(
+                                    match.team2Avatar,
+                                    cacheKey: match.team2Avatar,
+                                    maxWidth: 180,
+                                    maxHeight: 180,
+                                  ),
+                                  fit: BoxFit.cover,
+                                )
                               : null,
                         ),
                         child: match.team2Avatar.isEmpty

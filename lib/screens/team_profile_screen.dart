@@ -1956,7 +1956,12 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                         width: 2),
                                     image: team.logo.isNotEmpty
                                         ? DecorationImage(
-                                            image: NetworkImage(team.logo),
+                                            image: CachedNetworkImageProvider(
+                                              team.logo,
+                                              cacheKey: team.logo,
+                                              maxWidth: 256,
+                                              maxHeight: 256,
+                                            ),
                                             fit: BoxFit.cover)
                                         : null,
                                   ),
@@ -2355,7 +2360,12 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       radius: 18,
                                       backgroundColor: cardSec,
                                       backgroundImage: resolvedAvatar.isNotEmpty
-                                          ? NetworkImage(resolvedAvatar)
+                                          ? CachedNetworkImageProvider(
+                                              resolvedAvatar,
+                                              cacheKey: resolvedAvatar,
+                                              maxWidth: 128,
+                                              maxHeight: 128,
+                                            )
                                           : null,
                                       child: resolvedAvatar.isEmpty
                                           ? Text(

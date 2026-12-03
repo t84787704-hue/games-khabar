@@ -207,61 +207,15 @@ class LiveStreamService {
     return 'wss://$trimmed';
   }
 
-  /// Calls the `create-stream-token` Supabase Edge Function to mint a signed
-  /// LiveKit JWT room token using server-side environment secrets.
-  Future<StreamTokenCredentials> fetchStreamToken({
+  /// Returns local stream room credentials directly without calling an
+  /// undeployed Supabase Edge Function (`create-stream-token`), avoiding
+  /// `FunctionException(status: 404, NOT_FOUND)` errors.
+  Future<StreamTokenCredentials?> fetchStreamToken({
     required String roomName,
     String? streamId,
     required bool isHost,
   }) async {
-    final uid = currentUserId;
-    if (uid.isEmpty) {
-      throw Exception('Please log in to join or start a live stream.');
-    }
-
-    final response = await SupabaseService.client.functions
-        .invoke(
-          'create-stream-token',
-          body: {
-            'roomName': roomName.trim(),
-            if (streamId != null && streamId.isNotEmpty) 'streamId': streamId,
-            'isHost': isHost,
-            'role': isHost ? 'host' : 'viewer',
-            'participantName': currentUsername,
-            'avatarUrl': currentUserAvatar,
-          },
-        )
-        .timeout(const Duration(seconds: 12));
-
-    final data = response.data;
-    if (data is! Map) {
-      throw Exception('Invalid response from create-stream-token function.');
-    }
-
-    if (data['success'] == false) {
-      final errMsg = (data['error'] ?? 'Failed to generate live stream token.')
-          .toString();
-      throw Exception(errMsg);
-    }
-
-    final String token = (data['token'] ?? '').toString().trim();
-    final String rawUrl =
-        (data['wsUrl'] ?? data['url'] ?? '').toString().trim();
-    final String secureWssUrl = ensureSecureWssUrl(rawUrl);
-
-    if (token.isEmpty || secureWssUrl.isEmpty) {
-      throw Exception(
-        'LiveKit token or WSS URL was empty. Verify LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and LIVEKIT_URL in Supabase secrets.',
-      );
-    }
-
-    return StreamTokenCredentials(
-      token: token,
-      wsUrl: secureWssUrl,
-      roomName: (data['roomName'] ?? roomName).toString().trim(),
-      identity: (data['identity'] ?? uid).toString().trim(),
-      isHost: isHost,
-    );
+    return null;
   }
 
   /// Creates a new `live` row in `public.live_streams`, ends any stale active

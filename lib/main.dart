@@ -90,6 +90,14 @@ Future<void> showLocalNotification({
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // ✅ Configure aggressive in-memory decoded image cache (600 images / 128 MB)
+  // alongside CachedNetworkImage disk cache so avatars, team icons, and feed
+  // images are retained across scrolls and tab switches without re-downloading.
+  try {
+    PaintingBinding.instance.imageCache.maximumSize = 600;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 128 << 20;
+  } catch (_) {}
+
   // ✅ Initialize Firebase, Background FCM Handler & Crashlytics
   try {
     await Firebase.initializeApp();

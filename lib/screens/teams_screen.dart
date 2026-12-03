@@ -75,6 +75,9 @@ class _TeamsScreenState extends State<TeamsScreen>
   final Set<String> _myExtraMembershipTeamKeys = {};
   Map<String, String> _lastReadMatchTimes = {};
   int _teamsRetryKey = 0;
+  static const int _teamsPageSize = 15;
+  int _visibleTeamsCount = 15;
+  final ScrollController _teamsScrollController = ScrollController();
   List<TeamModel>? _cachedTeams;
   TeamModel? _highlightedTargetTeam;
 
@@ -105,6 +108,7 @@ class _TeamsScreenState extends State<TeamsScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _teamsScrollController.addListener(_onTeamsScroll);
     _cachedTeams = _teamService.getCachedAllTeams(
       gameFilter: _selectedGameFilter,
       searchQuery: _searchQuery,
@@ -112,6 +116,16 @@ class _TeamsScreenState extends State<TeamsScreen>
     _ensureTeamsStream();
     _loadLastReadTimes();
     _loadMyMembershipsAndTargetTeam();
+  }
+
+  void _onTeamsScroll() {
+    if (!_teamsScrollController.hasClients) return;
+    final pos = _teamsScrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 250) {
+      setState(() {
+        _visibleTeamsCount += _teamsPageSize;
+      });
+    }
   }
 
   void _ensureUserTeamsStream(String uid) {
@@ -197,7 +211,7 @@ class _TeamsScreenState extends State<TeamsScreen>
       try {
         final squadRows = await SupabaseService.client
             .from("squad_members")
-            .select()
+            .select("team_id, squad_id")
             .or("user_id.eq.$userUuid,user_id.eq.$uid");
         for (final r in squadRows) {
           final tid = (r["team_id"] ?? r["squad_id"] ?? "").toString().trim();
@@ -293,15 +307,18 @@ class _TeamsScreenState extends State<TeamsScreen>
 
   @override
   void dispose() {
+    _teamsScrollController.dispose();
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
   void _handleTeamsRefresh() {
+    _teamService.invalidateAllTeamsCache();
     _loadMyMembershipsAndTargetTeam();
     if (mounted) {
       setState(() {
+        _visibleTeamsCount = _teamsPageSize;
         _teamsRetryKey++;
         _ensureTeamsStream();
       });
@@ -1167,17 +1184,23 @@ class _TeamsScreenState extends State<TeamsScreen>
                       return 0;
                     });
 
+                  final int visibleTeamCount =
+                      sortedTeams.length < _visibleTeamsCount
+                          ? sortedTeams.length
+                          : _visibleTeamsCount;
+
                   return RefreshIndicator(
                     onRefresh: () async => _handleTeamsRefresh(),
                     color: neonCyan,
                     backgroundColor: ThemeService.card,
                     child: ListView.builder(
+                      controller: _teamsScrollController,
                       physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 4,
                       ),
-                      itemCount: sortedTeams.length,
+                      itemCount: visibleTeamCount,
                       itemBuilder: (context, index) {
                         final team = sortedTeams[index];
                         final bool isUserTeam =

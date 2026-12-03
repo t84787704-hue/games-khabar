@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import '../constants/gamer_theme.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/gamer_social_service.dart';
+import '../services/image_compression_service.dart';
 import '../services/profile_service.dart';
 import '../services/r2_storage_service.dart';
 import '../services/supabase_service.dart';
@@ -63,13 +64,17 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
     try {
       final picked = await _imagePicker.pickImage(
         source: source,
-        maxWidth: 1440,
-        maxHeight: 1440,
-        imageQuality: 85,
+        maxWidth: 1080,
+        maxHeight: 1080,
+        imageQuality: 78,
       );
       if (picked != null && mounted) {
+        final compressedFile = await ImageCompressionService.compressPostImage(
+          File(picked.path),
+        );
+        if (!mounted) return;
         setState(() {
-          _selectedImage = File(picked.path);
+          _selectedImage = compressedFile;
         });
       }
     } catch (e) {

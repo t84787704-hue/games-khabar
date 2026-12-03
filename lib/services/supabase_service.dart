@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:crypto/crypto.dart';
 import 'package:easy_localization/easy_localization.dart';
+import 'image_compression_service.dart';
 
 class SupabaseService {
   static const String supabaseUrl = 'https://dxdkitnroypbblazblja.supabase.co';
@@ -480,7 +481,7 @@ class SupabaseService {
     if (!forceRefresh &&
         _cachedMergedNews.isNotEmpty &&
         _lastNewsMemoryFetch != null &&
-        now.difference(_lastNewsMemoryFetch!).inSeconds < 90) {
+        now.difference(_lastNewsMemoryFetch!).inSeconds < 300) {
       return _cachedMergedNews.take(limit).toList();
     }
 
@@ -488,7 +489,9 @@ class SupabaseService {
     try {
       final res = await client
           .from('steam_news')
-          .select('*')
+          .select(
+            'id, title, title_en, title_ur, description, shortDescription, summary, content_en, description_ur, imageUrl, image_url, source, sourceUrl, source_url, url, game, gameName, category, views, created_at, published_at, timestamp',
+          )
           .not('description', 'is', null)
           .order('created_at', ascending: false)
           .limit(limit)
@@ -497,14 +500,27 @@ class SupabaseService {
         dbSteamNews = List<Map<String, dynamic>>.from(res);
       }
     } catch (e) {
-      debugPrint('Error fetching steam news from client: $e');
+      debugPrint('Selective steam_news query note, falling back: $e');
       try {
-        dbSteamNews = await query(
-          'steam_news',
-          order: 'created_at.desc',
-          limit: limit,
-        );
-      } catch (_) {}
+        final res = await client
+            .from('steam_news')
+            .select()
+            .not('description', 'is', null)
+            .order('created_at', ascending: false)
+            .limit(limit)
+            .timeout(const Duration(seconds: 6));
+        if (res is List) {
+          dbSteamNews = List<Map<String, dynamic>>.from(res);
+        }
+      } catch (_) {
+        try {
+          dbSteamNews = await query(
+            'steam_news',
+            order: 'created_at.desc',
+            limit: limit,
+          );
+        } catch (_) {}
+      }
     }
 
     // Track which of the 14 core app games already exist in dbSteamNews
@@ -544,12 +560,14 @@ class SupabaseService {
     return merged.take(limit).toList();
   }
 
-  // STORAGE — Long-term proper solution using Supabase SDK
+  // STORAGE — Client-side compressed upload using Supabase SDK
   static Future<String?> uploadFile({
     required File file,
     String? folder,
     String bucket = bucketUploads,
     String? customFileName,
+    int? maxDimension,
+    int quality = ImageCompressionService.defaultQuality,
   }) async {
     try {
       if (!await file.exists()) {
@@ -557,11 +575,49 @@ class SupabaseService {
         return null;
       }
 
-      final fileBytes = await file.readAsBytes();
-      final extension = file.path.split('.').last.toLowerCase();
+      final rawBytes = await file.readAsBytes();
+      final rawExtension = file.path.split('.').last.toLowerCase();
+      final bool isCompressibleImage = const {
+        'jpg',
+        'jpeg',
+        'png',
+        'webp',
+        'heic',
+      }.contains(rawExtension);
+
+      final bool isAvatarOrLogo = ImageCompressionService.isAvatarOrLogoTarget(
+        bucket: bucket,
+        folder: folder,
+        fileName: customFileName,
+      );
+      final int targetMaxDim = maxDimension ??
+          (isAvatarOrLogo
+              ? ImageCompressionService.avatarMaxDimension
+              : ImageCompressionService.postMaxDimension);
+      final int targetMaxBytes = isAvatarOrLogo
+          ? ImageCompressionService.avatarMaxBytes
+          : ImageCompressionService.postMaxBytes;
+
+      final Uint8List fileBytes = isCompressibleImage
+          ? await ImageCompressionService.compressBytes(
+              rawBytes,
+              maxDimension: targetMaxDim,
+              quality: quality,
+              maxBytes: targetMaxBytes,
+            )
+          : rawBytes;
+
+      final String extension = isCompressibleImage ? 'jpg' : rawExtension;
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName = customFileName ??
+      String fileName = customFileName ??
           'file_${timestamp}_${fileBytes.length}.$extension';
+      if (isCompressibleImage &&
+          customFileName != null &&
+          !fileName.toLowerCase().endsWith('.jpg') &&
+          !fileName.toLowerCase().endsWith('.jpeg')) {
+        final dotIdx = fileName.lastIndexOf('.');
+        fileName = dotIdx > 0 ? '${fileName.substring(0, dotIdx)}.jpg' : '$fileName.jpg';
+      }
       final path =
           folder != null && folder.isNotEmpty ? '$folder/$fileName' : fileName;
 
@@ -573,11 +629,14 @@ class SupabaseService {
             fileOptions: FileOptions(
               upsert: true,
               contentType: mimeType,
+              cacheControl: '31536000',
             ),
           );
 
       final publicUrl = _supabase.storage.from(bucket).getPublicUrl(path);
-      debugPrint('✅ [uploadFile] Success: $publicUrl');
+      debugPrint(
+        '✅ [uploadFile] Success (${fileBytes.length} bytes): $publicUrl',
+      );
       return publicUrl;
     } on StorageException catch (e) {
       debugPrint('❌ [uploadFile] StorageException: ${e.message}');

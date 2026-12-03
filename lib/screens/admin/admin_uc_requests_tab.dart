@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../services/image_compression_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/team_service.dart';
@@ -147,7 +148,9 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     try {
       final XFile? picked = await _imagePicker.pickImage(
         source: ImageSource.gallery,
-        imageQuality: 85,
+        maxWidth: 1080,
+        maxHeight: 1080,
+        imageQuality: 78,
       );
       if (picked == null) return null;
 
@@ -156,13 +159,14 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
       }
       setDialogState?.call(() {});
 
-      final Uint8List bytes = await picked.readAsBytes();
-      final String rawExt = picked.name.contains('.')
-          ? picked.name.split('.').last.toLowerCase()
-          : 'jpg';
-      final String ext = (rawExt == 'png' || rawExt == 'webp' || rawExt == 'jpg' || rawExt == 'jpeg')
-          ? rawExt
-          : 'jpg';
+      final Uint8List rawBytes = await picked.readAsBytes();
+      final Uint8List bytes = await ImageCompressionService.compressBytes(
+        rawBytes,
+        maxDimension: ImageCompressionService.postMaxDimension,
+        quality: ImageCompressionService.defaultQuality,
+        maxBytes: ImageCompressionService.postMaxBytes,
+      );
+      const String ext = 'jpg';
       final String safeCode = claimCode.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
       final int ts = DateTime.now().millisecondsSinceEpoch;
       final String storagePath = 'proofs/${safeCode.isEmpty ? 'claim' : safeCode}_$ts.$ext';
@@ -173,6 +177,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
             fileOptions: FileOptions(
               upsert: true,
               contentType: _getMimeType(ext),
+              cacheControl: '31536000',
             ),
           );
 

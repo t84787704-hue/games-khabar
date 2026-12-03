@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:minio_new/minio.dart';
+import 'image_compression_service.dart';
 
 class R2StorageService {
   static final R2StorageService _instance = R2StorageService._internal();
@@ -25,26 +26,37 @@ class R2StorageService {
     useSSL: true,
   );
 
-  /// Image upload karke Cloudflare R2 ka direct public link dega
+  /// Image upload karke Cloudflare R2 ka direct public link dega (client-side compressed to max 1080px, ~78% JPEG)
   Future<String> uploadImage({
     required File file,
     required String userId,
+    int maxDimension = ImageCompressionService.postMaxDimension,
+    int quality = ImageCompressionService.defaultQuality,
   }) async {
     try {
+      final rawBytes = await file.readAsBytes();
+      final compressedBytes = await ImageCompressionService.compressBytes(
+        rawBytes,
+        maxDimension: maxDimension,
+        quality: quality,
+        maxBytes: maxDimension <= ImageCompressionService.avatarMaxDimension
+            ? ImageCompressionService.avatarMaxBytes
+            : ImageCompressionService.postMaxBytes,
+      );
+
       final fileName = 'posts/${userId}_${DateTime.now().millisecondsSinceEpoch}.jpg';
-      final fileLength = await file.length();
+      final fileLength = compressedBytes.length;
 
-      final Stream<Uint8List> stream = file.openRead().map((chunk) => Uint8List.fromList(chunk));
-
-      debugPrint('[R2 Storage] Uploading $fileName ($fileLength bytes)...');
+      debugPrint('[R2 Storage] Uploading compressed $fileName ($fileLength bytes)...');
 
       await _minioClient.putObject(
         _bucketName,
         fileName,
-        stream,
+        Stream<Uint8List>.value(compressedBytes),
         size: fileLength,
         metadata: {
           'content-type': 'image/jpeg',
+          'cache-control': 'public, max-age=31536000, immutable',
         },
       );
 

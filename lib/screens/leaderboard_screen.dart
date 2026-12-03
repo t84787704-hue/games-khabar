@@ -21,6 +21,14 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   int _selectedMode = 0; // 0: Per-Game Weekly Team Coins, 1: All-Time Team Points
   String _selectedGame = TeamService.supportedGames.first;
 
+  static const int _pageSize = 15;
+  int _visibleWeeklyCount = 15;
+  int _allTimePage = 0;
+  bool _hasMoreAllTime = true;
+  bool _isLoadingMoreAllTime = false;
+  final ScrollController _weeklyScrollController = ScrollController();
+  final ScrollController _allTimeScrollController = ScrollController();
+
   List<Map<String, dynamic>> _weeklyGameLeaderboard = [];
   List<Map<String, dynamic>> _allTimeTopTeams = [];
   String? _errorMessage;
@@ -28,8 +36,40 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   @override
   void initState() {
     super.initState();
+    _weeklyScrollController.addListener(_onWeeklyScroll);
+    _allTimeScrollController.addListener(_onAllTimeScroll);
     _primeFromCache();
     _fetchLeaderboard();
+  }
+
+  @override
+  void dispose() {
+    _weeklyScrollController.dispose();
+    _allTimeScrollController.dispose();
+    super.dispose();
+  }
+
+  void _onWeeklyScroll() {
+    if (!_weeklyScrollController.hasClients) return;
+    final pos = _weeklyScrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 200 &&
+        _visibleWeeklyCount < _weeklyGameLeaderboard.length) {
+      setState(() {
+        _visibleWeeklyCount =
+            (_visibleWeeklyCount + _pageSize).clamp(0, _weeklyGameLeaderboard.length);
+      });
+    }
+  }
+
+  void _onAllTimeScroll() {
+    if (!_allTimeScrollController.hasClients) return;
+    final pos = _allTimeScrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 200 &&
+        _hasMoreAllTime &&
+        !_isLoadingMoreAllTime &&
+        !_isLoading) {
+      _loadMoreAllTimeTeams();
+    }
   }
 
   List<Map<String, dynamic>> _buildProvisionalWeeklyFromCachedTeams(String game) {
@@ -132,10 +172,14 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
         });
       }
 
+      _allTimePage = 0;
+      _hasMoreAllTime = true;
+
       final weeklyFuture = _teamService.getGameWeeklyLeaderboard(_selectedGame).then((weeklyList) {
         if (mounted) {
           setState(() {
             _weeklyGameLeaderboard = weeklyList;
+            _visibleWeeklyCount = _pageSize.clamp(0, weeklyList.length);
             if (_selectedMode == 0) {
               _isLoading = false;
             }
@@ -148,17 +192,24 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
           .select('id, name, tag, game, wins, points')
           .order('points', ascending: false)
           .order('wins', ascending: false)
-          .limit(100)
+          .range(0, _pageSize - 1)
           .then((allTimeRes) {
         if (mounted) {
           final List<Map<String, dynamic>> loadedTeams =
               List<Map<String, dynamic>>.from(allTimeRes);
+          if (loadedTeams.length < _pageSize) {
+            _hasMoreAllTime = false;
+          }
 
           final filteredTeams = loadedTeams.where((t) {
             final pts = (t['points'] as num?)?.toInt() ?? 0;
             final w = (t['wins'] as num?)?.toInt() ?? 0;
             return pts > 0 || w > 0;
           }).toList();
+
+          if (filteredTeams.length < loadedTeams.length) {
+            _hasMoreAllTime = false;
+          }
 
           filteredTeams.sort((a, b) {
             final ptsA = (a['points'] as num?)?.toInt() ?? 0;
@@ -219,6 +270,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
       if (mounted && _selectedGame == game) {
         setState(() {
           _weeklyGameLeaderboard = weeklyList;
+          _visibleWeeklyCount = _pageSize.clamp(0, weeklyList.length);
           _isLoading = false;
         });
       }
@@ -231,6 +283,49 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
           _isLoading = false;
         });
       }
+    }
+  }
+
+  Future<void> _loadMoreAllTimeTeams() async {
+    if (_isLoadingMoreAllTime || !_hasMoreAllTime) return;
+    setState(() => _isLoadingMoreAllTime = true);
+    try {
+      final int nextPage = _allTimePage + 1;
+      final int start = nextPage * _pageSize;
+      final int end = start + _pageSize - 1;
+      final res = await SupabaseService.client
+          .from('teams')
+          .select('id, name, tag, game, wins, points')
+          .order('points', ascending: false)
+          .order('wins', ascending: false)
+          .range(start, end);
+      final loaded = List<Map<String, dynamic>>.from(res);
+      if (loaded.length < _pageSize) {
+        _hasMoreAllTime = false;
+      }
+      final filtered = loaded.where((t) {
+        final pts = (t['points'] as num?)?.toInt() ?? 0;
+        final w = (t['wins'] as num?)?.toInt() ?? 0;
+        return pts > 0 || w > 0;
+      }).toList();
+      if (filtered.length < loaded.length) {
+        _hasMoreAllTime = false;
+      }
+      _allTimePage = nextPage;
+      if (mounted && filtered.isNotEmpty) {
+        final existingIds = _allTimeTopTeams.map((t) => t['id']?.toString() ?? '').toSet();
+        setState(() {
+          for (final item in filtered) {
+            final id = item['id']?.toString() ?? '';
+            if (id.isEmpty || !existingIds.contains(id)) {
+              _allTimeTopTeams.add(item);
+            }
+          }
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingMoreAllTime = false);
     }
   }
 
@@ -533,10 +628,15 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
       );
     }
 
+    final int visibleCount = _weeklyGameLeaderboard.length < _visibleWeeklyCount
+        ? _weeklyGameLeaderboard.length
+        : _visibleWeeklyCount;
+
     return ListView.separated(
+      controller: _weeklyScrollController,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       physics: const AlwaysScrollableScrollPhysics(),
-      itemCount: _weeklyGameLeaderboard.length,
+      itemCount: visibleCount,
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
         final entry = _weeklyGameLeaderboard[index];
@@ -762,14 +862,30 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     }
 
     return ListView.separated(
+      controller: _allTimeScrollController,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       physics: const AlwaysScrollableScrollPhysics(),
-      itemCount: _allTimeTopTeams.length,
+      itemCount: _allTimeTopTeams.length + (_isLoadingMoreAllTime ? 1 : 0),
       separatorBuilder: (context, index) => Divider(
         color: ThemeService.border,
         height: 1,
       ),
       itemBuilder: (context, index) {
+        if (index >= _allTimeTopTeams.length) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 14),
+            child: Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0xFF00FF88),
+                ),
+              ),
+            ),
+          );
+        }
         final team = _allTimeTopTeams[index];
         final rank = index + 1;
         final rawTeamName = team['name']?.toString() ?? 'label_team'.tr();

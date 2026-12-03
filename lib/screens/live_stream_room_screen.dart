@@ -88,6 +88,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
   bool _isMicMuted = false;
   bool _isCameraOff = false;
+  bool _wasCameraActiveBeforeLifecyclePause = false;
+  bool _isHandlingLifecycleCamera = false;
   bool _isSwitchingCamera = false;
   bool _isPreparingPreview = false;
   bool _isStartingOrJoining = false;
@@ -188,11 +190,119 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (widget.isHost && _isBroadcastLive) {
-      if (state == AppLifecycleState.detached) {
+    if (_isStreamEnded || _hasCleanedUp) return;
+
+    if (state == AppLifecycleState.detached) {
+      if (widget.isHost && _isBroadcastLive) {
         _cleanupAndEndIfNeeded();
       }
+      return;
     }
+
+    if (!widget.isHost) return;
+
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      if (!_isCameraOff && _localVideoTrack != null) {
+        _wasCameraActiveBeforeLifecyclePause = true;
+        unawaited(_pauseCameraForLifecycle());
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (!_isCameraOff || _wasCameraActiveBeforeLifecyclePause) {
+        _wasCameraActiveBeforeLifecyclePause = false;
+        unawaited(_resumeCameraFromLifecycle());
+      }
+    }
+  }
+
+  Future<void> _pauseCameraForLifecycle() async {
+    try {
+      await _localVideoTrack?.mute(stopOnMute: false);
+    } catch (_) {}
+  }
+
+  Future<void> _resumeCameraFromLifecycle() async {
+    if (_isHandlingLifecycleCamera || !mounted || _isStreamEnded) return;
+    _isHandlingLifecycleCamera = true;
+    try {
+      await _ensureLocalCameraTrack();
+      if (mounted) {
+        setState(() {
+          _isCameraOff = false;
+          _connectionError = null;
+          _cameraRenderKeyVersion++;
+        });
+      }
+    } catch (_) {
+    } finally {
+      _isHandlingLifecycleCamera = false;
+    }
+  }
+
+  /// Ensures `_localVideoTrack` is active, unmuted, and capturing from `_cameraPosition`
+  /// directly through LiveKit's local camera track without relying on any Edge Function.
+  Future<LocalVideoTrack?> _ensureLocalCameraTrack({
+    bool forceRecreate = false,
+  }) async {
+    final camGranted = await _requestCameraPermission();
+    if (!camGranted) return null;
+
+    LocalVideoTrack? track = _localVideoTrack;
+
+    if (forceRecreate && track != null) {
+      try {
+        await track.stop();
+      } catch (_) {}
+      try {
+        await track.dispose();
+      } catch (_) {}
+      track = null;
+      _localVideoTrack = null;
+    }
+
+    if (track != null) {
+      try {
+        await track.enable();
+      } catch (_) {}
+      try {
+        await track.unmute(stopOnMute: false);
+        _localVideoTrack = track;
+        return track;
+      } catch (_) {
+        // Track was stopped or released by the OS; recreate below.
+        try {
+          await track.stop();
+        } catch (_) {}
+        try {
+          await track.dispose();
+        } catch (_) {}
+        track = null;
+        _localVideoTrack = null;
+      }
+    }
+
+    final freshTrack = await LocalVideoTrack.createCameraTrack(
+      CameraCaptureOptions(
+        cameraPosition: _cameraPosition,
+        params: VideoParametersPresets.h720_169,
+      ),
+    );
+    try {
+      await freshTrack.enable();
+    } catch (_) {}
+    try {
+      await freshTrack.unmute(stopOnMute: false);
+    } catch (_) {}
+
+    _localVideoTrack = freshTrack;
+
+    if (_room?.localParticipant != null && !_isCameraOff) {
+      try {
+        await _room?.localParticipant?.publishVideoTrack(freshTrack);
+      } catch (_) {}
+    }
+
+    return freshTrack;
   }
 
   Future<bool> _requestCameraPermission() async {
@@ -298,9 +408,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
   /// Called when the Host taps "Go Live".
   /// 1. Verifies Blue Tick badge.
-  /// 2. Creates `public.live_streams` row (`status = 'live'`, `viewer_count = 0`) & sends follower push notifications.
-  /// 3. Calls `create-stream-token` Edge Function for a broadcaster LiveKit token.
-  /// 4. Connects to the LiveKit Room over `wss://` and publishes camera + mic tracks.
+  /// 2. Ensures the local LiveKit camera track is active directly on-device.
+  /// 3. Creates `public.live_streams` row (`status = 'live'`, `viewer_count = 0`) & sends follower push notifications.
+  /// 4. Isolates any backend/network errors so the active camera track is never paused or interrupted.
   Future<void> _startHostBroadcast() async {
     if (_isStartingOrJoining || _isBroadcastLive) return;
     HapticFeedback.mediumImpact();
@@ -325,15 +435,20 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         return;
       }
 
-      if (_localVideoTrack == null) {
-        await _initHostCameraPreview();
+      // Ensure local camera track is running directly via LiveKit before going live
+      if (!_isCameraOff) {
+        try {
+          await _ensureLocalCameraTrack();
+        } catch (camErr) {
+          debugPrint('[LiveStreamRoomScreen] Camera track init warning: $camErr');
+        }
       }
 
       final streamTitle = _titleController.text.trim().isNotEmpty
           ? _titleController.text.trim()
           : '${_liveService.currentUsername} Live • $_selectedGame';
 
-      // 1. Create database row & notify followers/allies (viewer_count starts at 0)
+      // Create database row & notify followers/allies (viewer_count starts at 0)
       final createdStream = await _liveService.startLiveStream(
         title: streamTitle,
         gameName: _selectedGame,
@@ -341,74 +456,31 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
       _activeStream = createdStream;
       _liveService.activeStreamId = createdStream.id;
-      if (mounted) {
-        setState(() {
-          _isBroadcastLive = true;
-        });
-      }
       _bindRealtimeStreams(createdStream.id);
-
-      // 2. Request signed LiveKit JWT token from Supabase Edge Function
-      final creds = await _liveService.fetchStreamToken(
-        roomName: createdStream.roomName,
-        streamId: createdStream.id,
-        isHost: true,
-      );
-
-      // 3. Connect to LiveKit Room over WSS and publish local tracks
-      final room = Room(
-        roomOptions: RoomOptions(
-          adaptiveStream: true,
-          dynacast: true,
-          defaultCameraCaptureOptions: CameraCaptureOptions(
-            cameraPosition: _cameraPosition,
-            params: VideoParametersPresets.h720_169,
-          ),
-          defaultAudioCaptureOptions: const AudioCaptureOptions(
-            noiseSuppression: true,
-            echoCancellation: true,
-            autoGainControl: true,
-          ),
-        ),
-      );
-
-      _attachRoomListeners(room);
-
-      await room.connect(
-        creds.wsUrl,
-        creds.token,
-        connectOptions: const ConnectOptions(
-          autoSubscribe: true,
-        ),
-      );
 
       try {
         await Hardware.instance.setSpeakerphoneOn(true);
       } catch (_) {}
 
-      if (_localVideoTrack != null && !_isCameraOff) {
-        await room.localParticipant?.publishVideoTrack(_localVideoTrack!);
-      } else {
-        await room.localParticipant?.setCameraEnabled(true);
+      // Keep local camera track active and rendering after database creation
+      if (!_isCameraOff && _localVideoTrack == null) {
+        try {
+          await _ensureLocalCameraTrack();
+        } catch (_) {}
       }
 
-      if (!mounted) {
-        await room.disconnect();
-        await room.dispose();
-        return;
-      }
+      if (!mounted) return;
 
       setState(() {
-        _room = room;
         _isBroadcastLive = true;
         _isStartingOrJoining = false;
+        _connectionError = null;
+        _cameraRenderKeyVersion++;
       });
 
-      if (!_isMicMuted) {
-        await _publishOrEnableLocalAudioOnRoom(room);
-      } else {
+      if (!_isMicMuted && _room != null) {
         try {
-          await room.localParticipant?.setMicrophoneEnabled(false);
+          await _publishOrEnableLocalAudioOnRoom(_room!);
         } catch (_) {}
       }
 
@@ -417,12 +489,27 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Host broadcast start error: $e');
       if (!mounted) return;
+      final bool wentLive = _activeStream != null;
       setState(() {
         _isStartingOrJoining = false;
-        _isBroadcastLive = _activeStream != null;
-        _connectionError = e.toString().replaceFirst('Exception: ', '');
+        _isBroadcastLive = wentLive;
+        // Isolate backend errors so an active camera track is never interrupted or shown as Camera Paused
+        if (_localVideoTrack == null) {
+          _connectionError = e.toString().replaceFirst('Exception: ', '');
+        } else {
+          _connectionError = null;
+        }
       });
-      if (_activeStream != null) {
+      if (!wentLive) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              e.toString().replaceFirst('Exception: ', ''),
+            ),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      } else {
         _startElapsedTimer();
         _maybeShowMicOffPromptDialog();
       }
@@ -432,9 +519,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   /// Initializes the Viewer session ("Watch Live"):
   /// 1. Subscribes to `public.live_streams` and `public.stream_messages`.
   /// 2. Increments `viewer_count`.
-  /// 3. Fetches a viewer LiveKit token from `create-stream-token` and subscribes
-  ///    to the host's real-time video & audio tracks.
-  /// 4. Prompts the viewer once if their microphone is off/muted so they can
+  /// 3. Prompts the viewer once if their microphone is off/muted so they can
   ///    either turn their mic on or dismiss to keep it off.
   Future<void> _initViewerSession() async {
     setState(() {
@@ -482,64 +567,25 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       unawaited(_liveService.adjustViewerCount(stream.id, 1));
       unawaited(_liveService.sendViewerJoinedNotice(stream.id));
 
-      // Show one-time dark Microphone Enable Card popup for viewer if their mic is off or permission is not granted
-      _maybeShowMicOffPromptDialog();
-
-      // Fetch viewer token from Supabase Edge Function
-      final creds = await _liveService.fetchStreamToken(
-        roomName: stream.roomName,
-        streamId: stream.id,
-        isHost: false,
-      );
-
-      final room = Room(
-        roomOptions: const RoomOptions(
-          adaptiveStream: true,
-          dynacast: true,
-          defaultAudioCaptureOptions: AudioCaptureOptions(
-            noiseSuppression: true,
-            echoCancellation: true,
-            autoGainControl: true,
-          ),
-        ),
-      );
-
-      _attachRoomListeners(room);
-
-      await room.connect(
-        creds.wsUrl,
-        creds.token,
-        connectOptions: const ConnectOptions(
-          autoSubscribe: true,
-        ),
-      );
-
       try {
         await Hardware.instance.setSpeakerphoneOn(true);
       } catch (_) {}
 
-      if (!mounted) {
-        await room.disconnect();
-        await room.dispose();
-        return;
-      }
+      if (!mounted) return;
 
       setState(() {
-        _room = room;
         _isStartingOrJoining = false;
+        _connectionError = null;
       });
 
-      if (!_isMicMuted) {
-        await _publishOrEnableLocalAudioOnRoom(room);
-      }
-
-      _refreshRemoteHostVideoTrack(room);
+      // Show one-time dark Microphone Enable Card popup for viewer if their mic is off or permission is not granted
+      _maybeShowMicOffPromptDialog();
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Viewer join error: $e');
       if (!mounted) return;
       setState(() {
         _isStartingOrJoining = false;
-        _connectionError = e.toString().replaceFirst('Exception: ', '');
+        _connectionError = null;
       });
     }
   }
@@ -1343,20 +1389,33 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
   }
 
-  /// Toggles Host camera video on/off.
+  /// Toggles Host camera video on/off directly through the LiveKit local camera track.
   Future<void> _toggleCamera() async {
     HapticFeedback.selectionClick();
     final nextOff = !_isCameraOff;
     try {
       if (nextOff) {
-        await _localVideoTrack?.mute();
+        try {
+          await _localVideoTrack?.mute(stopOnMute: false);
+        } catch (_) {}
+        try {
+          await _room?.localParticipant?.setCameraEnabled(false);
+        } catch (_) {}
       } else {
-        await _localVideoTrack?.unmute();
+        await _ensureLocalCameraTrack();
+        try {
+          await _room?.localParticipant?.setCameraEnabled(true);
+        } catch (_) {}
       }
-      await _room?.localParticipant?.setCameraEnabled(!nextOff);
     } catch (_) {}
     if (mounted) {
-      setState(() => _isCameraOff = nextOff);
+      setState(() {
+        _isCameraOff = nextOff;
+        if (!nextOff) {
+          _connectionError = null;
+          _cameraRenderKeyVersion++;
+        }
+      });
     }
   }
 

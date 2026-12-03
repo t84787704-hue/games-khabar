@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/wallet_repository.dart';
+import '../services/image_compression_service.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
 import '../services/gamer_auth_service.dart';
@@ -1193,8 +1194,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     final picker = ImagePicker();
     final picked = await picker.pickImage(
       source: ImageSource.gallery,
-      imageQuality: 85,
-      maxWidth: 1920,
+      imageQuality: 78,
+      maxWidth: 1080,
+      maxHeight: 1080,
     );
     if (picked == null) return;
 
@@ -1226,7 +1228,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         return;
       }
 
-      final file = File(picked.path);
+      final file = await ImageCompressionService.compressPostImage(
+        File(picked.path),
+      );
       final timestamp = DateTime.now().millisecondsSinceEpoch;
       final fileName = 'tournament_${tId}_$timestamp.jpg';
 

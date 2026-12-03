@@ -27,6 +27,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../constants/gamer_theme.dart';
 import '../services/gamer_auth_service.dart';
+import '../services/image_compression_service.dart';
 import '../services/tournament_service.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/supabase_service.dart';
@@ -1256,16 +1257,24 @@ class _RoomDetailsSheetState extends State<_RoomDetailsSheet> {
   Future<void> _uploadWinScreenshot() async {
     final XFile? file = await _picker.pickImage(
       source: ImageSource.gallery,
-      imageQuality: 80,
+      maxWidth: 1080,
+      maxHeight: 1080,
+      imageQuality: 78,
     );
     if (file == null) return;
 
     setState(() => _isUploadingProof = true);
 
     try {
-      final bytes = await file.readAsBytes();
-      final ext = file.path.split('.').last;
-      final fileName = 'proof_${widget.roomId}_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final rawBytes = await file.readAsBytes();
+      final bytes = await ImageCompressionService.compressBytes(
+        rawBytes,
+        maxDimension: ImageCompressionService.postMaxDimension,
+        quality: ImageCompressionService.defaultQuality,
+        maxBytes: ImageCompressionService.postMaxBytes,
+      );
+      final fileName =
+          'proof_${widget.roomId}_${DateTime.now().millisecondsSinceEpoch}.jpg';
 
       await SupabaseService.client.storage
           .from('match_proofs')

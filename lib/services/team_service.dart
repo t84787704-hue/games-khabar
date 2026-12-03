@@ -681,7 +681,7 @@ class TeamService {
         debugPrint("[TeamService] getTeamStream error: $e");
         yield getCachedTeam(cleanId);
       }
-      await Future.delayed(const Duration(seconds: 30));
+      await Future.delayed(const Duration(seconds: 120));
     }
   }
 
@@ -707,10 +707,18 @@ class TeamService {
       }
 
       try {
-        final squadRows = await SupabaseService.client
-            .from("squad_members")
-            .select()
-            .or("user_id.eq.$userUuid,user_id.eq.$cleanUid");
+        List<dynamic> squadRows;
+        try {
+          squadRows = await SupabaseService.client
+              .from("squad_members")
+              .select("team_id, squad_id, user_id")
+              .or("user_id.eq.$userUuid,user_id.eq.$cleanUid");
+        } catch (_) {
+          squadRows = await SupabaseService.client
+              .from("squad_members")
+              .select()
+              .or("user_id.eq.$userUuid,user_id.eq.$cleanUid");
+        }
         for (final r in squadRows) {
           final tid =
               (r["team_id"] ?? r["squad_id"])?.toString().trim();
@@ -849,11 +857,17 @@ class TeamService {
       } catch (e) {
         debugPrint("[TeamService] getUserTeamsStream error: $e");
       }
-      await Future.delayed(const Duration(seconds: 30));
+      await Future.delayed(const Duration(seconds: 120));
     }
   }
 
   List<TeamModel>? _allTeamsCache;
+  DateTime? _allTeamsCacheTime;
+  static const Duration _allTeamsCacheTtl = Duration(seconds: 90);
+
+  void invalidateAllTeamsCache() {
+    _allTeamsCacheTime = null;
+  }
 
   /// Returns cached enriched teams filtered by optional [gameFilter] and [searchQuery] immediately.
   List<TeamModel>? getCachedAllTeams({
@@ -979,10 +993,18 @@ class TeamService {
       if (currentUid.isNotEmpty)
         Future(() async {
           try {
-            final mySquadRows = await SupabaseService.client
-                .from("squad_members")
-                .select()
-                .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
+            List<dynamic> mySquadRows;
+            try {
+              mySquadRows = await SupabaseService.client
+                  .from("squad_members")
+                  .select("team_id, squad_id, user_id")
+                  .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
+            } catch (_) {
+              mySquadRows = await SupabaseService.client
+                  .from("squad_members")
+                  .select()
+                  .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
+            }
             for (final r in mySquadRows) {
               final tid =
                   (r["team_id"] ?? r["squad_id"] ?? "").toString().trim();
@@ -1106,10 +1128,18 @@ class TeamService {
       if (lookupIdList.isNotEmpty)
         Future(() async {
           try {
-            final squadRows = await SupabaseService.client
-                .from("squad_members")
-                .select()
-                .inFilter("team_id", lookupIdList);
+            List<dynamic> squadRows;
+            try {
+              squadRows = await SupabaseService.client
+                  .from("squad_members")
+                  .select("team_id, squad_id, user_id")
+                  .inFilter("team_id", lookupIdList);
+            } catch (_) {
+              squadRows = await SupabaseService.client
+                  .from("squad_members")
+                  .select()
+                  .inFilter("team_id", lookupIdList);
+            }
             for (final m in squadRows) {
               final tid = (m["team_id"] ?? m["squad_id"] ?? "").toString().trim();
               final uid = (m["user_id"] ?? "").toString().trim();
@@ -1157,10 +1187,18 @@ class TeamService {
                 .map((id) => isValidUuid(id) ? id : SupabaseService.toUuid(id))
                 .toSet()
                 .toList();
-            final userRows = await SupabaseService.client
-                .from("users")
-                .select()
-                .inFilter("id", validUuidLeaderIds);
+            List<dynamic> userRows;
+            try {
+              userRows = await SupabaseService.client
+                  .from("users")
+                  .select("id, uid, username, gamer_id, game_id, display_name, avatar_url")
+                  .inFilter("id", validUuidLeaderIds);
+            } catch (_) {
+              userRows = await SupabaseService.client
+                  .from("users")
+                  .select()
+                  .inFilter("id", validUuidLeaderIds);
+            }
             for (final u in userRows) {
               final id = (u["id"] ?? "").toString().trim();
               final uid = (u["uid"] ?? "").toString().trim();
@@ -1294,6 +1332,7 @@ class TeamService {
     }).toList();
 
     _allTeamsCache = enriched;
+    _allTeamsCacheTime = DateTime.now();
 
     return _filterAndSortTeams(
       enriched,
@@ -1324,6 +1363,10 @@ class TeamService {
     );
     if (cached != null && cached.isNotEmpty) {
       yield cached;
+      if (_allTeamsCacheTime != null &&
+          DateTime.now().difference(_allTeamsCacheTime!) < _allTeamsCacheTtl) {
+        await Future.delayed(const Duration(seconds: 120));
+      }
     }
     while (true) {
       try {
@@ -1335,7 +1378,7 @@ class TeamService {
       } catch (e) {
         debugPrint("[TeamService] getTeamsStream error: $e");
       }
-      await Future.delayed(const Duration(seconds: 30));
+      await Future.delayed(const Duration(seconds: 120));
     }
   }
 

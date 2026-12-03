@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -346,7 +347,15 @@ class _SendTeamMatchChallengeDialogState extends State<SendTeamMatchChallengeDia
                       shape: BoxShape.circle,
                       border: Border.all(color: const Color(0xFFFF4655), width: 1.5),
                       image: opponent.logo.isNotEmpty
-                          ? DecorationImage(image: NetworkImage(opponent.logo), fit: BoxFit.cover)
+                          ? DecorationImage(
+                              image: CachedNetworkImageProvider(
+                                opponent.logo,
+                                cacheKey: opponent.logo,
+                                maxWidth: 140,
+                                maxHeight: 140,
+                              ),
+                              fit: BoxFit.cover,
+                            )
                           : null,
                       color: const Color(0xFF26334D),
                     ),
