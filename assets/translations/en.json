@@ -1,4 +1,7 @@
 {
+"dialog_link_game_uid_title": "Link Game UID",
+"label_select_game": "Select Game",
+"label_character_uid": "Character UID",
 "quick_shortcuts_title": "Quick Shortcuts",
 "btn_shortcut_edit_bio": "Edit Bio",
 "btn_shortcut_link_uid": "Link UID",
