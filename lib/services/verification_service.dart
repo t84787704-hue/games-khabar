@@ -1,11 +1,20 @@
 // ═══════════════════════════════════════════════════════════════════════════════
-// VERIFICATION SERVICE — Strict Anti-Inflation Rules & Admin Approval Flow
+// VERIFICATION SERVICE — Official Blue Tick Eligibility & Admin Approval Flow
 // File: lib/services/verification_service.dart
+//
+// Mandatory Blue Tick Eligibility Criteria (ALL 5 required):
+//   1. At least 50 Squads (followers in the app)
+//   2. At least 100 total posts
+//   3. At least 2,000 total likes across posts
+//   4. At least 500 comments received from other users on the user's posts
+//   5. At least 2 successful referrals
 // ═══════════════════════════════════════════════════════════════════════════════
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart';
 import '../models/gamer_user_model.dart';
+import 'coin_wallet_service.dart';
+import 'gamer_social_service.dart';
 import 'supabase_service.dart';
 
 class VerificationRequirementItem {
@@ -14,6 +23,8 @@ class VerificationRequirementItem {
   final String description;
   final String currentFormatted;
   final String targetFormatted;
+  final int currentValue;
+  final int targetValue;
   final double progress;
   final bool isMet;
   final String? missingReason;
@@ -25,11 +36,15 @@ class VerificationRequirementItem {
     required this.description,
     required this.currentFormatted,
     required this.targetFormatted,
+    this.currentValue = 0,
+    this.targetValue = 1,
     required this.progress,
     required this.isMet,
     this.missingReason,
     required this.icon,
   });
+
+  int get remainingValue => max(0, targetValue - currentValue);
 }
 
 class VerificationApplicationResult {
@@ -49,9 +64,12 @@ class VerificationApplicationResult {
 }
 
 class VerificationStats {
+  final int squadsCount;
   final int clipsCount;
   final int squadRoomsCount;
   final int likesReceived;
+  final int commentsFromOthersCount;
+  final int referralsCount;
   final int reportsCount;
   final int accountAgeDays;
   final bool isProfileComplete;
@@ -60,16 +78,21 @@ class VerificationStats {
   final bool isKdEligible;
 
   const VerificationStats({
+    this.squadsCount = 0,
     required this.clipsCount,
-    required this.squadRoomsCount,
+    this.squadRoomsCount = 0,
     required this.likesReceived,
-    required this.reportsCount,
-    required this.accountAgeDays,
-    required this.isProfileComplete,
-    required this.isGameIdLinked,
-    required this.isRankEligible,
-    required this.isKdEligible,
+    this.commentsFromOthersCount = 0,
+    this.referralsCount = 0,
+    this.reportsCount = 0,
+    this.accountAgeDays = 0,
+    this.isProfileComplete = false,
+    this.isGameIdLinked = false,
+    this.isRankEligible = false,
+    this.isKdEligible = false,
   });
+
+  int get postsCount => clipsCount;
 }
 
 class VerificationProgress {
@@ -81,6 +104,8 @@ class VerificationProgress {
   final int postsCount;
   final int likesReceived;
   final int followersCount;
+  final int commentsFromOthersCount;
+  final int referralsCount;
   final int accountAgeDays;
   final bool noReports;
   final int reportsCount;
@@ -94,28 +119,37 @@ class VerificationProgress {
     required this.postsCount,
     required this.likesReceived,
     required this.followersCount,
+    this.commentsFromOthersCount = 0,
+    this.referralsCount = 0,
     required this.accountAgeDays,
     required this.noReports,
     this.reportsCount = 0,
   });
 
+  bool get meetsSquads => followersCount >= VerificationService.requiredSquadsCount;
+  bool get meetsPosts => postsCount >= VerificationService.requiredPostsCount;
+  bool get meetsLikes => likesReceived >= VerificationService.requiredLikesCount;
+  bool get meetsComments =>
+      commentsFromOthersCount >= VerificationService.requiredCommentsCount;
+  bool get meetsReferrals =>
+      referralsCount >= VerificationService.requiredReferralsCount;
+
   bool get meetsProfileComplete => hasAvatar && hasBio;
   bool get meetsGameId => hasGameIdLinked && gameId.trim().isNotEmpty;
-  bool get meetsPosts => postsCount >= 30;
-  bool get meetsLikes => likesReceived >= 100;
   bool get meetsAccountAge => accountAgeDays >= 30;
   bool get meetsCleanRecord => noReports && reportsCount == 0;
 
   int get completedRequirementsCount {
     int count = 0;
-    if (meetsProfileComplete && meetsGameId) count++;
+    if (meetsSquads) count++;
     if (meetsPosts) count++;
     if (meetsLikes) count++;
-    if (meetsAccountAge && meetsCleanRecord) count++;
+    if (meetsComments) count++;
+    if (meetsReferrals) count++;
     return count;
   }
 
-  int get totalRequirementsCount => 6;
+  int get totalRequirementsCount => 5;
 
   double get progressFraction {
     if (isVerified) return 1.0;
@@ -123,15 +157,20 @@ class VerificationProgress {
   }
 
   bool get isFullyEligible =>
-      meetsProfileComplete &&
-      meetsGameId &&
+      meetsSquads &&
       meetsPosts &&
       meetsLikes &&
-      meetsAccountAge &&
-      meetsCleanRecord;
+      meetsComments &&
+      meetsReferrals;
 }
 
 class VerificationService {
+  static const int requiredSquadsCount = 50;
+  static const int requiredPostsCount = 100;
+  static const int requiredLikesCount = 2000;
+  static const int requiredCommentsCount = 500;
+  static const int requiredReferralsCount = 2;
+
   static final Map<String, bool> _verifiedCache = {};
 
   static bool isVerifiedCached(String userId) {
@@ -169,7 +208,7 @@ class VerificationService {
     }
   }
 
-  /// Strict Rank Check: Bronze, Silver, Gold, Platinum NOT eligible
+  /// Strict Rank Check helper preserved for compatibility
   static bool isRankEligible(String rank, {String? game}) {
     final r = rank.toLowerCase().trim();
     if (r.isEmpty) return false;
@@ -204,176 +243,163 @@ class VerificationService {
         r.contains('mythical');
   }
 
+  /// Returns the 5 mandatory Blue Tick verification requirements and their progress/status:
+  /// 1. At least 50 Squads (followers in the app)
+  /// 2. At least 100 total posts
+  /// 3. At least 2,000 total likes across posts
+  /// 4. At least 500 comments received from other users on the user's posts
+  /// 5. At least 2 successful referrals
   static List<VerificationRequirementItem> getRequirements(
     GamerUser user, {
+    int? squadsCount,
     int? clipsCount,
     int? squadRoomsCount,
     int? likesReceived,
+    int? commentsFromOthersCount,
+    int? referralsCount,
     int? reportsCount,
     int? accountAgeDays,
   }) {
-    if (user.isOwnerUser) {
-      return [
-        const VerificationRequirementItem(
-          id: 1,
-          title: 'Owner Profile',
-          description: 'Official Administrator and Founder status',
-          currentFormatted: 'Granted',
-          targetFormatted: 'Completed',
-          progress: 1.0,
-          isMet: true,
-          icon: Icons.shield_rounded,
-        ),
-      ];
-    }
+    final numFmt = NumberFormat('#,###');
 
-    final int posts = clipsCount ?? user.postsCount;
-    final int likes = likesReceived ?? user.likesReceived;
-    final int reports = reportsCount ?? user.reportsCount;
+    final int squads = max(0, squadsCount ?? user.followersCount);
+    final int posts = max(0, clipsCount ?? user.postsCount);
+    final int likes = max(0, likesReceived ?? user.likesReceived);
+    final int commentsFromOthers = max(0, commentsFromOthersCount ?? 0);
+    final int referrals = max(0, referralsCount ?? 0);
 
-    int ageDays = accountAgeDays ?? user.accountAgeDays;
-    if (ageDays <= 0) {
-      final DateTime? created = user.createdAt;
-      if (created != null) {
-        final diff = DateTime.now().difference(created).inDays;
-        ageDays = diff > 0 ? diff : 1;
-      }
-    }
+    // 1. At least 50 Squads (followers in the app)
+    final bool squadsMet = squads >= requiredSquadsCount;
+    final double squadsProgress =
+        (squads / requiredSquadsCount.toDouble()).clamp(0.0, 1.0);
+    final int squadsRemaining = max(0, requiredSquadsCount - squads);
 
-    final List<VerificationRequirementItem> items = [];
-    final activeGame = user.selectedGame.isNotEmpty
-        ? user.selectedGame
-        : (user.favoriteGame.isNotEmpty ? user.favoriteGame : 'BGMI / PUBG');
+    // 2. At least 100 total posts
+    final bool postsMet = posts >= requiredPostsCount;
+    final double postsProgress =
+        (posts / requiredPostsCount.toDouble()).clamp(0.0, 1.0);
+    final int postsRemaining = max(0, requiredPostsCount - posts);
 
-    final bool hasBio = user.bio.trim().isNotEmpty;
-    final bool hasName = user.displayName.trim().isNotEmpty;
-    final bool hasUid = user.gameId.trim().isNotEmpty;
+    // 3. At least 2,000 total likes across posts
+    final bool likesMet = likes >= requiredLikesCount;
+    final double likesProgress =
+        (likes / requiredLikesCount.toDouble()).clamp(0.0, 1.0);
+    final int likesRemaining = max(0, requiredLikesCount - likes);
 
-    int profileScore = 0;
-    if (hasBio) profileScore++;
-    if (hasName) profileScore++;
-    if (hasUid) profileScore++;
-    final double req1Progress = (profileScore / 3.0).clamp(0.0, 1.0);
-    final bool req1Met = hasBio && hasName && hasUid;
+    // 4. At least 500 comments received from other users on the user's posts
+    final bool commentsMet = commentsFromOthers >= requiredCommentsCount;
+    final double commentsProgress =
+        (commentsFromOthers / requiredCommentsCount.toDouble()).clamp(0.0, 1.0);
+    final int commentsRemaining =
+        max(0, requiredCommentsCount - commentsFromOthers);
 
-    // 1. Profile & Game UID
-    items.add(
+    // 5. At least 2 successful referrals
+    final bool referralsMet = referrals >= requiredReferralsCount;
+    final double referralsProgress =
+        (referrals / requiredReferralsCount.toDouble()).clamp(0.0, 1.0);
+    final int referralsRemaining = max(0, requiredReferralsCount - referrals);
+
+    return [
       VerificationRequirementItem(
         id: 1,
-        title: 'Profile & Game UID',
-        description: 'Complete bio, username, and connect game character ID',
-        currentFormatted: req1Met ? '$activeGame UID: ${user.gameId}' : '${(req1Progress * 100).toInt()}% Complete',
-        targetFormatted: '100% Complete',
-        progress: req1Progress,
-        isMet: req1Met,
-        missingReason: req1Met ? null : 'Link your Game UID and complete your bio',
-        icon: Icons.account_box_rounded,
+        title: '50 Squads (Followers)',
+        description: 'Build a community of at least 50 Squad members (followers) in the app',
+        currentFormatted: '${numFmt.format(squads)} / ${numFmt.format(requiredSquadsCount)} Squads',
+        targetFormatted: '${numFmt.format(requiredSquadsCount)} Squads',
+        currentValue: squads,
+        targetValue: requiredSquadsCount,
+        progress: squadsProgress,
+        isMet: squadsMet,
+        missingReason: squadsMet
+            ? null
+            : '${numFmt.format(squadsRemaining)} more Squad${squadsRemaining == 1 ? '' : 's'} (followers) needed',
+        icon: Icons.groups_rounded,
       ),
-    );
-
-    // 2. High Tier Rank (Crown / Ace / Conqueror)
-    final bool rankMet = isRankEligible(user.rank, game: activeGame) || user.isRankApproved;
-    double rankProgress = 0.1;
-    final lowerRank = user.rank.toLowerCase().trim();
-    if (rankMet) {
-      rankProgress = 1.0;
-    } else if (lowerRank.contains('diamond')) {
-      rankProgress = 0.7;
-    } else if (lowerRank.contains('platinum')) {
-      rankProgress = 0.5;
-    } else if (lowerRank.contains('gold')) {
-      rankProgress = 0.3;
-    }
-
-    items.add(
       VerificationRequirementItem(
         id: 2,
-        title: 'High-Tier Rank',
-        description: 'Reach Crown, Ace or equivalent rank in $activeGame',
-        currentFormatted: user.rank.isEmpty ? 'Unranked' : '$activeGame: ${user.rank}',
-        targetFormatted: 'Crown / Ace+',
-        progress: rankProgress,
-        isMet: rankMet,
-        missingReason: rankMet ? null : 'Rank must be Crown, Ace, or higher',
-        icon: Icons.military_tech_rounded,
+        title: '100 Total Posts',
+        description: 'Publish at least 100 total posts on your profile',
+        currentFormatted: '${numFmt.format(posts)} / ${numFmt.format(requiredPostsCount)} Posts',
+        targetFormatted: '${numFmt.format(requiredPostsCount)} Posts',
+        currentValue: posts,
+        targetValue: requiredPostsCount,
+        progress: postsProgress,
+        isMet: postsMet,
+        missingReason: postsMet
+            ? null
+            : '${numFmt.format(postsRemaining)} more post${postsRemaining == 1 ? '' : 's'} needed',
+        icon: Icons.grid_on_rounded,
       ),
-    );
-
-    // 3. Community Pictures & Posts (Target: 30)
-    final bool postsMet = posts >= 30;
-    final double req3Progress = (posts / 30.0).clamp(0.0, 1.0);
-
-    items.add(
       VerificationRequirementItem(
         id: 3,
-        title: 'Community Content',
-        description: 'Publish at least 30 gaming screenshots or posts',
-        currentFormatted: '$posts / 30 Posts',
-        targetFormatted: '30 Posts',
-        progress: req3Progress,
-        isMet: postsMet,
-        missingReason: postsMet ? null : 'Upload 30 gaming pictures/posts to qualify',
-        icon: Icons.add_photo_alternate_rounded,
-      ),
-    );
-
-    // 4. Community Engagement Likes (Target: 100+)
-    final bool likesMet = likes >= 100;
-    final double likesProgress = (likes / 100.0).clamp(0.0, 1.0);
-
-    items.add(
-      VerificationRequirementItem(
-        id: 4,
-        title: 'Player Likes Received',
-        description: 'Earn 100+ total likes on your posted gaming content',
-        currentFormatted: '$likes / 100 Likes',
-        targetFormatted: '100 Likes',
+        title: '2,000 Total Likes',
+        description: 'Earn at least 2,000 total likes across all of your posts',
+        currentFormatted: '${numFmt.format(likes)} / ${numFmt.format(requiredLikesCount)} Likes',
+        targetFormatted: '${numFmt.format(requiredLikesCount)} Likes',
+        currentValue: likes,
+        targetValue: requiredLikesCount,
         progress: likesProgress,
         isMet: likesMet,
-        missingReason: likesMet ? null : 'Requires at least 100 total likes',
+        missingReason: likesMet
+            ? null
+            : '${numFmt.format(likesRemaining)} more like${likesRemaining == 1 ? '' : 's'} needed across your posts',
         icon: Icons.favorite_rounded,
       ),
-    );
-
-    // 5. Account Age & Clean Record (Target: 30 Days + 0 Reports)
-    final bool ageMet = ageDays >= 30;
-    final bool reportsMet = reports == 0;
-    final bool req5Met = ageMet && reportsMet;
-
-    double req5Progress = (ageDays / 30.0).clamp(0.0, 1.0);
-    if (!reportsMet) req5Progress = 0.0;
-
-    items.add(
+      VerificationRequirementItem(
+        id: 4,
+        title: '500 Comments From Other Users',
+        description: 'Receive at least 500 comments from other users on your posts',
+        currentFormatted:
+            '${numFmt.format(commentsFromOthers)} / ${numFmt.format(requiredCommentsCount)} Comments',
+        targetFormatted: '${numFmt.format(requiredCommentsCount)} Comments',
+        currentValue: commentsFromOthers,
+        targetValue: requiredCommentsCount,
+        progress: commentsProgress,
+        isMet: commentsMet,
+        missingReason: commentsMet
+            ? null
+            : '${numFmt.format(commentsRemaining)} more comment${commentsRemaining == 1 ? '' : 's'} from other users needed',
+        icon: Icons.forum_rounded,
+      ),
       VerificationRequirementItem(
         id: 5,
-        title: 'Account Age & Trust',
-        description: 'Account active for at least 30 days with 0 toxicity reports',
-        currentFormatted: '$ageDays Days | $reports Reports',
-        targetFormatted: '30+ Days & 0 Reports',
-        progress: req5Progress,
-        isMet: req5Met,
-        missingReason: !ageMet ? 'Account must be at least 30 days old' : 'Reports must be 0',
-        icon: Icons.verified_user_rounded,
+        title: '2 Successful Referrals',
+        description: 'Refer at least 2 players who join using your referral code',
+        currentFormatted:
+            '${numFmt.format(referrals)} / ${numFmt.format(requiredReferralsCount)} Referrals',
+        targetFormatted: '${numFmt.format(requiredReferralsCount)} Referrals',
+        currentValue: referrals,
+        targetValue: requiredReferralsCount,
+        progress: referralsProgress,
+        isMet: referralsMet,
+        missingReason: referralsMet
+            ? null
+            : '${numFmt.format(referralsRemaining)} more successful referral${referralsRemaining == 1 ? '' : 's'} needed',
+        icon: Icons.person_add_alt_1_rounded,
       ),
-    );
-
-    return items;
+    ];
   }
 
   static bool canApplyForVerification(
     GamerUser user, {
+    int? squadsCount,
     int? clipsCount,
     int? squadRoomsCount,
     int? likesReceived,
+    int? commentsFromOthersCount,
+    int? referralsCount,
     int? reportsCount,
     int? accountAgeDays,
   }) {
     if (user.isOwnerUser) return true;
     final reqs = getRequirements(
       user,
+      squadsCount: squadsCount,
       clipsCount: clipsCount,
       squadRoomsCount: squadRoomsCount,
       likesReceived: likesReceived,
+      commentsFromOthersCount: commentsFromOthersCount,
+      referralsCount: referralsCount,
       reportsCount: reportsCount,
       accountAgeDays: accountAgeDays,
     );
@@ -381,11 +407,15 @@ class VerificationService {
   }
 
   static Future<VerificationStats> fetchLiveStats(String uid) async {
-    if (uid.isEmpty) {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) {
       return const VerificationStats(
+        squadsCount: 0,
         clipsCount: 0,
         squadRoomsCount: 0,
         likesReceived: 0,
+        commentsFromOthersCount: 0,
+        referralsCount: 0,
         reportsCount: 0,
         accountAgeDays: 0,
         isProfileComplete: false,
@@ -396,71 +426,222 @@ class VerificationService {
     }
 
     try {
+      final String targetUuid = GamerSocialService.stringToUuid(cleanUid);
+      final Set<String> userFilters = <String>{
+        'id.eq.$targetUuid',
+        'uid.eq.$cleanUid',
+        if (cleanUid.toLowerCase() == targetUuid.toLowerCase()) 'id.eq.$cleanUid',
+      };
+
       final userRow = await SupabaseService.client
           .from('users')
           .select()
-          .or('id.eq.$uid,uid.eq.$uid')
+          .or(userFilters.join(','))
           .maybeSingle();
 
-      if (userRow == null) {
-        return const VerificationStats(
-          clipsCount: 0,
-          squadRoomsCount: 0,
-          likesReceived: 0,
-          reportsCount: 0,
-          accountAgeDays: 0,
-          isProfileComplete: false,
-          isGameIdLinked: false,
-          isRankEligible: false,
-          isKdEligible: false,
-        );
+      final String targetId = (userRow?['id'] ?? targetUuid).toString().trim();
+      final String rowUid = (userRow?['uid'] ?? cleanUid).toString().trim();
+      final String username =
+          (userRow?['username'] ?? '').toString().trim().toLowerCase();
+
+      final Set<String> selfIdsLower = <String>{
+        cleanUid.toLowerCase(),
+        targetUuid.toLowerCase(),
+        if (targetId.isNotEmpty) targetId.toLowerCase(),
+        if (rowUid.isNotEmpty) rowUid.toLowerCase(),
+      };
+
+      // 1. Live Squads (followers) count
+      int squadsCount = (userRow?['followers_count'] as num?)?.toInt() ??
+          (userRow?['followersCount'] as num?)?.toInt() ??
+          0;
+      try {
+        final squadMembers = await GamerSocialService().getSquadMembers(cleanUid);
+        squadsCount = max(squadsCount, squadMembers.length);
+      } catch (_) {}
+
+      // 2. Live Posts, Likes, and Comments from Other Users
+      int postsCount = (userRow?['posts_count'] as num?)?.toInt() ??
+          (userRow?['postsCount'] as num?)?.toInt() ??
+          0;
+      int likes = (userRow?['likes_received'] as num?)?.toInt() ??
+          (userRow?['likesReceived'] as num?)?.toInt() ??
+          0;
+      int commentsFromOthersCount = 0;
+
+      try {
+        final Set<String> postAuthorIds = <String>{
+          cleanUid,
+          targetUuid,
+          if (targetId.isNotEmpty) targetId,
+          if (rowUid.isNotEmpty) rowUid,
+        };
+        final String postOrFilter =
+            postAuthorIds.map((id) => 'user_id.eq.$id').join(',');
+
+        final postsRes = await SupabaseService.client
+            .from('posts')
+            .select('id, user_id, likes_count, comments_count')
+            .or(postOrFilter);
+
+        final List<dynamic> postRows = postsRes as List<dynamic>;
+        final Set<String> postIdsSet = <String>{};
+        int sumPostLikes = 0;
+
+        for (final p in postRows) {
+          if (p is! Map) continue;
+          final pid = (p['id'] ?? '').toString().trim();
+          if (pid.isNotEmpty) {
+            postIdsSet.add(pid);
+          }
+          sumPostLikes += (p['likes_count'] as num?)?.toInt() ?? 0;
+        }
+
+        postsCount = max(postsCount, postIdsSet.length);
+        likes = max(likes, sumPostLikes);
+
+        final List<String> postIds = postIdsSet.toList();
+        if (postIds.isNotEmpty) {
+          // Query exact likes & comments in chunks of 100 post IDs
+          int exactLikesFromTable = 0;
+          final Set<String> seenOtherCommentIds = <String>{};
+          int anonymousOtherCommentsCount = 0;
+
+          for (int i = 0; i < postIds.length; i += 100) {
+            final chunk = postIds.sublist(i, min(i + 100, postIds.length));
+
+            try {
+              final lRows = await SupabaseService.client
+                  .from('likes')
+                  .select('id, post_id')
+                  .inFilter('post_id', chunk);
+              exactLikesFromTable += (lRows as List).length;
+            } catch (_) {}
+
+            try {
+              final cRows = await SupabaseService.client
+                  .from('comments')
+                  .select('id, post_id, user_id, username')
+                  .inFilter('post_id', chunk);
+              for (final c in (cRows as List)) {
+                if (c is! Map) continue;
+                final String cId = (c['id'] ?? '').toString().trim();
+                final String cUid = (c['user_id'] ?? '').toString().trim();
+                final String cUidLower = cUid.toLowerCase();
+                final String cUuidLower = cUid.isNotEmpty
+                    ? GamerSocialService.stringToUuid(cUid).toLowerCase()
+                    : '';
+                final String cUsername =
+                    (c['username'] ?? '').toString().trim().toLowerCase();
+
+                final bool isSelfComment =
+                    (cUidLower.isNotEmpty && selfIdsLower.contains(cUidLower)) ||
+                        (cUuidLower.isNotEmpty &&
+                            selfIdsLower.contains(cUuidLower)) ||
+                        (username.isNotEmpty &&
+                            cUsername.isNotEmpty &&
+                            cUsername == username);
+
+                if (!isSelfComment) {
+                  if (cId.isNotEmpty) {
+                    seenOtherCommentIds.add(cId);
+                  } else {
+                    anonymousOtherCommentsCount++;
+                  }
+                }
+              }
+            } catch (_) {}
+          }
+
+          likes = max(likes, exactLikesFromTable);
+          commentsFromOthersCount =
+              seenOtherCommentIds.length + anonymousOtherCommentsCount;
+        }
+      } catch (e) {
+        debugPrint('Error fetching posts/likes/comments for verification: $e');
       }
 
-      final targetId = userRow['id'] ?? uid;
-
-      int postsCount = 0;
+      // 3. Live Successful Referrals Count
+      int referralsCount = 0;
       try {
-        final postsRes = await SupabaseService.client
-            .from('posts')
-            .select('id')
-            .or('user_id.eq.$targetId,user_id.eq.$uid');
-        postsCount = (postsRes as List).length;
-      } catch (_) {}
+        final walletService = CoinWalletService();
+        final Set<String> referralTokens = <String>{
+          cleanUid,
+          targetUuid,
+          if (targetId.isNotEmpty) targetId,
+          if (rowUid.isNotEmpty) rowUid,
+          walletService.getReferralCode(cleanUid).toUpperCase(),
+          walletService.getReferralCode(targetUuid).toUpperCase(),
+          if (targetId.isNotEmpty)
+            walletService.getReferralCode(targetId).toUpperCase(),
+          if (username.isNotEmpty) username,
+        }..removeWhere((e) => e.trim().isEmpty);
 
-      int likes = (userRow['likes_received'] as num?)?.toInt() ?? 0;
-      try {
-        final postsRes = await SupabaseService.client
-            .from('posts')
-            .select('likes_count')
-            .or('user_id.eq.$targetId,user_id.eq.$uid');
-        int sumLikes = 0;
-        for (final p in (postsRes as List)) {
-          sumLikes += (p['likes_count'] as num?)?.toInt() ?? 0;
+        final Set<String> referredUsers = <String>{};
+
+        if (referralTokens.isNotEmpty) {
+          try {
+            final refRows = await SupabaseService.client
+                .from('users')
+                .select('id, uid, referred_by')
+                .inFilter('referred_by', referralTokens.toList());
+            for (final r in (refRows as List)) {
+              if (r is! Map) continue;
+              final rId = (r['id'] ?? r['uid'] ?? '').toString().trim().toLowerCase();
+              final rUid = (r['uid'] ?? r['id'] ?? '').toString().trim().toLowerCase();
+              if (rId.isNotEmpty &&
+                  !selfIdsLower.contains(rId) &&
+                  !selfIdsLower.contains(rUid)) {
+                referredUsers.add(rId);
+              }
+            }
+          } catch (_) {
+            // Fallback individual check by primary UID
+            try {
+              final refRes = await SupabaseService.client
+                  .from('users')
+                  .select('id')
+                  .eq('referred_by', cleanUid);
+              for (final r in (refRes as List)) {
+                if (r is! Map) continue;
+                final rId = (r['id'] ?? '').toString().trim().toLowerCase();
+                if (rId.isNotEmpty && !selfIdsLower.contains(rId)) {
+                  referredUsers.add(rId);
+                }
+              }
+            } catch (_) {}
+          }
         }
-        likes = max(likes, sumLikes);
-      } catch (_) {}
 
-      int reports = (userRow['reports_count'] as num?)?.toInt() ?? 0;
+        referralsCount = referredUsers.length;
+      } catch (e) {
+        debugPrint('Error fetching referrals for verification: $e');
+      }
+
+      final int reports = (userRow?['reports_count'] as num?)?.toInt() ?? 0;
 
       DateTime? created;
-      final raw = userRow['created_at'];
+      final raw = userRow?['created_at'];
       if (raw is String) {
         created = DateTime.tryParse(raw);
       }
-      int ageDays = created != null
+      final int ageDays = created != null
           ? DateTime.now().difference(created).inDays.clamp(0, 99999)
           : 1;
 
-      final bio = (userRow['bio'] ?? '').toString().trim();
-      final name = (userRow['display_name'] ?? '').toString().trim();
-      final gameId = (userRow['game_id'] ?? '').toString().trim();
-      final rank = (userRow['rank'] ?? '').toString().trim();
-      final kd = (userRow['kd_ratio'] as num?)?.toDouble() ?? 0.0;
+      final bio = (userRow?['bio'] ?? '').toString().trim();
+      final name = (userRow?['display_name'] ?? '').toString().trim();
+      final gameId = (userRow?['game_id'] ?? '').toString().trim();
+      final rank = (userRow?['rank'] ?? '').toString().trim();
+      final kd = (userRow?['kd_ratio'] as num?)?.toDouble() ?? 0.0;
 
       return VerificationStats(
+        squadsCount: squadsCount,
         clipsCount: postsCount,
         squadRoomsCount: 0,
         likesReceived: likes,
+        commentsFromOthersCount: commentsFromOthersCount,
+        referralsCount: referralsCount,
         reportsCount: reports,
         accountAgeDays: ageDays,
         isProfileComplete: bio.isNotEmpty && name.isNotEmpty,
@@ -471,9 +652,12 @@ class VerificationService {
     } catch (e) {
       debugPrint('Error in fetchLiveStats: $e');
       return const VerificationStats(
+        squadsCount: 0,
         clipsCount: 0,
         squadRoomsCount: 0,
         likesReceived: 0,
+        commentsFromOthersCount: 0,
+        referralsCount: 0,
         reportsCount: 0,
         accountAgeDays: 0,
         isProfileComplete: false,
@@ -484,9 +668,12 @@ class VerificationService {
     }
   }
 
-  /// Sends application to Admin Dashboard for Manual Approval
-  static Future<VerificationApplicationResult> applyForVerification(GamerUser user) async {
-    final uid = user.uid;
+  /// Sends application to Admin Dashboard for Manual Approval ONLY when all 5 criteria are met
+  static Future<VerificationApplicationResult> applyForVerification(
+    GamerUser user, {
+    VerificationStats? stats,
+  }) async {
+    final uid = user.uid.trim();
     if (uid.isEmpty) {
       return const VerificationApplicationResult(
         success: false,
@@ -517,6 +704,31 @@ class VerificationService {
         );
       }
 
+      // Enforce all 5 mandatory requirements before submitting application
+      final VerificationStats liveStats = stats ?? await fetchLiveStats(uid);
+      final reqs = getRequirements(
+        user,
+        squadsCount: liveStats.squadsCount,
+        clipsCount: liveStats.clipsCount,
+        likesReceived: liveStats.likesReceived,
+        commentsFromOthersCount: liveStats.commentsFromOthersCount,
+        referralsCount: liveStats.referralsCount,
+      );
+      final missing = reqs
+          .where((r) => !r.isMet)
+          .map((r) => r.missingReason ?? r.title)
+          .toList();
+
+      if (missing.isNotEmpty) {
+        return VerificationApplicationResult(
+          success: false,
+          status: user.verificationStatus,
+          isVerified: false,
+          message: 'Complete all 5 requirements before applying: ${missing.first}',
+          missingRequirements: missing,
+        );
+      }
+
       // Mark user as Pending Review for Admin
       await SupabaseService.client.from('users').update({
         'is_verified': false,
@@ -531,7 +743,8 @@ class VerificationService {
         success: true,
         status: 'pending',
         isVerified: false,
-        message: 'Aapki application Admin review ke liye submit ho chuki hai!',
+        message:
+            'Your Blue Tick Verification application has been submitted for Admin review!',
       );
     } catch (e) {
       debugPrint('Error applying for verification: $e');

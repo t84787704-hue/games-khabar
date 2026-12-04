@@ -38,6 +38,7 @@ import 'followers_following_screen.dart';
 import 'gamer_auth_screen.dart';
 import 'gamer_chat_screen.dart';
 import 'profile_screen.dart';
+import 'verification_screen.dart';
 
 class GamerProfileScreen extends StatefulWidget {
   final String? userId;
@@ -3393,7 +3394,42 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               },
                             ),
 
-                          // 5. Squad Invite Code (Private: Shown only on own profile `isMe == true`)
+                          // 5. Blue Tick Verification Progress & Eligibility (Own Profile)
+                          if (isMe)
+                            _buildAboutTile(
+                              icon: Icons.verified_rounded,
+                              iconColor: const Color(0xFF1877F2),
+                              title: user.hasBlueTick
+                                  ? 'Blue Tick Verification (Verified ✓)'
+                                  : (user.isPendingVerification
+                                      ? 'Blue Tick Verification (Under Review)'
+                                      : 'Blue Tick Verification'),
+                              subtitle: user.hasBlueTick
+                                  ? 'Official Verified Gamer Badge Active'
+                                  : '50 Squads • 100 Posts • 2,000 Likes • 500 Comments • 2 Referrals',
+                              trailing: Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  color: ThemeService.cardSecondary,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Icon(
+                                  Icons.arrow_forward_ios_rounded,
+                                  size: 14,
+                                  color: Color(0xFF1877F2),
+                                ),
+                              ),
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => VerificationScreen(user: user),
+                                  ),
+                                );
+                              },
+                            ),
+
+                          // 6. Squad Invite Code (Private: Shown only on own profile `isMe == true`)
                           if (isMe)
                             _buildAboutTile(
                               icon: Icons.group_add_rounded,

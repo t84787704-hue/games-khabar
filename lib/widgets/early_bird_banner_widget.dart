@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import '../models/gamer_user_model.dart';
+import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
+import '../services/verification_service.dart';
 import '../screens/verification_screen.dart';
 
 class EarlyBirdBannerWidget extends StatefulWidget {
@@ -13,8 +16,8 @@ class EarlyBirdBannerWidget extends StatefulWidget {
 
 class _EarlyBirdBannerWidgetState extends State<EarlyBirdBannerWidget> {
   bool _isVisible = false;
-  int _userRankNumber = 0;
-  int _referralCount = 0;
+  int _completedCount = 0;
+  int _totalCount = 5;
 
   @override
   void initState() {
@@ -26,16 +29,14 @@ class _EarlyBirdBannerWidgetState extends State<EarlyBirdBannerWidget> {
     if (widget.userId.isEmpty) return;
 
     try {
-      // 1. User ka record check karein
       final userRes = await SupabaseService.client
           .from('users')
-          .select('created_at, is_verified, blue_tick_status, verification_status')
+          .select('id, uid, username, display_name, followers_count, posts_count, likes_received, is_verified, blue_tick_status, verification_status')
           .or('id.eq.${widget.userId},uid.eq.${widget.userId}')
           .maybeSingle();
 
       if (userRes == null) return;
 
-      // 2. RULE 1: Jis user ke paas Blue Tick aa chuka hai, use KABHI na dikhayein
       final bool isAlreadyVerified = userRes['is_verified'] == true ||
           (userRes['blue_tick_status']?.toString().toLowerCase() == 'approved') ||
           (userRes['verification_status']?.toString().toLowerCase() == 'verified');
@@ -45,45 +46,31 @@ class _EarlyBirdBannerWidgetState extends State<EarlyBirdBannerWidget> {
         return;
       }
 
-      // 3. RULE 2: Registration rank check karein
-      final createdAt = userRes['created_at'];
-      if (createdAt != null) {
-        final countRes = await SupabaseService.client
-            .from('users')
-            .select('id')
-            .lte('created_at', createdAt)
-            .count();
+      final stats = await VerificationService.fetchLiveStats(widget.userId);
+      final gamer = GamerAuthService().currentGamer ??
+          GamerUser.fromMap(Map<String, dynamic>.from(userRes), widget.userId);
+      final reqs = VerificationService.getRequirements(
+        gamer,
+        squadsCount: stats.squadsCount,
+        clipsCount: stats.clipsCount,
+        likesReceived: stats.likesReceived,
+        commentsFromOthersCount: stats.commentsFromOthersCount,
+        referralsCount: stats.referralsCount,
+      );
 
-        _userRankNumber = countRes.count;
-
-        // RULE 3: Sirf shuru ke 1200 users ke liye show hoga
-        if (_userRankNumber <= 1200) {
-          // Referrals count nikal lein
-          final refRes = await SupabaseService.client
-              .from('users')
-              .select('id')
-              .eq('referred_by', widget.userId)
-              .count();
-
-          _referralCount = refRes.count;
-
-          if (mounted) {
-            setState(() {
-              _isVisible = true;
-            });
-          }
-        } else {
-          // 1200 ke baad walo ko bilkul na dikhayein
-          if (mounted) setState(() => _isVisible = false);
-        }
+      if (mounted) {
+        setState(() {
+          _completedCount = reqs.where((r) => r.isMet).length;
+          _totalCount = reqs.length;
+          _isVisible = true;
+        });
       }
     } catch (e) {
-      debugPrint('[EarlyBirdBanner] Error: $e');
+      debugPrint('[BlueTickBanner] Error: $e');
     }
   }
 
   void _dismissBanner() {
-    // SharedPreferences mein save nahi karega, sirf is waqt ke liye screen se chhupega
     if (mounted) {
       setState(() => _isVisible = false);
     }
@@ -92,6 +79,8 @@ class _EarlyBirdBannerWidgetState extends State<EarlyBirdBannerWidget> {
   @override
   Widget build(BuildContext context) {
     if (!_isVisible) return const SizedBox.shrink();
+
+    final bool isAllDone = _completedCount >= _totalCount && _totalCount > 0;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -103,10 +92,15 @@ class _EarlyBirdBannerWidgetState extends State<EarlyBirdBannerWidget> {
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF00FF88).withOpacity(0.55), width: 1.2),
+        border: Border.all(
+          color: (isAllDone ? const Color(0xFF00FF88) : const Color(0xFF1877F2))
+              .withOpacity(0.6),
+          width: 1.2,
+        ),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF00FF88).withOpacity(0.12),
+            color: (isAllDone ? const Color(0xFF00FF88) : const Color(0xFF1877F2))
+                .withOpacity(0.14),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),
@@ -118,24 +112,24 @@ class _EarlyBirdBannerWidgetState extends State<EarlyBirdBannerWidget> {
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: const Color(0xFF00FF88).withOpacity(0.18),
+              color: (isAllDone ? const Color(0xFF00FF88) : const Color(0xFF1877F2))
+                  .withOpacity(0.18),
               shape: BoxShape.circle,
             ),
-            child: const Icon(
-              Icons.stars_rounded,
-              color: Color(0xFF00FF88),
+            child: Icon(
+              Icons.verified_rounded,
+              color: isAllDone ? const Color(0xFF00FF88) : const Color(0xFF38BDF8),
               size: 24,
             ),
           ),
           const SizedBox(width: 12),
-
           Expanded(
             child: InkWell(
               onTap: () {
                 Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const VerificationScreen()),
-                );
+                ).then((_) => _checkEligibility());
               },
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -143,16 +137,18 @@ class _EarlyBirdBannerWidgetState extends State<EarlyBirdBannerWidget> {
                 children: [
                   Row(
                     children: [
-                      const Text(
-                        'VIP Early Bird Member! ',
+                      Text(
+                        'Blue Tick Verification ',
                         style: TextStyle(
-                          color: Color(0xFF00FF88),
+                          color: isAllDone
+                              ? const Color(0xFF00FF88)
+                              : const Color(0xFF38BDF8),
                           fontWeight: FontWeight.w900,
                           fontSize: 13,
                         ),
                       ),
                       Text(
-                        '(#$_userRankNumber)',
+                        '($_completedCount/$_totalCount Completed)',
                         style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 11,
@@ -162,29 +158,20 @@ class _EarlyBirdBannerWidgetState extends State<EarlyBirdBannerWidget> {
                     ],
                   ),
                   const SizedBox(height: 3),
-                  RichText(
-                    text: TextSpan(
-                      style: const TextStyle(color: Colors.white, fontSize: 11.5, height: 1.35),
-                      children: [
-                        const TextSpan(text: 'Aap hamare pehle 1200 users mein shamil hain! Sirf '),
-                        TextSpan(
-                          text: '2 accounts join karwa kar',
-                          style: TextStyle(
-                            color: Colors.amber.shade300,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        TextSpan(
-                          text: ' Blue Tick unlock karein (${_referralCount}/2 Done) 🔥',
-                        ),
-                      ],
+                  Text(
+                    isAllDone
+                        ? 'All 5 requirements met! Tap to submit your Blue Tick Verification application.'
+                        : 'Requires 50 Squads, 100 Posts, 2,000 Likes, 500 Comments from others & 2 Referrals. Tap to track progress →',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.3,
+                      height: 1.35,
                     ),
                   ),
                 ],
               ),
             ),
           ),
-
           IconButton(
             icon: const Icon(Icons.close_rounded, color: Colors.white60, size: 20),
             padding: EdgeInsets.zero,

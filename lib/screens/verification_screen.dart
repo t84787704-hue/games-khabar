@@ -1,14 +1,22 @@
 // ===============================================================================
-// VERIFICATION SCREEN — Strict Rules & Early Bird 1200 VIP Tier
+// VERIFICATION SCREEN — Official Blue Tick Eligibility & Progress Tracker
 // File: lib/screens/verification_screen.dart
+//
+// Mandatory Eligibility Criteria (All 5 required to qualify & apply):
+//   1. At least 50 Squads (followers in the app)
+//   2. At least 100 total posts
+//   3. At least 2,000 total likes across posts
+//   4. At least 500 comments received from other users on the user's posts
+//   5. At least 2 successful referrals
 // ===============================================================================
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:easy_localization/easy_localization.dart';
 import '../models/gamer_user_model.dart';
+import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/verification_service.dart';
-import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import 'create_gamer_id_screen.dart';
 import 'create_post_screen.dart';
@@ -28,10 +36,6 @@ class _VerificationScreenState extends State<VerificationScreen> {
   VerificationStats? _liveStats;
   GamerUser? _currentUser;
 
-  bool _isEarlyBirdUser = false;
-  int _userRegistrationRank = 0;
-  int _referralCount = 0;
-
   @override
   void initState() {
     super.initState();
@@ -46,7 +50,6 @@ class _VerificationScreenState extends State<VerificationScreen> {
       if (uid.isNotEmpty) {
         final stats = await VerificationService.fetchLiveStats(uid);
         final freshestUser = await _authService.fetchUserProfile(uid);
-        await _checkEarlyBirdStatus(uid);
 
         if (mounted) {
           setState(() {
@@ -62,64 +65,36 @@ class _VerificationScreenState extends State<VerificationScreen> {
     }
   }
 
-  Future<void> _checkEarlyBirdStatus(String uid) async {
-    try {
-      final userRes = await SupabaseService.client
-          .from('users')
-          .select('created_at, referred_by')
-          .or('id.eq.$uid,uid.eq.$uid')
-          .maybeSingle();
-
-      if (userRes != null && userRes['created_at'] != null) {
-        final userCreatedAt = userRes['created_at'];
-
-        final countRes = await SupabaseService.client
-            .from('users')
-            .select('id')
-            .lte('created_at', userCreatedAt)
-            .count();
-
-        _userRegistrationRank = countRes.count;
-        _isEarlyBirdUser = _userRegistrationRank <= 1200;
-      }
-
-      final refRes = await SupabaseService.client
-          .from('users')
-          .select('id')
-          .eq('referred_by', uid)
-          .count();
-
-      _referralCount = refRes.count;
-    } catch (e) {
-      debugPrint('Error checking early bird/referral status: $e');
-    }
-  }
-
   Future<void> _handleApply(GamerUser user) async {
-    bool canApply = false;
-
-    if (_isEarlyBirdUser) {
-      canApply = _referralCount >= 2;
-    } else {
-      final standardMet = VerificationService.canApplyForVerification(
-        user,
-        clipsCount: _liveStats?.clipsCount,
-        squadRoomsCount: _liveStats?.squadRoomsCount,
-        likesReceived: _liveStats?.likesReceived,
-        reportsCount: _liveStats?.reportsCount,
-        accountAgeDays: _liveStats?.accountAgeDays,
-      );
-      canApply = standardMet && (_referralCount >= 2);
-    }
+    final bool canApply = VerificationService.canApplyForVerification(
+      user,
+      squadsCount: _liveStats?.squadsCount,
+      clipsCount: _liveStats?.clipsCount,
+      likesReceived: _liveStats?.likesReceived,
+      commentsFromOthersCount: _liveStats?.commentsFromOthersCount,
+      referralsCount: _liveStats?.referralsCount,
+    );
 
     if (!canApply) {
+      final reqs = VerificationService.getRequirements(
+        user,
+        squadsCount: _liveStats?.squadsCount,
+        clipsCount: _liveStats?.clipsCount,
+        likesReceived: _liveStats?.likesReceived,
+        commentsFromOthersCount: _liveStats?.commentsFromOthersCount,
+        referralsCount: _liveStats?.referralsCount,
+      );
+      final remaining = reqs
+          .where((r) => !r.isMet)
+          .map((r) => r.missingReason ?? r.title)
+          .toList();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: const Color(0xFFFF4655),
           content: Text(
-            _isEarlyBirdUser
-                ? 'snack_early_bird_referral_req'.tr(namedArgs: {'current': '$_referralCount'})
-                : 'snack_standard_requirements_req'.tr(),
+            remaining.isNotEmpty
+                ? 'Complete remaining criteria to apply: ${remaining.first}'
+                : 'Complete all 5 Blue Tick requirements before applying.',
           ),
         ),
       );
@@ -129,26 +104,49 @@ class _VerificationScreenState extends State<VerificationScreen> {
     setState(() => _isSubmitting = true);
 
     try {
-      await VerificationService.setPendingUnderReview(user.uid);
-      if (mounted) {
-        setState(() {
-          _currentUser = user.copyWith(verificationStatus: 'pending', isVerified: false);
-        });
-      }
-
-      await Future.delayed(const Duration(milliseconds: 800));
-      final result = await VerificationService.applyForVerification(user);
+      final result = await VerificationService.applyForVerification(
+        user,
+        stats: _liveStats,
+      );
 
       if (!mounted) return;
       if (result.success && result.isVerified) {
         final verifiedUser = await _authService.fetchUserProfile(user.uid);
         setState(() {
-          _currentUser = verifiedUser ?? user.copyWith(verificationStatus: 'verified', isVerified: true);
+          _currentUser = verifiedUser ??
+              user.copyWith(
+                verificationStatus: 'verified',
+                blueTickStatus: 'approved',
+                isVerified: true,
+                isBlueTickVerified: true,
+              );
         });
         _showVerifiedCelebrationDialog();
+      } else if (result.success) {
+        final updatedUser = await _authService.fetchUserProfile(user.uid);
+        setState(() {
+          _currentUser = updatedUser ??
+              user.copyWith(
+                verificationStatus: 'pending',
+                blueTickStatus: 'pending',
+                isVerified: false,
+              );
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: const Color(0xFF1877F2),
+            content: Text(
+              result.message,
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(backgroundColor: const Color(0xFFFF4655), content: Text(result.message)),
+          SnackBar(
+            backgroundColor: const Color(0xFFFF4655),
+            content: Text(result.message),
+          ),
         );
       }
     } catch (e) {
@@ -181,7 +179,11 @@ class _VerificationScreenState extends State<VerificationScreen> {
             const SizedBox(height: 16),
             Text(
               'dialog_verified_celebration_title'.tr(),
-              style: TextStyle(color: ThemeService.textPrimary, fontSize: 20, fontWeight: FontWeight.w900),
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+              ),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 8),
@@ -214,8 +216,17 @@ class _VerificationScreenState extends State<VerificationScreen> {
   }
 
   void _showLinkGameUidDialog(GamerUser user) {
-    String selectedGame = user.selectedGame.isNotEmpty ? user.selectedGame : (user.favoriteGame.isNotEmpty ? user.favoriteGame : 'BGMI');
-    final supportedGames = ['BGMI', 'PUBG Mobile', 'Free Fire', 'COD Mobile', 'Valorant', 'Other'];
+    String selectedGame = user.selectedGame.isNotEmpty
+        ? user.selectedGame
+        : (user.favoriteGame.isNotEmpty ? user.favoriteGame : 'BGMI');
+    final supportedGames = [
+      'BGMI',
+      'PUBG Mobile',
+      'Free Fire',
+      'COD Mobile',
+      'Valorant',
+      'Other'
+    ];
     if (!supportedGames.contains(selectedGame)) selectedGame = 'Other';
     final controller = TextEditingController(text: user.gameId);
 
@@ -227,7 +238,11 @@ class _VerificationScreenState extends State<VerificationScreen> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Text(
             'dialog_link_game_uid_title'.tr(),
-            style: TextStyle(color: ThemeService.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
+            style: TextStyle(
+              color: ThemeService.textPrimary,
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+            ),
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -240,7 +255,14 @@ class _VerificationScreenState extends State<VerificationScreen> {
                   labelText: 'label_select_game'.tr(),
                   labelStyle: TextStyle(color: ThemeService.textSecondary),
                 ),
-                items: supportedGames.map((g) => DropdownMenuItem(value: g, child: Text(g, style: TextStyle(color: ThemeService.textPrimary)))).toList(),
+                items: supportedGames
+                    .map(
+                      (g) => DropdownMenuItem(
+                        value: g,
+                        child: Text(g, style: TextStyle(color: ThemeService.textPrimary)),
+                      ),
+                    )
+                    .toList(),
                 onChanged: (v) {
                   if (v != null) setDlgState(() => selectedGame = v);
                 },
@@ -272,61 +294,16 @@ class _VerificationScreenState extends State<VerificationScreen> {
                 final val = controller.text.trim();
                 if (val.isNotEmpty) {
                   Navigator.pop(ctx);
-                  await VerificationService.linkGameId(userId: user.uid, gameId: val, gameName: selectedGame);
+                  await VerificationService.linkGameId(
+                    userId: user.uid,
+                    gameId: val,
+                    gameName: selectedGame,
+                  );
                   _refreshData();
                 }
               },
               child: Text(
                 'save'.tr(),
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showQuickRankKdDialog(GamerUser user) {
-    String selectedGame = user.selectedGame.isNotEmpty ? user.selectedGame : (user.favoriteGame.isNotEmpty ? user.favoriteGame : 'BGMI');
-    String selectedRank = user.rank.isEmpty ? 'Ace' : user.rank;
-    final ranksList = ['Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Crown', 'Ace', 'Ace Master', 'Ace Dominator', 'Conqueror', 'Heroic', 'Grandmaster', 'Legendary', 'Immortal'];
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: ThemeService.card,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text(
-            'dialog_rank_in_game_title'.tr(args: [selectedGame]),
-            style: TextStyle(color: ThemeService.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
-          ),
-          content: DropdownButtonFormField<String>(
-            value: ranksList.contains(selectedRank) ? selectedRank : ranksList.first,
-            dropdownColor: ThemeService.card,
-            items: ranksList.map((r) => DropdownMenuItem(value: r, child: Text(r, style: TextStyle(color: ThemeService.textPrimary)))).toList(),
-            onChanged: (v) {
-              if (v != null) setDlgState(() => selectedRank = v);
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(
-                'cancel'.tr(),
-                style: TextStyle(color: ThemeService.textSecondary),
-              ),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00)),
-              onPressed: () async {
-                Navigator.pop(ctx);
-                await _authService.updateProfile(rank: selectedRank);
-                _refreshData();
-              },
-              child: Text(
-                'btn_update'.tr(),
                 style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
               ),
             ),
@@ -342,7 +319,9 @@ class _VerificationScreenState extends State<VerificationScreen> {
       valueListenable: ThemeService.themeModeNotifier,
       builder: (context, _, __) {
         return StreamBuilder<GamerUser?>(
-          stream: _authService.userProfileStream(_currentUser?.uid ?? _authService.currentUid ?? ''),
+          stream: _authService.userProfileStream(
+            _currentUser?.uid ?? _authService.currentUid ?? '',
+          ),
           builder: (context, snapshot) {
             final user = snapshot.data ?? _currentUser;
 
@@ -352,7 +331,11 @@ class _VerificationScreenState extends State<VerificationScreen> {
                 backgroundColor: ThemeService.appBarBg,
                 elevation: ThemeService.isDarkMode ? 0 : 1,
                 leading: IconButton(
-                  icon: Icon(Icons.arrow_back_ios_new_rounded, color: ThemeService.textPrimary, size: 20),
+                  icon: Icon(
+                    Icons.arrow_back_ios_new_rounded,
+                    color: ThemeService.textPrimary,
+                    size: 20,
+                  ),
                   onPressed: () => Navigator.pop(context),
                 ),
                 title: Row(
@@ -362,7 +345,11 @@ class _VerificationScreenState extends State<VerificationScreen> {
                     Expanded(
                       child: Text(
                         'title_blue_tick_verification'.tr(),
-                        style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17, color: ThemeService.textPrimary),
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 17,
+                          color: ThemeService.textPrimary,
+                        ),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -391,21 +378,25 @@ class _VerificationScreenState extends State<VerificationScreen> {
   Widget _buildBody(GamerUser user) {
     final reqs = VerificationService.getRequirements(
       user,
+      squadsCount: _liveStats?.squadsCount,
       clipsCount: _liveStats?.clipsCount,
-      squadRoomsCount: _liveStats?.squadRoomsCount,
       likesReceived: _liveStats?.likesReceived,
-      reportsCount: _liveStats?.reportsCount,
-      accountAgeDays: _liveStats?.accountAgeDays,
+      commentsFromOthersCount: _liveStats?.commentsFromOthersCount,
+      referralsCount: _liveStats?.referralsCount,
     );
 
-    final bool isVerified = user.isVerified || user.verificationStatus == 'verified';
-    final bool isPending = user.verificationStatus == 'pending' && !isVerified;
+    final bool isVerified = user.isVerified ||
+        user.verificationStatus == 'verified' ||
+        user.blueTickStatus == 'approved' ||
+        user.hasBlueTick;
+    final bool isPending =
+        (user.verificationStatus == 'pending' || user.blueTickStatus == 'pending') &&
+            !isVerified;
 
-    final bool referralMet = _referralCount >= 2;
-    final int metCount = reqs.where((r) => r.isMet).length + (referralMet ? 1 : 0);
-    final int totalCount = reqs.length + 1;
-
-    final bool allMet = _isEarlyBirdUser ? referralMet : (metCount == totalCount);
+    final int metCount = reqs.where((r) => r.isMet).length;
+    final int totalCount = reqs.length;
+    final int remainingCount = (totalCount - metCount).clamp(0, totalCount);
+    final bool allMet = user.isOwnerUser || (metCount == totalCount && totalCount > 0);
 
     return RefreshIndicator(
       onRefresh: _refreshData,
@@ -417,191 +408,85 @@ class _VerificationScreenState extends State<VerificationScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildStatusHeaderCard(user, isVerified: isVerified, isPending: isPending, metCount: metCount, totalCount: totalCount),
-            const SizedBox(height: 16),
+            _buildStatusHeaderCard(
+              user,
+              isVerified: isVerified,
+              isPending: isPending,
+              metCount: metCount,
+              totalCount: totalCount,
+              remainingCount: remainingCount,
+            ),
+            const SizedBox(height: 18),
 
-            if (!isVerified) ...[
-              _buildEarlyBirdOfferCard(),
-              const SizedBox(height: 18),
-            ],
-
-            _buildReferralRequirementCard(referralMet),
-            const SizedBox(height: 16),
-
-            if (!_isEarlyBirdUser) ...[
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'mandatory_requirements_title'.tr(),
-                    style: TextStyle(color: ThemeService.textSecondary, fontSize: 12, fontWeight: FontWeight.w900),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: allMet ? const Color(0xFF00FF88).withOpacity(0.15) : ThemeService.cardSecondary,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: allMet ? const Color(0xFF00FF88) : ThemeService.border),
-                    ),
-                    child: Text(
-                      '$metCount / $totalCount Met',
-                      style: TextStyle(
-                        color: allMet ? const Color(0xFF00FF88) : ThemeService.textSecondary,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 12,
-                      ),
+            // Section Header: 5 Mandatory Requirements
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    'BLUE TICK ELIGIBILITY REQUIREMENTS (ALL 5 REQUIRED)',
+                    style: TextStyle(
+                      color: ThemeService.textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.4,
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              ...reqs.map((item) => _buildRequirementCard(item, user)),
-            ],
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: allMet
+                        ? const Color(0xFF00FF88).withOpacity(0.15)
+                        : ThemeService.cardSecondary,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: allMet ? const Color(0xFF00FF88) : ThemeService.border,
+                    ),
+                  ),
+                  child: Text(
+                    '$metCount / $totalCount Completed',
+                    style: TextStyle(
+                      color: allMet ? const Color(0xFF00FF88) : ThemeService.textPrimary,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
 
-            const SizedBox(height: 24),
+            ...reqs.map((item) => _buildRequirementCard(item, user)),
 
-            _buildBottomAction(user, allMet: allMet, isVerified: isVerified, isPending: isPending),
+            const SizedBox(height: 20),
+
+            _buildBottomAction(
+              user,
+              allMet: allMet,
+              isVerified: isVerified,
+              isPending: isPending,
+              remainingCount: remainingCount,
+            ),
 
             const SizedBox(height: 16),
 
-            if (!isVerified && !_isEarlyBirdUser) _buildQuickActionShortcuts(user),
+            if (!isVerified) _buildQuickActionShortcuts(user),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildEarlyBirdOfferCard() {
-    final isDark = ThemeService.isDarkMode;
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: _isEarlyBirdUser
-            ? (isDark ? const Color(0xFF1E2818) : const Color(0xFFEFFDEB))
-            : (isDark ? const Color(0xFF221C18) : const Color(0xFFFFF8F0)),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: _isEarlyBirdUser ? const Color(0xFF00FF88) : const Color(0xFFFF8A00),
-          width: 1.5,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                _isEarlyBirdUser ? Icons.stars_rounded : Icons.info_outline_rounded,
-                color: _isEarlyBirdUser ? const Color(0xFF00FF88) : const Color(0xFFFF8A00),
-                size: 24,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  _isEarlyBirdUser
-                      ? 'early_bird_vip_tier_title'.tr()
-                      : 'early_bird_quota_ended_title'.tr(),
-                  style: TextStyle(
-                    color: _isEarlyBirdUser ? const Color(0xFF00FF88) : const Color(0xFFFF8A00),
-                    fontWeight: FontWeight.w900,
-                    fontSize: 15,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            _isEarlyBirdUser
-                ? 'early_bird_vip_tier_desc'.tr(namedArgs: {'rank': '$_userRegistrationRank'})
-                : 'early_bird_quota_ended_desc'.tr(),
-            style: TextStyle(color: ThemeService.textPrimary, fontSize: 12.5, height: 1.4),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildReferralRequirementCard(bool isMet) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: ThemeService.card,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isMet ? const Color(0xFF00FF88).withOpacity(0.5) : const Color(0xFFFF4655).withOpacity(0.4),
-          width: 1.2,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.people_alt_rounded,
-                color: isMet ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
-                size: 20,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'invite_refer_two_gamers_title'.tr(),
-                      style: TextStyle(color: ThemeService.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w900),
-                    ),
-                    Text(
-                      'invite_refer_two_gamers_desc'.tr(),
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                isMet ? Icons.check_circle_rounded : Icons.cancel_rounded,
-                color: isMet ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
-                size: 20,
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: (_referralCount / 2).clamp(0.0, 1.0),
-              minHeight: 5,
-              backgroundColor: ThemeService.cardSecondary,
-              valueColor: AlwaysStoppedAnimation<Color>(isMet ? const Color(0xFF00FF88) : const Color(0xFFFF6B00)),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'joined_count_label'.tr(namedArgs: {'count': '$_referralCount'}),
-                style: TextStyle(
-                  color: isMet ? const Color(0xFF00FF88) : ThemeService.textPrimary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              Text(
-                'target_referrals_label'.tr(),
-                style: const TextStyle(color: Color(0xFF65676B), fontSize: 10.5),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStatusHeaderCard(GamerUser user, {required bool isVerified, required bool isPending, required int metCount, required int totalCount}) {
+  Widget _buildStatusHeaderCard(
+    GamerUser user, {
+    required bool isVerified,
+    required bool isPending,
+    required int metCount,
+    required int totalCount,
+    required int remainingCount,
+  }) {
     if (user.isOwnerUser) {
       return Container(
         width: double.infinity,
@@ -615,9 +500,19 @@ class _VerificationScreenState extends State<VerificationScreen> {
           children: [
             const Icon(Icons.workspace_premium_rounded, color: Color(0xFFFFD700), size: 40),
             const SizedBox(height: 8),
-            Text('owner_creator_badge'.tr(), style: const TextStyle(color: Color(0xFFFFD700), fontSize: 18, fontWeight: FontWeight.w900)),
+            Text(
+              'owner_creator_badge'.tr(),
+              style: const TextStyle(
+                color: Color(0xFFFFD700),
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
             const SizedBox(height: 4),
-            Text('owner_creator_desc'.tr(), style: TextStyle(color: ThemeService.textPrimary, fontSize: 13)),
+            Text(
+              'owner_creator_desc'.tr(),
+              style: TextStyle(color: ThemeService.textPrimary, fontSize: 13),
+            ),
           ],
         ),
       );
@@ -638,7 +533,11 @@ class _VerificationScreenState extends State<VerificationScreen> {
             const SizedBox(height: 8),
             Text(
               'status_verified_blue_tick'.tr(),
-              style: TextStyle(color: ThemeService.textPrimary, fontSize: 18, fontWeight: FontWeight.w900),
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+              ),
             ),
             const SizedBox(height: 4),
             Text(
@@ -666,7 +565,11 @@ class _VerificationScreenState extends State<VerificationScreen> {
             const SizedBox(height: 8),
             Text(
               'status_under_review_24h'.tr(),
-              style: TextStyle(color: ThemeService.textPrimary, fontSize: 18, fontWeight: FontWeight.w900),
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+              ),
             ),
             const SizedBox(height: 4),
             Text(
@@ -679,20 +582,29 @@ class _VerificationScreenState extends State<VerificationScreen> {
       );
     }
 
+    final double overallProgress =
+        totalCount > 0 ? (metCount / totalCount.toDouble()).clamp(0.0, 1.0) : 0.0;
+    final bool allCompleted = metCount == totalCount && totalCount > 0;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: ThemeService.card,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: ThemeService.border),
+        border: Border.all(
+          color: allCompleted
+              ? const Color(0xFF00FF88).withOpacity(0.6)
+              : const Color(0xFF1877F2).withOpacity(0.45),
+          width: 1.3,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.verified, color: Color(0xFF1877F2), size: 26),
+              const Icon(Icons.verified, color: Color(0xFF1877F2), size: 28),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -700,13 +612,22 @@ class _VerificationScreenState extends State<VerificationScreen> {
                   children: [
                     Text(
                       'get_official_blue_tick_title'.tr(),
-                      style: TextStyle(color: ThemeService.textPrimary, fontSize: 16, fontWeight: FontWeight.w900),
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
-                      _isEarlyBirdUser
-                          ? 'vip_two_referrals_needed_sub'.tr()
-                          : 'meet_all_requirements_sub'.tr(),
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11),
+                      allCompleted
+                          ? 'All 5 requirements completed! You now qualify to apply for Blue Tick verification.'
+                          : 'Qualify by completing all 5 milestones: 50 Squads, 100 Posts, 2,000 Likes, 500 Comments from others, and 2 Referrals.',
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11.5,
+                        height: 1.35,
+                      ),
                     ),
                   ],
                 ),
@@ -717,33 +638,91 @@ class _VerificationScreenState extends State<VerificationScreen> {
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: LinearProgressIndicator(
-              value: _isEarlyBirdUser
-                  ? (_referralCount / 2).clamp(0.0, 1.0)
-                  : (totalCount > 0 ? metCount / totalCount : 0.0),
+              value: overallProgress,
               minHeight: 7,
               backgroundColor: ThemeService.cardSecondary,
               valueColor: AlwaysStoppedAnimation<Color>(
-                (_isEarlyBirdUser ? _referralCount >= 2 : metCount == totalCount)
-                    ? const Color(0xFF00FF88)
-                    : const Color(0xFF1877F2),
+                allCompleted ? const Color(0xFF00FF88) : const Color(0xFF1877F2),
               ),
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 10),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                _isEarlyBirdUser
-                    ? 'referrals_progress_label'.tr(namedArgs: {'current': '$_referralCount', 'target': '2'})
-                    : 'completed_of_total'.tr(args: ['$metCount', '$totalCount']),
-                style: TextStyle(color: ThemeService.textSecondary, fontSize: 11, fontWeight: FontWeight.bold),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF00FF88).withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: const Color(0xFF00FF88).withOpacity(0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.check_circle_rounded,
+                        color: Color(0xFF00FF88),
+                        size: 15,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Completed: $metCount / $totalCount',
+                        style: const TextStyle(
+                          color: Color(0xFF00FF88),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-              Text(
-                _isEarlyBirdUser
-                    ? '${((_referralCount / 2).clamp(0.0, 1.0) * 100).toInt()}%'
-                    : '${((metCount / (totalCount > 0 ? totalCount : 1)) * 100).toInt()}%',
-                style: const TextStyle(color: Color(0xFF1877F2), fontSize: 11, fontWeight: FontWeight.w900),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: remainingCount == 0
+                        ? const Color(0xFF00FF88).withOpacity(0.1)
+                        : const Color(0xFFFF6B00).withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: remainingCount == 0
+                          ? const Color(0xFF00FF88).withOpacity(0.35)
+                          : const Color(0xFFFF6B00).withOpacity(0.4),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        remainingCount == 0
+                            ? Icons.verified_rounded
+                            : Icons.pending_actions_rounded,
+                        color: remainingCount == 0
+                            ? const Color(0xFF00FF88)
+                            : const Color(0xFFFF8A00),
+                        size: 15,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        remainingCount == 0
+                            ? 'Ready to Apply'
+                            : 'Remaining: $remainingCount',
+                        style: TextStyle(
+                          color: remainingCount == 0
+                              ? const Color(0xFF00FF88)
+                              : const Color(0xFFFF8A00),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
@@ -753,14 +732,20 @@ class _VerificationScreenState extends State<VerificationScreen> {
   }
 
   Widget _buildRequirementCard(VerificationRequirementItem item, GamerUser user) {
+    final int percent = (item.progress * 100).round().clamp(0, 100);
+    final bool isReferralCard = item.id == 5;
+    final String myReferralCode = CoinWalletService().getReferralCode(user.uid);
+
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: ThemeService.card,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: item.isMet ? const Color(0xFF00FF88).withOpacity(0.5) : const Color(0xFFFF4655).withOpacity(0.4),
+          color: item.isMet
+              ? const Color(0xFF00FF88).withOpacity(0.55)
+              : const Color(0xFFFF4655).withOpacity(0.4),
           width: 1.2,
         ),
       ),
@@ -768,11 +753,21 @@ class _VerificationScreenState extends State<VerificationScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                item.icon,
-                color: item.isMet ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
-                size: 20,
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: item.isMet
+                      ? const Color(0xFF00FF88).withOpacity(0.14)
+                      : const Color(0xFFFF4655).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  item.icon,
+                  color: item.isMet ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
+                  size: 20,
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -781,33 +776,74 @@ class _VerificationScreenState extends State<VerificationScreen> {
                   children: [
                     Text(
                       item.title,
-                      style: TextStyle(color: ThemeService.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w900),
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13.8,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
                       item.description,
-                      style: TextStyle(color: ThemeService.textSecondary, fontSize: 11),
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11.2,
+                        height: 1.3,
+                      ),
                     ),
                   ],
                 ),
               ),
-              Icon(
-                item.isMet ? Icons.check_circle_rounded : Icons.cancel_rounded,
-                color: item.isMet ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
-                size: 20,
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: item.isMet
+                      ? const Color(0xFF00FF88).withOpacity(0.16)
+                      : const Color(0xFFFF4655).withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: item.isMet
+                        ? const Color(0xFF00FF88).withOpacity(0.55)
+                        : const Color(0xFFFF4655).withOpacity(0.45),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      item.isMet ? Icons.check_circle_rounded : Icons.schedule_rounded,
+                      color: item.isMet ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
+                      size: 13,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      item.isMet ? 'COMPLETED' : 'REMAINING',
+                      style: TextStyle(
+                        color: item.isMet ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
+                        fontSize: 9.8,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.3,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           ClipRRect(
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(5),
             child: LinearProgressIndicator(
               value: item.progress,
-              minHeight: 5,
+              minHeight: 6,
               backgroundColor: ThemeService.cardSecondary,
-              valueColor: AlwaysStoppedAnimation<Color>(item.isMet ? const Color(0xFF00FF88) : const Color(0xFFFF6B00)),
+              valueColor: AlwaysStoppedAnimation<Color>(
+                item.isMet ? const Color(0xFF00FF88) : const Color(0xFFFF6B00),
+              ),
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -815,22 +851,129 @@ class _VerificationScreenState extends State<VerificationScreen> {
                 item.currentFormatted,
                 style: TextStyle(
                   color: item.isMet ? const Color(0xFF00FF88) : ThemeService.textPrimary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
               Text(
-                'target_label'.tr(args: [item.targetFormatted]),
-                style: TextStyle(color: ThemeService.textSecondary, fontSize: 10.5),
+                '$percent% • Target: ${item.targetFormatted}',
+                style: TextStyle(
+                  color: ThemeService.textSecondary,
+                  fontSize: 10.8,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ],
           ),
+          if (!item.isMet && item.missingReason != null) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Icon(
+                  Icons.info_outline_rounded,
+                  size: 13,
+                  color: Color(0xFFFF8A00),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    'Remaining: ${item.missingReason}',
+                    style: const TextStyle(
+                      color: Color(0xFFFF8A00),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (isReferralCard && myReferralCode.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: ThemeService.cardSecondary,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: ThemeService.border),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.card_giftcard_rounded,
+                    size: 16,
+                    color: Color(0xFF38BDF8),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Your Referral Code: $myReferralCode',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: myReferralCode));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          backgroundColor: const Color(0xFF1877F2),
+                          content: Text(
+                            'Referral Code copied: $myReferralCode',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1877F2).withOpacity(0.16),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: const Color(0xFF1877F2).withOpacity(0.5),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.copy_rounded, size: 13, color: Color(0xFF1877F2)),
+                          SizedBox(width: 4),
+                          Text(
+                            'Copy Code',
+                            style: TextStyle(
+                              color: Color(0xFF1877F2),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildBottomAction(GamerUser user, {required bool allMet, required bool isVerified, required bool isPending}) {
+  Widget _buildBottomAction(
+    GamerUser user, {
+    required bool allMet,
+    required bool isVerified,
+    required bool isPending,
+    required int remainingCount,
+  }) {
     if (isVerified) {
       return Container(
         width: double.infinity,
@@ -848,7 +991,11 @@ class _VerificationScreenState extends State<VerificationScreen> {
               const SizedBox(width: 8),
               Text(
                 'official_verified_gamer_label'.tr(),
-                style: const TextStyle(color: Color(0xFF1877F2), fontWeight: FontWeight.w900, fontSize: 14),
+                style: const TextStyle(
+                  color: Color(0xFF1877F2),
+                  fontWeight: FontWeight.w900,
+                  fontSize: 14,
+                ),
               ),
             ],
           ),
@@ -864,9 +1011,17 @@ class _VerificationScreenState extends State<VerificationScreen> {
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFFFF8A00),
             foregroundColor: Colors.white,
+            disabledBackgroundColor: const Color(0xFFFF8A00).withOpacity(0.85),
+            disabledForegroundColor: Colors.white,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
-          icon: _isSubmitting ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Icon(Icons.hourglass_bottom_rounded, size: 18),
+          icon: _isSubmitting
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                )
+              : const Icon(Icons.hourglass_bottom_rounded, size: 18),
           label: Text(
             'btn_under_review_24h'.tr(),
             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
@@ -878,23 +1033,36 @@ class _VerificationScreenState extends State<VerificationScreen> {
 
     return SizedBox(
       width: double.infinity,
-      height: 48,
+      height: 50,
       child: ElevatedButton.icon(
         style: ElevatedButton.styleFrom(
           backgroundColor: allMet ? const Color(0xFF1877F2) : ThemeService.cardSecondary,
           foregroundColor: allMet ? Colors.white : ThemeService.textSecondary,
+          disabledBackgroundColor: ThemeService.cardSecondary,
+          disabledForegroundColor: ThemeService.textSecondary,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: allMet ? const Color(0xFF1877F2) : ThemeService.border),
+            side: BorderSide(
+              color: allMet ? const Color(0xFF1877F2) : ThemeService.border,
+            ),
           ),
           elevation: 0,
         ),
-        icon: _isSubmitting ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : Icon(allMet ? Icons.verified_rounded : Icons.lock_outline_rounded, size: 18),
+        icon: _isSubmitting
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+              )
+            : Icon(
+                allMet ? Icons.verified_rounded : Icons.lock_outline_rounded,
+                size: 18,
+              ),
         label: Text(
           allMet
-              ? 'btn_apply_for_official_verification'.tr()
-              : 'btn_apply_locked'.tr(),
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+              ? 'Apply for Blue Tick Verification'
+              : 'Complete $remainingCount Remaining Criteria to Apply',
+          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5),
         ),
         onPressed: allMet && !_isSubmitting ? () => _handleApply(user) : null,
       ),
@@ -902,6 +1070,7 @@ class _VerificationScreenState extends State<VerificationScreen> {
   }
 
   Widget _buildQuickActionShortcuts(GamerUser user) {
+    final String myReferralCode = CoinWalletService().getReferralCode(user.uid);
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -914,7 +1083,11 @@ class _VerificationScreenState extends State<VerificationScreen> {
         children: [
           Text(
             'quick_shortcuts_title'.tr(),
-            style: TextStyle(color: ThemeService.textSecondary, fontSize: 10.5, fontWeight: FontWeight.w900),
+            style: TextStyle(
+              color: ThemeService.textSecondary,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w900,
+            ),
           ),
           const SizedBox(height: 10),
           Row(
@@ -925,27 +1098,62 @@ class _VerificationScreenState extends State<VerificationScreen> {
                     side: const BorderSide(color: Color(0xFF1877F2)),
                     padding: const EdgeInsets.symmetric(vertical: 8),
                   ),
-                  icon: const Icon(Icons.sports_esports_rounded, color: Color(0xFF1877F2), size: 15),
-                  label: Text(
-                    'btn_shortcut_link_uid'.tr(),
-                    style: const TextStyle(color: Color(0xFF1877F2), fontSize: 11, fontWeight: FontWeight.bold),
+                  icon: const Icon(
+                    Icons.add_photo_alternate_rounded,
+                    color: Color(0xFF1877F2),
+                    size: 15,
                   ),
-                  onPressed: () => _showLinkGameUidDialog(user),
+                  label: Text(
+                    'btn_post_picture'.tr(),
+                    style: const TextStyle(
+                      color: Color(0xFF1877F2),
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const CreatePostScreen()),
+                    ).then((_) => _refreshData());
+                  },
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Color(0xFFFF6B00)),
+                    side: const BorderSide(color: Color(0xFF00FF88)),
                     padding: const EdgeInsets.symmetric(vertical: 8),
                   ),
-                  icon: const Icon(Icons.military_tech_rounded, color: Color(0xFFFF6B00), size: 15),
-                  label: Text(
-                    'btn_shortcut_set_rank'.tr(),
-                    style: const TextStyle(color: Color(0xFFFF6B00), fontSize: 11, fontWeight: FontWeight.bold),
+                  icon: const Icon(
+                    Icons.person_add_alt_1_rounded,
+                    color: Color(0xFF00FF88),
+                    size: 15,
                   ),
-                  onPressed: () => _showQuickRankKdDialog(user),
+                  label: const Text(
+                    'Copy Referral Code',
+                    style: TextStyle(
+                      color: Color(0xFF00FF88),
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: myReferralCode));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        backgroundColor: const Color(0xFF1877F2),
+                        content: Text(
+                          'Referral Code copied: $myReferralCode',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ],
@@ -959,13 +1167,29 @@ class _VerificationScreenState extends State<VerificationScreen> {
                     side: BorderSide(color: ThemeService.border),
                     padding: const EdgeInsets.symmetric(vertical: 8),
                   ),
-                  icon: Icon(Icons.edit_note_rounded, color: ThemeService.textPrimary, size: 15),
+                  icon: Icon(
+                    Icons.edit_note_rounded,
+                    color: ThemeService.textPrimary,
+                    size: 15,
+                  ),
                   label: Text(
                     'btn_shortcut_edit_bio'.tr(),
-                    style: TextStyle(color: ThemeService.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   onPressed: () {
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => CreateGamerIdScreen(isEditing: true, existingUser: user))).then((_) => _refreshData());
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => CreateGamerIdScreen(
+                          isEditing: true,
+                          existingUser: user,
+                        ),
+                      ),
+                    ).then((_) => _refreshData());
                   },
                 ),
               ),
@@ -976,14 +1200,20 @@ class _VerificationScreenState extends State<VerificationScreen> {
                     side: BorderSide(color: ThemeService.border),
                     padding: const EdgeInsets.symmetric(vertical: 8),
                   ),
-                  icon: const Icon(Icons.add_photo_alternate_rounded, color: Color(0xFF1877F2), size: 15),
-                  label: Text(
-                    'btn_post_picture'.tr(),
-                    style: const TextStyle(color: Color(0xFF1877F2), fontSize: 11, fontWeight: FontWeight.bold),
+                  icon: const Icon(
+                    Icons.sports_esports_rounded,
+                    color: Color(0xFFFF6B00),
+                    size: 15,
                   ),
-                  onPressed: () {
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const CreatePostScreen())).then((_) => _refreshData());
-                  },
+                  label: Text(
+                    'btn_shortcut_link_uid'.tr(),
+                    style: const TextStyle(
+                      color: Color(0xFFFF6B00),
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: () => _showLinkGameUidDialog(user),
                 ),
               ),
             ],
