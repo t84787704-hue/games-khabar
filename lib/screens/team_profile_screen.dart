@@ -4855,87 +4855,89 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           const TopUpBalanceComingSoonSection(compact: true),
                           const SizedBox(height: 12),
 
-                          // 3. Per-Member Individual Reward Claim Status List
-                          Padding(
-                            padding: const EdgeInsets.only(left: 2, right: 6, bottom: 8),
-                            child: Text(
-                              'Per-User Member Reward Claim Status ($memberCount/${TeamModel.maxMembers})',
-                              style: TextStyle(
-                                color: textPri,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 12,
+                          // 3. Per-Member Individual Reward Claim Status List (Visible to Team Members Only)
+                          if (isViewerTeamMember) ...[
+                            Padding(
+                              padding: const EdgeInsets.only(left: 2, right: 6, bottom: 8),
+                              child: Text(
+                                'Per-User Member Reward Claim Status ($memberCount/${TeamModel.maxMembers})',
+                                style: TextStyle(
+                                  color: textPri,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 12,
+                                ),
                               ),
                             ),
-                          ),
-                          ...rowsToRender.map((m) {
-                            final String mUid = (m['userId'] ?? '').toString().trim();
-                            final String mLower = mUid.toLowerCase();
-                            final String mUuidLower = mUid.isNotEmpty
-                                ? SupabaseService.toUuid(mUid).toLowerCase()
-                                : '';
-                            final bool isCurrentUser = viewerUid.isNotEmpty &&
-                                (mUid == viewerUid ||
-                                    mLower == viewerLower ||
-                                    mUuidLower == viewerUuidLower);
-                            final String handle = TeamModel.sanitizePublicHandle(
-                              m['handle']?.toString(),
-                              fallback: 'Gamer',
-                            );
-                            final String role = (m['role'] ?? 'Member').toString();
-                            final int coins = (m['weeklyCoins'] as num?)?.toInt() ?? 0;
-                            final Map<String, dynamic>? rawMemberClaim =
-                                findRawMemberClaim(mUid);
-                            final bool isMemberClaimExpired24h =
-                                isClaimDeliveredAndExpired24h(rawMemberClaim);
-                            final Map<String, dynamic>? memberClaim =
-                                isMemberClaimExpired24h ? null : rawMemberClaim;
-                            final bool hasMemberUnclaimedReward =
-                                TeamService.isUnclaimedRewardClaim(memberClaim);
-                            final bool hasMemberClaimed =
-                                TeamService.isRedeemedOrSubmittedClaim(memberClaim);
-                            final bool isMemberEligibleToRedeem = !hasMemberClaimed &&
-                                (hasMemberUnclaimedReward || effectiveTeamClaimUnlocked);
-                            final bool isMemberClaimDelivered =
-                                (memberClaim?['status'] ?? '').toString().toLowerCase() ==
-                                    'delivered';
-                            final bool hideMemberRewardShareSection =
-                                isMemberClaimExpired24h &&
-                                    !isMemberEligibleToRedeem &&
-                                    !hasMemberClaimed;
+                            ...rowsToRender.map((m) {
+                              final String mUid = (m['userId'] ?? '').toString().trim();
+                              final String mLower = mUid.toLowerCase();
+                              final String mUuidLower = mUid.isNotEmpty
+                                  ? SupabaseService.toUuid(mUid).toLowerCase()
+                                  : '';
+                              final bool isCurrentUser = viewerUid.isNotEmpty &&
+                                  (mUid == viewerUid ||
+                                      mLower == viewerLower ||
+                                      mUuidLower == viewerUuidLower);
+                              final String handle = TeamModel.sanitizePublicHandle(
+                                m['handle']?.toString(),
+                                fallback: 'Gamer',
+                              );
+                              final String role = (m['role'] ?? 'Member').toString();
+                              final int coins = (m['weeklyCoins'] as num?)?.toInt() ?? 0;
+                              final Map<String, dynamic>? rawMemberClaim =
+                                  findRawMemberClaim(mUid);
+                              final bool isMemberClaimExpired24h =
+                                  isClaimDeliveredAndExpired24h(rawMemberClaim);
+                              final Map<String, dynamic>? memberClaim =
+                                  isMemberClaimExpired24h ? null : rawMemberClaim;
+                              final bool hasMemberUnclaimedReward =
+                                  TeamService.isUnclaimedRewardClaim(memberClaim);
+                              final bool hasMemberClaimed =
+                                  TeamService.isRedeemedOrSubmittedClaim(memberClaim);
+                              final bool isMemberEligibleToRedeem = !hasMemberClaimed &&
+                                  (hasMemberUnclaimedReward || effectiveTeamClaimUnlocked);
+                              final bool isMemberClaimDelivered =
+                                  (memberClaim?['status'] ?? '').toString().toLowerCase() ==
+                                      'delivered';
+                              final bool hideMemberRewardShareSection =
+                                  isMemberClaimExpired24h &&
+                                      !isMemberEligibleToRedeem &&
+                                      !hasMemberClaimed;
 
-                            return _buildMemberContributionRow(
-                              memberUid: mUid,
-                              handle: handle,
-                              role: role,
-                              coins: coins,
-                              totalTeamCoins: weeklyCoins,
-                              textPri: textPri,
-                              textSec: textSec,
-                              cardSec: cardSec,
-                              isTopRank: isTopRank,
-                              isClaimUnlocked:
-                                  effectiveTeamClaimUnlocked || isMemberEligibleToRedeem,
-                              isViewerTeamMember: isViewerTeamMember,
-                              isCurrentUser: isCurrentUser,
-                              shareRewardLabel: shareRewardLabel,
-                              hasMemberClaimed: hasMemberClaimed,
-                              hasMemberUnclaimedReward: hasMemberUnclaimedReward,
-                              isMemberClaimDelivered: isMemberClaimDelivered,
-                              hideRewardShareSection: hideMemberRewardShareSection,
-                              onTapClaim: isCurrentUser &&
-                                      isMemberEligibleToRedeem &&
-                                      !hasMemberClaimed
-                                  ? () => CoinWalletScreen.openWinnerTeamMemberClaimDialog(
-                                        context: context,
-                                        activeTeam: team,
-                                        userId: viewerUid,
-                                        onClaimSubmitted: () {
-                                          if (mounted) setState(() {});
-                                        },
-                                      )
-                                  : null,
-                            );
-                          }),
+                              return _buildMemberContributionRow(
+                                memberUid: mUid,
+                                handle: handle,
+                                role: role,
+                                coins: coins,
+                                totalTeamCoins: weeklyCoins,
+                                textPri: textPri,
+                                textSec: textSec,
+                                cardSec: cardSec,
+                                isTopRank: isTopRank,
+                                isClaimUnlocked:
+                                    effectiveTeamClaimUnlocked || isMemberEligibleToRedeem,
+                                isViewerTeamMember: isViewerTeamMember,
+                                isCurrentUser: isCurrentUser,
+                                shareRewardLabel: shareRewardLabel,
+                                hasMemberClaimed: hasMemberClaimed,
+                                hasMemberUnclaimedReward: hasMemberUnclaimedReward,
+                                isMemberClaimDelivered: isMemberClaimDelivered,
+                                hideRewardShareSection: hideMemberRewardShareSection,
+                                onTapClaim: isCurrentUser &&
+                                        isMemberEligibleToRedeem &&
+                                        !hasMemberClaimed
+                                    ? () => CoinWalletScreen.openWinnerTeamMemberClaimDialog(
+                                          context: context,
+                                          activeTeam: team,
+                                          userId: viewerUid,
+                                          onClaimSubmitted: () {
+                                            if (mounted) setState(() {});
+                                          },
+                                        )
+                                    : null,
+                              );
+                            }),
+                          ],
                         ],
                       );
                     },

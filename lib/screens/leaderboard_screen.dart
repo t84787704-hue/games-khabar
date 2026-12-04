@@ -911,6 +911,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
           );
         }
         final team = _allTimeTopTeams[index];
+        final String teamId = (team['id'] ?? '').toString().trim();
         final rank = index + 1;
         final rawTeamName = team['name']?.toString() ?? 'label_team'.tr();
         final teamName =
@@ -920,68 +921,98 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
         final wins = (team['wins'] as num?)?.toInt() ?? 0;
         final points = (team['points'] as num?)?.toInt() ?? 0;
 
-        return Container(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-          child: Row(
-            children: [
-              _buildRankBadge(rank),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Text(
-                  displayName,
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF00FF88).withOpacity(0.16),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: const Color(0xFF00FF88).withOpacity(0.45),
-                        width: 0.9,
+        TeamModel? cachedTeamModel;
+        if (teamId.isNotEmpty) {
+          final allCached = _teamService.getCachedAllTeams();
+          if (allCached != null) {
+            for (final ct in allCached) {
+              if (ct.id == teamId ||
+                  ct.id.toLowerCase() == teamId.toLowerCase()) {
+                cachedTeamModel = ct;
+                break;
+              }
+            }
+          }
+        }
+
+        return InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: teamId.isNotEmpty
+              ? () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => TeamProfileScreen(
+                        teamId: teamId,
+                        team: cachedTeamModel,
                       ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text('🏆', style: TextStyle(fontSize: 11.5)),
-                        const SizedBox(width: 4),
-                        Text(
-                          '${NumberFormat('#,###').format(points)} Pts',
-                          style: const TextStyle(
-                            color: Color(0xFF00FF88),
-                            fontWeight: FontWeight.w900,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '$wins Wins (+25 Pts/Win)',
+                  );
+                }
+              : null,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+            child: Row(
+              children: [
+                _buildRankBadge(rank),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(
+                    displayName,
                     style: TextStyle(
-                      color: ThemeService.textSecondary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 11,
+                      color: ThemeService.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ],
-              ),
-            ],
+                ),
+                const SizedBox(width: 10),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF00FF88).withOpacity(0.16),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: const Color(0xFF00FF88).withOpacity(0.45),
+                          width: 0.9,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('🏆', style: TextStyle(fontSize: 11.5)),
+                          const SizedBox(width: 4),
+                          Text(
+                            '${NumberFormat('#,###').format(points)} Pts',
+                            style: const TextStyle(
+                              color: Color(0xFF00FF88),
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '$wins Wins (+25 Pts/Win)',
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         );
       },
