@@ -81,6 +81,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   int _postsRefreshVersion = 0;
   int? _livePostsCount;
   int _activeTabIndex = 0;
+  int _profileWalletRewardsTab = 0;
   final ScrollController _profileScrollController = ScrollController();
 
   bool get _isOwnProfile {
@@ -3160,7 +3161,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               ),
                             ),
 
-                          // 3. G-Coins Balance & 4. Esports Team Eligibility
+                          // 3. Left/Right Swipeable G-Coins vs. Rewards Section & 4. Esports Team Eligibility
                           if (canShowGcoinsBalance)
                             ValueListenableBuilder<int>(
                               valueListenable:
@@ -3200,55 +3201,194 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                       : 'Ineligible (Min 500 G-Coins)';
                                 }
 
-                                return Column(
-                                  children: [
-                                    _buildAboutTile(
-                                      icon: Icons.monetization_on_rounded,
-                                      iconColor: const Color(0xFFFFD700),
-                                      title: 'G-Coins',
-                                      subtitle: formattedGCoins,
-                                      trailing: isMe
-                                          ? Container(
-                                              padding: const EdgeInsets.all(6),
-                                              decoration: BoxDecoration(
-                                                color: ThemeService.cardSecondary,
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                              ),
-                                              child: const Icon(
-                                                Icons.history_rounded,
-                                                size: 18,
-                                                color: Color(0xFFFFD700),
-                                              ),
-                                            )
-                                          : null,
-                                      onTap: isMe
-                                          ? () {
-                                              Navigator.push(
-                                                context,
-                                                MaterialPageRoute(
-                                                  builder: (_) =>
-                                                      const CoinWalletScreen(),
+                                return GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onHorizontalDragEnd: (details) {
+                                    final velocity = details.primaryVelocity ?? 0;
+                                    if (velocity < -180 && _profileWalletRewardsTab == 0) {
+                                      setState(() => _profileWalletRewardsTab = 1);
+                                    } else if (velocity > 180 && _profileWalletRewardsTab == 1) {
+                                      setState(() => _profileWalletRewardsTab = 0);
+                                    }
+                                  },
+                                  child: Column(
+                                    children: [
+                                      if (isMe)
+                                        Padding(
+                                          padding: const EdgeInsets.only(bottom: 8),
+                                          child: Container(
+                                            padding: const EdgeInsets.all(4),
+                                            decoration: BoxDecoration(
+                                              color: ThemeService.cardSecondary,
+                                              borderRadius: BorderRadius.circular(11),
+                                              border: Border.all(color: ThemeService.border),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: InkWell(
+                                                    borderRadius: BorderRadius.circular(8),
+                                                    onTap: () => setState(() => _profileWalletRewardsTab = 0),
+                                                    child: Container(
+                                                      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+                                                      decoration: BoxDecoration(
+                                                        color: _profileWalletRewardsTab == 0
+                                                            ? const Color(0xFFFFD700).withOpacity(0.18)
+                                                            : Colors.transparent,
+                                                        borderRadius: BorderRadius.circular(8),
+                                                        border: Border.all(
+                                                          color: _profileWalletRewardsTab == 0
+                                                              ? const Color(0xFFFFD700).withOpacity(0.55)
+                                                              : Colors.transparent,
+                                                        ),
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisAlignment: MainAxisAlignment.center,
+                                                        children: [
+                                                          const Text('🪙', style: TextStyle(fontSize: 12)),
+                                                          const SizedBox(width: 5),
+                                                          Text(
+                                                            'G-Coins',
+                                                            style: TextStyle(
+                                                              color: _profileWalletRewardsTab == 0
+                                                                  ? const Color(0xFFFFD700)
+                                                                  : ThemeService.textSecondary,
+                                                              fontWeight: FontWeight.w900,
+                                                              fontSize: 11.5,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
                                                 ),
-                                              );
-                                            }
-                                          : null,
-                                    ),
-                                    _buildAboutTile(
-                                      icon: liveGCoins >= 1000
-                                          ? Icons.verified_user_rounded
-                                          : liveGCoins >= 500
-                                              ? Icons.shield_outlined
-                                              : Icons.warning_amber_rounded,
-                                      iconColor: liveGCoins >= 1000
-                                          ? const Color(0xFF00FF88)
-                                          : liveGCoins >= 500
-                                              ? const Color(0xFFFFB800)
-                                              : const Color(0xFFFF4655),
-                                      title: 'esports_team_status'.tr(),
-                                      subtitle: esportsSubtitle,
-                                    ),
-                                  ],
+                                                const SizedBox(width: 6),
+                                                Expanded(
+                                                  child: InkWell(
+                                                    borderRadius: BorderRadius.circular(8),
+                                                    onTap: () => setState(() => _profileWalletRewardsTab = 1),
+                                                    child: Container(
+                                                      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+                                                      decoration: BoxDecoration(
+                                                        color: _profileWalletRewardsTab == 1
+                                                            ? const Color(0xFF00FF88).withOpacity(0.16)
+                                                            : Colors.transparent,
+                                                        borderRadius: BorderRadius.circular(8),
+                                                        border: Border.all(
+                                                          color: _profileWalletRewardsTab == 1
+                                                              ? const Color(0xFF00FF88).withOpacity(0.55)
+                                                              : Colors.transparent,
+                                                        ),
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisAlignment: MainAxisAlignment.center,
+                                                        children: [
+                                                          const Text('🎁', style: TextStyle(fontSize: 12)),
+                                                          const SizedBox(width: 5),
+                                                          Text(
+                                                            'Rewards (UC / Diamonds)',
+                                                            style: TextStyle(
+                                                              color: _profileWalletRewardsTab == 1
+                                                                  ? const Color(0xFF00FF88)
+                                                                  : ThemeService.textSecondary,
+                                                              fontWeight: FontWeight.w900,
+                                                              fontSize: 11.5,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      if (!isMe || _profileWalletRewardsTab == 0) ...[
+                                        _buildAboutTile(
+                                          icon: Icons.monetization_on_rounded,
+                                          iconColor: const Color(0xFFFFD700),
+                                          title: 'G-Coins (A-to-Z Balance & Passbook)',
+                                          subtitle: isMe
+                                              ? '$formattedGCoins • Earned via Ads, Streaks, Spins & Quizzes'
+                                              : formattedGCoins,
+                                          trailing: isMe
+                                              ? Container(
+                                                  padding: const EdgeInsets.all(6),
+                                                  decoration: BoxDecoration(
+                                                    color: ThemeService.cardSecondary,
+                                                    borderRadius:
+                                                        BorderRadius.circular(8),
+                                                  ),
+                                                  child: const Icon(
+                                                    Icons.history_rounded,
+                                                    size: 18,
+                                                    color: Color(0xFFFFD700),
+                                                  ),
+                                                )
+                                              : null,
+                                          onTap: isMe
+                                              ? () {
+                                                  Navigator.push(
+                                                    context,
+                                                    MaterialPageRoute(
+                                                      builder: (_) =>
+                                                          const CoinWalletScreen(
+                                                            initialPage: 0,
+                                                          ),
+                                                    ),
+                                                  );
+                                                }
+                                              : null,
+                                        ),
+                                        _buildAboutTile(
+                                          icon: liveGCoins >= 1000
+                                              ? Icons.verified_user_rounded
+                                              : liveGCoins >= 500
+                                                  ? Icons.shield_outlined
+                                                  : Icons.warning_amber_rounded,
+                                          iconColor: liveGCoins >= 1000
+                                                              ? const Color(0xFF00FF88)
+                                              : liveGCoins >= 500
+                                                  ? const Color(0xFFFFB800)
+                                                  : const Color(0xFFFF4655),
+                                          title: 'esports_team_status'.tr(),
+                                          subtitle: esportsSubtitle,
+                                        ),
+                                      ] else ...[
+                                        _buildAboutTile(
+                                          icon: Icons.card_giftcard_rounded,
+                                          iconColor: const Color(0xFF00FF88),
+                                          title: 'Weekly & Tournament Rewards (1,500 Scale)',
+                                          subtitle:
+                                              'Claim PUBG UC / Free Fire Diamonds • +25 Pts/Win • Top-up within 4 hrs',
+                                          trailing: Container(
+                                            padding: const EdgeInsets.all(6),
+                                            decoration: BoxDecoration(
+                                              color: ThemeService.cardSecondary,
+                                              borderRadius: BorderRadius.circular(8),
+                                            ),
+                                            child: const Icon(
+                                              Icons.redeem_rounded,
+                                              size: 18,
+                                              color: Color(0xFF00FF88),
+                                            ),
+                                          ),
+                                          onTap: () {
+                                            Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (_) =>
+                                                    const CoinWalletScreen(
+                                                      initialPage: 1,
+                                                    ),
+                                              ),
+                                            );
+                                          },
+                                        ),
+                                      ],
+                                    ],
+                                  ),
                                 );
                               },
                             ),

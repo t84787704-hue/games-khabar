@@ -341,6 +341,9 @@ class TeamService {
       }
 
       final String cWeek = (c['week_key'] ?? '').toString().trim();
+      if (cWeek.toLowerCase().startsWith('tourn_')) {
+        continue;
+      }
       final String concludedWk = getConcludedWeekKey();
       final bool matchesTargetOrConcluded = cWeek.isEmpty ||
           cWeek == targetWeekKey ||
@@ -388,7 +391,9 @@ class TeamService {
       final String cUidUuid =
           cUid.isNotEmpty ? SupabaseService.toUuid(cUid).toLowerCase() : '';
       final String cWeek = (c['week_key'] ?? '').toString().trim().split('_r').first;
-      if (activeCycleWeekKey.isEmpty && cWeek.isNotEmpty) {
+      final bool isExpiredDelivered =
+          status == 'delivered' && isDeliveredClaimExpired24h(c);
+      if (activeCycleWeekKey.isEmpty && cWeek.isNotEmpty && !isExpiredDelivered) {
         activeCycleWeekKey = cWeek;
       }
       if (isRedeemedOrSubmittedClaim(c) && cUidUuid.isNotEmpty) {

@@ -34,7 +34,12 @@ import 'team_profile_screen.dart';
 import 'teams_screen.dart';
 
 class CoinWalletScreen extends StatefulWidget {
-  const CoinWalletScreen({super.key});
+  final int initialPage;
+
+  const CoinWalletScreen({
+    super.key,
+    this.initialPage = 0,
+  });
 
   static final Set<String> _inFlightClaimDialogLocks = <String>{};
   static final Set<String> _inFlightClaimSubmissionLocks = <String>{};
@@ -190,12 +195,16 @@ class CoinWalletScreen extends StatefulWidget {
     };
   }
 
-  /// Static helper so TeamProfileScreen can open the exact same Locked-UID Winner Team Claim dialog
+  /// Static helper so TeamProfileScreen and Rewards section can open the Locked-UID Winner Team Claim dialog
+  /// for both Weekly #1 Team Rewards and Tournament Win Rewards (1,500-scale UC / Diamonds).
   static Future<void> openWinnerTeamMemberClaimDialog({
     required BuildContext context,
     required TeamModel activeTeam,
     required String userId,
     VoidCallback? onClaimSubmitted,
+    Map<String, dynamic>? specificUnclaimedClaim,
+    bool isTournamentReward = false,
+    String? tournamentWeekKey,
   }) async {
     final cleanUid = userId.trim();
     if (cleanUid.isEmpty) return;
@@ -212,12 +221,22 @@ class CoinWalletScreen extends StatefulWidget {
     final String concludedWeekLabel = TeamService.getConcludedWeekRangeLabel();
     final String normalizedGameKey = normalizeGameKeyForClaim(gameName);
     final String consistentRewardLabel = getConsistentRewardLabelForShare(gameName, equalPkrShare);
-    final String targetClaimWeekKey =
-        concludedWeekKey.isNotEmpty ? concludedWeekKey : weekKey;
-    final String targetClaimWeekLabel =
-        concludedWeekLabel.isNotEmpty ? concludedWeekLabel : weekLabel;
+    final String explicitTournKey = (tournamentWeekKey ??
+            (specificUnclaimedClaim?['week_key'] ?? '').toString())
+        .trim();
+    final bool effectiveIsTournament =
+        isTournamentReward || explicitTournKey.toLowerCase().startsWith('tourn_');
+    final String targetClaimWeekKey = effectiveIsTournament
+        ? (explicitTournKey.isNotEmpty
+            ? explicitTournKey
+            : 'tourn_${activeTeam.id}_w${activeTeam.wins > 0 ? activeTeam.wins : 1}')
+        : (concludedWeekKey.isNotEmpty ? concludedWeekKey : weekKey);
+    final String targetClaimWeekLabel = effectiveIsTournament
+        ? 'Tournament Win Reward (+25 Pts • 1,500 Scale)'
+        : (concludedWeekLabel.isNotEmpty ? concludedWeekLabel : weekLabel);
 
-    final String dialogLockKey = '${cleanUid.toLowerCase()}|$normalizedGameKey';
+    final String dialogLockKey =
+        '${cleanUid.toLowerCase()}|$normalizedGameKey|${effectiveIsTournament ? targetClaimWeekKey : 'weekly'}';
     if (_inFlightClaimDialogLocks.contains(dialogLockKey)) {
       return;
     }
@@ -225,7 +244,7 @@ class CoinWalletScreen extends StatefulWidget {
 
     try {
       // Check public.reward_claims in Supabase for any unclaimed rewards OR existing redeemed/delivered claims
-      Map<String, dynamic>? targetUnclaimedClaim;
+      Map<String, dynamic>? targetUnclaimedClaim = specificUnclaimedClaim;
       Map<String, dynamic>? existingRedeemedClaim;
       try {
         final String cleanUuid = SupabaseService.toUuid(cleanUid);
@@ -254,7 +273,8 @@ class CoinWalletScreen extends StatefulWidget {
         final String activeCycleWeekFromEval =
             (preCycleEval['activeCycleWeekKey'] ?? '').toString().trim();
 
-        // First collect all weeks already redeemed by this user in this game (excluding expired/completed delivered rounds)
+        // Collect all weeks already redeemed or delivered by this user in this game
+        // (ALWAYS include past delivered weeks so a stale unclaimed row from an old delivered week is never picked again!)
         final Set<String> redeemedExactWeeks = {};
         for (final row in candidateRows) {
           final String rowUid = (row['user_id'] ?? '').toString().trim();
@@ -266,39 +286,44 @@ class CoinWalletScreen extends StatefulWidget {
           final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isRedeemedOrSubmittedClaim(row)) {
-            final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
             final String rWeek = (row['week_key'] ?? '').toString().trim();
-            if (rStatus == 'delivered' &&
-                (TeamService.isDeliveredClaimExpired24h(row) ||
-                    (isCycleResetComplete && rWeek != activeCycleWeekFromEval))) {
-              continue;
-            }
+            final String baseWeek = rWeek.split('_r').first.trim();
             if (rWeek.isNotEmpty) {
               redeemedExactWeeks.add(rWeek);
             }
-          }
-        }
-
-        // Prioritize any persistent 'unclaimed' reward for this user (from any concluded week!)
-        for (final row in candidateRows) {
-          final String rowUid = (row['user_id'] ?? '').toString().trim();
-          final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
-          final bool uidMatch = rowUid == cleanUid ||
-              rowUid.toLowerCase() == cleanUid.toLowerCase() ||
-              (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
-          if (!uidMatch) continue;
-          final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-          if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
-          if (TeamService.isUnclaimedRewardClaim(row)) {
-            final String rWeek = (row['week_key'] ?? '').toString().trim();
-            if (rWeek.isEmpty || !redeemedExactWeeks.contains(rWeek)) {
-              targetUnclaimedClaim = row;
-              break;
+            if (baseWeek.isNotEmpty) {
+              redeemedExactWeeks.add(baseWeek);
             }
           }
         }
 
-        // If no unclaimed reward exists, check if the current active cycle is already redeemed by this user
+        // Prioritize any persistent 'unclaimed' reward for this user matching the reward type (weekly vs tournament)
+        if (targetUnclaimedClaim == null) {
+          for (final row in candidateRows) {
+            final String rowUid = (row['user_id'] ?? '').toString().trim();
+            final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
+            final bool uidMatch = rowUid == cleanUid ||
+                rowUid.toLowerCase() == cleanUid.toLowerCase() ||
+                (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
+            if (!uidMatch) continue;
+            final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
+            if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+            if (TeamService.isUnclaimedRewardClaim(row)) {
+              final String rWeek = (row['week_key'] ?? '').toString().trim();
+              final String baseWeek = rWeek.split('_r').first.trim();
+              final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
+              if (isRowTourn != effectiveIsTournament) continue;
+              if (rWeek.isEmpty ||
+                  (!redeemedExactWeeks.contains(rWeek) &&
+                      !redeemedExactWeeks.contains(baseWeek))) {
+                targetUnclaimedClaim = row;
+                break;
+              }
+            }
+          }
+        }
+
+        // If no unclaimed reward exists, check if the target cycle is already redeemed by this user
         if (targetUnclaimedClaim == null) {
           for (final row in candidateRows) {
             final String rowUid = (row['user_id'] ?? '').toString().trim();
@@ -311,16 +336,22 @@ class CoinWalletScreen extends StatefulWidget {
             if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
             if (!TeamService.isRedeemedOrSubmittedClaim(row)) continue;
             final String rWeek = (row['week_key'] ?? '').toString().trim();
+            final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
+            if (isRowTourn != effectiveIsTournament) continue;
             final bool matchesTargetWeek = rWeek == targetClaimWeekKey ||
                 rWeek.startsWith('${targetClaimWeekKey}_r');
-            final bool matchesCurrentOrConcluded = matchesTargetWeek ||
-                rWeek == weekKey ||
-                rWeek.startsWith('${weekKey}_r') ||
-                (concludedWeekKey.isNotEmpty &&
-                    (rWeek == concludedWeekKey || rWeek.startsWith('${concludedWeekKey}_r')));
+            final bool matchesCurrentOrConcluded = effectiveIsTournament
+                ? matchesTargetWeek
+                : (matchesTargetWeek ||
+                    rWeek == weekKey ||
+                    rWeek.startsWith('${weekKey}_r') ||
+                    (concludedWeekKey.isNotEmpty &&
+                        (rWeek == concludedWeekKey ||
+                            rWeek.startsWith('${concludedWeekKey}_r'))));
             if (!matchesCurrentOrConcluded) continue;
             final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
-            if (rStatus == 'delivered' &&
+            if (!effectiveIsTournament &&
+                rStatus == 'delivered' &&
                 (TeamService.isDeliveredClaimExpired24h(row) ||
                     (isCycleResetComplete && rWeek != activeCycleWeekFromEval))) {
               continue;
@@ -489,9 +520,11 @@ class CoinWalletScreen extends StatefulWidget {
         teamCycleEval['hasActiveTeamRewardCycle'] == true;
     final String activeTeamCycleWeekKey =
         (teamCycleEval['activeCycleWeekKey'] ?? '').toString().trim();
-    final bool isClaimEligible = targetUnclaimedClaim != null ||
-        (teamStats['isClaimEligible'] == true) ||
-        hasActiveTeamRewardCycle;
+    final bool isClaimEligible = effectiveIsTournament
+        ? (targetUnclaimedClaim != null || activeTeam.wins > 0 || activeTeam.points >= 25)
+        : (targetUnclaimedClaim != null ||
+            (teamStats['isClaimEligible'] == true) ||
+            hasActiveTeamRewardCycle);
     final int liveRank =
         (teamStats['weeklyRank'] as num?)?.toInt() ?? activeTeam.weeklyRank;
     final int liveCoins =
@@ -517,7 +550,9 @@ class CoinWalletScreen extends StatefulWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Weekly Claim Unlocks at Week End (Monday)',
+                  effectiveIsTournament
+                      ? 'Tournament Win Required (+25 Pts)'
+                      : 'Weekly Claim Unlocks at Week End (Monday)',
                   style: TextStyle(
                     color: strongBodyTextColor,
                     fontWeight: FontWeight.w900,
@@ -528,11 +563,13 @@ class CoinWalletScreen extends StatefulWidget {
             ],
           ),
           content: Text(
-            isLiveTopRank
-                ? 'Note: ${activeTeam.name} [${activeTeam.tag}] is currently Rank #1 in the active $gameName weekly cycle ($weekLabel) with ${NumberFormat('#,###').format(liveCoins)} G-Coins!\n\n'
-                    'Weekly reward claims remain locked during the active weekly cycle and unlock at the end of the week if your team finishes at Rank #1 in $gameName. Once earned, your reward stays available until you redeem it.'
-                : 'Note: Weekly reward claims (${NumberFormat('#,###').format(TeamService.weeklyGameRewardPkr)} PKR in $currencyLabel, divided equally among active members) unlock at the end of the weekly cycle for the Rank #1 team in $gameName.\n\n'
-                    'Contribute G-Coins from your Personal Wallet to help ${activeTeam.name} [${activeTeam.tag}] finish at Rank #1 by the end of the week ($weekLabel)!',
+            effectiveIsTournament
+                ? 'Win an official $gameName tournament to earn +25 Leaderboard Points and unlock the 1,500-scale $currencyLabel Tournament Win Reward for ${activeTeam.name} [${activeTeam.tag}]!'
+                : (isLiveTopRank
+                    ? 'Note: ${activeTeam.name} [${activeTeam.tag}] is currently Rank #1 in the active $gameName weekly cycle ($weekLabel) with ${NumberFormat('#,###').format(liveCoins)} G-Coins!\n\n'
+                        'Weekly reward claims remain locked during the active weekly cycle and unlock at the end of the week if your team finishes at Rank #1 in $gameName. Once earned, your reward stays available until you redeem it.'
+                    : 'Note: Weekly reward claims (${NumberFormat('#,###').format(TeamService.weeklyGameRewardPkr)} PKR in $currencyLabel, divided equally among active members) unlock at the end of the weekly cycle for the Rank #1 team in $gameName.\n\n'
+                        'Contribute G-Coins from your Personal Wallet to help ${activeTeam.name} [${activeTeam.tag}] finish at Rank #1 by the end of the week ($weekLabel)!'),
             style: TextStyle(
               color: strongBodyTextColor,
               fontSize: 12.5,
@@ -558,11 +595,19 @@ class CoinWalletScreen extends StatefulWidget {
       return;
     }
 
-    // Use the specific unclaimed reward's week_key & share if redeeming an unclaimed record
+    // Use the specific unclaimed reward's week_key & share if redeeming an unclaimed record;
+    // never fall back to a past week that the user already redeemed/received!
+    final String fallbackCycleWeek = (!effectiveIsTournament &&
+            activeTeamCycleWeekKey.isNotEmpty &&
+            !redeemedExactWeeks.contains(activeTeamCycleWeekKey))
+        ? activeTeamCycleWeekKey
+        : (!redeemedExactWeeks.contains(targetClaimWeekKey)
+            ? targetClaimWeekKey
+            : weekKey);
     final String activeRedeemWeekKey = targetUnclaimedClaim != null &&
             (targetUnclaimedClaim['week_key'] ?? '').toString().trim().isNotEmpty
         ? (targetUnclaimedClaim['week_key']).toString().trim()
-        : (activeTeamCycleWeekKey.isNotEmpty ? activeTeamCycleWeekKey : targetClaimWeekKey);
+        : (effectiveIsTournament ? targetClaimWeekKey : fallbackCycleWeek);
     final int activeRedeemSharePkr = targetUnclaimedClaim != null
         ? ((targetUnclaimedClaim['share_amount_pkr'] as num?)?.toInt() ?? equalPkrShare)
         : equalPkrShare;
@@ -599,7 +644,9 @@ class CoinWalletScreen extends StatefulWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'Claim #1 Team Weekly Reward',
+                effectiveIsTournament
+                    ? 'Claim Tournament Win Reward (1,500 Scale)'
+                    : 'Claim #1 Team Weekly Reward',
                 style: TextStyle(
                   color: strongBodyTextColor,
                   fontWeight: FontWeight.w900,
@@ -830,7 +877,32 @@ class CoinWalletScreen extends StatefulWidget {
         }
       }
       if (activeOrDeliveredDup != null) {
+        final String dupStatus =
+            (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
+        final String dupWeek =
+            (activeOrDeliveredDup['week_key'] ?? '').toString().trim();
+        final bool isStalePastWeekDelivered = !effectiveIsTournament &&
+            dupStatus == 'delivered' &&
+            (TeamService.isDeliveredClaimExpired24h(activeOrDeliveredDup) ||
+                (dupWeek.isNotEmpty && dupWeek != weekKey));
+        if (isStalePastWeekDelivered) {
+          hasRejectedSameWeekRow = true;
+          activeOrDeliveredDup = null;
+        }
+      }
+      if (activeOrDeliveredDup != null) {
         SupabaseService.upsertCachedRewardClaim(activeOrDeliveredDup);
+        TeamService.markUserClaimedInSession(
+          userId: cleanUid,
+          gameKey: normalizedGameKey,
+          weekKey: activeRedeemWeekKey,
+        );
+        TeamService.markUserClaimedInSession(
+          userId: cleanUid,
+          gameKey: normalizedGameKey,
+          weekKey: weekKey,
+        );
+        onClaimSubmitted?.call();
         if (!context.mounted) return;
         final String dupStatus =
             (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
@@ -838,11 +910,13 @@ class CoinWalletScreen extends StatefulWidget {
           SnackBar(
             content: Text(
               dupStatus == 'delivered'
-                  ? 'Your reward (${activeOrDeliveredDup['claim_code']}) for $gameName in week $activeRedeemWeekKey has already been delivered.'
-                  : 'You already have an active submitted claim (${activeOrDeliveredDup['claim_code']}) for $gameName in week $activeRedeemWeekKey.',
+                  ? 'Reward Delivered ✅ (${activeOrDeliveredDup['claim_code']}): Your $gameName reward has been delivered to your game account.'
+                  : 'Claim Recorded ✅ (${activeOrDeliveredDup['claim_code']}): Your $gameName reward top-up is pending and will be delivered within 4 hours.',
               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
             ),
-            backgroundColor: const Color(0xFFB45309),
+            backgroundColor: dupStatus == 'delivered'
+                ? const Color(0xFF047857)
+                : const Color(0xFFB45309),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -1121,7 +1195,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
   final CoinWalletService _walletService = CoinWalletService();
   final TeamService _teamService = TeamService();
   final TextEditingController _customContributionCtrl = TextEditingController();
-  final PageController _walletPageController = PageController();
+  late final PageController _walletPageController;
   int _currentWalletPage = 0;
 
   bool _isClaimingDaily = false;
@@ -1156,6 +1230,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
   @override
   void initState() {
     super.initState();
+    _currentWalletPage = widget.initialPage.clamp(0, 1);
+    _walletPageController = PageController(initialPage: _currentWalletPage);
     final uid = _userId;
     final cachedTeams = uid.isNotEmpty ? _teamService.getCachedUserTeams(uid) : null;
     if (cachedTeams != null) {
@@ -1839,15 +1915,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isRedeemedOrSubmittedClaim(row)) {
-            final String rStatus = (row['status'] ?? 'pending').toString().trim().toLowerCase();
             final String rWeek = (row['week_key'] ?? '').toString().trim();
-            if (rStatus == 'delivered' &&
-                (TeamService.isDeliveredClaimExpired24h(row) ||
-                    (isCycleResetComplete && rWeek != activeCycleWeekFromEval))) {
-              continue;
-            }
+            final String baseWeek = rWeek.split('_r').first.trim();
             if (rWeek.isNotEmpty) {
               redeemedExactWeeks.add(rWeek);
+            }
+            if (baseWeek.isNotEmpty) {
+              redeemedExactWeeks.add(baseWeek);
             }
           }
         }
@@ -1863,7 +1937,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isUnclaimedRewardClaim(row)) {
             final String rWeek = (row['week_key'] ?? '').toString().trim();
-            if (rWeek.isEmpty || !redeemedExactWeeks.contains(rWeek)) {
+            final String baseWeek = rWeek.split('_r').first.trim();
+            if (rWeek.toLowerCase().startsWith('tourn_')) continue;
+            if (rWeek.isEmpty ||
+                (!redeemedExactWeeks.contains(rWeek) &&
+                    !redeemedExactWeeks.contains(baseWeek))) {
               targetUnclaimedClaim = row;
               break;
             }
@@ -1882,6 +1960,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
             if (!TeamService.isRedeemedOrSubmittedClaim(row)) continue;
             final String rWeek = (row['week_key'] ?? '').toString().trim();
+            if (rWeek.toLowerCase().startsWith('tourn_')) continue;
             final bool matchesTargetWeek = rWeek == targetClaimWeekKey ||
                 rWeek.startsWith('${targetClaimWeekKey}_r');
             final bool matchesCurrentOrConcluded = matchesTargetWeek ||
@@ -2142,10 +2221,35 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         return;
       }
 
+      final bool isActiveTeamWeekAlreadyRedeemed =
+          activeTeamCycleWeekKey.isNotEmpty &&
+              SupabaseService.cachedRewardClaims.any((c) {
+                if (!TeamService.isRedeemedOrSubmittedClaim(c)) return false;
+                final cUid = (c['user_id'] ?? '').toString().trim();
+                final bool uMatch = cUid == cleanUid ||
+                    cUid.toLowerCase() == cleanUid.toLowerCase() ||
+                    (cUid.isNotEmpty &&
+                        cleanUid.isNotEmpty &&
+                        SupabaseService.toUuid(cUid).toLowerCase() ==
+                            SupabaseService.toUuid(cleanUid).toLowerCase());
+                if (!uMatch) return false;
+                final cGame =
+                    (c['game_name'] ?? '').toString().trim().toLowerCase();
+                if (cGame.isNotEmpty && cGame != normalizedGameKey) {
+                  return false;
+                }
+                final cWeek = (c['week_key'] ?? '').toString().trim();
+                return cWeek == activeTeamCycleWeekKey ||
+                    cWeek.split('_r').first.trim() == activeTeamCycleWeekKey;
+              });
+      final String fallbackPackWeek =
+          (activeTeamCycleWeekKey.isNotEmpty && !isActiveTeamWeekAlreadyRedeemed)
+              ? activeTeamCycleWeekKey
+              : targetClaimWeekKey;
       final String activeRedeemWeekKey = targetUnclaimedClaim != null &&
               (targetUnclaimedClaim['week_key'] ?? '').toString().trim().isNotEmpty
           ? (targetUnclaimedClaim['week_key']).toString().trim()
-          : (activeTeamCycleWeekKey.isNotEmpty ? activeTeamCycleWeekKey : targetClaimWeekKey);
+          : fallbackPackWeek;
       final int activeRedeemSharePkr = targetUnclaimedClaim != null
           ? ((targetUnclaimedClaim['share_amount_pkr'] as num?)?.toInt() ?? equalPkrShare)
           : equalPkrShare;
@@ -2414,7 +2518,31 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           }
         }
         if (activeOrDeliveredDup != null) {
+          final String dupStatus =
+              (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
+          final String dupWeek =
+              (activeOrDeliveredDup['week_key'] ?? '').toString().trim();
+          final bool isStalePastWeekDelivered = dupStatus == 'delivered' &&
+              (TeamService.isDeliveredClaimExpired24h(activeOrDeliveredDup) ||
+                  (dupWeek.isNotEmpty && dupWeek != weekKey));
+          if (isStalePastWeekDelivered) {
+            hasRejectedSameWeekRow = true;
+            activeOrDeliveredDup = null;
+          }
+        }
+        if (activeOrDeliveredDup != null) {
           SupabaseService.upsertCachedRewardClaim(activeOrDeliveredDup);
+          TeamService.markUserClaimedInSession(
+            userId: _userId,
+            gameKey: normalizedGameKey,
+            weekKey: activeRedeemWeekKey,
+          );
+          TeamService.markUserClaimedInSession(
+            userId: _userId,
+            gameKey: normalizedGameKey,
+            weekKey: weekKey,
+          );
+          if (mounted) setState(() {});
           if (!mounted) return;
           final String dupStatus =
               (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
@@ -2422,11 +2550,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             SnackBar(
               content: Text(
                 dupStatus == 'delivered'
-                    ? 'Your reward (${activeOrDeliveredDup['claim_code']}) for $gameName in week $activeRedeemWeekKey has already been delivered.'
-                    : 'You already have an active submitted claim (${activeOrDeliveredDup['claim_code']}) for $gameName in week $activeRedeemWeekKey.',
+                    ? 'Reward Delivered ✅ (${activeOrDeliveredDup['claim_code']}): Your $gameName reward has been delivered to your game account.'
+                    : 'Claim Recorded ✅ (${activeOrDeliveredDup['claim_code']}): Your $gameName reward top-up is pending and will be delivered within 4 hours.',
                 style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
               ),
-              backgroundColor: const Color(0xFFB45309),
+              backgroundColor: dupStatus == 'delivered'
+                  ? const Color(0xFF047857)
+                  : const Color(0xFFB45309),
               behavior: SnackBarBehavior.floating,
             ),
           );
@@ -2879,7 +3009,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                               }
                             },
                             children: [
-                              // Page 1: Personal Wallet
+                              // Page 1 (Left): G-Coins Section (Strictly G-Coins balance, A-to-Z coin earning sources, team contributions/spending, and full coin passbook)
                               RefreshIndicator(
                                 color: GamerTheme.neonGreen,
                                 backgroundColor: ThemeService.card,
@@ -2890,7 +3020,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      // 1. Prominent Personal Coin Wallet Card
+                                      // 1. Prominent Personal G-Coins Balance Card
                                       _buildBalanceCard(
                                         wallet,
                                         isDark,
@@ -2899,7 +3029,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                       ),
                                       const SizedBox(height: 14),
 
-                                      // 2. Team Membership Status + Manual Personal-to-Team Contribution Card
+                                      // 2. A-to-Z G-Coins Earning & Spending/Contribution Breakdown Card
+                                      _buildGCoinsAtoZSummaryCard(wallet, isDark),
+                                      const SizedBox(height: 14),
+
+                                      // 3. Team Membership Status + Manual Personal-to-Team G-Coin Contribution Card
                                       _buildTeamMembershipStatusBanner(
                                         wallet,
                                         activeTeams,
@@ -2910,12 +3044,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                       _buildActionButtons(),
                                       const SizedBox(height: 20),
 
-                                      // 3. Clear "Earn Coins" Cards (+25 Ad Watch, +50 Daily Bonus -> Personal Wallet First)
+                                      // 4. Clear "Earn G-Coins" Sources (+25 Ad Watch, +50 Daily Streak, +100 Referral -> Personal Wallet First)
                                       _buildEarnCoinsSection(),
                                       const SizedBox(height: 20),
 
-                                      // 4. Coins & Redemption History List
-                                      _buildRecentTransactions(),
+                                      // 5. Strictly G-Coins Passbook & Transaction History
+                                      _buildGCoinsPassbookSection(),
                                       const SizedBox(height: 20),
 
                                       // 6. Transparent Play Policy & Privacy Disclosure Card
@@ -2926,12 +3060,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                 ),
                               ),
 
-                              // Page 2: Your Team Profile Wallet
+                              // Page 2 (Right): Rewards Section (Strictly A-to-Z Weekly Winner Rewards & Tournament Winner Rewards, Claim Options, and Delivery Statuses)
                               RefreshIndicator(
                                 color: GamerTheme.neonGreen,
                                 backgroundColor: ThemeService.card,
                                 onRefresh: _refreshWallet,
-                                child: _buildTeamProfileWalletPage(
+                                child: _buildRewardsSectionPage(
                                   wallet,
                                   isDark,
                                   activeTeams,
@@ -2965,7 +3099,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         : null;
     final String teamSubtitle = primaryTeam != null
         ? '${primaryTeam.name} [${primaryTeam.tag}]'
-        : 'Join / View Team';
+        : 'Weekly & Tournament';
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
@@ -3017,7 +3151,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
-                              'Personal Wallet',
+                              'G-Coins',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -3027,7 +3161,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                 fontWeight: _currentWalletPage == 0
                                     ? FontWeight.w900
                                     : FontWeight.w700,
-                                fontSize: 12.5,
+                                fontSize: 13,
                               ),
                             ),
                           ),
@@ -3060,11 +3194,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Text('🛡️', style: TextStyle(fontSize: 14)),
+                          const Text('🎁', style: TextStyle(fontSize: 14)),
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
-                              'Team Profile Wallet',
+                              'Rewards (UC / Diamonds)',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -3074,7 +3208,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                 fontWeight: _currentWalletPage == 1
                                     ? FontWeight.w900
                                     : FontWeight.w700,
-                                fontSize: 12.5,
+                                fontSize: 13,
                               ),
                             ),
                           ),
@@ -3118,8 +3252,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 onTap: () => _switchToWalletPage(_currentWalletPage == 0 ? 1 : 0),
                 child: Text(
                   _currentWalletPage == 0
-                      ? 'Swipe left for Team Wallet ($teamSubtitle) →'
-                      : '← Swipe right for Personal Wallet',
+                      ? 'Swipe left for Rewards ($teamSubtitle) →'
+                      : '← Swipe right for G-Coins (Balance & Passbook)',
                   style: TextStyle(
                     color: isDark ? ThemeService.textSecondary : const Color(0xFF334155),
                     fontSize: 10.5,
@@ -3139,8 +3273,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     bool isDark,
     List<TeamModel> activeTeams, {
     required bool isLoadingTeams,
+    bool shrinkWrapForRewardsHub = false,
   }) {
     if (isLoadingTeams && activeTeams.isEmpty) {
+      if (shrinkWrapForRewardsHub) {
+        return _buildTeamLoadingSkeletonCard();
+      }
       return SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
@@ -3150,8 +3288,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
 
     if (activeTeams.isEmpty) {
       return SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(16),
+        physics: shrinkWrapForRewardsHub
+            ? const NeverScrollableScrollPhysics()
+            : const AlwaysScrollableScrollPhysics(),
+        padding: shrinkWrapForRewardsHub
+            ? EdgeInsets.zero
+            : const EdgeInsets.all(16),
         child: Container(
           width: double.infinity,
           padding: const EdgeInsets.all(22),
@@ -3410,8 +3552,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             : '';
 
         return SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+          physics: shrinkWrapForRewardsHub
+              ? const NeverScrollableScrollPhysics()
+              : const AlwaysScrollableScrollPhysics(),
+          padding: shrinkWrapForRewardsHub
+              ? EdgeInsets.zero
+              : const EdgeInsets.fromLTRB(16, 12, 16, 100),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -4665,72 +4811,72 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                           : const Color(0xFFFFB800).withOpacity(0.18),
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: Text(
-                      hasTeam ? '🛡️ Team Eligible →' : '👤 Solo Wallet (Saved)',
-                      style: TextStyle(
-                        color: hasTeam ? GamerTheme.neonGreen : const Color(0xFFFFB800),
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
+                      child: Text(
+                        hasTeam ? '🎁 Rewards Hub →' : '👤 Solo Wallet (Saved)',
+                        style: TextStyle(
+                          color: hasTeam ? GamerTheme.neonGreen : const Color(0xFFFFB800),
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
                   ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Text('🪙', style: TextStyle(fontSize: 34)),
+                const SizedBox(width: 10),
+                Text(
+                  NumberFormat('#,###').format(wallet.coins),
+                  style: const TextStyle(
+                    color: Color(0xFFFFD700),
+                    fontSize: 36,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1,
+                  ),
                 ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              const Text('🪙', style: TextStyle(fontSize: 34)),
-              const SizedBox(width: 10),
-              Text(
-                NumberFormat('#,###').format(wallet.coins),
-                style: const TextStyle(
-                  color: Color(0xFFFFD700),
-                  fontSize: 36,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 1,
+              ],
+            ),
+            const SizedBox(height: 10),
+            InkWell(
+              onTap: () => _switchToWalletPage(1),
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: ThemeService.cardSecondary,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: const Color(0xFFFFD700).withOpacity(0.35),
+                  ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          InkWell(
-            onTap: () => _switchToWalletPage(1),
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: ThemeService.cardSecondary,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: const Color(0xFFFFD700).withOpacity(0.35),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text('🛡️', style: TextStyle(fontSize: 12)),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      primaryTeam != null
-                          ? 'Swipe left or tap for Team Wallet: ${primaryTeam.name} [${primaryTeam.tag}] →'
-                          : 'Swipe left or tap to open Your Team Profile Wallet →',
-                      style: TextStyle(
-                        color: isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('🎁', style: TextStyle(fontSize: 12)),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        primaryTeam != null
+                            ? 'Swipe left or tap for Rewards (${primaryTeam.name} • UC / Diamonds) →'
+                            : 'Swipe left or tap to open Rewards (Weekly & Tournament UC / Diamonds) →',
+                        style: TextStyle(
+                          color: isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
+          ],
+        ),
+      );
+    }
 
   Widget _buildTeamLoadingSkeletonCard() {
     return Container(
@@ -5447,7 +5593,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         Expanded(
           child: _actionButton(
             icon: Icons.play_circle_fill_rounded,
-            label: 'Earn Coins ⚡',
+            label: 'Earn G-Coins ⚡',
             color: isDark ? GamerTheme.neonGreen : const Color(0xFF047857),
             onTap: () {
               Navigator.push(
@@ -5460,8 +5606,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         const SizedBox(width: 12),
         Expanded(
           child: _actionButton(
-            icon: Icons.shield_rounded,
-            label: 'Team Profile Wallet 🛡️',
+            icon: Icons.card_giftcard_rounded,
+            label: 'Rewards Hub 🎁',
             color: isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309),
             onTap: () => _switchToWalletPage(1),
           ),
@@ -6072,19 +6218,252 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     );
   }
 
-  Widget _buildRecentTransactions() {
+  /// A-to-Z G-Coins Earning & Spending/Contribution Breakdown Card for the G-Coins Page
+  Widget _buildGCoinsAtoZSummaryCard(CoinWallet wallet, bool isDark) {
+    return StreamBuilder<List<CoinTransaction>>(
+      stream: _transactionsStream ?? _walletService.transactionsStream(_userId),
+      builder: (context, snapshot) {
+        final txs = snapshot.data ?? const <CoinTransaction>[];
+        int totalEarned = 0;
+        int totalContributedToTeam = 0;
+        int totalSpentOther = 0;
+        int earnedFromAds = 0;
+        int earnedFromDaily = 0;
+        int earnedFromOther = 0;
+
+        for (final tx in txs) {
+          if (tx.type == 'game_currency_redemption') continue;
+          final int amt = tx.amount;
+          final String lowerType = tx.type.toLowerCase();
+          final String lowerTitle = tx.title.toLowerCase();
+          if (amt > 0) {
+            totalEarned += amt;
+            if (lowerType.contains('ad') || lowerTitle.contains('ad')) {
+              earnedFromAds += amt;
+            } else if (lowerType.contains('daily') ||
+                lowerType.contains('streak') ||
+                lowerTitle.contains('daily') ||
+                lowerTitle.contains('streak')) {
+              earnedFromDaily += amt;
+            } else {
+              earnedFromOther += amt;
+            }
+          } else if (amt < 0) {
+            final int absAmt = amt.abs();
+            if (lowerType == 'team_weekly_contribution' ||
+                lowerTitle.contains('contribute') ||
+                lowerTitle.contains('team')) {
+              totalContributedToTeam += absAmt;
+            } else {
+              totalSpentOther += absAmt;
+            }
+          }
+        }
+        if (totalEarned < wallet.coins) {
+          totalEarned = wallet.coins + totalContributedToTeam + totalSpentOther;
+        }
+
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: ThemeService.card,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: GamerTheme.neonGreen.withOpacity(0.4),
+              width: 1.1,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.account_balance_wallet_rounded,
+                    color: GamerTheme.neonGreen,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'A-to-Z G-Coins Tracker (Sources & Contributions)',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => CoinHistorySheet.show(context, userId: _userId),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: GamerTheme.neonGreen.withOpacity(0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: GamerTheme.neonGreen.withOpacity(0.45),
+                        ),
+                      ),
+                      child: Text(
+                        'Full Passbook',
+                        style: TextStyle(
+                          color: isDark ? GamerTheme.neonGreen : const Color(0xFF065F46),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: _gCoinMetricBox(
+                      label: 'TOTAL COLLECTED',
+                      value: '+${NumberFormat('#,###').format(totalEarned)}',
+                      sublabel: 'Ads, Streak, Spin & Referrals',
+                      color: isDark ? GamerTheme.neonGreen : const Color(0xFF047857),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _gCoinMetricBox(
+                      label: 'TEAM CONTRIBUTED',
+                      value: NumberFormat('#,###').format(totalContributedToTeam),
+                      sublabel: 'Sent to Team Weekly Score',
+                      color: isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _gCoinMetricBox(
+                      label: 'SPENT / STORE',
+                      value: NumberFormat('#,###').format(totalSpentOther),
+                      sublabel: 'Store & Challenges',
+                      color: isDark ? const Color(0xFFFFB800) : const Color(0xFFB45309),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _sourceTagChip(
+                    '📺 Watch Ads: +${NumberFormat('#,###').format(earnedFromAds)}',
+                    isDark,
+                  ),
+                  _sourceTagChip(
+                    '🔥 Daily Streak: +${NumberFormat('#,###').format(earnedFromDaily)}',
+                    isDark,
+                  ),
+                  _sourceTagChip(
+                    '🎡 Spin / Quiz / Invite: +${NumberFormat('#,###').format(earnedFromOther)}',
+                    isDark,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _gCoinMetricBox({
+    required String label,
+    required String value,
+    required String sublabel,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+      decoration: BoxDecoration(
+        color: ThemeService.cardSecondary,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withOpacity(0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: ThemeService.textSecondary,
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            '$value 🪙',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            sublabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: ThemeService.textSecondary,
+              fontSize: 9,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sourceTagChip(String text, bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: ThemeService.cardSecondary,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: ThemeService.border),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: ThemeService.textPrimary,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
+  /// Strictly G-Coins Passbook & Transaction History (Shown on Left Page: G-Coins)
+  Widget _buildGCoinsPassbookSection() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              '📜 Coins & Redemption History',
-              style: TextStyle(
-                color: ThemeService.textPrimary,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
+            Expanded(
+              child: Text(
+                '📜 G-Coins Passbook & History',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
             TextButton(
@@ -6092,7 +6471,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 CoinHistorySheet.show(context, userId: _userId);
               },
               child: const Text(
-                'View All',
+                'View Full Passbook',
                 style: TextStyle(
                   color: GamerTheme.neonGreen,
                   fontSize: 13,
@@ -6103,6 +6482,482 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           ],
         ),
         const SizedBox(height: 10),
+        StreamBuilder<List<CoinTransaction>>(
+          stream: _transactionsStream ?? _walletService.transactionsStream(_userId),
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
+              return const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(20),
+                  child: CircularProgressIndicator(color: GamerTheme.neonGreen),
+                ),
+              );
+            }
+
+            final allTxs = snapshot.data ?? const <CoinTransaction>[];
+            final coinTxs = allTxs
+                .where((tx) => tx.type != 'game_currency_redemption')
+                .take(12)
+                .toList();
+
+            if (coinTxs.isEmpty) {
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: ThemeService.card,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: ThemeService.border),
+                ),
+                child: Center(
+                  child: Text(
+                    'No G-Coins transactions yet. Earn G-Coins from Daily Streak, Watch Ads, or Spin Wheel!',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: ThemeService.textSecondary, fontSize: 12),
+                  ),
+                ),
+              );
+            }
+
+            return Column(
+              children: coinTxs.map((tx) => _buildTxTile(tx)).toList(),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  /// Right Page (Page 1): Strictly A-to-Z Rewards Section (Weekly Winner Rewards + Tournament Winner Rewards + Claim Options & Delivery Statuses)
+  Widget _buildRewardsSectionPage(
+    CoinWallet wallet,
+    bool isDark,
+    List<TeamModel> activeTeams, {
+    required bool isLoadingTeams,
+  }) {
+    return SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1. Tournament Winner Rewards Section (1,500-Scale UC / Diamonds + 25 Leaderboard Points • No Coins)
+          _buildTournamentWinRewardsSectionCard(
+            activeTeams: activeTeams,
+            isDark: isDark,
+            isLoadingTeams: isLoadingTeams,
+          ),
+          const SizedBox(height: 16),
+
+          // 2. Weekly #1 Team Winner Rewards & Per-Game Claim Options (1,500 PKR Pool in UC / Diamonds)
+          _buildRedeemGameCurrencySection(
+            wallet,
+            activeTeams,
+            isLoadingTeams: isLoadingTeams,
+          ),
+          const SizedBox(height: 16),
+
+          // 3. Team Weekly Reward Breakdown & Member Claim Statuses
+          if (activeTeams.isNotEmpty) ...[
+            Text(
+              '🛡️ Your Team Reward Share & Member Claim Status',
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 15.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 8),
+            _buildTeamProfileWalletPage(
+              wallet,
+              isDark,
+              activeTeams,
+              isLoadingTeams: isLoadingTeams,
+              shrinkWrapForRewardsHub: true,
+            ),
+            const SizedBox(height: 16),
+          ],
+
+          // 4. A-to-Z Reward Claims & Top-Up Delivery Status History
+          _buildRewardsOnlyHistorySection(),
+        ],
+      ),
+    );
+  }
+
+  /// Tournament Win Rewards Card (1,500-Scale UC / Diamonds + 25 Leaderboard Points • No Coins)
+  Widget _buildTournamentWinRewardsSectionCard({
+    required List<TeamModel> activeTeams,
+    required bool isDark,
+    required bool isLoadingTeams,
+  }) {
+    final TeamModel? primaryTeam = activeTeams.isNotEmpty
+        ? activeTeams.firstWhere(
+            (t) => t.id == _selectedContributeTeamId,
+            orElse: () => activeTeams.first,
+          )
+        : null;
+    final String gameName = primaryTeam != null
+        ? TeamService.displayGameLabel(primaryTeam.game)
+        : _selectedGameTab;
+    final bool isPubg = TeamService.matchesGameName(gameName, 'PUBG Mobile');
+    final int memberCount =
+        (primaryTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers);
+    final int equalPkrShare = TeamService.getEqualPkrShare(memberCount);
+    final String poolCurrencyText =
+        isPubg ? '660 UC (1,500 Scale Pool)' : '520 Diamonds (1,500 Scale Pool)';
+    final String memberRewardShareLabel =
+        CoinWalletScreen.getConsistentRewardLabelForShare(gameName, equalPkrShare);
+    final int teamWins = primaryTeam?.wins ?? 0;
+    final int teamPoints =
+        primaryTeam != null ? (primaryTeam.points > 0 ? primaryTeam.points : teamWins * 25) : 0;
+
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _allRewardClaimsStream ?? SupabaseService.getRealtimeRewardClaims(),
+      builder: (context, claimsSnap) {
+        final List<Map<String, dynamic>> allClaims = [
+          ...SupabaseService.cachedRewardClaims,
+          ...(claimsSnap.data ?? const <Map<String, dynamic>>[]),
+        ];
+        final String cleanUid = _userId.trim();
+        final String cleanUidLower = cleanUid.toLowerCase();
+        final String cleanUuidLower =
+            cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
+        final String normalizedGameKey =
+            CoinWalletScreen.normalizeGameKeyForClaim(gameName);
+
+        Map<String, dynamic>? myUnclaimedTournClaim;
+        Map<String, dynamic>? mySubmittedTournClaim;
+        final Set<String> redeemedTournKeys = {};
+
+        for (final c in allClaims) {
+          final String cWeek = (c['week_key'] ?? '').toString().trim();
+          if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+          final String cUid = (c['user_id'] ?? '').toString().trim();
+          final bool userMatches = cUid == cleanUid ||
+              cUid.toLowerCase() == cleanUidLower ||
+              (cleanUuidLower.isNotEmpty &&
+                  cUid.isNotEmpty &&
+                  SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
+          if (!userMatches) continue;
+          final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
+          if (status == 'rejected') continue;
+          if (TeamService.isRedeemedOrSubmittedClaim(c)) {
+            redeemedTournKeys.add(cWeek);
+            redeemedTournKeys.add(cWeek.split('_r').first.trim());
+            mySubmittedTournClaim ??= c;
+          }
+        }
+
+        for (final c in allClaims) {
+          final String cWeek = (c['week_key'] ?? '').toString().trim();
+          if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+          final String cUid = (c['user_id'] ?? '').toString().trim();
+          final bool userMatches = cUid == cleanUid ||
+              cUid.toLowerCase() == cleanUidLower ||
+              (cleanUuidLower.isNotEmpty &&
+                  cUid.isNotEmpty &&
+                  SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
+          if (!userMatches) continue;
+          if (TeamService.isUnclaimedRewardClaim(c)) {
+            final String baseW = cWeek.split('_r').first.trim();
+            if (!redeemedTournKeys.contains(cWeek) &&
+                !redeemedTournKeys.contains(baseW)) {
+              myUnclaimedTournClaim = c;
+              break;
+            }
+          }
+        }
+
+        final String defaultTournWeekKey = primaryTeam != null
+            ? 'tourn_${primaryTeam.id}_w${teamWins > 0 ? teamWins : 1}'
+            : 'tourn_win';
+        final bool hasClaimedInSession = TeamService.hasUserClaimedInSession(
+          userId: cleanUid,
+          gameKey: normalizedGameKey,
+          weekKeys: [
+            defaultTournWeekKey,
+            if (myUnclaimedTournClaim != null)
+              (myUnclaimedTournClaim['week_key'] ?? '').toString().trim(),
+            if (mySubmittedTournClaim != null)
+              (mySubmittedTournClaim['week_key'] ?? '').toString().trim(),
+          ],
+        );
+
+        final bool hasClaimedTournReward = myUnclaimedTournClaim == null &&
+            (mySubmittedTournClaim != null ||
+                redeemedTournKeys.contains(defaultTournWeekKey) ||
+                hasClaimedInSession);
+        final bool isTournRewardDelivered =
+            (mySubmittedTournClaim?['status'] ?? '').toString().toLowerCase() ==
+                'delivered';
+        final bool canClaimTournReward = primaryTeam != null &&
+            !hasClaimedTournReward &&
+            (myUnclaimedTournClaim != null || teamWins > 0 || teamPoints >= 25);
+
+        final Color goldColor =
+            isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E);
+        final Color greenColor =
+            isDark ? GamerTheme.neonGreen : const Color(0xFF047857);
+
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: ThemeService.card,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: canClaimTournReward
+                  ? GamerTheme.neonGreen.withOpacity(0.65)
+                  : const Color(0xFFFFD700).withOpacity(0.55),
+              width: 1.3,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFD700).withOpacity(0.16),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.emoji_events_rounded,
+                      color: Color(0xFFFFD700),
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Tournament Winner Rewards (UC / Diamonds)',
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 14,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '+25 Leaderboard Points / Win • 1,500 Scale Pool • No Coins',
+                          style: TextStyle(
+                            color: goldColor,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 11.2,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: GamerTheme.neonGreen.withOpacity(0.14),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: GamerTheme.neonGreen.withOpacity(0.45),
+                      ),
+                    ),
+                    child: Text(
+                      '$teamPoints Pts • $teamWins Wins',
+                      style: TextStyle(
+                        color: greenColor,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: ThemeService.cardSecondary,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: ThemeService.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        RewardCurrencyIcon.fromGameOrText(gameName, size: 15),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Tournament Pool: $poolCurrencyText • Your Share: $memberRewardShareLabel',
+                            style: TextStyle(
+                              color: ThemeService.textPrimary,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 11.8,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Winning an official tournament awards +25 Points to your team on the Leaderboard (ranked highest points first) and unlocks your 1,500-scale UC / Diamonds share. Tournament wins do not award G-Coins.',
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (canClaimTournReward)
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: () =>
+                        CoinWalletScreen.openWinnerTeamMemberClaimDialog(
+                      context: context,
+                      activeTeam: primaryTeam,
+                      userId: cleanUid,
+                      specificUnclaimedClaim: myUnclaimedTournClaim,
+                      isTournamentReward: true,
+                      tournamentWeekKey: myUnclaimedTournClaim != null
+                          ? (myUnclaimedTournClaim['week_key'] ?? '').toString()
+                          : defaultTournWeekKey,
+                      onClaimSubmitted: () {
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    icon: const Icon(
+                      Icons.redeem_rounded,
+                      size: 17,
+                      color: Colors.black,
+                    ),
+                    label: Text(
+                      'Claim Tournament Win Reward ($memberRewardShareLabel)',
+                      style: const TextStyle(
+                        color: Colors.black,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 12.2,
+                      ),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: GamerTheme.neonGreen,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      elevation: 0,
+                    ),
+                  ),
+                )
+              else if (hasClaimedTournReward)
+                IgnorePointer(
+                  ignoring: true,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: ImageFiltered(
+                      imageFilter: ImageFilter.blur(sigmaX: 1.5, sigmaY: 1.5),
+                      child: Opacity(
+                        opacity: 0.48,
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: null,
+                            icon: Icon(
+                              isTournRewardDelivered
+                                  ? Icons.verified_rounded
+                                  : Icons.check_circle_rounded,
+                              size: 16,
+                              color: greenColor,
+                            ),
+                            label: Text(
+                              isTournRewardDelivered
+                                  ? 'Tournament Reward Claimed & Delivered'
+                                  : 'Tournament Claim Recorded (Top-up within 4 hrs)',
+                              style: TextStyle(
+                                color: greenColor,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 11.8,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              disabledBackgroundColor:
+                                  GamerTheme.neonGreen.withOpacity(0.16),
+                              disabledForegroundColor: greenColor,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(
+                                  color: GamerTheme.neonGreen.withOpacity(0.55),
+                                ),
+                              ),
+                              elevation: 0,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFD700).withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: const Color(0xFFFFD700).withOpacity(0.45),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.lock_outline_rounded, size: 15, color: goldColor),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          primaryTeam == null
+                              ? 'Join or create a team and win a tournament to earn +25 Pts & claim $memberRewardShareLabel.'
+                              : 'Win an official tournament with ${primaryTeam.name} [${primaryTeam.tag}] to earn +25 Pts & unlock $memberRewardShareLabel.',
+                          style: TextStyle(
+                            color: goldColor,
+                            fontSize: 11.2,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// Strictly Reward Claims & Delivery History Section (Shown on Right Page: Rewards)
+  Widget _buildRewardsOnlyHistorySection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '🎁 Reward Claims & Top-Up Delivery Status',
+          style: TextStyle(
+            color: ThemeService.textPrimary,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 10),
         StreamBuilder<List<Map<String, dynamic>>>(
           stream: _rewardClaimsStream ??
               (_userId.isNotEmpty
@@ -6110,60 +6965,49 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   : Stream.value(const <Map<String, dynamic>>[]).asBroadcastStream()),
           builder: (context, claimsSnap) {
             final rawClaims = claimsSnap.data ?? const <Map<String, dynamic>>[];
-            // Only show redeemed/submitted claims (or rejected claims) in transaction receipt history;
-            // persistent 'unclaimed' reward records stay ready to redeem via the Redeem button until claimed.
             final claims = rawClaims
                 .where((c) => !TeamService.isUnclaimedRewardClaim(c))
                 .toList();
 
-            return StreamBuilder<List<CoinTransaction>>(
-              stream: _transactionsStream ?? _walletService.transactionsStream(_userId),
-              builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting &&
-                    !snapshot.hasData &&
-                    claimsSnap.connectionState == ConnectionState.waiting &&
-                    !claimsSnap.hasData) {
-                  return const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(20),
-                      child: CircularProgressIndicator(color: GamerTheme.neonGreen),
-                    ),
-                  );
-                }
+            if (claimsSnap.connectionState == ConnectionState.waiting &&
+                !claimsSnap.hasData &&
+                claims.isEmpty) {
+              return const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(20),
+                  child: CircularProgressIndicator(color: GamerTheme.neonGreen),
+                ),
+              );
+            }
 
-                // Filter out legacy game_currency_redemption tx rows if reward_claims already exist
-                // so that public.reward_claims is the single source of truth for claim status
-                final allTxs = snapshot.data ?? const <CoinTransaction>[];
-                final filteredTxs = claims.isNotEmpty
-                    ? allTxs.where((tx) => tx.type != 'game_currency_redemption').take(6).toList()
-                    : allTxs.take(6).toList();
-
-                if (claims.isEmpty && filteredTxs.isEmpty) {
-                  return Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: ThemeService.card,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: ThemeService.border),
+            if (claims.isEmpty) {
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: ThemeService.card,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: ThemeService.border),
+                ),
+                child: Center(
+                  child: Text(
+                    'No submitted reward claims yet. Once you claim a Weekly #1 Team Reward or Tournament Win Reward, its 4-hour top-up delivery status and receipt will appear here.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: ThemeService.textSecondary,
+                      fontSize: 12,
+                      height: 1.4,
                     ),
-                    child: Center(
-                      child: Text(
-                        'No transaction history yet. Earn or contribute coins to start!',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: ThemeService.textSecondary, fontSize: 12),
-                      ),
-                    ),
-                  );
-                }
+                  ),
+                ),
+              );
+            }
 
-                return Column(
-                  children: [
-                    ...claims.take(5).map((claim) => _buildRewardClaimHistoryCard(claim)),
-                    ...filteredTxs.map((tx) => _buildTxTile(tx)),
-                  ],
-                );
-              },
+            return Column(
+              children: claims
+                  .take(15)
+                  .map((claim) => _buildRewardClaimHistoryCard(claim))
+                  .toList(),
             );
           },
         ),
@@ -6178,6 +7022,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     final String playerIgn = (claim['player_ign'] ?? '').toString();
     final String teamName = (claim['team_name'] ?? 'Rank #1 Team').toString();
     final String weekKey = (claim['week_key'] ?? '').toString();
+    final bool isTournamentClaim = weekKey.toLowerCase().startsWith('tourn_');
     final int shareAmountPkr = (claim['share_amount_pkr'] as num?)?.toInt() ?? 375;
     final String rewardLabel = (claim['reward_label'] ?? '').toString().isNotEmpty
         ? (claim['reward_label']).toString()
@@ -6202,7 +7047,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         DateTime.tryParse((claim['delivered_at'] ?? claim['created_at'] ?? '').toString());
     final String dateText = timestamp != null
         ? DateFormat('dd MMM yyyy • hh:mm a').format(timestamp.toLocal())
-        : (weekKey.isNotEmpty ? 'Week $weekKey' : 'Recent');
+        : (weekKey.isNotEmpty
+            ? (isTournamentClaim ? 'Tournament Win Reward' : 'Week $weekKey')
+            : 'Recent');
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -6241,7 +7088,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '🎁 #1 Team Reward • $gameLabel',
+                      isTournamentClaim
+                          ? '🏆 Tournament Win Reward (+25 Pts) • $gameLabel'
+                          : '🎁 Weekly #1 Team Reward • $gameLabel',
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontSize: 13.5,
