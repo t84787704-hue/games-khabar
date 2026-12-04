@@ -1905,6 +1905,13 @@ class DirectMessageService {
     String? receiverDisplayName,
     String? receiverPhotoUrl,
     DateTime? clientCreatedAt,
+    String? groupId,
+    String? groupMessageId,
+    String? senderName,
+    String? senderAvatar,
+    Map<String, dynamic>? groupSyncPayload,
+    bool isSystemMessage = false,
+    bool suppressPushNotification = false,
   }) async {
     lastSendErrorMessage = null;
     final cleanImageUrl = (imageUrl ?? '').trim();
@@ -2024,6 +2031,12 @@ class DirectMessageService {
         replyToSenderId: replyToSenderId,
         replyToSenderName: replyToSenderName,
         replyToImageUrl: replyToImageUrl,
+        groupId: groupId,
+        groupMessageId: groupMessageId,
+        senderName: senderName,
+        senderAvatar: senderAvatar,
+        groupSyncPayload: groupSyncPayload,
+        isSystemMessage: isSystemMessage,
       );
 
       final basePayload = <String, dynamic>{
@@ -2347,24 +2360,26 @@ class DirectMessageService {
       }
 
       unawaited(updateUserPresence(userId: senderUuid, force: true));
-      final currentGamer = GamerAuthService().currentGamer;
-      unawaited(
-        NotificationService().sendDirectMessagePushNotification(
-          receiverId: receiverUuid,
-          senderId: senderUuid,
-          senderName: (currentGamer != null &&
-                  currentGamer.displayName.trim().isNotEmpty)
-              ? currentGamer.displayName.trim()
-              : (currentGamer?.username ?? 'Gamer'),
-          senderAvatar: currentGamer?.photoUrl,
-          messagePreview: cleanAudioUrl.isNotEmpty
-              ? '🎤 Voice message'
-              : (cleanImageUrl.isNotEmpty && cleanMessage.isEmpty
-                  ? '📷 Sent a photo'
-                  : displayOrFallbackText),
-          messageId: insertedRow?['id']?.toString(),
-        ),
-      );
+      if (!suppressPushNotification) {
+        final currentGamer = GamerAuthService().currentGamer;
+        unawaited(
+          NotificationService().sendDirectMessagePushNotification(
+            receiverId: receiverUuid,
+            senderId: senderUuid,
+            senderName: (currentGamer != null &&
+                    currentGamer.displayName.trim().isNotEmpty)
+                ? currentGamer.displayName.trim()
+                : (currentGamer?.username ?? 'Gamer'),
+            senderAvatar: currentGamer?.photoUrl,
+            messagePreview: cleanAudioUrl.isNotEmpty
+                ? '🎤 Voice message'
+                : (cleanImageUrl.isNotEmpty && cleanMessage.isEmpty
+                    ? '📷 Sent a photo'
+                    : displayOrFallbackText),
+            messageId: insertedRow?['id']?.toString(),
+          ),
+        );
+      }
 
       if (insertedRow != null) {
         var parsed = ChatMessage.fromMap(insertedRow!);
@@ -2395,7 +2410,19 @@ class DirectMessageService {
             replyToImageUrl: replyToImageUrl,
           );
         }
-        _upsertMessageInCache(parsed);
+        if (groupId != null && (parsed.groupId == null || parsed.groupId!.isEmpty)) {
+          parsed = parsed.copyWith(
+            groupId: groupId,
+            groupMessageId: groupMessageId,
+            senderName: senderName,
+            senderAvatar: senderAvatar,
+            groupSyncPayload: groupSyncPayload,
+            isSystemMessage: isSystemMessage,
+          );
+        }
+        if (!parsed.isGroupMessage) {
+          _upsertMessageInCache(parsed);
+        }
         return parsed;
       }
       return ChatMessage(
@@ -2412,6 +2439,12 @@ class DirectMessageService {
         replyToSenderId: replyToSenderId,
         replyToSenderName: replyToSenderName,
         replyToImageUrl: replyToImageUrl,
+        groupId: groupId,
+        groupMessageId: groupMessageId,
+        senderName: senderName,
+        senderAvatar: senderAvatar,
+        groupSyncPayload: groupSyncPayload,
+        isSystemMessage: isSystemMessage,
         createdAt: createdUtc.toLocal(),
         isRead: false,
       );
@@ -2687,6 +2720,7 @@ class DirectMessageService {
 
         void ingestRow(Map<String, dynamic> rawMap) {
           final msg = ChatMessage.fromMap(rawMap);
+          if (msg.isGroupMessage) return;
           if (msg.id.isNotEmpty) {
             final key = msg.id.toLowerCase();
             final existing = combinedById[key];
@@ -3029,6 +3063,8 @@ class DirectMessageService {
 
       final Map<String, List<Map<String, dynamic>>> grouped = {};
       for (final row in rows) {
+        final parsedCheck = ChatMessage.fromMap(row);
+        if (parsedCheck.isGroupMessage) continue;
         final sender = (row['sender_id'] ?? '').toString();
         final receiver = (row['receiver_id'] ?? '').toString();
 

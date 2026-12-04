@@ -35,6 +35,14 @@ class ChatMessage {
   final String? replyToSenderName;
   final String? replyToImageUrl;
 
+  /// Group chat metadata (embedded seamlessly in [[GM_META:...]])
+  final String? groupId;
+  final String? groupMessageId;
+  final String? senderName;
+  final String? senderAvatar;
+  final Map<String, dynamic>? groupSyncPayload;
+  final bool isSystemMessage;
+
   const ChatMessage({
     this.id = '',
     this.senderId = '',
@@ -56,6 +64,12 @@ class ChatMessage {
     this.replyToSenderId,
     this.replyToSenderName,
     this.replyToImageUrl,
+    this.groupId,
+    this.groupMessageId,
+    this.senderName,
+    this.senderAvatar,
+    this.groupSyncPayload,
+    this.isSystemMessage = false,
   }) : messageType = (type != null && type != '')
             ? type
             : ((messageType != null && messageType != '')
@@ -69,6 +83,15 @@ class ChatMessage {
   DateTime get time => createdAt;
   bool get isSeen => isRead || seenAt != null;
   int get audioDurationSeconds => audioDurationSec ?? 0;
+
+  bool get isGroupMessage =>
+      (groupId != null && groupId!.trim().isNotEmpty) ||
+      (groupSyncPayload != null && groupSyncPayload!.isNotEmpty);
+
+  bool get isSilentGroupSync =>
+      groupSyncPayload != null &&
+      groupSyncPayload!.isNotEmpty &&
+      message.trim() == '[[DM_GROUP_SYNC]]';
 
   bool get isReply =>
       (replyToId != null && replyToId!.trim().isNotEmpty) ||
@@ -208,7 +231,7 @@ class ChatMessage {
     return {'cleanMessage': cleanText, 'meta': null};
   }
 
-  /// Encodes reply/reaction/image/audio metadata into a compact suffix appended to `cleanMessage`
+  /// Encodes reply/reaction/image/audio/group metadata into a compact suffix appended to `cleanMessage`
   /// so databases without dedicated `reactions`, `reply_to_*`, or `audio_*` columns still persist them.
   static String encodeMessageWithMetadata({
     required String cleanMessage,
@@ -222,6 +245,12 @@ class ChatMessage {
     String? replyToSenderId,
     String? replyToSenderName,
     String? replyToImageUrl,
+    String? groupId,
+    String? groupMessageId,
+    String? senderName,
+    String? senderAvatar,
+    Map<String, dynamic>? groupSyncPayload,
+    bool isSystemMessage = false,
   }) {
     final meta = <String, dynamic>{};
     if (messageType != null &&
@@ -252,6 +281,24 @@ class ChatMessage {
     }
     if (replyToImageUrl != null && replyToImageUrl.trim().isNotEmpty) {
       meta['r_img'] = replyToImageUrl.trim();
+    }
+    if (groupId != null && groupId.trim().isNotEmpty) {
+      meta['grp_id'] = groupId.trim();
+    }
+    if (groupMessageId != null && groupMessageId.trim().isNotEmpty) {
+      meta['grp_msg_id'] = groupMessageId.trim();
+    }
+    if (senderName != null && senderName.trim().isNotEmpty) {
+      meta['s_name'] = senderName.trim();
+    }
+    if (senderAvatar != null && senderAvatar.trim().isNotEmpty) {
+      meta['s_avt'] = senderAvatar.trim();
+    }
+    if (groupSyncPayload != null && groupSyncPayload.isNotEmpty) {
+      meta['grp_sync'] = groupSyncPayload;
+    }
+    if (isSystemMessage) {
+      meta['sys'] = true;
     }
     if (reactions != null && reactions.isNotEmpty) {
       final cleanReactions = <String, List<String>>{};
@@ -433,6 +480,32 @@ class ChatMessage {
             embeddedMeta?['r_img'])
         ?.toString();
 
+    final String? parsedGroupId = (map['group_id'] ??
+            map['groupId'] ??
+            embeddedMeta?['grp_id'])
+        ?.toString();
+    final String? parsedGroupMsgId = (map['group_message_id'] ??
+            map['groupMessageId'] ??
+            embeddedMeta?['grp_msg_id'])
+        ?.toString();
+    final String? parsedSenderName = (map['sender_name'] ??
+            map['senderName'] ??
+            embeddedMeta?['s_name'])
+        ?.toString();
+    final String? parsedSenderAvatar = (map['sender_avatar'] ??
+            map['senderAvatar'] ??
+            embeddedMeta?['s_avt'])
+        ?.toString();
+    final dynamic rawGroupSync =
+        map['group_sync'] ?? map['groupSyncPayload'] ?? embeddedMeta?['grp_sync'];
+    final Map<String, dynamic>? parsedGroupSync = rawGroupSync is Map
+        ? Map<String, dynamic>.from(rawGroupSync)
+        : null;
+    final bool parsedIsSystemMsg =
+        map['is_system'] == true ||
+        map['isSystemMessage'] == true ||
+        embeddedMeta?['sys'] == true;
+
     final rawSeenAt = map['seen_at'] ??
         map['seenAt'] ??
         map['read_at'] ??
@@ -497,6 +570,28 @@ class ChatMessage {
               replyImage.trim().isNotEmpty)
           ? replyImage.trim()
           : null,
+      groupId: (parsedGroupId != null &&
+              parsedGroupId != 'null' &&
+              parsedGroupId.trim().isNotEmpty)
+          ? parsedGroupId.trim()
+          : null,
+      groupMessageId: (parsedGroupMsgId != null &&
+              parsedGroupMsgId != 'null' &&
+              parsedGroupMsgId.trim().isNotEmpty)
+          ? parsedGroupMsgId.trim()
+          : null,
+      senderName: (parsedSenderName != null &&
+              parsedSenderName != 'null' &&
+              parsedSenderName.trim().isNotEmpty)
+          ? parsedSenderName.trim()
+          : null,
+      senderAvatar: (parsedSenderAvatar != null &&
+              parsedSenderAvatar != 'null' &&
+              parsedSenderAvatar.trim().isNotEmpty)
+          ? parsedSenderAvatar.trim()
+          : null,
+      groupSyncPayload: parsedGroupSync,
+      isSystemMessage: parsedIsSystemMsg,
     );
   }
 
@@ -527,6 +622,12 @@ class ChatMessage {
       if (replyToSenderId != null) 'reply_to_sender_id': replyToSenderId,
       if (replyToSenderName != null) 'reply_to_sender_name': replyToSenderName,
       if (replyToImageUrl != null) 'reply_to_image_url': replyToImageUrl,
+      if (groupId != null) 'group_id': groupId,
+      if (groupMessageId != null) 'group_message_id': groupMessageId,
+      if (senderName != null) 'sender_name': senderName,
+      if (senderAvatar != null) 'sender_avatar': senderAvatar,
+      if (groupSyncPayload != null) 'group_sync': groupSyncPayload,
+      if (isSystemMessage) 'is_system': true,
     };
   }
 
@@ -551,6 +652,12 @@ class ChatMessage {
     String? replyToSenderId,
     String? replyToSenderName,
     String? replyToImageUrl,
+    String? groupId,
+    String? groupMessageId,
+    String? senderName,
+    String? senderAvatar,
+    Map<String, dynamic>? groupSyncPayload,
+    bool? isSystemMessage,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -572,6 +679,12 @@ class ChatMessage {
       replyToSenderId: replyToSenderId ?? this.replyToSenderId,
       replyToSenderName: replyToSenderName ?? this.replyToSenderName,
       replyToImageUrl: replyToImageUrl ?? this.replyToImageUrl,
+      groupId: groupId ?? this.groupId,
+      groupMessageId: groupMessageId ?? this.groupMessageId,
+      senderName: senderName ?? this.senderName,
+      senderAvatar: senderAvatar ?? this.senderAvatar,
+      groupSyncPayload: groupSyncPayload ?? this.groupSyncPayload,
+      isSystemMessage: isSystemMessage ?? this.isSystemMessage,
     );
   }
 }

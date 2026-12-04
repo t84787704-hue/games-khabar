@@ -17,10 +17,12 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import '../models/chat_model.dart';
 import '../services/direct_message_service.dart';
+import '../services/dm_group_chat_service.dart';
 import '../services/dm_lock_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
+import 'dm_group_sheets.dart';
 import 'gamer_profile_screen.dart';
 
 class GamerChatScreen extends StatefulWidget {
@@ -28,13 +30,15 @@ class GamerChatScreen extends StatefulWidget {
   final String otherUserName;
   final String otherUserPhoto;
   final bool otherUserVerified;
+  final DmGroupChat? groupChat;
 
   const GamerChatScreen({
     super.key,
-    required this.otherUserId,
-    required this.otherUserName,
+    this.otherUserId = '',
+    this.otherUserName = '',
     this.otherUserPhoto = '',
     this.otherUserVerified = false,
+    this.groupChat,
   });
 
   @override
@@ -44,12 +48,17 @@ class GamerChatScreen extends StatefulWidget {
 class _GamerChatScreenState extends State<GamerChatScreen>
     with WidgetsBindingObserver {
   final _dmService = DirectMessageService();
+  final _groupService = DmGroupChatService();
   final _dmLockService = DmLockService();
   final _authService = GamerAuthService();
   final _messageController = TextEditingController();
   final _inputFocusNode = FocusNode();
   final _scrollController = ScrollController();
   final _imagePicker = ImagePicker();
+
+  DmGroupChat? _activeGroupChat;
+  bool get _isGroupChat => _activeGroupChat != null;
+  bool _isSendingGroupJoinRequest = false;
 
   bool _initialLoad = true;
   bool _hasCompletedInitialFetch = false;
@@ -143,53 +152,186 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _activeGroupChat = widget.groupChat != null
+        ? (_groupService.getCachedGroup(widget.groupChat!.id) ??
+            widget.groupChat)
+        : null;
+    DmGroupChatService.groupRevisionNotifier
+        .addListener(_onGroupRevisionChanged);
+
     final myAuthUid = _authService.currentUid ?? '';
     final myGamerUid = _authService.currentGamer?.uid ?? '';
     _effectiveMyId = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
-    _effectiveOtherId = widget.otherUserId;
-    _otherUserPhoto =
-        DirectMessageService.normalizeAvatarUrl(widget.otherUserPhoto);
-    final cachedShowOnline =
-        _dmService.getCachedShowOnlineLastSeen(_effectiveOtherId);
-    if (cachedShowOnline != null) {
-      _otherUserShowOnlineLastSeen = cachedShowOnline;
-    }
-    _otherUserAllowDirectMessages = true;
-    _myDmUnlockedForPartner = true;
-    _iLockedThem = false;
-    _theyLockedMe = false;
-    final cached = _dmService.getCachedMessages(
-      userId1: _effectiveMyId,
-      userId2: _effectiveOtherId,
+    _effectiveOtherId = _isGroupChat
+        ? _activeGroupChat!.groupUuid
+        : widget.otherUserId;
+    _otherUserPhoto = DirectMessageService.normalizeAvatarUrl(
+      _isGroupChat ? _activeGroupChat!.avatarUrl : widget.otherUserPhoto,
     );
-    if (cached.isNotEmpty) {
-      _loadedServerMessages = List<ChatMessage>.from(cached);
-      _hasCompletedInitialFetch = true;
-      _initialLoad = false;
-      _scrollToBottom(animate: false);
+
+    if (_isGroupChat) {
+      _otherUserAllowDirectMessages = true;
+      _myDmUnlockedForPartner = true;
+      _iLockedThem = false;
+      _theyLockedMe = false;
+      final cachedGroupMsgs =
+          _groupService.getCachedGroupMessages(_activeGroupChat!.id);
+      if (cachedGroupMsgs.isNotEmpty) {
+        _loadedServerMessages = List<ChatMessage>.from(cachedGroupMsgs);
+        _hasCompletedInitialFetch = true;
+        _initialLoad = false;
+        _scrollToBottom(animate: false);
+      }
+      _chatStream = _groupService.getGroupMessagesStream(
+        group: _activeGroupChat!,
+        currentUserId: _effectiveMyId,
+      );
+      _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
+      _initIds();
+    } else {
+      final cachedShowOnline =
+          _dmService.getCachedShowOnlineLastSeen(_effectiveOtherId);
+      if (cachedShowOnline != null) {
+        _otherUserShowOnlineLastSeen = cachedShowOnline;
+      }
+      _otherUserAllowDirectMessages = true;
+      _myDmUnlockedForPartner = true;
+      _iLockedThem = false;
+      _theyLockedMe = false;
+      final cached = _dmService.getCachedMessages(
+        userId1: _effectiveMyId,
+        userId2: _effectiveOtherId,
+      );
+      if (cached.isNotEmpty) {
+        _loadedServerMessages = List<ChatMessage>.from(cached);
+        _hasCompletedInitialFetch = true;
+        _initialLoad = false;
+        _scrollToBottom(animate: false);
+      }
+      _chatStream = _dmService.getMessagesStream(
+        userId1: _effectiveMyId,
+        userId2: _effectiveOtherId,
+      );
+      _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
+      _initIds();
+      _loadDmLockState();
+      _fetchOtherUserStatus();
+      _markAsRead();
     }
-    _chatStream = _dmService.getMessagesStream(
-      userId1: _effectiveMyId,
-      userId2: _effectiveOtherId,
-    );
-    _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
-    _initIds();
-    _loadDmLockState();
-    _fetchOtherUserStatus();
-    _markAsRead();
 
     _presencePollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       _dmService.updateUserPresence(userId: _effectiveMyId);
-      _fetchOtherUserStatus();
+      if (!_isGroupChat) {
+        _fetchOtherUserStatus();
+      }
     });
+  }
+
+  void _onGroupRevisionChanged() {
+    if (!_isGroupChat || !mounted) return;
+    final latest = _groupService.getCachedGroup(_activeGroupChat!.id);
+    if (latest != null) {
+      setState(() {
+        _activeGroupChat = latest;
+      });
+    }
+  }
+
+  bool _isUserMemberOfCurrentGroup(String myUid) {
+    if (!_isGroupChat) return true;
+    return _activeGroupChat!.isUserMember(myUid, _myAliases);
+  }
+
+  Future<void> _openGroupInfoSheet() async {
+    if (!_isGroupChat) return;
+    final myAuthUid = _authService.currentUid ?? '';
+    final myGamerUid = _authService.currentGamer?.uid ?? '';
+    final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
+    final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => DmGroupInfoSheet(
+        initialGroup: _activeGroupChat!,
+        currentUserId: myUid,
+        currentUserAliases: _myAliases,
+        onGroupUpdated: (updatedGroup) {
+          if (mounted) {
+            setState(() => _activeGroupChat = updatedGroup);
+          }
+        },
+        onLeftGroup: () {
+          if (mounted) {
+            Navigator.pop(context);
+          }
+        },
+      ),
+    );
+    if (mounted && _isGroupChat) {
+      final refreshed = _groupService.getCachedGroup(_activeGroupChat!.id);
+      if (refreshed != null) {
+        setState(() => _activeGroupChat = refreshed);
+      }
+    }
+  }
+
+  Future<void> _openAddGroupFriendsSheet() async {
+    if (!_isGroupChat) return;
+    final updated = await showModalBottomSheet<DmGroupChat>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => DmAddGroupMembersSheet(group: _activeGroupChat!),
+    );
+    if (updated != null && mounted) {
+      setState(() => _activeGroupChat = updated);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Friends added to ${updated.name}!'),
+          backgroundColor: const Color(0xFF00C853),
+        ),
+      );
+    }
+  }
+
+  Future<void> _requestToJoinCurrentGroup() async {
+    if (!_isGroupChat || _isSendingGroupJoinRequest) return;
+    final myAuthUid = _authService.currentUid ?? '';
+    final myGamerUid = _authService.currentGamer?.uid ?? '';
+    final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
+    final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
+    if (myUid.isEmpty) return;
+
+    setState(() => _isSendingGroupJoinRequest = true);
+    final updated = await _groupService.requestToJoinGroup(
+      group: _activeGroupChat!,
+      userId: myUid,
+    );
+    if (!mounted) return;
+    setState(() {
+      _isSendingGroupJoinRequest = false;
+      if (updated != null) _activeGroupChat = updated;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Join request sent to ${_activeGroupChat!.name}! Group members can approve your request.',
+        ),
+        backgroundColor: const Color(0xFF00C853),
+      ),
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
-      _fetchOtherUserStatus();
-      _markAsRead();
+      if (!_isGroupChat) {
+        _fetchOtherUserStatus();
+        _markAsRead();
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
@@ -201,6 +343,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   Future<void> _openOtherUserProfile() async {
+    if (_isGroupChat) {
+      await _openGroupInfoSheet();
+      return;
+    }
     String targetUserId = _effectiveOtherId.trim().isNotEmpty
         ? _effectiveOtherId.trim()
         : widget.otherUserId.trim();
@@ -416,6 +562,38 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final prevMyId = _effectiveMyId;
       final prevOtherId = _effectiveOtherId;
 
+      if (_isGroupChat) {
+        final results = await Future.wait<dynamic>([
+          _dmService.getUserAliases(sourceUid),
+          _dmService.resolveToTableId(sourceUid),
+          _groupService.ensureGroupVirtualUserRecord(_activeGroupChat!),
+        ]);
+
+        final myAliases = results[0] as Set<String>;
+        final myTableId = (results[1] as String).trim();
+
+        if (mounted) {
+          setState(() {
+            _myAliases = myAliases;
+            if (myTableId.isNotEmpty) {
+              _effectiveMyId = myTableId;
+              _myAliases.add(myTableId);
+              _myAliases.add(myTableId.toLowerCase());
+            }
+            _effectiveOtherId = _activeGroupChat!.groupUuid;
+            final idsChanged =
+                _effectiveMyId.toLowerCase() != prevMyId.toLowerCase();
+            if (idsChanged) {
+              _chatStream = _groupService.getGroupMessagesStream(
+                group: _activeGroupChat!,
+                currentUserId: _effectiveMyId,
+              );
+            }
+          });
+        }
+        return;
+      }
+
       final results = await Future.wait<dynamic>([
         _dmService.getUserAliases(sourceUid),
         _dmService.resolveToTableId(sourceUid),
@@ -482,6 +660,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    DmGroupChatService.groupRevisionNotifier
+        .removeListener(_onGroupRevisionChanged);
     _presencePollTimer?.cancel();
     _recordingTimer?.cancel();
     if (_isRecordingVoice) {
@@ -756,28 +936,45 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
     if (myUid.isEmpty) return;
 
-    final targetOtherId =
-        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+    final targetOtherId = _isGroupChat
+        ? _activeGroupChat!.groupUuid
+        : (_effectiveOtherId.isNotEmpty
+            ? _effectiveOtherId
+            : widget.otherUserId);
 
-    if (_myAliases.any((a) => a.toLowerCase() == targetOtherId.toLowerCase()) ||
-        myUid.toLowerCase() == targetOtherId.toLowerCase()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('cannot_message_self'.tr()),
-          backgroundColor: const Color(0xFFFF4655),
-        ),
-      );
-      return;
-    }
+    if (_isGroupChat) {
+      if (!_isUserMemberOfCurrentGroup(myUid)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Send a join request and get approved to send voice messages in this group.',
+            ),
+            backgroundColor: Color(0xFFFF8A00),
+          ),
+        );
+        return;
+      }
+    } else {
+      if (_myAliases.any((a) => a.toLowerCase() == targetOtherId.toLowerCase()) ||
+          myUid.toLowerCase() == targetOtherId.toLowerCase()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('cannot_message_self'.tr()),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+        return;
+      }
 
-    if (!_otherUserAllowDirectMessages) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_dmBlockedReason),
-          backgroundColor: const Color(0xFFFF4655),
-        ),
-      );
-      return;
+      if (!_otherUserAllowDirectMessages) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_dmBlockedReason),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+        return;
+      }
     }
 
     _isStoppingOrStartingVoice = true;
@@ -985,8 +1182,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
       if (myUid.isEmpty) return;
 
-      final targetOtherId =
-          _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+      final targetOtherId = _isGroupChat
+          ? _activeGroupChat!.groupUuid
+          : (_effectiveOtherId.isNotEmpty
+              ? _effectiveOtherId
+              : widget.otherUserId);
 
       final replyTarget = _replyingToMessage;
       final replyToId = replyTarget?.id;
@@ -1018,6 +1218,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         replyToSenderId: replyToSenderId,
         replyToSenderName: replyToSenderName,
         replyToImageUrl: replyToImageUrl,
+        groupId: _activeGroupChat?.id,
       );
 
       final entry = _OptimisticMessage(
@@ -1043,6 +1244,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   Future<void> _markAsRead() async {
+    if (_isGroupChat) return;
     final myAuthUid = _authService.currentUid ?? '';
     final myGamerUid = _authService.currentGamer?.uid ?? '';
     final myUid = _effectiveMyId.isNotEmpty
@@ -1239,6 +1441,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   String _resolveReplySenderName(ChatMessage target, String myUid) {
     if (_isMessageFromMe(target.senderId, myUid)) return 'You';
+    if (_isGroupChat) {
+      final profile =
+          _groupService.resolveSenderProfileSync(target, _activeGroupChat!);
+      return (profile['name'] ?? '').trim().isNotEmpty
+          ? profile['name']!.trim()
+          : 'Member';
+    }
     return widget.otherUserName;
   }
 
@@ -1346,28 +1555,45 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
     if (myUid.isEmpty) return;
 
-    final targetOtherId =
-        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+    final targetOtherId = _isGroupChat
+        ? _activeGroupChat!.groupUuid
+        : (_effectiveOtherId.isNotEmpty
+            ? _effectiveOtherId
+            : widget.otherUserId);
 
-    if (_myAliases.any((a) => a.toLowerCase() == targetOtherId.toLowerCase()) ||
-        myUid.toLowerCase() == targetOtherId.toLowerCase()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('cannot_message_self'.tr()),
-          backgroundColor: const Color(0xFFFF4655),
-        ),
-      );
-      return;
-    }
+    if (_isGroupChat) {
+      if (!_isUserMemberOfCurrentGroup(myUid)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Send a join request and get approved to send messages in this group.',
+            ),
+            backgroundColor: Color(0xFFFF8A00),
+          ),
+        );
+        return;
+      }
+    } else {
+      if (_myAliases.any((a) => a.toLowerCase() == targetOtherId.toLowerCase()) ||
+          myUid.toLowerCase() == targetOtherId.toLowerCase()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('cannot_message_self'.tr()),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+        return;
+      }
 
-    if (!_otherUserAllowDirectMessages) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_dmBlockedReason),
-          backgroundColor: const Color(0xFFFF4655),
-        ),
-      );
-      return;
+      if (!_otherUserAllowDirectMessages) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_dmBlockedReason),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+        return;
+      }
     }
 
     final replyTarget = _replyingToMessage;
@@ -1398,6 +1624,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       replyToSenderId: replyToSenderId,
       replyToSenderName: replyToSenderName,
       replyToImageUrl: replyToImageUrl,
+      groupId: _activeGroupChat?.id,
     );
 
     final entry = _OptimisticMessage(
@@ -1422,28 +1649,45 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
     if (myUid.isEmpty) return;
 
-    final targetOtherId =
-        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+    final targetOtherId = _isGroupChat
+        ? _activeGroupChat!.groupUuid
+        : (_effectiveOtherId.isNotEmpty
+            ? _effectiveOtherId
+            : widget.otherUserId);
 
-    if (_myAliases.any((a) => a.toLowerCase() == targetOtherId.toLowerCase()) ||
-        myUid.toLowerCase() == targetOtherId.toLowerCase()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('cannot_message_self'.tr()),
-          backgroundColor: const Color(0xFFFF4655),
-        ),
-      );
-      return;
-    }
+    if (_isGroupChat) {
+      if (!_isUserMemberOfCurrentGroup(myUid)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Send a join request and get approved to share photos in this group.',
+            ),
+            backgroundColor: Color(0xFFFF8A00),
+          ),
+        );
+        return;
+      }
+    } else {
+      if (_myAliases.any((a) => a.toLowerCase() == targetOtherId.toLowerCase()) ||
+          myUid.toLowerCase() == targetOtherId.toLowerCase()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('cannot_message_self'.tr()),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+        return;
+      }
 
-    if (!_otherUserAllowDirectMessages) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_dmBlockedReason),
-          backgroundColor: const Color(0xFFFF4655),
-        ),
-      );
-      return;
+      if (!_otherUserAllowDirectMessages) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_dmBlockedReason),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+        return;
+      }
     }
 
     try {
@@ -1522,6 +1766,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           replyToSenderId: isFirstInBatch ? replyToSenderId : null,
           replyToSenderName: isFirstInBatch ? replyToSenderName : null,
           replyToImageUrl: isFirstInBatch ? replyToImageUrl : null,
+          groupId: _activeGroupChat?.id,
         );
 
         batchEntries.add(
@@ -1678,26 +1923,46 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final isImage =
           !isAudio && (uploadedImageUrl != null && uploadedImageUrl.isNotEmpty);
 
-      final persisted = await _dmService.sendMessageReturningRecord(
-        senderId: myUid,
-        receiverId: targetOtherId,
-        message: entry.message.message,
-        messageType: isAudio ? 'audio' : (isImage ? 'image' : 'text'),
-        type: isAudio ? 'audio' : (isImage ? 'image' : 'text'),
-        imageUrl: uploadedImageUrl,
-        audioUrl: uploadedAudioUrl,
-        audioDurationSec:
-            entry.audioDurationSec ?? entry.message.audioDurationSec,
-        replyToId: entry.message.replyToId,
-        replyToText: entry.message.replyToText,
-        replyToSenderId: entry.message.replyToSenderId,
-        replyToSenderName: entry.message.replyToSenderName,
-        replyToImageUrl: entry.message.replyToImageUrl,
-        clientCreatedAt: entry.message.createdAt,
-        receiverDisplayName: widget.otherUserName,
-        receiverPhotoUrl:
-            _otherUserPhoto.isNotEmpty ? _otherUserPhoto : widget.otherUserPhoto,
-      );
+      final ChatMessage? persisted = _isGroupChat
+          ? await _groupService.sendGroupMessageReturningRecord(
+              group: _activeGroupChat!,
+              senderId: myUid,
+              message: entry.message.message,
+              messageType: isAudio ? 'audio' : (isImage ? 'image' : 'text'),
+              type: isAudio ? 'audio' : (isImage ? 'image' : 'text'),
+              imageUrl: uploadedImageUrl,
+              audioUrl: uploadedAudioUrl,
+              audioDurationSec:
+                  entry.audioDurationSec ?? entry.message.audioDurationSec,
+              audioFile: entry.localAudioFile,
+              replyToId: entry.message.replyToId,
+              replyToText: entry.message.replyToText,
+              replyToSenderId: entry.message.replyToSenderId,
+              replyToSenderName: entry.message.replyToSenderName,
+              replyToImageUrl: entry.message.replyToImageUrl,
+              clientCreatedAt: entry.message.createdAt,
+            )
+          : await _dmService.sendMessageReturningRecord(
+              senderId: myUid,
+              receiverId: targetOtherId,
+              message: entry.message.message,
+              messageType: isAudio ? 'audio' : (isImage ? 'image' : 'text'),
+              type: isAudio ? 'audio' : (isImage ? 'image' : 'text'),
+              imageUrl: uploadedImageUrl,
+              audioUrl: uploadedAudioUrl,
+              audioDurationSec:
+                  entry.audioDurationSec ?? entry.message.audioDurationSec,
+              replyToId: entry.message.replyToId,
+              replyToText: entry.message.replyToText,
+              replyToSenderId: entry.message.replyToSenderId,
+              replyToSenderName: entry.message.replyToSenderName,
+              replyToImageUrl: entry.message.replyToImageUrl,
+              clientCreatedAt: entry.message.createdAt,
+              receiverDisplayName: widget.otherUserName,
+              receiverPhotoUrl: _otherUserPhoto.isNotEmpty
+                  ? _otherUserPhoto
+                  : widget.otherUserPhoto,
+            );
 
       if (!mounted) return;
 
@@ -2386,6 +2651,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final myGamerUid = _authService.currentGamer?.uid ?? '';
     final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
     final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
+    final isGroupMember = _isUserMemberOfCurrentGroup(myUid);
 
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
@@ -2423,16 +2689,26 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(10),
-                            child: _buildPartnerAvatar(
-                              _otherUserPhoto.isNotEmpty
-                                  ? _otherUserPhoto
-                                  : widget.otherUserPhoto,
-                              widget.otherUserName,
-                              40,
-                            ),
+                            child: _isGroupChat
+                                ? DmGroupAvatarWidget(
+                                    rawPhotoUrl: _activeGroupChat!.avatarUrl,
+                                    name: _activeGroupChat!.name,
+                                    size: 40,
+                                    isTeamGroup:
+                                        _activeGroupChat!.isTeamGroup,
+                                  )
+                                : _buildPartnerAvatar(
+                                    _otherUserPhoto.isNotEmpty
+                                        ? _otherUserPhoto
+                                        : widget.otherUserPhoto,
+                                    widget.otherUserName,
+                                    40,
+                                  ),
                           ),
                         ),
-                        if (_otherUserShowOnlineLastSeen && _isOtherUserOnline)
+                        if (!_isGroupChat &&
+                            _otherUserShowOnlineLastSeen &&
+                            _isOtherUserOnline)
                           Positioned(
                             bottom: 0,
                             right: 0,
@@ -2467,7 +2743,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                             children: [
                               Flexible(
                                 child: Text(
-                                  widget.otherUserName,
+                                  _isGroupChat
+                                      ? _activeGroupChat!.name
+                                      : widget.otherUserName,
                                   style: TextStyle(
                                     color: ThemeService.textPrimary,
                                     fontWeight: FontWeight.bold,
@@ -2476,7 +2754,34 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              if (widget.otherUserVerified) ...[
+                              if (_isGroupChat) ...[
+                                const SizedBox(width: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: (_activeGroupChat!.isTeamGroup
+                                            ? const Color(0xFF10B981)
+                                            : neonBlue)
+                                        .withOpacity(0.18),
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    _activeGroupChat!.isTeamGroup
+                                        ? 'TEAM + FRIENDS'
+                                        : 'GROUP',
+                                    style: TextStyle(
+                                      color: _activeGroupChat!.isTeamGroup
+                                          ? const Color(0xFF10B981)
+                                          : neonCyan,
+                                      fontSize: 8.5,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                              ] else if (widget.otherUserVerified) ...[
                                 const SizedBox(width: 4),
                                 const Icon(
                                   Icons.verified,
@@ -2486,7 +2791,19 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                               ],
                             ],
                           ),
-                          if (_otherUserShowOnlineLastSeen) ...[
+                          if (_isGroupChat) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '${_activeGroupChat!.memberCount} members • ${_activeGroupChat!.gameTag} • Tap for info',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: ThemeService.textSecondary,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ] else if (_otherUserShowOnlineLastSeen) ...[
                             const SizedBox(height: 2),
                             Text(
                               DirectMessageService.formatLastSeen(
@@ -2512,10 +2829,65 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 ),
               ),
             ),
-            actions: const [],
+            actions: _isGroupChat
+                ? [
+                    if (isGroupMember)
+                      IconButton(
+                        tooltip: 'Add / Invite Friends',
+                        icon: const Icon(
+                          Icons.person_add_alt_1_rounded,
+                          color: neonCyan,
+                          size: 22,
+                        ),
+                        onPressed: _openAddGroupFriendsSheet,
+                      ),
+                    Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        IconButton(
+                          tooltip: 'Group Members & Join Requests',
+                          icon: Icon(
+                            Icons.groups_rounded,
+                            color: ThemeService.textPrimary,
+                            size: 24,
+                          ),
+                          onPressed: _openGroupInfoSheet,
+                        ),
+                        if (_activeGroupChat!.pendingRequests.isNotEmpty)
+                          Positioned(
+                            right: 6,
+                            top: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFB300),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${_activeGroupChat!.pendingRequests.length}',
+                                style: const TextStyle(
+                                  color: Colors.black,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(width: 4),
+                  ]
+                : const [],
           ),
           body: Column(
             children: [
+              if (_isGroupChat &&
+                  isGroupMember &&
+                  _activeGroupChat!.pendingRequests.isNotEmpty)
+                _buildPendingGroupJoinRequestsBanner(),
               Expanded(
                 child: StreamBuilder<List<ChatMessage>>(
                   stream: _chatStream,
@@ -2614,11 +2986,159 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                   },
                 ),
               ),
-              _buildInputBar(),
+              if (_isGroupChat && !isGroupMember)
+                _buildGroupJoinRequestBottomBar(myUid)
+              else
+                _buildInputBar(),
             ],
           ),
         );
       },
+    );
+  }
+
+  Widget _buildPendingGroupJoinRequestsBanner() {
+    final count = _activeGroupChat?.pendingRequests.length ?? 0;
+    if (count <= 0) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFB300).withOpacity(0.14),
+        border: Border(
+          bottom: BorderSide(
+            color: const Color(0xFFFFB300).withOpacity(0.45),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.person_add_alt_1_rounded,
+            color: Color(0xFFFFB300),
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '$count friend join request${count > 1 ? 's' : ''} waiting for approval',
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          InkWell(
+            onTap: _openGroupInfoSheet,
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFB300),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Text(
+                'Review',
+                style: TextStyle(
+                  color: Colors.black,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupJoinRequestBottomBar(String myUid) {
+    final grp = _activeGroupChat!;
+    final hasRequested = grp.hasPendingRequestFrom(myUid, _myAliases);
+
+    return Container(
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        top: 12,
+        bottom: MediaQuery.of(context).padding.bottom + 12,
+      ),
+      decoration: BoxDecoration(
+        color: ThemeService.card,
+        border: Border(top: BorderSide(color: ThemeService.border, width: 1)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            grp.isTeamGroup
+                ? 'This is ${grp.name}\'s Team & Friends group chat. Non-team friends outside the 4-player match roster can request to join!'
+                : 'Send a join request to participate and share text, voice notes, and images in ${grp.name}.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: ThemeService.textSecondary,
+              fontSize: 12,
+              height: 1.3,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: (hasRequested || _isSendingGroupJoinRequest)
+                      ? null
+                      : _requestToJoinCurrentGroup,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor:
+                        hasRequested ? ThemeService.cardSecondary : neonBlue,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: Icon(
+                    hasRequested
+                        ? Icons.hourglass_top_rounded
+                        : Icons.group_add_rounded,
+                    size: 18,
+                  ),
+                  label: Text(
+                    hasRequested
+                        ? 'Join Request Pending Approval'
+                        : (_isSendingGroupJoinRequest
+                            ? 'Sending Request...'
+                            : 'Request to Join Group Chat'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton(
+                onPressed: _openGroupInfoSheet,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: neonCyan,
+                  side: BorderSide(color: neonCyan.withOpacity(0.45)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: const Text(
+                  'Members',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -2703,6 +3223,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   Widget _buildEmptyState() {
+    final title =
+        _isGroupChat ? _activeGroupChat!.name : widget.otherUserName;
+    final subtitle = _isGroupChat
+        ? (_activeGroupChat!.isTeamGroup
+            ? 'Team & Friends Group Chat (${_activeGroupChat!.memberCount} members) • Send text, voice messages & images!'
+            : 'Custom Group Chat (${_activeGroupChat!.memberCount} members) • Send text, voice messages & images!')
+        : 'say_hi_start_chat'.tr();
+
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -2718,8 +3246,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                   shape: BoxShape.circle,
                   border: Border.all(color: ThemeService.border),
                 ),
-                child: const Icon(
-                  Icons.chat_bubble_outline_rounded,
+                child: Icon(
+                  _isGroupChat
+                      ? Icons.groups_rounded
+                      : Icons.chat_bubble_outline_rounded,
                   size: 46,
                   color: neonCyan,
                 ),
@@ -2729,7 +3259,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             GestureDetector(
               onTap: _openOtherUserProfile,
               child: Text(
-                widget.otherUserName,
+                title,
+                textAlign: TextAlign.center,
                 style: TextStyle(
                   color: ThemeService.textPrimary,
                   fontSize: 17,
@@ -2739,9 +3270,56 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             ),
             const SizedBox(height: 6),
             Text(
-              'say_hi_start_chat'.tr(),
+              subtitle,
+              textAlign: TextAlign.center,
               style: TextStyle(color: ThemeService.textSecondary, fontSize: 13),
             ),
+            if (_isGroupChat) ...[
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _openAddGroupFriendsSheet,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: neonCyan,
+                      side: BorderSide(color: neonCyan.withOpacity(0.45)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                    label: const Text(
+                      'Add / Invite Friends',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _openGroupInfoSheet,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: ThemeService.textPrimary,
+                      side: BorderSide(color: ThemeService.border),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.groups_outlined, size: 17),
+                    label: Text(
+                      'Members (${_activeGroupChat!.memberCount})',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -2932,7 +3510,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         : ((m.replyToSenderId != null &&
                 _isMessageFromMe(m.replyToSenderId!, _effectiveMyId))
             ? 'You'
-            : widget.otherUserName);
+            : (_isGroupChat ? 'Member' : widget.otherUserName));
     final snippet = (m.replyToText ?? '').trim().isNotEmpty
         ? m.replyToText!.trim()
         : ((m.replyToImageUrl ?? '').trim().isNotEmpty
@@ -3247,6 +3825,29 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     bool isMyMsg, {
     bool isLatestMyMsg = false,
   }) {
+    if (m.isSystemMessage) {
+      return Center(
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: ThemeService.cardSecondary.withOpacity(0.9),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: ThemeService.border),
+          ),
+          child: Text(
+            m.message,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: ThemeService.textSecondary,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      );
+    }
+
     final opt = isMyMsg ? _findOptimisticForMessage(m) : null;
     final hasFailed = opt != null && opt.hasFailed;
     final isSendingMsg = opt != null && opt.isSending;
@@ -3280,6 +3881,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
     final reactionsMap = _optimisticReactionsByMsgId[m.id] ?? m.reactions;
     final hasReactions = reactionsMap.values.any((list) => list.isNotEmpty);
+
+    Map<String, String>? groupSenderProfile;
+    DmGroupMember? groupSenderMember;
+    if (_isGroupChat && !isMyMsg) {
+      groupSenderProfile =
+          _groupService.resolveSenderProfileSync(m, _activeGroupChat!);
+      groupSenderMember = _activeGroupChat!.findMember(m.senderId);
+    }
 
     return Align(
       alignment: isMyMsg ? Alignment.centerRight : Alignment.centerLeft,
@@ -3345,6 +3954,60 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (_isGroupChat &&
+                      !isMyMsg &&
+                      groupSenderProfile != null) ...[
+                    Padding(
+                      padding: EdgeInsets.only(
+                        left: hasImage ? 6 : 0,
+                        right: hasImage ? 6 : 0,
+                        bottom: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              groupSenderProfile['name'] ?? 'Gamer',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: neonCyan,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          if (groupSenderMember != null) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (groupSenderMember.isOfficialTeamRoster
+                                        ? const Color(0xFF10B981)
+                                        : neonBlue)
+                                    .withOpacity(0.18),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                groupSenderMember.roleBadgeLabel,
+                                style: TextStyle(
+                                  color: groupSenderMember.isOfficialTeamRoster
+                                      ? const Color(0xFF10B981)
+                                      : neonCyan,
+                                  fontSize: 8.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                   if (m.isReply) _buildQuotedReplyBoxInBubble(m, isMyMsg),
                   if (hasAudio)
                     _buildVoiceMessageContent(
