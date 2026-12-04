@@ -3883,9 +3883,457 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               ? '520 Free Fire Diamonds'
                               : '660 PUBG Mobile UC';
 
+                      final bool isPubgTeam =
+                          TeamService.matchesGameName(team.game, 'PUBG Mobile');
+                      final List<Map<String, dynamic>> teamRewardGridCards = [
+                        {
+                          'game': 'PUBG Mobile',
+                          'title': 'PUBG Mobile UC',
+                          'subtitle': 'Weekly #1 • 660 UC (1,500 PKR)',
+                          'accent': const Color(0xFFFFB800),
+                          'isTeamGame': isPubgTeam,
+                          'isTournament': false,
+                        },
+                        {
+                          'game': 'Free Fire',
+                          'title': 'Free Fire Diamonds',
+                          'subtitle': 'Weekly #1 • 520 Dia (1,500 PKR)',
+                          'accent': const Color(0xFF38BDF8),
+                          'isTeamGame': !isPubgTeam,
+                          'isTournament': false,
+                        },
+                        {
+                          'game': 'PUBG Mobile',
+                          'title': 'PUBG Tournament',
+                          'subtitle': '+25 Pts/Win • 660 UC Pool',
+                          'accent': const Color(0xFFF59E0B),
+                          'isTeamGame': isPubgTeam,
+                          'isTournament': true,
+                        },
+                        {
+                          'game': 'Free Fire',
+                          'title': 'FF Tournament',
+                          'subtitle': '+25 Pts/Win • 520 Dia Pool',
+                          'accent': const Color(0xFF0EA5E9),
+                          'isTeamGame': !isPubgTeam,
+                          'isTournament': true,
+                        },
+                      ];
+
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          // 0. Unified 2x2 Grid Card for PUBG Mobile (UC) & Free Fire (Diamonds) matching Top-Up Balance
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: ThemeService.card,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: ThemeService.border,
+                                width: 1.2,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(8),
+                                      decoration: BoxDecoration(
+                                        color: goldText.withOpacity(0.14),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: goldText.withOpacity(0.45),
+                                        ),
+                                      ),
+                                      child: Icon(
+                                        Icons.emoji_events_rounded,
+                                        color: goldText,
+                                        size: 18,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Game Rewards (UC & Diamonds)',
+                                            style: TextStyle(
+                                              color: textPri,
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w900,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'PUBG Mobile • Free Fire • 1,500 PKR Scale',
+                                            style: TextStyle(
+                                              color: textSec,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: greenBadgeText.withOpacity(0.16),
+                                        borderRadius: BorderRadius.circular(20),
+                                        border: Border.all(
+                                          color: greenBadgeText.withOpacity(0.6),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '1,500 PKR',
+                                        style: TextStyle(
+                                          color: greenBadgeText,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: 0.3,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  'Weekly #1 & Tournament Win rewards for ${team.name} [${team.tag}] are calculated on the 1,500 PKR scale ($primaryRewardAmount per member • +25 Pts/Win • 0 Coins).',
+                                  style: TextStyle(
+                                    color: textSec,
+                                    fontSize: 11.3,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.35,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                GridView.builder(
+                                  shrinkWrap: true,
+                                  physics:
+                                      const NeverScrollableScrollPhysics(),
+                                  itemCount: teamRewardGridCards.length,
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 2,
+                                    mainAxisSpacing: 10,
+                                    crossAxisSpacing: 10,
+                                    childAspectRatio: 1.75,
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final item = teamRewardGridCards[index];
+                                    final String gName =
+                                        item['game'] as String;
+                                    final String gTitle =
+                                        item['title'] as String;
+                                    final String gSub =
+                                        item['subtitle'] as String;
+                                    final Color gAccent =
+                                        item['accent'] as Color;
+                                    final bool isTeamGame =
+                                        item['isTeamGame'] == true;
+                                    final bool isTourn =
+                                        item['isTournament'] == true;
+
+                                    final bool cardClaimed = isTeamGame &&
+                                        (isTourn
+                                            ? effectiveViewerClaimedTournament
+                                            : hasViewerClaimed);
+                                    final bool cardDelivered = isTeamGame &&
+                                        (isTourn
+                                            ? isViewerTournamentWinDelivered
+                                            : isViewerClaimDelivered);
+                                    final bool cardCanClaim = isTeamGame &&
+                                        (isTourn
+                                            ? canViewerClaimTournamentWin
+                                            : (isViewerTeamMember &&
+                                                isViewerEligibleToRedeem &&
+                                                !hasViewerClaimed));
+
+                                    final Color pillTone =
+                                        (cardCanClaim || cardClaimed)
+                                            ? greenBadgeText
+                                            : goldText;
+
+                                    return Material(
+                                      color: Colors.transparent,
+                                      child: InkWell(
+                                        borderRadius:
+                                            BorderRadius.circular(14),
+                                        onTap: cardClaimed
+                                            ? null
+                                            : () {
+                                                if (cardCanClaim) {
+                                                  CoinWalletScreen
+                                                      .openWinnerTeamMemberClaimDialog(
+                                                    context: context,
+                                                    activeTeam: team,
+                                                    userId: viewerUid,
+                                                    specificUnclaimedClaim:
+                                                        isTourn
+                                                            ? viewerTournamentClaim
+                                                            : null,
+                                                    isTournamentReward:
+                                                        isTourn,
+                                                    tournamentWeekKey: isTourn
+                                                        ? viewerTournWeekKey
+                                                        : null,
+                                                    onClaimSubmitted: () {
+                                                      if (mounted) {
+                                                        setState(() {});
+                                                      }
+                                                    },
+                                                  );
+                                                } else {
+                                                  final String msg = isTeamGame
+                                                      ? (isTourn
+                                                          ? '🏆 Win an official $displayGameLabel tournament (+25 Pts) to unlock $primaryRewardAmount per member.'
+                                                          : '🥇 Finish Rank #1 on the $displayGameLabel weekly leaderboard to unlock $primaryRewardAmount ($pkrShareText) per member.')
+                                                      : '🎮 ${team.name} [${team.tag}] competes in $displayGameLabel. Join a $gName team to compete for $gTitle rewards!';
+                                                  ScaffoldMessenger.of(context)
+                                                    ..hideCurrentSnackBar()
+                                                    ..showSnackBar(
+                                                      SnackBar(
+                                                        content: Text(
+                                                          msg,
+                                                          style:
+                                                              const TextStyle(
+                                                            color:
+                                                                Colors.white,
+                                                            fontWeight:
+                                                                FontWeight
+                                                                    .w800,
+                                                            fontSize: 12.2,
+                                                          ),
+                                                        ),
+                                                        backgroundColor:
+                                                            const Color(
+                                                                0xFF0F172A),
+                                                        behavior:
+                                                            SnackBarBehavior
+                                                                .floating,
+                                                      ),
+                                                    );
+                                                }
+                                              },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 11,
+                                            vertical: 10,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: ThemeService.cardSecondary,
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            border: Border.all(
+                                              color: (cardCanClaim ||
+                                                      cardClaimed)
+                                                  ? greenBorder
+                                                  : gAccent.withOpacity(0.42),
+                                              width: 1.15,
+                                            ),
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.spaceBetween,
+                                            children: [
+                                              Row(
+                                                children: [
+                                                  Container(
+                                                    width: 36,
+                                                    height: 36,
+                                                    decoration: BoxDecoration(
+                                                      color: gAccent
+                                                          .withOpacity(0.14),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              10),
+                                                      border: Border.all(
+                                                        color: gAccent
+                                                            .withOpacity(0.55),
+                                                        width: 1.15,
+                                                      ),
+                                                    ),
+                                                    child: Center(
+                                                      child: RewardCurrencyIcon
+                                                          .fromGameOrText(
+                                                        gName,
+                                                        size: 19,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  Expanded(
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Text(
+                                                          gTitle,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            color: textPri,
+                                                            fontSize: 12.5,
+                                                            fontWeight:
+                                                                FontWeight.w900,
+                                                          ),
+                                                        ),
+                                                        const SizedBox(
+                                                            height: 2),
+                                                        Text(
+                                                          gSub,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            color: textSec,
+                                                            fontSize: 9.8,
+                                                            fontWeight:
+                                                                FontWeight.w600,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              IgnorePointer(
+                                                ignoring: cardClaimed,
+                                                child: ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  child: ImageFiltered(
+                                                    imageFilter:
+                                                        ImageFilter.blur(
+                                                      sigmaX: cardClaimed
+                                                          ? 1.5
+                                                          : 0.0,
+                                                      sigmaY: cardClaimed
+                                                          ? 1.5
+                                                          : 0.0,
+                                                    ),
+                                                    child: Opacity(
+                                                      opacity: cardClaimed
+                                                          ? 0.48
+                                                          : 1.0,
+                                                      child: Container(
+                                                        width: double.infinity,
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 4,
+                                                        ),
+                                                        decoration:
+                                                            BoxDecoration(
+                                                          color: cardCanClaim
+                                                              ? const Color(
+                                                                  0xFF00FF88)
+                                                              : pillTone
+                                                                  .withOpacity(
+                                                                      0.13),
+                                                          borderRadius:
+                                                              BorderRadius
+                                                                  .circular(8),
+                                                          border: Border.all(
+                                                            color: cardCanClaim
+                                                                ? const Color(
+                                                                    0xFF00FF88)
+                                                                : pillTone
+                                                                    .withOpacity(
+                                                                        0.42),
+                                                          ),
+                                                        ),
+                                                        child: Row(
+                                                          mainAxisAlignment:
+                                                              MainAxisAlignment
+                                                                  .center,
+                                                          children: [
+                                                            Icon(
+                                                              cardClaimed
+                                                                  ? (cardDelivered
+                                                                      ? Icons
+                                                                          .verified_rounded
+                                                                      : Icons
+                                                                          .check_circle_rounded)
+                                                                  : (cardCanClaim
+                                                                      ? Icons
+                                                                          .redeem_rounded
+                                                                      : (isTourn
+                                                                          ? Icons
+                                                                              .emoji_events_rounded
+                                                                          : Icons
+                                                                              .lock_clock_rounded)),
+                                                              size: 11.5,
+                                                              color: cardCanClaim
+                                                                  ? Colors.black
+                                                                  : pillTone,
+                                                            ),
+                                                            const SizedBox(
+                                                                width: 4),
+                                                            Flexible(
+                                                              child: Text(
+                                                                cardClaimed
+                                                                    ? (cardDelivered
+                                                                        ? 'Delivered'
+                                                                        : 'Claimed (4h)')
+                                                                    : (cardCanClaim
+                                                                        ? 'Claim $primaryRewardAmount'
+                                                                        : (isTeamGame
+                                                                            ? (isTourn
+                                                                                ? 'Win (+25 Pts)'
+                                                                                : statusBadgeLabel)
+                                                                            : '1,500 PKR Pool')),
+                                                                maxLines: 1,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
+                                                                style:
+                                                                    TextStyle(
+                                                                  color: cardCanClaim
+                                                                      ? Colors
+                                                                          .black
+                                                                      : pillTone,
+                                                                  fontSize:
+                                                                      10.2,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w900,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+
                           // 1. Weekly Winner Reward Card (1,500 PKR Pool in UC / Diamonds)
                           if (!shouldHideWeeklyRedeemCard) ...[
                             Container(

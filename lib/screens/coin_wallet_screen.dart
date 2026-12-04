@@ -5733,14 +5733,17 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         break;
       }
     }
-    final TeamModel? evaluatedTeam = matchingGameTeam ?? (activeTeams.isNotEmpty ? activeTeams.first : null);
+    final TeamModel? evaluatedTeam =
+        matchingGameTeam ?? (activeTeams.isNotEmpty ? activeTeams.first : null);
     final cachedTeamStats = evaluatedTeam != null
         ? _teamService.getCachedTeamWeeklyStats(evaluatedTeam.id)
         : null;
-    final int teamRankInGame = (cachedTeamStats?['weeklyRank'] as num?)?.toInt() ??
-        (evaluatedTeam?.weeklyRank ?? 0);
-    final int teamWeeklyCoinsInGame = (cachedTeamStats?['weeklyCoins'] as num?)?.toInt() ??
-        (evaluatedTeam?.weeklyCoins ?? 0);
+    final int teamRankInGame =
+        (cachedTeamStats?['weeklyRank'] as num?)?.toInt() ??
+            (evaluatedTeam?.weeklyRank ?? 0);
+    final int teamWeeklyCoinsInGame =
+        (cachedTeamStats?['weeklyCoins'] as num?)?.toInt() ??
+            (evaluatedTeam?.weeklyCoins ?? 0);
     final bool isRankOneInSelectedGame = hasTeam &&
         evaluatedTeam != null &&
         TeamService.matchesGameName(evaluatedTeam.game, _selectedGameTab) &&
@@ -5750,8 +5753,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         CoinWalletScreen.normalizeGameKeyForClaim(_selectedGameTab);
     final String cleanUid = _userId.trim();
     final String cleanUidLower = cleanUid.toLowerCase();
-    final String cleanUuidLower =
-        cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
+    final String cleanUuidLower = cleanUid.isNotEmpty
+        ? SupabaseService.toUuid(cleanUid).toLowerCase()
+        : '';
     final Set<String> redeemedSelectedGameWeeks = <String>{};
     for (final c in SupabaseService.cachedRewardClaims) {
       final cUid = (c['user_id'] ?? '').toString().trim();
@@ -5765,7 +5769,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       if (cGame.isNotEmpty && cGame != normalizedSelectedGameKey) continue;
       if (TeamService.isRedeemedOrSubmittedClaim(c)) {
         final wKey = (c['week_key'] ?? '').toString().trim();
-        final baseW = wKey.contains('_r') ? wKey.split('_r').first.trim() : wKey;
+        final baseW =
+            wKey.contains('_r') ? wKey.split('_r').first.trim() : wKey;
         if (baseW.isNotEmpty) redeemedSelectedGameWeeks.add(baseW);
         if (wKey.isNotEmpty) redeemedSelectedGameWeeks.add(wKey);
       }
@@ -5801,17 +5806,17 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     final String evalActiveCycleWeek =
         (teamCycleEval?['activeCycleWeekKey'] ?? '').toString().trim();
     final String concludedWk = TeamService.getConcludedWeekKey();
-    final String activeCycleWeekInSelectedGame =
-        evalActiveCycleWeek.isNotEmpty
-            ? evalActiveCycleWeek
-            : (concludedWk.isNotEmpty
-                ? concludedWk
-                : TeamService.getWeekCycleKey());
+    final String activeCycleWeekInSelectedGame = evalActiveCycleWeek.isNotEmpty
+        ? evalActiveCycleWeek
+        : (concludedWk.isNotEmpty
+            ? concludedWk
+            : TeamService.getWeekCycleKey());
     final String currentWk = TeamService.getWeekCycleKey();
     final bool hasCurrentUserClaimedCurrentCycleInSelectedGame =
         redeemedSelectedGameWeeks.contains(activeCycleWeekInSelectedGame) ||
             redeemedSelectedGameWeeks.contains(currentWk) ||
-            (concludedWk.isNotEmpty && redeemedSelectedGameWeeks.contains(concludedWk)) ||
+            (concludedWk.isNotEmpty &&
+                redeemedSelectedGameWeeks.contains(concludedWk)) ||
             TeamService.hasUserClaimedInSession(
               userId: cleanUid,
               gameKey: normalizedSelectedGameKey,
@@ -5829,277 +5834,470 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         evaluatedTeam.game, _selectedGameTab) &&
                     (cachedTeamStats?['isClaimEligible'] == true)));
 
-    final Color amberText = ThemeService.isDarkMode
-        ? const Color(0xFFFFB800)
-        : const Color(0xFF92400E);
-    final Color greenText = ThemeService.isDarkMode
-        ? GamerTheme.neonGreen
-        : const Color(0xFF047857);
+    final bool isDark = ThemeService.isDarkMode;
+    final Color amberText =
+        isDark ? const Color(0xFFFFB800) : const Color(0xFFB45309);
+    final Color greenText =
+        isDark ? GamerTheme.neonGreen : const Color(0xFF047857);
 
-    final packsMap = {
-      'Free Fire': [
-        {'title': '100 Diamonds (375 PKR Share)', 'cost': 500, 'icon': '💎'},
-        {'title': '310 Diamonds (750 PKR Share)', 'cost': 1400, 'icon': '💎'},
-        {'title': '520 Diamonds (1,500 PKR #1 Pool)', 'cost': 2200, 'icon': '💎'},
-      ],
-      'PUBG Mobile': [
-        {'title': '60 UC (375 PKR Share)', 'cost': 600, 'icon': '🪙'},
-        {'title': '325 UC (750 PKR Share)', 'cost': 2800, 'icon': '🪙'},
-        {'title': '660 UC (1,500 PKR #1 Pool)', 'cost': 5400, 'icon': '🪙'},
-      ],
-    };
+    final int evalMemberCount =
+        (evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers);
+    final int evalEqualPkrShare = TeamService.getEqualPkrShare(evalMemberCount);
 
-    final currentPacks = packsMap[_selectedGameTab] ?? [];
+    final List<Map<String, dynamic>> gridBoxes = _selectedGameTab == 'PUBG Mobile'
+        ? [
+            {
+              'title': '60 UC',
+              'subtitle': '375 PKR Share (4/4)',
+              'fullTitle': '60 UC (375 PKR Share)',
+              'cost': 600,
+              'accent': const Color(0xFFFFB800),
+            },
+            {
+              'title': '165 UC',
+              'subtitle': '375 PKR Equal Share',
+              'fullTitle': '165 UC (375 PKR Equal Share)',
+              'cost': 1200,
+              'accent': const Color(0xFFF59E0B),
+            },
+            {
+              'title': '325 UC',
+              'subtitle': '750 PKR Share (2/4)',
+              'fullTitle': '325 UC (750 PKR Share)',
+              'cost': 2800,
+              'accent': const Color(0xFFD97706),
+            },
+            {
+              'title': '660 UC',
+              'subtitle': '1,500 PKR #1 Pool',
+              'fullTitle': '660 UC (1,500 PKR #1 Pool)',
+              'cost': 5400,
+              'accent': const Color(0xFF10B981),
+            },
+          ]
+        : [
+            {
+              'title': '100 Diamonds',
+              'subtitle': '375 PKR Share (4/4)',
+              'fullTitle': '100 Diamonds (375 PKR Share)',
+              'cost': 500,
+              'accent': const Color(0xFF38BDF8),
+            },
+            {
+              'title': '130 Diamonds',
+              'subtitle': '375 PKR Equal Share',
+              'fullTitle': '130 Diamonds (375 PKR Equal Share)',
+              'cost': 650,
+              'accent': const Color(0xFF0EA5E9),
+            },
+            {
+              'title': '310 Diamonds',
+              'subtitle': '750 PKR Share (2/4)',
+              'fullTitle': '310 Diamonds (750 PKR Share)',
+              'cost': 1400,
+              'accent': const Color(0xFF0284C7),
+            },
+            {
+              'title': '520 Diamonds',
+              'subtitle': '1,500 PKR #1 Pool',
+              'fullTitle': '520 Diamonds (1,500 PKR #1 Pool)',
+              'cost': 2200,
+              'accent': const Color(0xFF10B981),
+            },
+          ];
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: Text(
-                '🎮 Redeem Game Currency (#1 Team)',
-                style: TextStyle(
-                  color: ThemeService.textPrimary,
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.bold,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const SizedBox(width: 8),
-            if (isLoadingTeams)
-              Text(
-                'Checking Team...',
-                style: TextStyle(
-                  color: ThemeService.textSecondary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                ),
-              )
-            else
-              Text(
-                hasCurrentUserClaimedCurrentCycleInSelectedGame
-                    ? '✅ Claim Done (Top-up within 4 hrs)'
-                    : (isClaimUnlockedInSelectedGame
-                        ? '🥇 #1 Team Unlocked'
-                        : (isRankOneInSelectedGame
-                            ? '🥇 Live #1 • Unlocks Week End 🔒'
-                            : (hasTeam
-                                ? 'Requires Rank #1 🏆'
-                                : 'Requires #1 Team 🔒'))),
-                style: TextStyle(
-                  color: (isClaimUnlockedInSelectedGame ||
-                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
-                      ? greenText
-                      : amberText,
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-          ],
+    final Color headerBadgeColor = (isClaimUnlockedInSelectedGame ||
+            hasCurrentUserClaimedCurrentCycleInSelectedGame)
+        ? greenText
+        : amberText;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: ThemeService.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: ThemeService.border,
+          width: 1.2,
         ),
-        const SizedBox(height: 12),
-        // Two Weekly Competition Games Tabs: Free Fire & PUBG Mobile
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: games.map((game) {
-              final isSelected = game == _selectedGameTab;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: Text(game),
-                  selected: isSelected,
-                  selectedColor: GamerTheme.neonGreen,
-                  backgroundColor: ThemeService.card,
-                  labelStyle: TextStyle(
-                    color: isSelected ? Colors.black : ThemeService.textPrimary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: headerBadgeColor.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: headerBadgeColor.withOpacity(0.45),
                   ),
-                  onSelected: (_) => setState(() => _selectedGameTab = game),
+                ),
+                child: RewardCurrencyIcon.fromGameOrText(
+                  _selectedGameTab,
+                  size: 18,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Redeem Game Currency',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'PUBG Mobile (UC) • Free Fire (Diamonds)',
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: headerBadgeColor.withOpacity(0.16),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: headerBadgeColor.withOpacity(0.6),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      hasCurrentUserClaimedCurrentCycleInSelectedGame
+                          ? Icons.check_circle_rounded
+                          : (isClaimUnlockedInSelectedGame
+                              ? Icons.lock_open_rounded
+                              : Icons.emoji_events_rounded),
+                      size: 12,
+                      color: headerBadgeColor,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      isLoadingTeams
+                          ? 'CHECKING...'
+                          : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                              ? 'CLAIMED'
+                              : (isClaimUnlockedInSelectedGame
+                                  ? '#1 UNLOCKED'
+                                  : (isRankOneInSelectedGame
+                                      ? 'LIVE #1'
+                                      : '1,500 PKR'))),
+                      style: TextStyle(
+                        color: headerBadgeColor,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            hasCurrentUserClaimedCurrentCycleInSelectedGame
+                ? 'Your $_selectedGameTab weekly #1 reward is claimed (Top-up within 4 hrs). Teammates who haven\'t claimed yet can still claim their share.'
+                : 'Weekly #1 teams receive a 1,500 PKR pool in $_selectedGameTab (${_selectedGameTab == 'PUBG Mobile' ? '660 UC' : '520 Diamonds'}) split equally (${NumberFormat('#,###').format(evalEqualPkrShare)} PKR / member for $evalMemberCount/4 active members).',
+            style: TextStyle(
+              color: ThemeService.textSecondary,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 12),
+          // Game selector tabs: Free Fire (Diamonds) & PUBG Mobile (UC)
+          Row(
+            children: games.map((game) {
+              final bool isSelected = game == _selectedGameTab;
+              final bool isPubgTab = game == 'PUBG Mobile';
+              final Color tabAccent = isPubgTab
+                  ? const Color(0xFFFFB800)
+                  : const Color(0xFF38BDF8);
+              return Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    right: game == games.first ? 5 : 0,
+                    left: game == games.last ? 5 : 0,
+                  ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(11),
+                    onTap: () => setState(() => _selectedGameTab = game),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? tabAccent.withOpacity(0.16)
+                            : ThemeService.cardSecondary,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: isSelected
+                              ? tabAccent.withOpacity(0.75)
+                              : ThemeService.border,
+                          width: 1.15,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          RewardCurrencyIcon.fromGameOrText(game, size: 15),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              isPubgTab
+                                  ? 'PUBG Mobile (UC)'
+                                  : 'Free Fire (Diamonds)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: isSelected
+                                    ? (isDark
+                                        ? Colors.white
+                                        : ThemeService.textPrimary)
+                                    : ThemeService.textSecondary,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               );
             }).toList(),
           ),
-        ),
-        const SizedBox(height: 12),
-
-        // Per-Game Weekly #1 Team Reward Banner (1,500 PKR Equivalent) for selected game
-        _buildPerGameWeeklyTopTeamCard(_selectedGameTab),
-        const SizedBox(height: 12),
-
-        // Reward Packs List (Winner-Only Redemption)
-        Column(
-          children: currentPacks.map((pack) {
-            final title = pack['title'] as String;
-            final cost = pack['cost'] as int;
-            final icon = pack['icon'] as String;
-            final canRedeem = !isLoadingTeams && isClaimUnlockedInSelectedGame;
-
-            return Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              decoration: BoxDecoration(
-                color: ThemeService.card,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: (canRedeem ||
+          const SizedBox(height: 10),
+          _buildPerGameWeeklyTopTeamCard(_selectedGameTab),
+          const SizedBox(height: 12),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: gridBoxes.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 1.65,
+            ),
+            itemBuilder: (context, index) {
+              final box = gridBoxes[index];
+              final String shortTitle = box['title'] as String;
+              final String shortSubtitle = box['subtitle'] as String;
+              final String fullTitle = box['fullTitle'] as String;
+              final int cost = box['cost'] as int;
+              final Color accentColor = box['accent'] as Color;
+              final bool canRedeem =
+                  !isLoadingTeams && isClaimUnlockedInSelectedGame;
+              final Color pillColor = isLoadingTeams
+                  ? ThemeService.textSecondary
+                  : ((canRedeem ||
                           hasCurrentUserClaimedCurrentCycleInSelectedGame)
-                      ? GamerTheme.neonGreen.withOpacity(0.45)
-                      : ThemeService.border,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
+                      ? greenText
+                      : amberText);
+
+              return Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: (isLoadingTeams ||
+                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                      ? null
+                      : () => _redeemPack(
+                            _selectedGameTab,
+                            fullTitle,
+                            cost,
+                            wallet,
+                            activeTeams,
+                          ),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 10,
+                    ),
                     decoration: BoxDecoration(
                       color: ThemeService.cardSecondary,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: (canRedeem ||
+                                hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                            ? GamerTheme.neonGreen.withOpacity(0.5)
+                            : accentColor.withOpacity(0.42),
+                        width: 1.15,
+                      ),
                     ),
-                    child: Center(
-                      child: RewardCurrencyIcon.fromGameOrText(_selectedGameTab, size: 24),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          title,
-                          style: TextStyle(
-                            color: ThemeService.textPrimary,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13.5,
-                          ),
+                        Row(
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: accentColor.withOpacity(0.14),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: accentColor.withOpacity(0.55),
+                                  width: 1.15,
+                                ),
+                              ),
+                              child: Center(
+                                child: RewardCurrencyIcon.fromGameOrText(
+                                  _selectedGameTab,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    shortTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: ThemeService.textPrimary,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    shortSubtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: ThemeService.textSecondary,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 5),
-                        Text(
-                          isLoadingTeams
-                              ? '⏳ Checking active team rank...'
-                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                  ? '✅ Claim Done (Top-up within 4 hrs) • Tap Claimed to view your receipt'
-                                  : (!hasTeam && !isClaimUnlockedInSelectedGame
-                                      ? '🛡️ Join a 4-Member Team • Weekly #1 Team Only (1,500 PKR Pool)'
-                                      : (isClaimUnlockedInSelectedGame
-                                          ? '🥇 Rank #1 Unlocked • Your Current Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members • 1,500 PKR Pool)'
-                                          : (isRankOneInSelectedGame
-                                              ? '🥇 Live Rank #1 • Unlocks at Week End (Mon) • Your Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members)'
-                                              : '🏆 Weekly Rank #1 Team Only (Unlocks Week End) • Your Share: ${NumberFormat('#,###').format(TeamService.getEqualPkrShare((evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)))} PKR (${(evaluatedTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers)}/4 members • 1,500 PKR Pool)')))),
-                          style: TextStyle(
-                            color: isLoadingTeams
-                                ? ThemeService.textSecondary
-                                : ((isClaimUnlockedInSelectedGame ||
-                                        hasCurrentUserClaimedCurrentCycleInSelectedGame)
-                                    ? greenText
-                                    : amberText),
-                            fontSize: 11.3,
-                            fontWeight: FontWeight.w700,
-                            height: 1.3,
+                        IgnorePointer(
+                          ignoring:
+                              hasCurrentUserClaimedCurrentCycleInSelectedGame,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: ImageFiltered(
+                              imageFilter: ImageFilter.blur(
+                                sigmaX:
+                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                        ? 1.5
+                                        : 0.0,
+                                sigmaY:
+                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                        ? 1.5
+                                        : 0.0,
+                              ),
+                              child: Opacity(
+                                opacity:
+                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                        ? 0.48
+                                        : 1.0,
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: canRedeem
+                                        ? GamerTheme.neonGreen
+                                        : pillColor.withOpacity(0.13),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: canRedeem
+                                          ? GamerTheme.neonGreen
+                                          : pillColor.withOpacity(0.42),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                            ? Icons.check_circle_rounded
+                                            : (canRedeem
+                                                ? Icons.redeem_rounded
+                                                : Icons.lock_clock_rounded),
+                                        size: 11.5,
+                                        color: canRedeem
+                                            ? Colors.black
+                                            : pillColor,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          isLoadingTeams
+                                              ? 'Checking...'
+                                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                  ? 'Claimed'
+                                                  : (!hasTeam && !canRedeem
+                                                      ? 'Join #1 Team'
+                                                      : (canRedeem
+                                                          ? 'Claim Reward'
+                                                          : (isRankOneInSelectedGame
+                                                              ? 'Live #1 • Mon'
+                                                              : 'Week End #1')))),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: canRedeem
+                                                ? Colors.black
+                                                : pillColor,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  IgnorePointer(
-                    ignoring: hasCurrentUserClaimedCurrentCycleInSelectedGame,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(
-                          sigmaX: hasCurrentUserClaimedCurrentCycleInSelectedGame ? 1.5 : 0.0,
-                          sigmaY: hasCurrentUserClaimedCurrentCycleInSelectedGame ? 1.5 : 0.0,
-                        ),
-                        child: Opacity(
-                          opacity: hasCurrentUserClaimedCurrentCycleInSelectedGame ? 0.48 : 1.0,
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: isLoadingTeams
-                                  ? ThemeService.cardSecondary
-                                  : (canRedeem
-                                      ? GamerTheme.neonGreen
-                                      : (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                          ? (ThemeService.isDarkMode
-                                              ? GamerTheme.neonGreen.withOpacity(0.18)
-                                              : const Color(0xFFD1FAE5))
-                                          : (ThemeService.isDarkMode
-                                              ? const Color(0xFFFFB800).withOpacity(0.18)
-                                              : const Color(0xFFFEF3C7)))),
-                              disabledBackgroundColor: hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                  ? (ThemeService.isDarkMode
-                                      ? GamerTheme.neonGreen.withOpacity(0.18)
-                                      : const Color(0xFFD1FAE5))
-                                  : ThemeService.cardSecondary,
-                              foregroundColor: isLoadingTeams
-                                  ? ThemeService.textSecondary
-                                  : (canRedeem
-                                      ? Colors.black
-                                      : (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                          ? greenText
-                                          : amberText)),
-                              disabledForegroundColor: hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                  ? greenText
-                                  : ThemeService.textSecondary,
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                side: canRedeem
-                                    ? BorderSide.none
-                                    : BorderSide(
-                                        color: (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                                ? greenText
-                                                : amberText)
-                                            .withOpacity(0.5),
-                                      ),
-                              ),
-                              elevation: 0,
-                            ),
-                            onPressed: (isLoadingTeams || hasCurrentUserClaimedCurrentCycleInSelectedGame)
-                                ? null
-                                : () => _redeemPack(
-                                      _selectedGameTab,
-                                      title,
-                                      cost,
-                                      wallet,
-                                      activeTeams,
-                                    ),
-                            child: Text(
-                              isLoadingTeams
-                                  ? '...'
-                                  : (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                      ? '✓ Claimed'
-                                      : (!hasTeam && !canRedeem
-                                          ? 'Join Team'
-                                          : (canRedeem ? 'Redeem' : 'Week End #1'))),
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12,
-                                color: isLoadingTeams
-                                    ? ThemeService.textSecondary
-                                    : (canRedeem
-                                        ? Colors.black
-                                        : (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                            ? greenText
-                                            : amberText)),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }).toList(),
-        ),
-      ],
+                ),
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -6119,53 +6317,37 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             ? '${topEntry['teamName']} [${topEntry['teamTag']}]'
             : 'No ranked team yet';
         final int topWeeklyCoins = (topEntry?['weeklyCoins'] as int?) ?? 0;
-        final int topMemberCount = ((topEntry?['memberCount'] as int?) ?? 4).clamp(1, 4);
+        final int topMemberCount =
+            ((topEntry?['memberCount'] as int?) ?? 4).clamp(1, 4);
         final int equalPkrShare = TeamService.getEqualPkrShare(topMemberCount);
 
         return Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
           decoration: BoxDecoration(
-            color: ThemeService.card,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFFFD700).withOpacity(0.45)),
+            color: ThemeService.cardSecondary,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: const Color(0xFFFFD700).withOpacity(0.4),
+            ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Row(
-                children: [
-                  RewardCurrencyIcon.fromGameOrText(game, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '$game Weekly #1 Prize (1,500 PKR Equivalent • $currencyLabel)',
-                      style: TextStyle(
-                        color: ThemeService.textPrimary,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 12.2,
-                      ),
-                    ),
+              RewardCurrencyIcon.fromGameOrText(game, size: 16),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  topEntry != null && topWeeklyCoins > 0
+                      ? 'Current #1: $topTeamName • ${NumberFormat('#,###').format(topWeeklyCoins)} Coins ($equalPkrShare PKR $currencyLabel each)'
+                      : '$game #1 Team ($weekLabel) wins 1,500 PKR in $currencyLabel ($equalPkrShare PKR / member).',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: ThemeService.textSecondary,
+                    fontSize: 10.8,
+                    fontWeight: FontWeight.w700,
+                    height: 1.3,
                   ),
-                  Text(
-                    weekLabel,
-                    style: TextStyle(
-                      color: ThemeService.textSecondary,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                topEntry != null && topWeeklyCoins > 0
-                    ? 'Current #1 in $game: $topTeamName • ${NumberFormat('#,###').format(topWeeklyCoins)} Weekly Team Coins ($topMemberCount/4 active members • $equalPkrShare PKR equivalent in $currencyLabel each at week\'s end)'
-                    : 'At the end of the 7-day weekly cycle ($weekLabel), the #1 team in $game receives 1,500 PKR equivalent in $currencyLabel divided equally among its active members (up to 4). Weekly team scores reset to 0 each new week.',
-                style: TextStyle(
-                  color: ThemeService.textSecondary,
-                  fontSize: 11,
-                  height: 1.35,
                 ),
               ),
             ],
@@ -6308,15 +6490,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Tournament Winner Rewards Section (1,500-Scale UC / Diamonds + 25 Leaderboard Points • No Coins)
+          // 1. Active Game Rewards Hub (2x2 Grid: PUBG UC & Free Fire Diamonds — Weekly #1 & Tournament Wins on 1,500 PKR Scale)
           _buildTournamentWinRewardsSectionCard(
+            wallet: wallet,
             activeTeams: activeTeams,
             isDark: isDark,
             isLoadingTeams: isLoadingTeams,
           ),
           const SizedBox(height: 16),
 
-          // 2. Weekly #1 Team Winner Rewards & Per-Game Claim Options (1,500 PKR Pool in UC / Diamonds)
+          // 2. Weekly #1 Team Winner Rewards & Per-Game Claim Options (2x2 Grid on 1,500 PKR Pool in UC / Diamonds)
           _buildRedeemGameCurrencySection(
             wallet,
             activeTeams,
@@ -6328,7 +6511,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           const TopUpBalanceComingSoonSection(),
           const SizedBox(height: 16),
 
-          // 3. Team Weekly Reward Breakdown & Member Claim Statuses
+          // 4. Team Weekly Reward Breakdown & Member Claim Statuses
           if (activeTeams.isNotEmpty) ...[
             Text(
               '🛡️ Your Team Reward Share & Member Claim Status',
@@ -6349,15 +6532,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             const SizedBox(height: 16),
           ],
 
-          // 4. A-to-Z Reward Claims & Top-Up Delivery Status History
+          // 5. A-to-Z Reward Claims & Top-Up Delivery Status History
           _buildRewardsOnlyHistorySection(),
         ],
       ),
     );
   }
 
-  /// Tournament Win Rewards Card (1,500-Scale UC / Diamonds + 25 Leaderboard Points • No Coins)
+  /// 2x2 Grid Card for PUBG Mobile (UC) & Free Fire (Diamonds) — Weekly #1 & Tournament Win Rewards (1,500 PKR Scale • +25 Pts/Win • No Coins)
   Widget _buildTournamentWinRewardsSectionCard({
+    required CoinWallet wallet,
     required List<TeamModel> activeTeams,
     required bool isDark,
     required bool isLoadingTeams,
@@ -6368,23 +6552,14 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             orElse: () => activeTeams.first,
           )
         : null;
-    final String gameName = primaryTeam != null
-        ? TeamService.displayGameLabel(primaryTeam.game)
-        : _selectedGameTab;
-    final bool isPubg = TeamService.matchesGameName(gameName, 'PUBG Mobile');
-    final int memberCount =
-        (primaryTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers);
-    final int equalPkrShare = TeamService.getEqualPkrShare(memberCount);
-    final String poolCurrencyText =
-        isPubg ? '660 UC (1,500 Scale Pool)' : '520 Diamonds (1,500 Scale Pool)';
-    final String memberRewardShareLabel =
-        CoinWalletScreen.getConsistentRewardLabelForShare(gameName, equalPkrShare);
     final int teamWins = primaryTeam?.wins ?? 0;
-    final int teamPoints =
-        primaryTeam != null ? (primaryTeam.points > 0 ? primaryTeam.points : teamWins * 25) : 0;
+    final int teamPoints = primaryTeam != null
+        ? (primaryTeam.points > 0 ? primaryTeam.points : teamWins * 25)
+        : 0;
 
     return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _allRewardClaimsStream ?? SupabaseService.getRealtimeRewardClaims(),
+      stream:
+          _allRewardClaimsStream ?? SupabaseService.getRealtimeRewardClaims(),
       builder: (context, claimsSnap) {
         final List<Map<String, dynamic>> allClaims = [
           ...SupabaseService.cachedRewardClaims,
@@ -6392,84 +6567,291 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         ];
         final String cleanUid = _userId.trim();
         final String cleanUidLower = cleanUid.toLowerCase();
-        final String cleanUuidLower =
-            cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
-        final String normalizedGameKey =
-            CoinWalletScreen.normalizeGameKeyForClaim(gameName);
+        final String cleanUuidLower = cleanUid.isNotEmpty
+            ? SupabaseService.toUuid(cleanUid).toLowerCase()
+            : '';
 
-        Map<String, dynamic>? myUnclaimedTournClaim;
-        Map<String, dynamic>? mySubmittedTournClaim;
-        final Set<String> redeemedTournKeys = {};
-
-        for (final c in allClaims) {
-          final String cWeek = (c['week_key'] ?? '').toString().trim();
-          if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
-          final String cUid = (c['user_id'] ?? '').toString().trim();
-          final bool userMatches = cUid == cleanUid ||
-              cUid.toLowerCase() == cleanUidLower ||
-              (cleanUuidLower.isNotEmpty &&
-                  cUid.isNotEmpty &&
-                  SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
-          if (!userMatches) continue;
-          final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
-          if (status == 'rejected') continue;
-          if (TeamService.isRedeemedOrSubmittedClaim(c)) {
-            redeemedTournKeys.add(cWeek);
-            redeemedTournKeys.add(cWeek.split('_r').first.trim());
-            mySubmittedTournClaim ??= c;
-          }
-        }
-
-        for (final c in allClaims) {
-          final String cWeek = (c['week_key'] ?? '').toString().trim();
-          if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
-          final String cUid = (c['user_id'] ?? '').toString().trim();
-          final bool userMatches = cUid == cleanUid ||
-              cUid.toLowerCase() == cleanUidLower ||
-              (cleanUuidLower.isNotEmpty &&
-                  cUid.isNotEmpty &&
-                  SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
-          if (!userMatches) continue;
-          if (TeamService.isUnclaimedRewardClaim(c)) {
-            final String baseW = cWeek.split('_r').first.trim();
-            if (!redeemedTournKeys.contains(cWeek) &&
-                !redeemedTournKeys.contains(baseW)) {
-              myUnclaimedTournClaim = c;
+        // Helper to evaluate Weekly #1 or Tournament Win state for a given game ('PUBG Mobile' or 'Free Fire')
+        Map<String, dynamic> evalGameCardState(
+          String targetGame, {
+          required bool isTournamentCard,
+        }) {
+          TeamModel? gameTeam;
+          for (final t in activeTeams) {
+            if (TeamService.matchesGameName(t.game, targetGame)) {
+              gameTeam = t;
               break;
             }
           }
+          final TeamModel? effectiveTeam = gameTeam ?? primaryTeam;
+          final bool matchesTeamGame = effectiveTeam != null &&
+              TeamService.matchesGameName(effectiveTeam.game, targetGame);
+          final int memberCount =
+              (effectiveTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers);
+          final int equalPkrShare = TeamService.getEqualPkrShare(memberCount);
+          final String shareLabel =
+              CoinWalletScreen.getConsistentRewardLabelForShare(
+            targetGame,
+            equalPkrShare,
+          );
+          final String normalizedKey =
+              CoinWalletScreen.normalizeGameKeyForClaim(targetGame);
+
+          if (isTournamentCard) {
+            Map<String, dynamic>? unclaimedTourn;
+            Map<String, dynamic>? submittedTourn;
+            final Set<String> redeemedKeys = <String>{};
+
+            for (final c in allClaims) {
+              final String cWeek = (c['week_key'] ?? '').toString().trim();
+              if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+              final String cGame =
+                  (c['game_name'] ?? '').toString().trim().toLowerCase();
+              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+              final String cUid = (c['user_id'] ?? '').toString().trim();
+              final bool userMatches = cUid == cleanUid ||
+                  cUid.toLowerCase() == cleanUidLower ||
+                  (cleanUuidLower.isNotEmpty &&
+                      cUid.isNotEmpty &&
+                      SupabaseService.toUuid(cUid).toLowerCase() ==
+                          cleanUuidLower);
+              if (!userMatches) continue;
+              final String status =
+                  (c['status'] ?? 'pending').toString().trim().toLowerCase();
+              if (status == 'rejected') continue;
+              if (TeamService.isRedeemedOrSubmittedClaim(c)) {
+                redeemedKeys.add(cWeek);
+                redeemedKeys.add(cWeek.split('_r').first.trim());
+                submittedTourn ??= c;
+              }
+            }
+
+            for (final c in allClaims) {
+              final String cWeek = (c['week_key'] ?? '').toString().trim();
+              if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+              final String cGame =
+                  (c['game_name'] ?? '').toString().trim().toLowerCase();
+              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+              final String cUid = (c['user_id'] ?? '').toString().trim();
+              final bool userMatches = cUid == cleanUid ||
+                  cUid.toLowerCase() == cleanUidLower ||
+                  (cleanUuidLower.isNotEmpty &&
+                      cUid.isNotEmpty &&
+                      SupabaseService.toUuid(cUid).toLowerCase() ==
+                          cleanUuidLower);
+              if (!userMatches) continue;
+              if (TeamService.isUnclaimedRewardClaim(c)) {
+                final String baseW = cWeek.split('_r').first.trim();
+                if (!redeemedKeys.contains(cWeek) &&
+                    !redeemedKeys.contains(baseW)) {
+                  unclaimedTourn = c;
+                  break;
+                }
+              }
+            }
+
+            final int gWins = matchesTeamGame ? (effectiveTeam.wins) : 0;
+            final int gPts = matchesTeamGame
+                ? (effectiveTeam.points > 0
+                    ? effectiveTeam.points
+                    : gWins * 25)
+                : 0;
+            final String defaultTournWk =
+                (effectiveTeam != null && matchesTeamGame)
+                    ? 'tourn_${effectiveTeam.id}_w${gWins > 0 ? gWins : 1}'
+                    : 'tourn_win';
+            final bool sessionClaimed = TeamService.hasUserClaimedInSession(
+              userId: cleanUid,
+              gameKey: normalizedKey,
+              weekKeys: [
+                defaultTournWk,
+                if (unclaimedTourn != null)
+                  (unclaimedTourn['week_key'] ?? '').toString().trim(),
+                if (submittedTourn != null)
+                  (submittedTourn['week_key'] ?? '').toString().trim(),
+              ],
+            );
+            final bool isClaimed = unclaimedTourn == null &&
+                (submittedTourn != null ||
+                    redeemedKeys.contains(defaultTournWk) ||
+                    sessionClaimed);
+            final bool isDelivered =
+                (submittedTourn?['status'] ?? '').toString().toLowerCase() ==
+                    'delivered';
+            final bool canClaim = effectiveTeam != null &&
+                matchesTeamGame &&
+                !isClaimed &&
+                (unclaimedTourn != null || gWins > 0 || gPts >= 25);
+
+            return {
+              'team': effectiveTeam,
+              'matchesTeamGame': matchesTeamGame,
+              'shareLabel': shareLabel,
+              'equalPkrShare': equalPkrShare,
+              'isClaimed': isClaimed,
+              'isDelivered': isDelivered,
+              'canClaim': canClaim,
+              'unclaimedClaim': unclaimedTourn,
+              'weekKey': unclaimedTourn != null
+                  ? (unclaimedTourn['week_key'] ?? '').toString()
+                  : defaultTournWk,
+            };
+          } else {
+            // Weekly #1 Reward State for targetGame
+            final Set<String> redeemedWeeks = <String>{};
+            Map<String, dynamic>? submittedWeekly;
+            for (final c in allClaims) {
+              final String cWeek = (c['week_key'] ?? '').toString().trim();
+              if (cWeek.toLowerCase().startsWith('tourn_')) continue;
+              final String cGame =
+                  (c['game_name'] ?? '').toString().trim().toLowerCase();
+              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+              final String cUid = (c['user_id'] ?? '').toString().trim();
+              final bool userMatches = cUid == cleanUid ||
+                  cUid.toLowerCase() == cleanUidLower ||
+                  (cleanUuidLower.isNotEmpty &&
+                      cUid.isNotEmpty &&
+                      SupabaseService.toUuid(cUid).toLowerCase() ==
+                          cleanUuidLower);
+              if (!userMatches) continue;
+              if (TeamService.isRedeemedOrSubmittedClaim(c)) {
+                final String baseW = cWeek.contains('_r')
+                    ? cWeek.split('_r').first.trim()
+                    : cWeek;
+                if (baseW.isNotEmpty) redeemedWeeks.add(baseW);
+                if (cWeek.isNotEmpty) redeemedWeeks.add(cWeek);
+                submittedWeekly ??= c;
+              }
+            }
+            Map<String, dynamic>? unclaimedWeekly;
+            for (final c in allClaims) {
+              final String cWeek = (c['week_key'] ?? '').toString().trim();
+              if (cWeek.toLowerCase().startsWith('tourn_')) continue;
+              if (!TeamService.isUnclaimedRewardClaim(c)) continue;
+              final String cGame =
+                  (c['game_name'] ?? '').toString().trim().toLowerCase();
+              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+              final String cUid = (c['user_id'] ?? '').toString().trim();
+              final bool userMatches = cUid == cleanUid ||
+                  cUid.toLowerCase() == cleanUidLower ||
+                  (cleanUuidLower.isNotEmpty &&
+                      cUid.isNotEmpty &&
+                      SupabaseService.toUuid(cUid).toLowerCase() ==
+                          cleanUuidLower);
+              if (!userMatches) continue;
+              final String baseW =
+                  cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
+              if (!redeemedWeeks.contains(baseW) &&
+                  !redeemedWeeks.contains(cWeek)) {
+                unclaimedWeekly = c;
+                break;
+              }
+            }
+
+            final Map<String, dynamic>? cachedStats =
+                (effectiveTeam != null && matchesTeamGame)
+                    ? _teamService.getCachedTeamWeeklyStats(effectiveTeam.id)
+                    : null;
+            final Map<String, dynamic>? cycleEval =
+                (effectiveTeam != null && matchesTeamGame)
+                    ? TeamService.evaluateTeamRewardCycleReset(
+                        team: effectiveTeam,
+                        allClaims: allClaims,
+                        weekKey: TeamService.getWeekCycleKey(),
+                      )
+                    : null;
+            final String evalActiveWk =
+                (cycleEval?['activeCycleWeekKey'] ?? '').toString().trim();
+            final String concludedWk = TeamService.getConcludedWeekKey();
+            final String currentWk = TeamService.getWeekCycleKey();
+            final String activeWk = evalActiveWk.isNotEmpty
+                ? evalActiveWk
+                : (concludedWk.isNotEmpty ? concludedWk : currentWk);
+
+            final bool isClaimed = redeemedWeeks.contains(activeWk) ||
+                redeemedWeeks.contains(currentWk) ||
+                (concludedWk.isNotEmpty &&
+                    redeemedWeeks.contains(concludedWk)) ||
+                TeamService.hasUserClaimedInSession(
+                  userId: cleanUid,
+                  gameKey: normalizedKey,
+                  weekKeys: [activeWk, currentWk, concludedWk],
+                );
+            final bool isDelivered =
+                (submittedWeekly?['status'] ?? '').toString().toLowerCase() ==
+                    'delivered';
+            final bool canClaim = !isClaimed &&
+                (unclaimedWeekly != null ||
+                    ((cycleEval?['hasActiveTeamRewardCycle'] as bool?) ??
+                        false) ||
+                    (matchesTeamGame &&
+                        (cachedStats?['isClaimEligible'] == true)));
+
+            return {
+              'team': effectiveTeam,
+              'matchesTeamGame': matchesTeamGame,
+              'shareLabel': shareLabel,
+              'equalPkrShare': equalPkrShare,
+              'isClaimed': isClaimed,
+              'isDelivered': isDelivered,
+              'canClaim': canClaim,
+              'unclaimedClaim': unclaimedWeekly,
+              'weekKey': activeWk,
+            };
+          }
         }
 
-        final String defaultTournWeekKey = primaryTeam != null
-            ? 'tourn_${primaryTeam.id}_w${teamWins > 0 ? teamWins : 1}'
-            : 'tourn_win';
-        final bool hasClaimedInSession = TeamService.hasUserClaimedInSession(
-          userId: cleanUid,
-          gameKey: normalizedGameKey,
-          weekKeys: [
-            defaultTournWeekKey,
-            if (myUnclaimedTournClaim != null)
-              (myUnclaimedTournClaim['week_key'] ?? '').toString().trim(),
-            if (mySubmittedTournClaim != null)
-              (mySubmittedTournClaim['week_key'] ?? '').toString().trim(),
-          ],
-        );
-
-        final bool hasClaimedTournReward = myUnclaimedTournClaim == null &&
-            (mySubmittedTournClaim != null ||
-                redeemedTournKeys.contains(defaultTournWeekKey) ||
-                hasClaimedInSession);
-        final bool isTournRewardDelivered =
-            (mySubmittedTournClaim?['status'] ?? '').toString().toLowerCase() ==
-                'delivered';
-        final bool canClaimTournReward = primaryTeam != null &&
-            !hasClaimedTournReward &&
-            (myUnclaimedTournClaim != null || teamWins > 0 || teamPoints >= 25);
+        final pubgWeekly =
+            evalGameCardState('PUBG Mobile', isTournamentCard: false);
+        final ffWeekly =
+            evalGameCardState('Free Fire', isTournamentCard: false);
+        final pubgTourn =
+            evalGameCardState('PUBG Mobile', isTournamentCard: true);
+        final ffTourn = evalGameCardState('Free Fire', isTournamentCard: true);
 
         final Color goldColor =
-            isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E);
+            isDark ? const Color(0xFFFFB800) : const Color(0xFFB45309);
         final Color greenColor =
             isDark ? GamerTheme.neonGreen : const Color(0xFF047857);
+
+        final List<Map<String, dynamic>> rewardCards = [
+          {
+            'game': 'PUBG Mobile',
+            'title': 'PUBG Mobile UC',
+            'subtitle': 'Weekly #1 • 660 UC (1,500 PKR)',
+            'accent': const Color(0xFFFFB800),
+            'isTournament': false,
+            'state': pubgWeekly,
+            'packTitle': '660 UC (1,500 PKR #1 Pool)',
+            'packCost': 5400,
+          },
+          {
+            'game': 'Free Fire',
+            'title': 'Free Fire Diamonds',
+            'subtitle': 'Weekly #1 • 520 Dia (1,500 PKR)',
+            'accent': const Color(0xFF38BDF8),
+            'isTournament': false,
+            'state': ffWeekly,
+            'packTitle': '520 Diamonds (1,500 PKR #1 Pool)',
+            'packCost': 2200,
+          },
+          {
+            'game': 'PUBG Mobile',
+            'title': 'PUBG Tournament',
+            'subtitle': '+25 Pts/Win • 660 UC Pool',
+            'accent': const Color(0xFFF59E0B),
+            'isTournament': true,
+            'state': pubgTourn,
+          },
+          {
+            'game': 'Free Fire',
+            'title': 'FF Tournament',
+            'subtitle': '+25 Pts/Win • 520 Dia Pool',
+            'accent': const Color(0xFF0EA5E9),
+            'isTournament': true,
+            'state': ffTourn,
+          },
+        ];
 
         return Container(
           width: double.infinity,
@@ -6478,10 +6860,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             color: ThemeService.card,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: canClaimTournReward
-                  ? GamerTheme.neonGreen.withOpacity(0.65)
-                  : const Color(0xFFFFD700).withOpacity(0.55),
-              width: 1.3,
+              color: ThemeService.border,
+              width: 1.2,
             ),
           ),
           child: Column(
@@ -6492,13 +6872,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFFD700).withOpacity(0.16),
+                      color: goldColor.withOpacity(0.14),
                       borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: goldColor.withOpacity(0.45),
+                      ),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.emoji_events_rounded,
-                      color: Color(0xFFFFD700),
-                      size: 20,
+                      color: goldColor,
+                      size: 18,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -6507,207 +6890,303 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Tournament Winner Rewards (UC / Diamonds)',
+                          'Game Rewards (UC & Diamonds)',
                           style: TextStyle(
                             color: ThemeService.textPrimary,
                             fontWeight: FontWeight.w900,
-                            fontSize: 14,
+                            fontSize: 15.5,
                           ),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '+25 Leaderboard Points / Win • 1,500 Scale Pool • No Coins',
+                          'PUBG Mobile • Free Fire • 1,500 PKR Scale',
                           style: TextStyle(
-                            color: goldColor,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 11.2,
+                            color: ThemeService.textSecondary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 11.5,
                           ),
                         ),
                       ],
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
                     decoration: BoxDecoration(
-                      color: GamerTheme.neonGreen.withOpacity(0.14),
-                      borderRadius: BorderRadius.circular(8),
+                      color: greenColor.withOpacity(0.16),
+                      borderRadius: BorderRadius.circular(20),
                       border: Border.all(
-                        color: GamerTheme.neonGreen.withOpacity(0.45),
+                        color: greenColor.withOpacity(0.6),
                       ),
                     ),
                     child: Text(
-                      '$teamPoints Pts • $teamWins Wins',
+                      '$teamPoints PTS • ${teamWins}W',
                       style: TextStyle(
                         color: greenColor,
                         fontWeight: FontWeight.w900,
-                        fontSize: 11,
+                        fontSize: 10,
+                        letterSpacing: 0.3,
                       ),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: ThemeService.cardSecondary,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: ThemeService.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        RewardCurrencyIcon.fromGameOrText(gameName, size: 15),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            'Tournament Pool: $poolCurrencyText • Your Share: $memberRewardShareLabel',
-                            style: TextStyle(
-                              color: ThemeService.textPrimary,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 11.8,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Winning an official tournament awards +25 Points to your team on the Leaderboard (ranked highest points first) and unlocks your 1,500-scale UC / Diamonds share. Tournament wins do not award G-Coins.',
-                      style: TextStyle(
-                        color: ThemeService.textSecondary,
-                        fontSize: 11,
-                        height: 1.35,
-                      ),
-                    ),
-                  ],
+              Text(
+                'Weekly #1 & Tournament Win rewards are calculated on the 1,500 PKR scale (660 UC or 520 Diamonds split equally per member). Tournament wins award +25 Leaderboard Points (0 G-Coins).',
+                style: TextStyle(
+                  color: ThemeService.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
                 ),
               ),
-              const SizedBox(height: 12),
-              if (canClaimTournReward)
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: () =>
+              const SizedBox(height: 14),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: rewardCards.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  childAspectRatio: 1.65,
+                ),
+                itemBuilder: (context, index) {
+                  final card = rewardCards[index];
+                  final String game = card['game'] as String;
+                  final String title = card['title'] as String;
+                  final String subtitle = card['subtitle'] as String;
+                  final Color accent = card['accent'] as Color;
+                  final bool isTournament = card['isTournament'] as bool;
+                  final Map<String, dynamic> st =
+                      card['state'] as Map<String, dynamic>;
+                  final bool isClaimed = st['isClaimed'] == true;
+                  final bool isDelivered = st['isDelivered'] == true;
+                  final bool canClaim = st['canClaim'] == true;
+                  final String shareLabel =
+                      (st['shareLabel'] ?? '').toString().split('(').first.trim();
+                  final TeamModel? targetTeam = st['team'] as TeamModel?;
+
+                  final Color statusColor = (canClaim || isClaimed)
+                      ? greenColor
+                      : goldColor;
+
+                  void handleCardTap() {
+                    if (isLoadingTeams || isClaimed) return;
+                    setState(() => _selectedGameTab = game);
+                    if (isTournament) {
+                      if (canClaim && targetTeam != null) {
                         CoinWalletScreen.openWinnerTeamMemberClaimDialog(
-                      context: context,
-                      activeTeam: primaryTeam,
-                      userId: cleanUid,
-                      specificUnclaimedClaim: myUnclaimedTournClaim,
-                      isTournamentReward: true,
-                      tournamentWeekKey: myUnclaimedTournClaim != null
-                          ? (myUnclaimedTournClaim['week_key'] ?? '').toString()
-                          : defaultTournWeekKey,
-                      onClaimSubmitted: () {
-                        if (mounted) setState(() {});
-                      },
-                    ),
-                    icon: const Icon(
-                      Icons.redeem_rounded,
-                      size: 17,
-                      color: Colors.black,
-                    ),
-                    label: Text(
-                      'Claim Tournament Win Reward ($memberRewardShareLabel)',
-                      style: const TextStyle(
-                        color: Colors.black,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 12.2,
-                      ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: GamerTheme.neonGreen,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      elevation: 0,
-                    ),
-                  ),
-                )
-              else if (hasClaimedTournReward)
-                IgnorePointer(
-                  ignoring: true,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: ImageFiltered(
-                      imageFilter: ImageFilter.blur(sigmaX: 1.5, sigmaY: 1.5),
-                      child: Opacity(
-                        opacity: 0.48,
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            onPressed: null,
-                            icon: Icon(
-                              isTournRewardDelivered
-                                  ? Icons.verified_rounded
-                                  : Icons.check_circle_rounded,
-                              size: 16,
-                              color: greenColor,
-                            ),
-                            label: Text(
-                              isTournRewardDelivered
-                                  ? 'Tournament Reward Claimed & Delivered'
-                                  : 'Tournament Claim Recorded (Top-up within 4 hrs)',
-                              style: TextStyle(
-                                color: greenColor,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 11.8,
-                              ),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              disabledBackgroundColor:
-                                  GamerTheme.neonGreen.withOpacity(0.16),
-                              disabledForegroundColor: greenColor,
-                              padding: const EdgeInsets.symmetric(vertical: 11),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                side: BorderSide(
-                                  color: GamerTheme.neonGreen.withOpacity(0.55),
+                          context: context,
+                          activeTeam: targetTeam,
+                          userId: cleanUid,
+                          specificUnclaimedClaim:
+                              st['unclaimedClaim'] as Map<String, dynamic>?,
+                          isTournamentReward: true,
+                          tournamentWeekKey: (st['weekKey'] ?? '').toString(),
+                          onClaimSubmitted: () {
+                            if (mounted) setState(() {});
+                          },
+                        );
+                      } else {
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                targetTeam == null
+                                    ? '🏆 Join or create a $game team and win an official tournament (+25 Pts) to unlock 1,500 PKR scale ${game == 'PUBG Mobile' ? 'UC' : 'Diamonds'}.'
+                                    : '🏆 Win an official $game tournament (+25 Leaderboard Pts • No Coins) to claim your $shareLabel share!',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
                                 ),
                               ),
-                              elevation: 0,
+                              backgroundColor: const Color(0xFF0F172A),
+                              behavior: SnackBarBehavior.floating,
                             ),
+                          );
+                      }
+                    } else {
+                      final String packTitle =
+                          (card['packTitle'] ?? '').toString();
+                      final int packCost = (card['packCost'] as int?) ?? 2200;
+                      _redeemPack(
+                        game,
+                        packTitle,
+                        packCost,
+                        wallet,
+                        activeTeams,
+                      );
+                    }
+                  }
+
+                  return Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: isClaimed ? null : handleCardTap,
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: ThemeService.cardSecondary,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: (canClaim || isClaimed)
+                                ? GamerTheme.neonGreen.withOpacity(0.5)
+                                : accent.withOpacity(0.42),
+                            width: 1.15,
                           ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 38,
+                                  height: 38,
+                                  decoration: BoxDecoration(
+                                    color: accent.withOpacity(0.14),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: accent.withOpacity(0.55),
+                                      width: 1.15,
+                                    ),
+                                  ),
+                                  child: Center(
+                                    child: RewardCurrencyIcon.fromGameOrText(
+                                      game,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 9),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: ThemeService.textPrimary,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w900,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: ThemeService.textSecondary,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            IgnorePointer(
+                              ignoring: isClaimed,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: ImageFiltered(
+                                  imageFilter: ImageFilter.blur(
+                                    sigmaX: isClaimed ? 1.5 : 0.0,
+                                    sigmaY: isClaimed ? 1.5 : 0.0,
+                                  ),
+                                  child: Opacity(
+                                    opacity: isClaimed ? 0.48 : 1.0,
+                                    child: Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: canClaim
+                                            ? GamerTheme.neonGreen
+                                            : statusColor.withOpacity(0.13),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: canClaim
+                                              ? GamerTheme.neonGreen
+                                              : statusColor.withOpacity(0.42),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            isClaimed
+                                                ? (isDelivered
+                                                    ? Icons.verified_rounded
+                                                    : Icons.check_circle_rounded)
+                                                : (canClaim
+                                                    ? Icons.redeem_rounded
+                                                    : (isTournament
+                                                        ? Icons
+                                                            .emoji_events_rounded
+                                                        : Icons
+                                                            .lock_clock_rounded)),
+                                            size: 11.5,
+                                            color: canClaim
+                                                ? Colors.black
+                                                : statusColor,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Flexible(
+                                            child: Text(
+                                              isClaimed
+                                                  ? (isDelivered
+                                                      ? 'Delivered'
+                                                      : 'Claimed (4h)')
+                                                  : (canClaim
+                                                      ? 'Claim $shareLabel'
+                                                      : (isTournament
+                                                          ? 'Win (+25 Pts)'
+                                                          : 'Rank #1 Pool')),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: canClaim
+                                                    ? Colors.black
+                                                    : statusColor,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                  ),
-                )
-              else
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFD700).withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: const Color(0xFFFFD700).withOpacity(0.45),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.lock_outline_rounded, size: 15, color: goldColor),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          primaryTeam == null
-                              ? 'Join or create a team and win a tournament to earn +25 Pts & claim $memberRewardShareLabel.'
-                              : 'Win an official tournament with ${primaryTeam.name} [${primaryTeam.tag}] to earn +25 Pts & unlock $memberRewardShareLabel.',
-                          style: TextStyle(
-                            color: goldColor,
-                            fontSize: 11.2,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                  );
+                },
+              ),
             ],
           ),
         );
