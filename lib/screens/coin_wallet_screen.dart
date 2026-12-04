@@ -3198,7 +3198,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     onTap: () => _switchToWalletPage(1),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 220),
-                      padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
+                      padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
                       decoration: BoxDecoration(
                         color: _currentWalletPage == 1
                             ? const Color(0xFFFFD700).withOpacity(isDark ? 0.2 : 0.24)
@@ -3216,21 +3216,23 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Text('🎁', style: TextStyle(fontSize: 14)),
-                          const SizedBox(width: 6),
+                          const Text('🎁', style: TextStyle(fontSize: 13.5)),
+                          const SizedBox(width: 4),
                           Flexible(
-                            child: Text(
-                              'Rewards (UC / Diamonds)',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: _currentWalletPage == 1
-                                    ? (isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E))
-                                    : (isDark ? Colors.white70 : const Color(0xFF1E293B)),
-                                fontWeight: _currentWalletPage == 1
-                                    ? FontWeight.w900
-                                    : FontWeight.w700,
-                                fontSize: 13,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'Rewards (UC / Diamonds)',
+                                maxLines: 1,
+                                style: TextStyle(
+                                  color: _currentWalletPage == 1
+                                      ? (isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E))
+                                      : (isDark ? Colors.white70 : const Color(0xFF1E293B)),
+                                  fontWeight: _currentWalletPage == 1
+                                      ? FontWeight.w900
+                                      : FontWeight.w700,
+                                  fontSize: 12.2,
+                                ),
                               ),
                             ),
                           ),
@@ -5946,12 +5948,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Redeem Game Currency',
-                      style: TextStyle(
-                        color: ThemeService.textPrimary,
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w900,
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Redeem Game Currency',
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -5986,7 +5992,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                           ? Icons.check_circle_rounded
                           : (isClaimUnlockedInSelectedGame
                               ? Icons.lock_open_rounded
-                              : Icons.emoji_events_rounded),
+                              : (hasTeam
+                                  ? Icons.emoji_events_rounded
+                                  : Icons.lock_outline_rounded)),
                       size: 12,
                       color: headerBadgeColor,
                     ),
@@ -6000,7 +6008,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                   ? '#1 UNLOCKED'
                                   : (isRankOneInSelectedGame
                                       ? 'LIVE #1'
-                                      : '1,500 PKR'))),
+                                      : (hasTeam
+                                          ? '1,500 PKR'
+                                          : 'JOIN TEAM')))),
                       style: TextStyle(
                         color: headerBadgeColor,
                         fontSize: 10,
@@ -6017,7 +6027,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           Text(
             hasCurrentUserClaimedCurrentCycleInSelectedGame
                 ? 'Your $_selectedGameTab weekly #1 reward is claimed (Top-up within 4 hrs). Teammates who haven\'t claimed yet can still claim their share.'
-                : 'Weekly #1 teams receive a 1,500 PKR pool in $_selectedGameTab (${_selectedGameTab == 'PUBG Mobile' ? '660 UC' : '520 Diamonds'}) split equally (${NumberFormat('#,###').format(evalEqualPkrShare)} PKR / member for $evalMemberCount/4 active members).',
+                : (!hasTeam
+                    ? 'Weekly #1 teams win a 1,500 PKR pool in $_selectedGameTab (${_selectedGameTab == 'PUBG Mobile' ? '660 UC' : '520 Diamonds'}). Join or create a team and finish Rank #1 to unlock game currency rewards.'
+                    : 'Weekly #1 teams receive a 1,500 PKR pool in $_selectedGameTab (${_selectedGameTab == 'PUBG Mobile' ? '660 UC' : '520 Diamonds'}) split equally (${NumberFormat('#,###').format(evalEqualPkrShare)} PKR / member for $evalMemberCount/4 active members).'),
             style: TextStyle(
               color: ThemeService.textSecondary,
               fontSize: 11.5,
@@ -6935,7 +6947,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               ),
               const SizedBox(height: 10),
               Text(
-                'Weekly #1 & Tournament Win rewards are calculated on the 1,500 PKR scale (660 UC or 520 Diamonds split equally per member). Tournament wins award +25 Leaderboard Points (0 G-Coins).',
+                primaryTeam == null
+                    ? 'Winning an official tournament awards +25 Leaderboard Points per win (0 G-Coins) and unlocks a 1,500 PKR scale pool for PUBG Mobile (660 UC) or Free Fire (520 Diamonds). Join or create a team to compete!'
+                    : 'Weekly #1 & Tournament Win rewards for ${primaryTeam.name} [${primaryTeam.tag}] are calculated on the 1,500 PKR scale (660 UC or 520 Diamonds split equally per member). Tournament wins award +25 Leaderboard Points (0 G-Coins).',
                 style: TextStyle(
                   color: ThemeService.textSecondary,
                   fontSize: 11.5,
@@ -6943,6 +6957,44 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   height: 1.35,
                 ),
               ),
+              if (primaryTeam == null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: goldColor.withOpacity(0.11),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: goldColor.withOpacity(0.45),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.lock_outline_rounded,
+                        size: 15,
+                        color: goldColor,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Join or create a team and win a tournament (+25 Pts) to unlock 1,500 PKR scale PUBG UC & Free Fire Diamonds.',
+                          style: TextStyle(
+                            color: goldColor,
+                            fontSize: 11.2,
+                            fontWeight: FontWeight.w800,
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 14),
               GridView.builder(
                 shrinkWrap: true,

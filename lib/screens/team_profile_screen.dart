@@ -3303,7 +3303,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           onTap: () => setState(() => _teamWalletRewardsTab = 1),
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 200),
-                            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+                            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
                             decoration: BoxDecoration(
                               color: _teamWalletRewardsTab == 1
                                   ? greenBg
@@ -3318,21 +3318,23 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                const Text('🎁', style: TextStyle(fontSize: 13)),
-                                const SizedBox(width: 6),
+                                const Text('🎁', style: TextStyle(fontSize: 12.5)),
+                                const SizedBox(width: 4),
                                 Flexible(
-                                  child: Text(
-                                    'Rewards (UC / Diamonds)',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: _teamWalletRewardsTab == 1
-                                          ? greenBadgeText
-                                          : textSec,
-                                      fontWeight: _teamWalletRewardsTab == 1
-                                          ? FontWeight.w900
-                                          : FontWeight.w700,
-                                      fontSize: 11.8,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      'Rewards (UC / Diamonds)',
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        color: _teamWalletRewardsTab == 1
+                                            ? greenBadgeText
+                                            : textSec,
+                                        fontWeight: _teamWalletRewardsTab == 1
+                                            ? FontWeight.w900
+                                            : FontWeight.w700,
+                                        fontSize: 11.2,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -3346,22 +3348,29 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                 ),
                 const SizedBox(height: 6),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      Icons.swipe_rounded,
-                      size: 12,
-                      color: textSec.withOpacity(0.8),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1.5),
+                      child: Icon(
+                        Icons.swipe_rounded,
+                        size: 12,
+                        color: textSec.withOpacity(0.8),
+                      ),
                     ),
                     const SizedBox(width: 5),
-                    Text(
-                      _teamWalletRewardsTab == 0
-                          ? 'Swipe left or tap Rewards for Weekly & Tournament UC/Diamonds →'
-                          : '← Swipe right or tap G-Coins for Team Coin Contributions',
-                      style: TextStyle(
-                        color: textSec,
-                        fontSize: 10.2,
-                        fontWeight: FontWeight.w600,
+                    Expanded(
+                      child: Text(
+                        _teamWalletRewardsTab == 0
+                            ? 'Swipe left or tap Rewards for Weekly & Tournament UC/Diamonds →'
+                            : '← Swipe right or tap G-Coins for Team Coin Contributions',
+                        softWrap: true,
+                        style: TextStyle(
+                          color: textSec,
+                          fontSize: 10.2,
+                          fontWeight: FontWeight.w600,
+                          height: 1.3,
+                        ),
                       ),
                     ),
                   ],
