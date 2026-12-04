@@ -19,6 +19,7 @@ import 'private_match_room_screen.dart';
 import '../services/app_share_service.dart';
 import '../services/direct_message_service.dart';
 import '../widgets/reward_currency_icon.dart';
+import '../widgets/topup_balance_coming_soon_section.dart';
 
 class TeamProfileScreen extends StatefulWidget {
   final String? _teamId;
@@ -4391,6 +4392,10 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               ],
                             ),
                           ),
+                          const SizedBox(height: 12),
+
+                          // Top-Up Balance ("Coming Soon" — Zong, Ufone, Telenor, JazzCash)
+                          const TopUpBalanceComingSoonSection(compact: true),
                           const SizedBox(height: 12),
 
                           // 3. Per-Member Individual Reward Claim Status List

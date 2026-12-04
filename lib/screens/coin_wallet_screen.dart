@@ -27,6 +27,7 @@ import '../services/team_service.dart';
 import '../widgets/reward_currency_icon.dart';
 import '../services/theme_service.dart';
 import '../widgets/coin_history_sheet.dart';
+import '../widgets/topup_balance_coming_soon_section.dart';
 import 'coin_store_screen.dart';
 import 'earn_coins_screen.dart';
 import 'leaderboard_screen.dart';
@@ -6321,6 +6322,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             activeTeams,
             isLoadingTeams: isLoadingTeams,
           ),
+          const SizedBox(height: 16),
+
+          // 3. Top-Up Balance ("Coming Soon" — Zong, Ufone, Telenor, JazzCash)
+          const TopUpBalanceComingSoonSection(),
           const SizedBox(height: 16),
 
           // 3. Team Weekly Reward Breakdown & Member Claim Statuses

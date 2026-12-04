@@ -15,6 +15,7 @@ import '../../services/notification_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
+import 'admin_topup_logos_tab.dart';
 
 class AdminUcRequestsTab extends StatefulWidget {
   const AdminUcRequestsTab({super.key});
@@ -865,6 +866,47 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                           const Color(0xFF38BDF8),
                         ),
                       ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  InkWell(
+                    onTap: () => AdminTopUpLogosTab.showAsModalSheet(context),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: ThemeService.card,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFF00FF88).withOpacity(0.45),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.phone_android_rounded,
+                            color: Color(0xFF00FF88),
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Manage Top-Up Provider Logos (Zong • Ufone • Telenor • JazzCash)',
+                              style: TextStyle(
+                                color: ThemeService.textPrimary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          const Icon(
+                            Icons.upload_rounded,
+                            color: Color(0xFF00FF88),
+                            size: 16,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],

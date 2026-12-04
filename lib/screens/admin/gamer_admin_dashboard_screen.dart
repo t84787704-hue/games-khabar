@@ -20,7 +20,8 @@ import 'admin_coins_vault_tab.dart';
 import 'admin_referrals_tab.dart';
 import 'admin_under_review_tab.dart';
 import 'admin_proof_history_tab.dart';
-import 'admin_games_tab.dart'; // 👇 نیا گیمز مینجمنٹ ٹیب شامل کیا
+import 'admin_games_tab.dart';
+import 'admin_topup_logos_tab.dart';
 
 class GamerAdminDashboardScreen extends StatefulWidget {
   const GamerAdminDashboardScreen({super.key});
@@ -37,18 +38,19 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     const AdminTournamentsTab(),        // 0: Tournaments
     const AdminBannerControlTab(),      // 1: Banner Control
     const AdminUsersTab(),              // 2: Users Management
-    const AdminGamesTab(),              // 3: Games Management (👇 یہاں شامل کیا)
+    const AdminGamesTab(),              // 3: Games Management
     const AdminRankVerifyTab(),         // 4: Rank Verification
     const AdminBlueTickTab(),           // 5: Blue Tick Requests
     const AdminUcRequestsTab(),         // 6: UC Requests
-    const AdminUcHistoryTab(),          // 7: UC History
-    const AdminPostsModerationTab(),    // 8: Posts Moderation
-    const AdminTeamMatchesTab(),        // 9: Team Matches
-    const AdminReportsTab(),            // 10: Reports Management
-    const AdminCoinsVaultTab(),         // 11: Coins Vault
-    const AdminReferralsTrackerTab(),   // 12: Referrals Tracker
-    const AdminUnderReviewTab(),        // 13: Under Review
-    const AdminProofHistoryTab(),       // 14: Proof History
+    const AdminTopUpLogosTab(),         // 7: Top-Up Providers Logos (Zong, Ufone, Telenor, JazzCash)
+    const AdminUcHistoryTab(),          // 8: UC History
+    const AdminPostsModerationTab(),    // 9: Posts Moderation
+    const AdminTeamMatchesTab(),        // 10: Team Matches
+    const AdminReportsTab(),            // 11: Reports Management
+    const AdminCoinsVaultTab(),         // 12: Coins Vault
+    const AdminReferralsTrackerTab(),   // 13: Referrals Tracker
+    const AdminUnderReviewTab(),        // 14: Under Review
+    const AdminProofHistoryTab(),       // 15: Proof History
   ];
 
   // Tabs ke naam Drawer ke liye
@@ -56,10 +58,11 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     'Tournaments Management',
     'Banner Control',
     'Users Management',
-    'Games Management', // 👇 یہاں شامل کیا
+    'Games Management',
     'Rank Verification',
     'Blue Tick Requests',
     'Redeem Requests / Reward Claims',
+    'Top-Up Providers Logos',
     'Reward Claims History',
     'Posts Moderation',
     'Team Matches',
@@ -99,7 +102,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '15 Modular Tabs Panel', // 👇 14 سے 15 کر دیا
+                    '16 Modular Tabs Panel',
                     style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 12, fontWeight: FontWeight.bold),
                   ),
                 ],
@@ -138,24 +141,24 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     );
   }
 
-  // 👇 آئیکنز کی لسٹ میں گیمز کا آئیکن شامل کیا اور باقیوں کے نمبر بڑھا دیے
   IconData _getIconForIndex(int index) {
     switch (index) {
       case 0: return Icons.emoji_events_rounded;
       case 1: return Icons.view_carousel_rounded;
       case 2: return Icons.people_rounded;
-      case 3: return Icons.sports_esports_rounded; // گیمز مینجمنٹ کا آئیکن
+      case 3: return Icons.sports_esports_rounded;
       case 4: return Icons.verified_rounded;
       case 5: return Icons.verified_user_rounded;
       case 6: return Icons.flash_on_rounded;
-      case 7: return Icons.history_rounded;
-      case 8: return Icons.dynamic_feed_rounded;
-      case 9: return Icons.sports_esports_rounded;
-      case 10: return Icons.report_rounded;
-      case 11: return Icons.monetization_on_rounded;
-      case 12: return Icons.group_rounded;
-      case 13: return Icons.rate_review_rounded;
-      case 14: return Icons.history_edu_rounded;
+      case 7: return Icons.phone_android_rounded;
+      case 8: return Icons.history_rounded;
+      case 9: return Icons.dynamic_feed_rounded;
+      case 10: return Icons.sports_esports_rounded;
+      case 11: return Icons.report_rounded;
+      case 12: return Icons.monetization_on_rounded;
+      case 13: return Icons.group_rounded;
+      case 14: return Icons.rate_review_rounded;
+      case 15: return Icons.history_edu_rounded;
       default: return Icons.folder_rounded;
     }
   }

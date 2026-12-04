@@ -28,6 +28,7 @@ import '../services/dm_lock_service.dart';
 import 'coin_wallet_screen.dart';
 import '../services/app_share_service.dart';
 import '../widgets/gamer_avatar.dart';
+import '../widgets/topup_balance_coming_soon_section.dart';
 import '../widgets/early_bird_banner_widget.dart';
 import '../services/block_service.dart';
 import '../services/profile_service.dart';
@@ -3386,6 +3387,10 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                               ),
                                             );
                                           },
+                                        ),
+                                        const SizedBox(height: 8),
+                                        const TopUpBalanceComingSoonSection(
+                                          compact: true,
                                         ),
                                       ],
                                     ],
