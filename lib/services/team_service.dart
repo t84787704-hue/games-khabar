@@ -37,15 +37,20 @@ class TeamService {
     return '$uidUuid|$normGame|$cleanWeek';
   }
 
-  /// Marks a specific [userId] as having claimed their reward for [gameKey] and [weekKeys].
+  /// Marks a specific [userId] as having claimed their reward for [gameKey] and [weekKeys]/[weekKey].
   static void markUserClaimedInSession({
     required String userId,
     required String gameKey,
-    required Iterable<String> weekKeys,
+    Iterable<String> weekKeys = const <String>[],
+    String? weekKey,
   }) {
     final String cleanUid = userId.trim();
     if (cleanUid.isEmpty) return;
-    for (final wk in weekKeys) {
+    final List<String> allWeekKeys = [
+      ...weekKeys,
+      if (weekKey != null && weekKey.trim().isNotEmpty) weekKey,
+    ];
+    for (final wk in allWeekKeys) {
       final String cleanWk = wk.trim();
       if (cleanWk.isEmpty) continue;
       _claimedUserCycleKeys.add(_buildUserCycleClaimKey(cleanUid, gameKey, cleanWk));
@@ -56,15 +61,20 @@ class TeamService {
     }
   }
 
-  /// Checks whether [userId] has already claimed their reward in this session for [gameKey] and any of [weekKeys].
+  /// Checks whether [userId] has already claimed their reward in this session for [gameKey] and any of [weekKeys]/[weekKey].
   static bool hasUserClaimedInSession({
     required String userId,
     required String gameKey,
-    required Iterable<String> weekKeys,
+    Iterable<String> weekKeys = const <String>[],
+    String? weekKey,
   }) {
     final String cleanUid = userId.trim();
     if (cleanUid.isEmpty) return false;
-    for (final wk in weekKeys) {
+    final List<String> allWeekKeys = [
+      ...weekKeys,
+      if (weekKey != null && weekKey.trim().isNotEmpty) weekKey,
+    ];
+    for (final wk in allWeekKeys) {
       final String cleanWk = wk.trim();
       if (cleanWk.isEmpty) continue;
       if (_claimedUserCycleKeys.contains(_buildUserCycleClaimKey(cleanUid, gameKey, cleanWk))) {

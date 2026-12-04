@@ -246,6 +246,7 @@ class CoinWalletScreen extends StatefulWidget {
       // Check public.reward_claims in Supabase for any unclaimed rewards OR existing redeemed/delivered claims
       Map<String, dynamic>? targetUnclaimedClaim = specificUnclaimedClaim;
       Map<String, dynamic>? existingRedeemedClaim;
+      final Set<String> redeemedExactWeeks = <String>{};
       try {
         final String cleanUuid = SupabaseService.toUuid(cleanUid);
         final List<Map<String, dynamic>> candidateRows = [];
@@ -275,7 +276,6 @@ class CoinWalletScreen extends StatefulWidget {
 
         // Collect all weeks already redeemed or delivered by this user in this game
         // (ALWAYS include past delivered weeks so a stale unclaimed row from an old delivered week is never picked again!)
-        final Set<String> redeemedExactWeeks = {};
         for (final row in candidateRows) {
           final String rowUid = (row['user_id'] ?? '').toString().trim();
           final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
@@ -895,12 +895,7 @@ class CoinWalletScreen extends StatefulWidget {
         TeamService.markUserClaimedInSession(
           userId: cleanUid,
           gameKey: normalizedGameKey,
-          weekKey: activeRedeemWeekKey,
-        );
-        TeamService.markUserClaimedInSession(
-          userId: cleanUid,
-          gameKey: normalizedGameKey,
-          weekKey: weekKey,
+          weekKeys: [activeRedeemWeekKey, weekKey],
         );
         onClaimSubmitted?.call();
         if (!context.mounted) return;
@@ -2535,12 +2530,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           TeamService.markUserClaimedInSession(
             userId: _userId,
             gameKey: normalizedGameKey,
-            weekKey: activeRedeemWeekKey,
-          );
-          TeamService.markUserClaimedInSession(
-            userId: _userId,
-            gameKey: normalizedGameKey,
-            weekKey: weekKey,
+            weekKeys: [activeRedeemWeekKey, weekKey],
           );
           if (mounted) setState(() {});
           if (!mounted) return;
