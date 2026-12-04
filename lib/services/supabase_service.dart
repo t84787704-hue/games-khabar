@@ -1925,45 +1925,63 @@ class SupabaseService {
       final aStatus = (a['status'] ?? 'pending').toString().trim().toLowerCase();
       final bStatus = (b['status'] ?? 'pending').toString().trim().toLowerCase();
       int statusTier(String s) {
-        if (s == 'delivered' ||
-            s == 'pending' ||
+        if (s == 'pending' ||
+            s == 'new' ||
+            s == 'new_request' ||
             s == 'processing' ||
+            s == 'waiting' ||
             s == 'claimed' ||
-            s == 'redeemed') {
+            s == 'redeemed' ||
+            s == 'submitted') {
+          return 3;
+        }
+        if (s == 'delivered' || s == 'approved' || s == 'completed' || s == 'sent') {
           return 2;
         }
         if (s == 'unclaimed') return 1;
         return 0; // rejected
       }
-      // Keep active/redeemed claims above unclaimed/rejected, and order active claims by newest timestamp first
-      // so a newly submitted 'pending' claim is never overwritten by an older 'delivered' claim.
       final int aTier = statusTier(aStatus);
       final int bTier = statusTier(bStatus);
       if (aTier != bTier) return bTier.compareTo(aTier);
       final aTime = (a['redeemed_at'] ?? a['created_at'] ?? '').toString();
       final bTime = (b['redeemed_at'] ?? b['created_at'] ?? '').toString();
-      final int timeCmp = bTime.compareTo(aTime);
-      if (timeCmp != 0) return timeCmp;
-      if (aStatus == 'delivered' && bStatus != 'delivered') return -1;
-      if (bStatus == 'delivered' && aStatus != 'delivered') return 1;
-      return 0;
+      return bTime.compareTo(aTime);
     });
 
+    final Set<String> seenClaimIdentities = <String>{};
     final Set<String> seenUserGameWeekKeys = <String>{};
     final List<Map<String, dynamic>> deduplicated = <Map<String, dynamic>>[];
 
     for (final item in sorted) {
+      final String id = (item['id'] ?? '').toString().trim();
+      final String code = (item['claim_code'] ?? '').toString().trim();
+      final String identityKey = id.isNotEmpty ? 'id:$id' : (code.isNotEmpty ? 'code:$code' : '');
+      if (identityKey.isNotEmpty) {
+        if (seenClaimIdentities.contains(identityKey)) {
+          continue;
+        }
+        seenClaimIdentities.add(identityKey);
+      }
+
       final String status = (item['status'] ?? 'pending').toString().trim().toLowerCase();
       final String uid = (item['user_id'] ?? '').toString().trim().toLowerCase();
       final String game = (item['game_name'] ?? '').toString().trim().toLowerCase();
       final String rawWeek = (item['week_key'] ?? '').toString().trim();
+      final String baseWeek = rawWeek.contains('_r') ? rawWeek.split('_r').first : rawWeek;
 
-      if (status != 'rejected' && uid.isNotEmpty && rawWeek.isNotEmpty) {
-        final String cycleKey = '$uid|$game|$rawWeek';
-        if (seenUserGameWeekKeys.contains(cycleKey)) {
-          continue;
+      if (uid.isNotEmpty && baseWeek.isNotEmpty) {
+        final String baseCycleKey = '$uid|$game|$baseWeek';
+        // Only suppress duplicate 'unclaimed' placeholder rows when a real claim already exists
+        // for that user + game + week cycle; never drop distinct submitted pending/delivered claims.
+        if (status == 'unclaimed') {
+          if (seenUserGameWeekKeys.contains(baseCycleKey)) {
+            continue;
+          }
+          seenUserGameWeekKeys.add(baseCycleKey);
+        } else if (status != 'rejected') {
+          seenUserGameWeekKeys.add(baseCycleKey);
         }
-        seenUserGameWeekKeys.add(cycleKey);
       }
       deduplicated.add(item);
     }

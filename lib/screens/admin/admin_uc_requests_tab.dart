@@ -27,9 +27,10 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
   final TextEditingController _searchController = TextEditingController();
   final ImagePicker _imagePicker = ImagePicker();
   String _searchQuery = '';
-  String _statusFilter = 'pending'; // 'pending', 'delivered', 'rejected', 'all'
+  String _statusFilter = 'new_request'; // 'new_request', 'pending', 'delivered', 'rejected', 'all'
   final Set<String> _processingIds = {};
   final Set<String> _uploadingProofIds = {};
+  final Set<String> _movedToPendingIds = {};
   final Map<String, String> _uploadedProofUrls = {};
   final Map<String, Uint8List> _uploadedProofBytes = {};
   late Stream<List<Map<String, dynamic>>> _claimsStream;
@@ -48,7 +49,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     if (_isRefreshing) return;
     _isRefreshing = true;
     try {
-      final fresh = await SupabaseService.fetchRewardClaims();
+      final fresh = await SupabaseService.fetchRewardClaims(forceRefresh: true);
       if (mounted && (fresh.isNotEmpty || _lastValidClaims.isEmpty)) {
         setState(() {
           _lastValidClaims = List<Map<String, dynamic>>.from(fresh);
@@ -60,9 +61,24 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     }
   }
 
+  bool _isUnclaimedPlaceholder(Map<String, dynamic> claim) {
+    final rawStatus = (claim['status'] ?? '').toString().trim().toLowerCase();
+    final rawUid = (claim['player_uid'] ?? '').toString().trim().toUpperCase();
+    return rawStatus == 'unclaimed' && (rawUid.isEmpty || rawUid == 'UNCLAIMED');
+  }
+
   String _normalizeStatus(dynamic raw) {
     final s = (raw ?? 'pending').toString().trim().toLowerCase();
-    if (s.isEmpty || s == 'null' || s.contains('pending') || s == 'processing' || s == 'waiting') {
+    if (s.isEmpty ||
+        s == 'null' ||
+        s.contains('pending') ||
+        s == 'new' ||
+        s == 'new_request' ||
+        s == 'claimed' ||
+        s == 'redeemed' ||
+        s == 'submitted' ||
+        s == 'processing' ||
+        s == 'waiting') {
       return 'pending';
     }
     if (s.contains('deliver') || s == 'approved' || s == 'completed' || s == 'sent') {
@@ -72,6 +88,38 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
       return 'rejected';
     }
     return s;
+  }
+
+  bool _isNewIncomingRequest(Map<String, dynamic> claim) {
+    if (_isUnclaimedPlaceholder(claim)) return false;
+    final String normalized = _normalizeStatus(claim['status']);
+    if (normalized != 'pending') return false;
+    final String key = _claimKey(claim);
+    if (_movedToPendingIds.contains(key)) return false;
+    final String rawStatus = (claim['status'] ?? '').toString().trim().toLowerCase();
+    if (rawStatus == 'processing') return false;
+    final String adminNote = (claim['admin_note'] ?? '').toString().toLowerCase();
+    if (adminNote.contains('[pending]') || adminNote.contains('[reviewed]')) {
+      return false;
+    }
+    return true;
+  }
+
+  void _moveNewRequestToPending(Map<String, dynamic> claim) {
+    final String key = _claimKey(claim);
+    setState(() {
+      _movedToPendingIds.add(key);
+    });
+    if (!mounted) return;
+    final String claimCode = (claim['claim_code'] ?? '#RW').toString().trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('⏳ Request $claimCode moved to Pending queue.'),
+        backgroundColor: const Color(0xFFFFB800),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   void _upsertLocalClaim(Map<String, dynamic> updatedClaim) {
@@ -692,10 +740,12 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
           _lastValidClaims = List<Map<String, dynamic>>.from(snapshot.data!);
         }
 
-        final list = _lastValidClaims.isNotEmpty
+        final rawList = _lastValidClaims.isNotEmpty
             ? _lastValidClaims
             : (snapshot.data ?? const <Map<String, dynamic>>[]);
+        final list = rawList.where((c) => !_isUnclaimedPlaceholder(c)).toList();
 
+        int newRequestCount = 0;
         int pendingCount = 0;
         int deliveredCount = 0;
         int rejectedCount = 0;
@@ -707,12 +757,17 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
             rejectedCount++;
           } else {
             pendingCount++;
+            if (_isNewIncomingRequest(c)) {
+              newRequestCount++;
+            }
           }
         }
 
         final filtered = list.where((claim) {
           final status = _normalizeStatus(claim['status']);
-          if (_statusFilter != 'all' && status != _statusFilter) {
+          if (_statusFilter == 'new_request') {
+            if (!_isNewIncomingRequest(claim)) return false;
+          } else if (_statusFilter != 'all' && status != _statusFilter) {
             return false;
           }
           if (_searchQuery.isNotEmpty) {
@@ -784,6 +839,8 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
+                        _buildNewRequestFilterChip(newRequestCount),
+                        const SizedBox(width: 8),
                         _buildFilterChip(
                           '⏳ Pending ($pendingCount)',
                           'pending',
@@ -842,7 +899,9 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                                 ),
                                 const SizedBox(height: 14),
                                 Text(
-                                  'No ${_statusFilter == 'all' ? '' : _statusFilter} reward claims found',
+                                  _statusFilter == 'new_request'
+                                      ? 'No new reward requests found'
+                                      : 'No ${_statusFilter == 'all' ? '' : _statusFilter} reward claims found',
                                   style: TextStyle(
                                     color: ThemeService.textPrimary,
                                     fontWeight: FontWeight.bold,
@@ -869,6 +928,63 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildNewRequestFilterChip(int count) {
+    final bool isSelected = _statusFilter == 'new_request';
+    const Color accentColor = Color(0xFF00E5FF);
+    final Color activeTextColor =
+        ThemeService.isDarkMode ? accentColor : const Color(0xFF0284C7);
+    return ChoiceChip(
+      selected: isSelected,
+      onSelected: (_) => setState(() => _statusFilter = 'new_request'),
+      selectedColor: activeTextColor.withOpacity(0.18),
+      backgroundColor: ThemeService.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: isSelected
+              ? activeTextColor
+              : (count > 0 ? activeTextColor.withOpacity(0.6) : ThemeService.border),
+          width: isSelected ? 1.5 : 1.1,
+        ),
+      ),
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '🆕 New Request',
+            style: TextStyle(
+              color: isSelected ? activeTextColor : ThemeService.textSecondary,
+              fontWeight: FontWeight.w900,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: count > 0
+                  ? const Color(0xFFFF4655)
+                  : (isSelected
+                      ? activeTextColor.withOpacity(0.22)
+                      : ThemeService.cardSecondary),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              '$count',
+              style: TextStyle(
+                color: count > 0
+                    ? Colors.white
+                    : (isSelected ? activeTextColor : ThemeService.textSecondary),
+                fontWeight: FontWeight.w900,
+                fontSize: 11,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -917,12 +1033,15 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
 
     final bool isDelivered = status == 'delivered';
     final bool isRejected = status == 'rejected';
+    final bool isNewRequest = _isNewIncomingRequest(claim);
     final bool isProcessing = _processingIds.contains(key);
     final bool isUploadingProof = _uploadingProofIds.contains(key);
 
     final Color statusColor = isDelivered
         ? const Color(0xFF00FF88)
-        : (isRejected ? const Color(0xFFFF4655) : const Color(0xFFFFB800));
+        : (isRejected
+            ? const Color(0xFFFF4655)
+            : (isNewRequest ? const Color(0xFF00E5FF) : const Color(0xFFFFB800)));
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1001,7 +1120,9 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                 child: Text(
                   isDelivered
                       ? '✅ DELIVERED'
-                      : (isRejected ? '❌ REJECTED' : '⏳ PENDING'),
+                      : (isRejected
+                          ? '❌ REJECTED'
+                          : (isNewRequest ? '🆕 NEW REQUEST' : '⏳ PENDING')),
                   style: TextStyle(
                     color: statusColor,
                     fontSize: 10.5,
@@ -1309,7 +1430,30 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
               ),
             ),
 
-          if (!isDelivered)
+          if (!isDelivered) ...[
+            if (isNewRequest && _statusFilter == 'new_request')
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: (isProcessing || isUploadingProof)
+                        ? null
+                        : () => _moveNewRequestToPending(claim),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFFFB800),
+                      side: const BorderSide(color: Color(0xFFFFB800)),
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.hourglass_top_rounded, size: 16),
+                    label: const Text(
+                      'Move to Pending Queue',
+                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                    ),
+                  ),
+                ),
+              ),
             Row(
               children: [
                 if (!isRejected) ...[
@@ -1367,6 +1511,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                 ),
               ],
             ),
+          ],
         ],
       ),
     );

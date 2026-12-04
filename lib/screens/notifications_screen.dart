@@ -86,6 +86,164 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
+  bool _isRewardSentNotification(InAppNotification notif) {
+    final lowerType = notif.type.trim().toLowerCase();
+    final lowerTitle = notif.title.trim().toLowerCase();
+    final body = notif.body;
+    return lowerType == 'reward_claim_delivered' ||
+        lowerTitle.startsWith('reward sent') ||
+        body.toLowerCase().contains('reward sent') ||
+        body.contains('آپ کا ریوارڈ بھیج دیا گیا ہے');
+  }
+
+  String _extractRewardClaimCode(InAppNotification notif) {
+    final data = notif.data ?? {};
+    final fromData = (data['claim_code'] ?? data['claimCode'] ?? '').toString().trim();
+    if (fromData.isNotEmpty) return fromData;
+    final reg = RegExp(r'#RW-[0-9A-Za-z_-]+');
+    final titleMatch = reg.firstMatch(notif.title);
+    if (titleMatch != null) return titleMatch.group(0) ?? '';
+    final bodyMatch = reg.firstMatch(notif.body);
+    if (bodyMatch != null) return bodyMatch.group(0) ?? '';
+    return '';
+  }
+
+  String _extractRewardGameUid(InAppNotification notif) {
+    final data = notif.data ?? {};
+    final fromData =
+        (data['player_uid'] ?? data['playerUid'] ?? data['game_uid'] ?? '').toString().trim();
+    if (fromData.isNotEmpty) return fromData;
+    final reg = RegExp(r'Game UID:\s*([^\)\s•,]+)', caseSensitive: false);
+    final match = reg.firstMatch(notif.body);
+    if (match != null) return (match.group(1) ?? '').trim();
+    return '';
+  }
+
+  void _showRewardSentPopupDialog(InAppNotification notif) {
+    final bool isDark = ThemeService.isDarkMode;
+    final String claimCode = _extractRewardClaimCode(notif);
+    final String gameUid = _extractRewardGameUid(notif);
+    final Color accentGreen = isDark ? GamerTheme.neonGreen : const Color(0xFF059669);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: accentGreen.withOpacity(0.6),
+            width: 1.3,
+          ),
+        ),
+        titlePadding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
+        contentPadding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
+        actionsPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: accentGreen.withOpacity(0.15),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.verified_rounded,
+                color: accentGreen,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Reward Sent! 🎁',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Your reward has been sent by Gamers ID. Please check your game account.',
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                height: 1.4,
+              ),
+            ),
+            if (claimCode.isNotEmpty || gameUid.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: ThemeService.cardSecondary,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: ThemeService.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (claimCode.isNotEmpty)
+                      Text(
+                        'Claim ID: $claimCode',
+                        style: TextStyle(
+                          color: isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    if (claimCode.isNotEmpty && gameUid.isNotEmpty)
+                      const SizedBox(height: 4),
+                    if (gameUid.isNotEmpty)
+                      Text(
+                        'Game UID: $gameUid',
+                        style: TextStyle(
+                          color: accentGreen,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: GamerTheme.neonGreen,
+              foregroundColor: Colors.black,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text(
+              'OK',
+              style: TextStyle(
+                color: Colors.black,
+                fontWeight: FontWeight.w900,
+                fontSize: 13,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _handleNotificationTap(InAppNotification notif) async {
     final notifId = notif.id;
     if (!notif.isRead && !_locallyReadIds.contains(notifId)) {
@@ -103,6 +261,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final senderId = notif.senderId;
 
     if (!mounted) return;
+
+    if (_isRewardSentNotification(notif)) {
+      _showRewardSentPopupDialog(notif);
+      return;
+    }
 
     if (notif.type.startsWith('live_stream') || (streamId != null && streamId.isNotEmpty)) {
       Navigator.push(

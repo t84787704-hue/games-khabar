@@ -879,13 +879,10 @@ class CoinWalletScreen extends StatefulWidget {
       if (activeOrDeliveredDup != null) {
         final String dupStatus =
             (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
-        final String dupWeek =
-            (activeOrDeliveredDup['week_key'] ?? '').toString().trim();
-        final bool isStalePastWeekDelivered = !effectiveIsTournament &&
-            dupStatus == 'delivered' &&
-            (TeamService.isDeliveredClaimExpired24h(activeOrDeliveredDup) ||
-                (dupWeek.isNotEmpty && dupWeek != weekKey));
-        if (isStalePastWeekDelivered) {
+        // Once the claim dialog opened (meaning the prior cycle completed/reset or expired),
+        // any prior 'delivered' row in dupRows belongs to an already-completed cycle and must
+        // not block inserting this newly submitted claim.
+        if (dupStatus == 'delivered') {
           hasRejectedSameWeekRow = true;
           activeOrDeliveredDup = null;
         }
@@ -919,7 +916,7 @@ class CoinWalletScreen extends StatefulWidget {
       }
 
       final String effectiveWeekKey = hasRejectedSameWeekRow
-          ? '${activeRedeemWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}'
+          ? '${activeRedeemWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}'
           : activeRedeemWeekKey;
       final String redeemedAtIso = DateTime.now().toUtc().toIso8601String();
 
@@ -935,6 +932,7 @@ class CoinWalletScreen extends StatefulWidget {
         'reward_label': activeRedeemRewardLabel,
         'share_amount_pkr': activeRedeemSharePkr,
         'status': 'pending',
+        'created_at': redeemedAtIso,
       };
       List<dynamic> insertedRows = const [];
       try {
@@ -974,6 +972,25 @@ class CoinWalletScreen extends StatefulWidget {
             }
           } catch (_) {}
 
+          // If the unique constraint was caused by a prior delivered/rejected row on the same week_key,
+          // retry inserting with a unique week_key suffix so the new pending request is always saved.
+          if (insertedRows.isEmpty) {
+            try {
+              final Map<String, dynamic> retryPayload = {
+                ...newClaimPayload,
+                'week_key':
+                    '${activeRedeemWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+              };
+              final retried = await SupabaseService.client
+                  .from('reward_claims')
+                  .insert(retryPayload)
+                  .select();
+              if (retried.isNotEmpty) {
+                insertedRows = retried;
+              }
+            } catch (_) {}
+          }
+
           if (insertedRows.isEmpty) {
             final existingRows = await SupabaseService.client
                 .from('reward_claims')
@@ -986,8 +1003,10 @@ class CoinWalletScreen extends StatefulWidget {
             for (final rawRow in existingRows) {
               final r = Map<String, dynamic>.from(rawRow);
               final String rWeek = (r['week_key'] ?? '').toString().trim();
+              final String rStatus = (r['status'] ?? 'pending').toString().trim().toLowerCase();
               if ((rWeek == activeRedeemWeekKey || rWeek.startsWith('${activeRedeemWeekKey}_r')) &&
-                  TeamService.isRedeemedOrSubmittedClaim(r)) {
+                  TeamService.isRedeemedOrSubmittedClaim(r) &&
+                  rStatus != 'delivered') {
                 matchedExisting = r;
                 break;
               }
@@ -2515,12 +2534,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         if (activeOrDeliveredDup != null) {
           final String dupStatus =
               (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
-          final String dupWeek =
-              (activeOrDeliveredDup['week_key'] ?? '').toString().trim();
-          final bool isStalePastWeekDelivered = dupStatus == 'delivered' &&
-              (TeamService.isDeliveredClaimExpired24h(activeOrDeliveredDup) ||
-                  (dupWeek.isNotEmpty && dupWeek != weekKey));
-          if (isStalePastWeekDelivered) {
+          if (dupStatus == 'delivered') {
             hasRejectedSameWeekRow = true;
             activeOrDeliveredDup = null;
           }
@@ -2554,7 +2568,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         }
 
         final String effectiveWeekKey = hasRejectedSameWeekRow
-            ? '${activeRedeemWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}'
+            ? '${activeRedeemWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}'
             : activeRedeemWeekKey;
         final String redeemedAtIso = DateTime.now().toUtc().toIso8601String();
 
@@ -2571,6 +2585,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           'reward_label': activeRedeemRewardLabel,
           'share_amount_pkr': activeRedeemSharePkr,
           'status': 'pending',
+          'created_at': redeemedAtIso,
         };
         List<dynamic> insertedRows = const [];
         try {
@@ -2608,6 +2623,23 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             } catch (_) {}
 
             if (insertedRows.isEmpty) {
+              try {
+                final Map<String, dynamic> retryPayload = {
+                  ...newClaimPayload,
+                  'week_key':
+                      '${activeRedeemWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+                };
+                final retried = await SupabaseService.client
+                    .from('reward_claims')
+                    .insert(retryPayload)
+                    .select();
+                if (retried.isNotEmpty) {
+                  insertedRows = retried;
+                }
+              } catch (_) {}
+            }
+
+            if (insertedRows.isEmpty) {
               final existingRows = await SupabaseService.client
                   .from('reward_claims')
                   .select()
@@ -2619,8 +2651,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               for (final rawRow in existingRows) {
                 final r = Map<String, dynamic>.from(rawRow);
                 final String rWeek = (r['week_key'] ?? '').toString().trim();
+                final String rStatus = (r['status'] ?? 'pending').toString().trim().toLowerCase();
                 if ((rWeek == activeRedeemWeekKey || rWeek.startsWith('${activeRedeemWeekKey}_r')) &&
-                    TeamService.isRedeemedOrSubmittedClaim(r)) {
+                    TeamService.isRedeemedOrSubmittedClaim(r) &&
+                    rStatus != 'delivered') {
                   matchedExisting = r;
                   break;
                 }
@@ -3019,8 +3053,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                       ),
                                       const SizedBox(height: 14),
 
-                                      // 2. A-to-Z G-Coins Earning & Spending/Contribution Breakdown Card
-                                      _buildGCoinsAtoZSummaryCard(wallet, isDark),
+                                      // 2. Full Passbook Option/Access for Coin History
+                                      _buildFullPassbookAccessOption(isDark),
                                       const SizedBox(height: 14),
 
                                       // 3. Team Membership Status + Manual Personal-to-Team G-Coin Contribution Card
@@ -3029,9 +3063,6 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                         activeTeams,
                                         isLoadingTeams: isTeamsLoading,
                                       ),
-                                      const SizedBox(height: 16),
-
-                                      _buildActionButtons(),
                                       const SizedBox(height: 20),
 
                                       // 4. Clear "Earn G-Coins" Sources (+25 Ad Watch, +50 Daily Streak, +100 Referral -> Personal Wallet First)
@@ -5576,72 +5607,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     );
   }
 
-  Widget _buildActionButtons() {
-    final bool isDark = ThemeService.isDarkMode;
-    return Row(
-      children: [
-        Expanded(
-          child: _actionButton(
-            icon: Icons.play_circle_fill_rounded,
-            label: 'Earn G-Coins ⚡',
-            color: isDark ? GamerTheme.neonGreen : const Color(0xFF047857),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const EarnCoinsScreen()),
-              );
-            },
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _actionButton(
-            icon: Icons.card_giftcard_rounded,
-            label: 'Rewards Hub 🎁',
-            color: isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309),
-            onTap: () => _switchToWalletPage(1),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _actionButton({
-    required IconData icon,
-    required String label,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
-          decoration: BoxDecoration(
-            color: ThemeService.card,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: color.withOpacity(0.5)),
-          ),
-          child: Column(
-            children: [
-              Icon(icon, color: color, size: 24),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  color: color,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  // Earn G-Coins and Rewards Hub action cards removed per design update.
 
   Widget _buildEarnCoinsSection() {
     return Column(
@@ -6208,231 +6174,41 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     );
   }
 
-  /// A-to-Z G-Coins Earning & Spending/Contribution Breakdown Card for the G-Coins Page
-  Widget _buildGCoinsAtoZSummaryCard(CoinWallet wallet, bool isDark) {
-    return StreamBuilder<List<CoinTransaction>>(
-      stream: _transactionsStream ?? _walletService.transactionsStream(_userId),
-      builder: (context, snapshot) {
-        final txs = snapshot.data ?? const <CoinTransaction>[];
-        int totalEarned = 0;
-        int totalContributedToTeam = 0;
-        int totalSpentOther = 0;
-        int earnedFromAds = 0;
-        int earnedFromDaily = 0;
-        int earnedFromOther = 0;
-
-        for (final tx in txs) {
-          if (tx.type == 'game_currency_redemption') continue;
-          final int amt = tx.amount;
-          final String lowerType = tx.type.toLowerCase();
-          final String lowerTitle = tx.title.toLowerCase();
-          if (amt > 0) {
-            totalEarned += amt;
-            if (lowerType.contains('ad') || lowerTitle.contains('ad')) {
-              earnedFromAds += amt;
-            } else if (lowerType.contains('daily') ||
-                lowerType.contains('streak') ||
-                lowerTitle.contains('daily') ||
-                lowerTitle.contains('streak')) {
-              earnedFromDaily += amt;
-            } else {
-              earnedFromOther += amt;
-            }
-          } else if (amt < 0) {
-            final int absAmt = amt.abs();
-            if (lowerType == 'team_weekly_contribution' ||
-                lowerTitle.contains('contribute') ||
-                lowerTitle.contains('team')) {
-              totalContributedToTeam += absAmt;
-            } else {
-              totalSpentOther += absAmt;
-            }
-          }
-        }
-        if (totalEarned < wallet.coins) {
-          totalEarned = wallet.coins + totalContributedToTeam + totalSpentOther;
-        }
-
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
+  /// Standalone Full Passbook option/access for coin history on the G-Coins page
+  Widget _buildFullPassbookAccessOption(bool isDark) {
+    return Align(
+      alignment: Alignment.centerRight,
+      child: InkWell(
+        onTap: () => CoinHistorySheet.show(context, userId: _userId),
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            color: ThemeService.card,
-            borderRadius: BorderRadius.circular(16),
+            color: GamerTheme.neonGreen.withOpacity(0.14),
+            borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: GamerTheme.neonGreen.withOpacity(0.4),
-              width: 1.1,
+              color: GamerTheme.neonGreen.withOpacity(0.45),
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  const Icon(
-                    Icons.account_balance_wallet_rounded,
-                    color: GamerTheme.neonGreen,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'A-to-Z G-Coins Tracker (Sources & Contributions)',
-                      style: TextStyle(
-                        color: ThemeService.textPrimary,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 13.5,
-                      ),
-                    ),
-                  ),
-                  InkWell(
-                    onTap: () => CoinHistorySheet.show(context, userId: _userId),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: GamerTheme.neonGreen.withOpacity(0.14),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: GamerTheme.neonGreen.withOpacity(0.45),
-                        ),
-                      ),
-                      child: Text(
-                        'Full Passbook',
-                        style: TextStyle(
-                          color: isDark ? GamerTheme.neonGreen : const Color(0xFF065F46),
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+              Icon(
+                Icons.menu_book_rounded,
+                size: 15,
+                color: isDark ? GamerTheme.neonGreen : const Color(0xFF065F46),
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: _gCoinMetricBox(
-                      label: 'TOTAL COLLECTED',
-                      value: '+${NumberFormat('#,###').format(totalEarned)}',
-                      sublabel: 'Ads, Streak, Spin & Referrals',
-                      color: isDark ? GamerTheme.neonGreen : const Color(0xFF047857),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _gCoinMetricBox(
-                      label: 'TEAM CONTRIBUTED',
-                      value: NumberFormat('#,###').format(totalContributedToTeam),
-                      sublabel: 'Sent to Team Weekly Score',
-                      color: isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _gCoinMetricBox(
-                      label: 'SPENT / STORE',
-                      value: NumberFormat('#,###').format(totalSpentOther),
-                      sublabel: 'Store & Challenges',
-                      color: isDark ? const Color(0xFFFFB800) : const Color(0xFFB45309),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  _sourceTagChip(
-                    '📺 Watch Ads: +${NumberFormat('#,###').format(earnedFromAds)}',
-                    isDark,
-                  ),
-                  _sourceTagChip(
-                    '🔥 Daily Streak: +${NumberFormat('#,###').format(earnedFromDaily)}',
-                    isDark,
-                  ),
-                  _sourceTagChip(
-                    '🎡 Spin / Quiz / Invite: +${NumberFormat('#,###').format(earnedFromOther)}',
-                    isDark,
-                  ),
-                ],
+              const SizedBox(width: 6),
+              Text(
+                'Full Passbook',
+                style: TextStyle(
+                  color: isDark ? GamerTheme.neonGreen : const Color(0xFF065F46),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ],
           ),
-        );
-      },
-    );
-  }
-
-  Widget _gCoinMetricBox({
-    required String label,
-    required String value,
-    required String sublabel,
-    required Color color,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-      decoration: BoxDecoration(
-        color: ThemeService.cardSecondary,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withOpacity(0.35)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: ThemeService.textSecondary,
-              fontSize: 9,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            '$value 🪙',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: color,
-              fontSize: 13,
-              fontWeight: FontWeight.w900,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            sublabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: ThemeService.textSecondary,
-              fontSize: 9,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _sourceTagChip(String text, bool isDark) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: ThemeService.cardSecondary,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: ThemeService.border),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: ThemeService.textPrimary,
-          fontSize: 10.5,
-          fontWeight: FontWeight.w700,
         ),
       ),
     );
