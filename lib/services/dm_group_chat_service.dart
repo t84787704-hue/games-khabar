@@ -1521,13 +1521,13 @@ class DmGroupChatService {
         addCandidateUser(
           GamerUser(
             uid: c.otherUserId,
-            email: '',
             username: c.otherUsername.isNotEmpty
                 ? c.otherUsername
                 : c.otherUserName,
             displayName: c.otherUserName,
             photoUrl: c.otherUserPhoto,
-            gameName: c.otherUserGame,
+            favoriteGame: c.otherUserGame.isNotEmpty ? c.otherUserGame : 'BGMI',
+            selectedGame: c.otherUserGame,
             gameId: c.otherUserGameId,
             isVerified: c.isVerified,
             createdAt: DateTime.now(),
@@ -1545,11 +1545,11 @@ class DmGroupChatService {
           addCandidateUser(
             GamerUser(
               uid: mId,
-              email: '',
               username: name,
               displayName: name,
               photoUrl: t.isLeader(mId) ? t.leaderAvatar : '',
-              gameName: t.game,
+              favoriteGame: t.game.isNotEmpty ? t.game : 'BGMI',
+              selectedGame: t.game,
               createdAt: DateTime.now(),
             ),
           );

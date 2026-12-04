@@ -1453,6 +1453,32 @@ class TeamService {
     );
   }
 
+  /// Fetch all teams as a Future list with optional game filter and search query
+  Future<List<TeamModel>> getTeams({
+    String? gameFilter,
+    String? searchQuery,
+  }) async {
+    final cached = getCachedAllTeams(
+      gameFilter: gameFilter,
+      searchQuery: searchQuery,
+    );
+    if (cached != null &&
+        cached.isNotEmpty &&
+        _allTeamsCacheTime != null &&
+        DateTime.now().difference(_allTeamsCacheTime!) < _allTeamsCacheTtl) {
+      return cached;
+    }
+    try {
+      return await _fetchAllTeamsEnriched(
+        gameFilter: gameFilter,
+        searchQuery: searchQuery,
+      );
+    } catch (e) {
+      debugPrint("[TeamService] getTeams error: $e");
+      return cached ?? <TeamModel>[];
+    }
+  }
+
   /// Get stream of all teams with optional game filter and search query
   Stream<List<TeamModel>> getTeamsStream({
     String? gameFilter,
