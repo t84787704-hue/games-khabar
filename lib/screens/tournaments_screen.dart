@@ -1405,12 +1405,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     final now = DateTime.now();
     final difference = matchTime != null ? matchTime.difference(now) : null;
     final bool isPassed = difference != null && difference.isNegative;
-    final int elapsedMinutesSinceStart =
-        matchTime != null ? now.difference(matchTime).inMinutes : 0;
-    final bool isWinProofUnlocked =
-        isPassed && elapsedMinutesSinceStart >= 20;
-    final int minsLeftForWinProof =
-        (20 - elapsedMinutesSinceStart).clamp(1, 20);
+    final bool isWinProofUnlocked = true;
     // Room ID & password sharing available 10-15 minutes before match start
     final bool isWithinRoomShareWindow = difference != null &&
         difference.inMinutes <= 15 &&
@@ -1469,14 +1464,10 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                   ),
                   if (isPassed) ...[
                     const SizedBox(height: 2),
-                    Text(
-                      isWinProofUnlocked
-                          ? '📸 Win Proof Unlocked • Tap card to submit winning screenshot'
-                          : '⏳ Match in Progress • Win Proof unlocks in ${minsLeftForWinProof}m (20m after start)',
+                    const Text(
+                      '📸 Win Proof Open • Tap card to submit winning screenshot',
                       style: TextStyle(
-                        color: isWinProofUnlocked
-                            ? const Color(0xFF00FF88)
-                            : const Color(0xFF38BDF8),
+                        color: Color(0xFF00FF88),
                         fontSize: 10.5,
                         fontWeight: FontWeight.w700,
                       ),
@@ -1502,11 +1493,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                     ),
                   ),
                 ] else if (isPassed) ...[
-                  Text(
-                    isWinProofUnlocked
-                        ? '📸 Win Proof Unlocked (20m elapsed) • Tap to upload winning screenshot'
-                        : '⏳ Match in Progress • Win Proof unlocks in ${minsLeftForWinProof}m (20m after start)',
-                    style: const TextStyle(
+                  const Text(
+                    '📸 Win Proof Open • Tap to upload winning screenshot',
+                    style: TextStyle(
                       color: Color(0xFF00FF88),
                       fontSize: 11,
                       fontWeight: FontWeight.bold,

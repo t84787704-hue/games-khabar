@@ -2093,10 +2093,36 @@ class TeamService {
       }
       invalidateWeeklyCaches();
 
-      // 4. Gather all team member IDs (Leader + Members, capped to maxTeamMembers = 4)
+      // 4. Gather all team member IDs (Leader + team_members table + teams.members column + cache, capped to maxTeamMembers = 4)
       final List<String> memberIds = [];
+      void addMemberId(String rawId) {
+        final clean = rawId.trim();
+        if (clean.isEmpty) return;
+        final cleanUuid = SupabaseService.toUuid(clean).toLowerCase();
+        final alreadyIn = memberIds.any(
+          (existing) =>
+              existing.toLowerCase() == clean.toLowerCase() ||
+              SupabaseService.toUuid(existing).toLowerCase() == cleanUuid,
+        );
+        if (!alreadyIn && memberIds.length < maxTeamMembers) {
+          memberIds.add(clean);
+        }
+      }
+
       if (leaderId.isNotEmpty) {
-        memberIds.add(leaderId);
+        addMemberId(leaderId);
+      }
+      final rawTeamMembersList = teamRow?['members'];
+      if (rawTeamMembersList is List) {
+        for (final m in rawTeamMembersList) {
+          addMemberId(m?.toString() ?? '');
+        }
+      }
+      if (cachedTeam != null) {
+        addMemberId(cachedTeam.leaderId);
+        for (final m in cachedTeam.members) {
+          addMemberId(m);
+        }
       }
       try {
         final memberRows = await SupabaseService.client
@@ -2104,17 +2130,14 @@ class TeamService {
             .select('user_id')
             .or('team_id.eq.$teamUuid,team_id.eq.$teamId');
         for (final m in memberRows) {
-          final uid = (m['user_id'] ?? '').toString().trim();
-          if (uid.isNotEmpty && !memberIds.contains(uid) && memberIds.length < maxTeamMembers) {
-            memberIds.add(uid);
-          }
+          addMemberId((m['user_id'] ?? '').toString());
         }
       } catch (e) {
         debugPrint('[TeamService] Error fetching member IDs: $e');
       }
 
       if (memberIds.isEmpty && leaderId.isNotEmpty) {
-        memberIds.add(leaderId);
+        addMemberId(leaderId);
       }
 
       // 5. Provision UC / Diamonds tournament win reward on the 1,500 scale calculation basis (NO coins awarded)
@@ -2527,6 +2550,21 @@ class TeamService {
   }
 
   /// Ensures a persistent `unclaimed` tournament winner reward record (`week_key = 'tourn_<tournamentId>'`, `status = 'unclaimed'`)
+  /// Normalizes any tournament `week_key` (stripping per-user `_u_...` or retry `_r...` suffixes)
+  /// so all 4 members' records for the same tournament share the same base tournament key
+  /// while allowing unique per-user `week_key` rows in `public.reward_claims`.
+  static String normalizeBaseTournamentWeekKey(String rawWeekKey) {
+    String wk = rawWeekKey.trim();
+    if (wk.contains('_u_')) {
+      wk = wk.split('_u_').first.trim();
+    }
+    if (wk.contains('_r')) {
+      wk = wk.split('_r').first.trim();
+    }
+    return wk;
+  }
+
+  /// Ensures a persistent `unclaimed` tournament winner reward record (`week_key: 'tourn_<tournamentId>'`)
   /// exists in `public.reward_claims` (and local cache + SharedPreferences) for each member of a winning team.
   /// Never overwrites an existing redeemed/pending/delivered record, and persists even if the tournament is deleted from `tournaments`.
   Future<void> ensurePersistentUnclaimedTournamentRewardRecords({
@@ -2542,9 +2580,11 @@ class TeamService {
     final String cleanTournId = tournamentId.trim();
     if (cleanTournId.isEmpty || memberIds.isEmpty) return;
 
-    final String tournWeekKey = cleanTournId.toLowerCase().startsWith('tourn_')
-        ? cleanTournId
-        : 'tourn_$cleanTournId';
+    final String tournWeekKey = normalizeBaseTournamentWeekKey(
+      cleanTournId.toLowerCase().startsWith('tourn_')
+          ? cleanTournId
+          : 'tourn_$cleanTournId',
+    );
     final String normalizedGame = normalizeGameKey(gameName);
     final int memberCount = memberIds.length.clamp(1, maxTeamMembers);
     final int equalScaleShare = (tournamentWinRewardScaleBasis / memberCount).floor();
@@ -2592,11 +2632,12 @@ class TeamService {
 
         final String rWeek = (row['week_key'] ?? '').toString().trim();
         if (!rWeek.toLowerCase().startsWith('tourn_')) continue;
-        final String baseWeek = rWeek.contains('_r') ? rWeek.split('_r').first : rWeek;
+        final String baseWeek = normalizeBaseTournamentWeekKey(rWeek);
         final String rStatus = (row['status'] ?? '').toString().trim().toLowerCase();
         if (rStatus == 'rejected') continue;
 
-        if (baseWeek == tournWeekKey || skipIfAnyTournamentClaimExistsForUser) {
+        if (baseWeek.toLowerCase() == tournWeekKey.toLowerCase() ||
+            skipIfAnyTournamentClaimExistsForUser) {
           existingForMember = row;
           break;
         }
@@ -2611,13 +2652,15 @@ class TeamService {
       final String shortUid = cleanUuidLower.replaceAll('-', '').toUpperCase();
       final String deterministicCode =
           '#TRW-${shortTourn.length >= 4 ? shortTourn.substring(0, 4) : shortTourn.padRight(4, '0')}-${shortUid.length >= 4 ? shortUid.substring(0, 4) : shortUid.padRight(4, '0')}';
+      final String perMemberWeekKey =
+          '${tournWeekKey}_u_${shortUid.length >= 6 ? shortUid.substring(0, 6).toLowerCase() : shortUid.toLowerCase()}';
 
       final Map<String, dynamic> unclaimedPayload = {
         'claim_code': deterministicCode,
         'user_id': cleanUid,
         'team_id': teamId,
         'team_name': fullTeamDisplayName,
-        'week_key': tournWeekKey,
+        'week_key': perMemberWeekKey,
         'game_name': normalizedGame,
         'player_uid': 'UNCLAIMED',
         'player_ign': '',

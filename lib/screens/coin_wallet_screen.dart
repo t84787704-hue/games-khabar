@@ -288,13 +288,31 @@ class CoinWalletScreen extends StatefulWidget {
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isRedeemedOrSubmittedClaim(row)) {
             final String rWeek = (row['week_key'] ?? '').toString().trim();
-            final String baseWeek = rWeek.split('_r').first.trim();
+            final String baseWeek = rWeek.toLowerCase().startsWith('tourn_')
+                ? TeamService.normalizeBaseTournamentWeekKey(rWeek)
+                : rWeek.split('_r').first.trim();
             if (rWeek.isNotEmpty) {
-              redeemedExactWeeks.add(rWeek);
+              redeemedExactWeeks.add(rWeek.toLowerCase());
             }
             if (baseWeek.isNotEmpty) {
-              redeemedExactWeeks.add(baseWeek);
+              redeemedExactWeeks.add(baseWeek.toLowerCase());
             }
+          }
+        }
+
+        final String normalizedTargetBaseWeek = effectiveIsTournament
+            ? TeamService.normalizeBaseTournamentWeekKey(targetClaimWeekKey).toLowerCase()
+            : targetClaimWeekKey.split('_r').first.trim().toLowerCase();
+
+        // If specificUnclaimedClaim was passed in, verify this specific user hasn't already redeemed its base week
+        if (targetUnclaimedClaim != null) {
+          final String specWeek = (targetUnclaimedClaim['week_key'] ?? '').toString().trim();
+          final String specBase = specWeek.toLowerCase().startsWith('tourn_')
+              ? TeamService.normalizeBaseTournamentWeekKey(specWeek).toLowerCase()
+              : specWeek.split('_r').first.trim().toLowerCase();
+          if ((specWeek.isNotEmpty && redeemedExactWeeks.contains(specWeek.toLowerCase())) ||
+              (specBase.isNotEmpty && redeemedExactWeeks.contains(specBase))) {
+            targetUnclaimedClaim = null;
           }
         }
 
@@ -311,19 +329,20 @@ class CoinWalletScreen extends StatefulWidget {
             if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
             if (TeamService.isUnclaimedRewardClaim(row)) {
               final String rWeek = (row['week_key'] ?? '').toString().trim();
-              final String baseWeek = rWeek.split('_r').first.trim();
               final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
               if (isRowTourn != effectiveIsTournament) continue;
+              final String baseWeek = isRowTourn
+                  ? TeamService.normalizeBaseTournamentWeekKey(rWeek)
+                  : rWeek.split('_r').first.trim();
               if (effectiveIsTournament &&
                   explicitTournKey.isNotEmpty &&
-                  rWeek.isNotEmpty &&
-                  rWeek != explicitTournKey &&
-                  !rWeek.startsWith('${explicitTournKey}_')) {
+                  baseWeek.isNotEmpty &&
+                  baseWeek.toLowerCase() != normalizedTargetBaseWeek) {
                 continue;
               }
               if (rWeek.isEmpty ||
-                  (!redeemedExactWeeks.contains(rWeek) &&
-                      !redeemedExactWeeks.contains(baseWeek))) {
+                  (!redeemedExactWeeks.contains(rWeek.toLowerCase()) &&
+                      !redeemedExactWeeks.contains(baseWeek.toLowerCase()))) {
                 targetUnclaimedClaim = row;
                 break;
               }
@@ -346,7 +365,11 @@ class CoinWalletScreen extends StatefulWidget {
             final String rWeek = (row['week_key'] ?? '').toString().trim();
             final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
             if (isRowTourn != effectiveIsTournament) continue;
-            final bool matchesTargetWeek = rWeek == targetClaimWeekKey ||
+            final String rBaseWeek = isRowTourn
+                ? TeamService.normalizeBaseTournamentWeekKey(rWeek).toLowerCase()
+                : rWeek.split('_r').first.trim().toLowerCase();
+            final bool matchesTargetWeek = rWeek.toLowerCase() == targetClaimWeekKey.toLowerCase() ||
+                rBaseWeek == normalizedTargetBaseWeek ||
                 rWeek.startsWith('${targetClaimWeekKey}_r');
             final bool matchesCurrentOrConcluded = effectiveIsTournament
                 ? matchesTargetWeek
@@ -901,17 +924,35 @@ class CoinWalletScreen extends StatefulWidget {
       Map<String, dynamic>? activeOrDeliveredDup;
       Map<String, dynamic>? existingUnclaimedDbRow = targetUnclaimedClaim;
       bool hasRejectedSameWeekRow = false;
+      final bool isRedeemTourn = activeRedeemWeekKey.toLowerCase().startsWith('tourn_');
+      final String baseRedeemWeekKey = isRedeemTourn
+          ? TeamService.normalizeBaseTournamentWeekKey(activeRedeemWeekKey)
+          : activeRedeemWeekKey.split('_r').first.trim();
+      final String shortMemberUid = SupabaseService.toUuid(cleanUid)
+          .replaceAll('-', '')
+          .toLowerCase();
+      final String perMemberTournWeekKey = isRedeemTourn
+          ? '${baseRedeemWeekKey}_u_${shortMemberUid.length >= 6 ? shortMemberUid.substring(0, 6) : shortMemberUid}'
+          : activeRedeemWeekKey;
+
       for (final rawDup in dupRows) {
         final d = Map<String, dynamic>.from(rawDup);
         final String dWeek = (d['week_key'] ?? '').toString().trim();
-        if (dWeek != activeRedeemWeekKey && !dWeek.startsWith('${activeRedeemWeekKey}_r')) continue;
+        final String dBase = isRedeemTourn
+            ? TeamService.normalizeBaseTournamentWeekKey(dWeek)
+            : dWeek.split('_r').first.trim();
+        if (dWeek.toLowerCase() != activeRedeemWeekKey.toLowerCase() &&
+            dBase.toLowerCase() != baseRedeemWeekKey.toLowerCase() &&
+            !dWeek.startsWith('${activeRedeemWeekKey}_r')) {
+          continue;
+        }
         final String dStatus = (d['status'] ?? 'pending').toString().trim().toLowerCase();
         if (TeamService.isRedeemedOrSubmittedClaim(d)) {
           activeOrDeliveredDup = d;
           break;
         } else if (dStatus == 'unclaimed') {
           existingUnclaimedDbRow = d;
-        } else if (dStatus == 'rejected' && dWeek == activeRedeemWeekKey) {
+        } else if (dStatus == 'rejected') {
           hasRejectedSameWeekRow = true;
         }
       }
@@ -921,7 +962,7 @@ class CoinWalletScreen extends StatefulWidget {
         // Once the claim dialog opened (meaning the prior cycle completed/reset or expired),
         // any prior 'delivered' row in dupRows belongs to an already-completed cycle and must
         // not block inserting this newly submitted claim.
-        if (dupStatus == 'delivered') {
+        if (!isRedeemTourn && dupStatus == 'delivered') {
           hasRejectedSameWeekRow = true;
           activeOrDeliveredDup = null;
         }
@@ -931,7 +972,7 @@ class CoinWalletScreen extends StatefulWidget {
         TeamService.markUserClaimedInSession(
           userId: cleanUid,
           gameKey: normalizedGameKey,
-          weekKeys: [activeRedeemWeekKey, weekKey],
+          weekKeys: [activeRedeemWeekKey, baseRedeemWeekKey, perMemberTournWeekKey, weekKey],
         );
         onClaimSubmitted?.call();
         if (!context.mounted) return;
@@ -954,9 +995,10 @@ class CoinWalletScreen extends StatefulWidget {
         return;
       }
 
+      final String baseForInsert = isRedeemTourn ? perMemberTournWeekKey : activeRedeemWeekKey;
       final String effectiveWeekKey = hasRejectedSameWeekRow
-          ? '${activeRedeemWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}'
-          : activeRedeemWeekKey;
+          ? '${baseForInsert}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}'
+          : baseForInsert;
       final String redeemedAtIso = DateTime.now().toUtc().toIso8601String();
 
       final Map<String, dynamic> newClaimPayload = {
@@ -975,15 +1017,22 @@ class CoinWalletScreen extends StatefulWidget {
       };
       List<dynamic> insertedRows = const [];
       try {
-        // If a persistent 'unclaimed' row exists in DB, atomically transition its status
-        // from 'unclaimed' -> 'pending' so the same reward cannot be claimed twice.
+        // If a persistent 'unclaimed' row exists in DB for THIS user, atomically transition its status
+        // from 'unclaimed' -> 'pending' so the same user cannot claim twice while leaving teammates' rows untouched.
         final String unclaimedRowId =
             (existingUnclaimedDbRow?['id'] ?? '').toString().trim();
-        if (unclaimedRowId.isNotEmpty) {
+        final String unclaimedRowUid =
+            (existingUnclaimedDbRow?['user_id'] ?? '').toString().trim();
+        final bool belongsToThisUser = unclaimedRowUid.isEmpty ||
+            unclaimedRowUid.toLowerCase() == cleanUid.toLowerCase() ||
+            SupabaseService.toUuid(unclaimedRowUid).toLowerCase() ==
+                SupabaseService.toUuid(cleanUid).toLowerCase();
+        if (unclaimedRowId.isNotEmpty && belongsToThisUser) {
           insertedRows = await SupabaseService.client
               .from('reward_claims')
               .update(newClaimPayload)
               .eq('id', unclaimedRowId)
+              .eq('user_id', cleanUid)
               .eq('status', 'unclaimed')
               .select();
         }
@@ -996,7 +1045,7 @@ class CoinWalletScreen extends StatefulWidget {
       } catch (insertErr) {
         final errStr = insertErr.toString().toLowerCase();
         if (errStr.contains('23505') || errStr.contains('duplicate') || errStr.contains('unique')) {
-          // Try updating if the existing unique row is still 'unclaimed'
+          // Try updating if the existing unique row for THIS user is still 'unclaimed'
           try {
             final updatedUnclaimed = await SupabaseService.client
                 .from('reward_claims')
@@ -1011,14 +1060,14 @@ class CoinWalletScreen extends StatefulWidget {
             }
           } catch (_) {}
 
-          // If the unique constraint was caused by a prior delivered/rejected row on the same week_key,
-          // retry inserting with a unique week_key suffix so the new pending request is always saved.
+          // If the unique constraint was caused by another row on the same week_key,
+          // retry inserting with a per-user unique week_key suffix so this member's pending request is always saved independently.
           if (insertedRows.isEmpty) {
             try {
               final Map<String, dynamic> retryPayload = {
                 ...newClaimPayload,
                 'week_key':
-                    '${activeRedeemWeekKey}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+                    '${baseForInsert}_r${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
               };
               final retried = await SupabaseService.client
                   .from('reward_claims')
@@ -6694,8 +6743,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           if (isTournamentCard) {
             Map<String, dynamic>? unclaimedTourn;
             Map<String, dynamic>? submittedTourn;
-            final Set<String> redeemedKeys = <String>{};
+            final Set<String> redeemedBaseKeys = <String>{};
+            final Set<String> redeemedExactKeys = <String>{};
 
+            // 1. Collect all tournament keys already redeemed/submitted by THIS specific user (`cleanUid`)
             for (final c in allClaims) {
               final String cWeek = (c['week_key'] ?? '').toString().trim();
               if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
@@ -6714,12 +6765,15 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   (c['status'] ?? 'pending').toString().trim().toLowerCase();
               if (status == 'rejected') continue;
               if (TeamService.isRedeemedOrSubmittedClaim(c)) {
-                redeemedKeys.add(cWeek);
-                redeemedKeys.add(cWeek.split('_r').first.trim());
+                final String baseW =
+                    TeamService.normalizeBaseTournamentWeekKey(cWeek);
+                redeemedExactKeys.add(cWeek.toLowerCase());
+                redeemedBaseKeys.add(baseW.toLowerCase());
                 submittedTourn ??= c;
               }
             }
 
+            // 2. Find any persistent 'unclaimed' tournament row belonging to THIS user (`cleanUid`)
             for (final c in allClaims) {
               final String cWeek = (c['week_key'] ?? '').toString().trim();
               if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
@@ -6735,10 +6789,56 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                           cleanUuidLower);
               if (!userMatches) continue;
               if (TeamService.isUnclaimedRewardClaim(c)) {
-                final String baseW = cWeek.split('_r').first.trim();
-                if (!redeemedKeys.contains(cWeek) &&
-                    !redeemedKeys.contains(baseW)) {
+                final String baseW =
+                    TeamService.normalizeBaseTournamentWeekKey(cWeek);
+                if (!redeemedExactKeys.contains(cWeek.toLowerCase()) &&
+                    !redeemedBaseKeys.contains(baseW.toLowerCase())) {
                   unclaimedTourn = c;
+                  break;
+                }
+              }
+            }
+
+            // 3. Also discover tournament wins from teammates' `tourn_` rows for the user's team (`effectiveTeam`)
+            // so that if one teammate already claimed (or if the tournament row was deleted),
+            // other members of the winning team still see their unclaimed tournament win!
+            String? unclaimedTeamTournBaseKey;
+            if (unclaimedTourn == null &&
+                effectiveTeam != null &&
+                matchesTeamGame) {
+              final String effTeamIdLower = effectiveTeam.id.trim().toLowerCase();
+              final String effTeamUuidLower =
+                  SupabaseService.toUuid(effectiveTeam.id).toLowerCase();
+              final String effTeamNameLower =
+                  effectiveTeam.name.trim().toLowerCase();
+              for (final c in allClaims) {
+                final String cWeek = (c['week_key'] ?? '').toString().trim();
+                if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+                final String cGame =
+                    (c['game_name'] ?? '').toString().trim().toLowerCase();
+                if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+                final String cStatus =
+                    (c['status'] ?? '').toString().trim().toLowerCase();
+                if (cStatus == 'rejected') continue;
+                final String cTeamId =
+                    (c['team_id'] ?? '').toString().trim().toLowerCase();
+                final String cTeamUuid = cTeamId.isNotEmpty
+                    ? SupabaseService.toUuid(cTeamId).toLowerCase()
+                    : '';
+                final String cTeamName =
+                    (c['team_name'] ?? '').toString().trim().toLowerCase();
+                final bool sameTeam = (cTeamId.isNotEmpty &&
+                        (cTeamId == effTeamIdLower ||
+                            cTeamUuid == effTeamUuidLower)) ||
+                    (effTeamNameLower.isNotEmpty &&
+                        (cTeamName == effTeamNameLower ||
+                            cTeamName.startsWith('$effTeamNameLower [')));
+                if (!sameTeam) continue;
+                final String baseW =
+                    TeamService.normalizeBaseTournamentWeekKey(cWeek);
+                if (baseW.isNotEmpty &&
+                    !redeemedBaseKeys.contains(baseW.toLowerCase())) {
+                  unclaimedTeamTournBaseKey = baseW;
                   break;
                 }
               }
@@ -6776,38 +6876,57 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 : 0;
             final String defaultTournWk =
                 (resolvedTeam != null && effectiveMatchesGame)
-                    ? 'tourn_${resolvedTeam.id}_w${gWins > 0 ? gWins : 1}'
+                    ? 'tourn_${SupabaseService.toUuid(resolvedTeam.id)}_w${gWins > 0 ? gWins : 1}'
                     : 'tourn_win';
+
+            // Check if the team has more tournament wins (`gWins`) than this specific member has redeemed (`redeemedBaseKeys.length`)
+            final bool hasUnredeemedTeamWinCount = resolvedTeam != null &&
+                effectiveMatchesGame &&
+                (gWins > 0 || gPts >= 25) &&
+                redeemedBaseKeys.length < (gWins > 0 ? gWins : 1) &&
+                !redeemedBaseKeys.contains(defaultTournWk.toLowerCase());
+
+            final String targetTournWeekKey = unclaimedTourn != null
+                ? (unclaimedTourn['week_key'] ?? '').toString().trim()
+                : (unclaimedTeamTournBaseKey ?? defaultTournWk);
+            final String targetBaseTournWeekKey =
+                TeamService.normalizeBaseTournamentWeekKey(targetTournWeekKey);
+
             final bool sessionClaimed = TeamService.hasUserClaimedInSession(
               userId: cleanUid,
               gameKey: normalizedKey,
               weekKeys: [
-                defaultTournWk,
-                if (unclaimedTourn != null)
-                  (unclaimedTourn['week_key'] ?? '').toString().trim(),
-                if (submittedTourn != null)
-                  (submittedTourn['week_key'] ?? '').toString().trim(),
+                targetTournWeekKey,
+                targetBaseTournWeekKey,
               ],
             );
-            final bool isClaimed = unclaimedTourn == null &&
+
+            final bool hasUnclaimedTournamentForMe = !sessionClaimed &&
+                (unclaimedTourn != null ||
+                    unclaimedTeamTournBaseKey != null ||
+                    hasUnredeemedTeamWinCount);
+
+            final bool isClaimed = !hasUnclaimedTournamentForMe &&
                 (submittedTourn != null ||
-                    redeemedKeys.contains(defaultTournWk) ||
+                    redeemedBaseKeys.isNotEmpty ||
                     sessionClaimed);
-            final bool isDelivered =
+            final bool isDelivered = isClaimed &&
                 (submittedTourn?['status'] ?? '').toString().toLowerCase() ==
                     'delivered';
             final bool canClaim = resolvedTeam != null &&
                 effectiveMatchesGame &&
-                !isClaimed &&
-                (unclaimedTourn != null || gWins > 0 || gPts >= 25);
+                hasUnclaimedTournamentForMe;
 
             if (effectiveTeam != null &&
                 matchesTeamGame &&
-                effectiveTeam.wins > 0 &&
+                (effectiveTeam.wins > 0 || unclaimedTeamTournBaseKey != null) &&
                 unclaimedTourn == null &&
-                !isClaimed) {
+                hasUnclaimedTournamentForMe) {
               unawaited(
-                _teamService.ensureTeamWinUnclaimedRewardForTeam(effectiveTeam),
+                _teamService.ensureTeamWinUnclaimedRewardForTeam(
+                  effectiveTeam,
+                  tournamentId: unclaimedTeamTournBaseKey,
+                ),
               );
             }
 
@@ -6821,9 +6940,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'canClaim': canClaim,
               'unclaimedClaim': unclaimedTourn,
               'submittedClaim': submittedTourn,
-              'weekKey': unclaimedTourn != null
-                  ? (unclaimedTourn['week_key'] ?? '').toString()
-                  : defaultTournWk,
+              'weekKey': targetTournWeekKey,
             };
           } else {
             // Weekly #1 Reward State for targetGame

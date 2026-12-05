@@ -32,13 +32,14 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   final TextEditingController _searchController = TextEditingController();
   final ImagePicker _imagePicker = ImagePicker();
   String _searchQuery = '';
-  String _claimStatusFilter = 'all'; // 'all', 'pending', 'delivered', 'rejected'
+  String _claimStatusFilter = 'all'; // 'all', 'new_proof', 'pending', 'delivered', 'rejected'
   final Set<String> _processingIds = {};
   final Set<String> _uploadingProofIds = {};
   final Map<String, String> _uploadedProofUrls = {};
   final Map<String, Uint8List> _uploadedProofBytes = {};
   late Stream<List<Map<String, dynamic>>> _claimsStream;
   List<Map<String, dynamic>> _lastValidClaims = [];
+  List<Map<String, dynamic>> _fetchedTournaments = [];
 
   @override
   void initState() {
@@ -55,6 +56,85 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       if (mounted && (fresh.isNotEmpty || _lastValidClaims.isEmpty)) {
         setState(() {
           _lastValidClaims = List<Map<String, dynamic>>.from(fresh);
+        });
+      }
+    } catch (_) {}
+
+    try {
+      final tRes = await SupabaseService.client
+          .from('tournaments')
+          .select()
+          .order('created_at', ascending: false);
+      final List<Map<String, dynamic>> tList = tRes is List
+          ? tRes.map((e) => Map<String, dynamic>.from(e as Map)).toList()
+          : <Map<String, dynamic>>[];
+
+      // Also check tournament_registrations in case proof_url was saved on registration row
+      List<Map<String, dynamic>> regList = [];
+      try {
+        final rRes = await SupabaseService.client
+            .from('tournament_registrations')
+            .select('*, teams(id, name, tag, leader_id)');
+        if (rRes is List) {
+          regList = rRes.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      } catch (_) {
+        try {
+          final rRes = await SupabaseService.client
+              .from('tournament_registrations')
+              .select();
+          if (rRes is List) {
+            regList = rRes.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          }
+        } catch (_) {}
+      }
+
+      if (regList.isNotEmpty && tList.isNotEmpty) {
+        final Map<String, int> tIndexById = {};
+        for (int i = 0; i < tList.length; i++) {
+          final tid = (tList[i]['id'] ?? '').toString().trim();
+          if (tid.isNotEmpty) tIndexById[tid] = i;
+        }
+        for (final r in regList) {
+          final regProofUrl = (r['proof_url'] ?? '').toString().trim();
+          if (regProofUrl.isEmpty) continue;
+          final regProofStatus =
+              (r['proof_status'] ?? 'under_review').toString().trim().toLowerCase();
+          if (regProofStatus == 'approved' ||
+              regProofStatus == 'accepted' ||
+              regProofStatus == 'rejected' ||
+              regProofStatus == 'declined') {
+            continue;
+          }
+          final tid = (r['tournament_id'] ?? '').toString().trim();
+          final idx = tIndexById[tid];
+          if (idx == null) continue;
+          final tRow = tList[idx];
+          final curProofUrl = (tRow['proof_url'] ?? '').toString().trim();
+          final curStatus = (tRow['status'] ?? '').toString().trim().toLowerCase();
+          if (curStatus == 'completed') continue;
+          if (curProofUrl.isEmpty) {
+            final teamMap = r['teams'] is Map ? Map<String, dynamic>.from(r['teams'] as Map) : null;
+            final regTeamId = (r['team_id'] ?? teamMap?['id'] ?? '').toString().trim();
+            final regTeamName =
+                (teamMap?['name'] ?? r['team_name'] ?? tRow['proof_team_name'] ?? '').toString().trim();
+            final regTeamTag =
+                (teamMap?['tag'] ?? r['team_tag'] ?? tRow['proof_team_tag'] ?? '').toString().trim();
+            tList[idx] = {
+              ...tRow,
+              'proof_url': regProofUrl,
+              'proof_status': regProofStatus.isEmpty ? 'under_review' : regProofStatus,
+              if (regTeamId.isNotEmpty) 'proof_team_id': regTeamId,
+              if (regTeamName.isNotEmpty) 'proof_team_name': regTeamName,
+              if (regTeamTag.isNotEmpty) 'proof_team_tag': regTeamTag,
+            };
+          }
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _fetchedTournaments = tList;
         });
       }
     } catch (_) {}
@@ -315,13 +395,48 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           'rejection_reason':
               rejectReason ?? 'Invalid screenshot submitted.',
         if (status == 'rejected') 'proof_url': null,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
       };
 
-      await SupabaseService.client
-          .from('tournaments')
-          .update(updateData)
-          .eq('id', tournamentId);
+      try {
+        await SupabaseService.client
+            .from('tournaments')
+            .update({
+              ...updateData,
+              'updated_at': DateTime.now().toUtc().toIso8601String(),
+            })
+            .eq('id', tournamentId);
+      } catch (_) {
+        try {
+          await SupabaseService.client
+              .from('tournaments')
+              .update(updateData)
+              .eq('id', tournamentId);
+        } catch (_) {
+          await SupabaseService.client
+              .from('tournaments')
+              .update({
+                'proof_status': status,
+                'status': status == 'approved' ? 'completed' : 'upcoming',
+                if (status == 'approved' &&
+                    winningTeamId != null &&
+                    winningTeamId.isNotEmpty)
+                  'winner_team_id': winningTeamId,
+                if (status == 'rejected') 'proof_url': null,
+              })
+              .eq('id', tournamentId);
+        }
+      }
+
+      // Sync tournament_registrations proof_status as well
+      try {
+        await SupabaseService.client
+            .from('tournament_registrations')
+            .update({
+              'proof_status': status,
+              if (status == 'rejected') 'proof_url': null,
+            })
+            .eq('tournament_id', tournamentId);
+      } catch (_) {}
 
       // Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward
       if (status == 'approved' &&
@@ -1060,16 +1175,51 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                         List<Map<String, dynamic>>.from(claimsSnapshot.data!);
                   }
 
-                  final tournaments = tournSnapshot.data ?? [];
+                  final streamTournaments = tournSnapshot.data ?? [];
+                  final Map<String, Map<String, dynamic>> mergedTournamentsMap = {};
+                  for (final t in streamTournaments) {
+                    final tid = (t['id'] ?? '').toString().trim();
+                    if (tid.isNotEmpty) {
+                      mergedTournamentsMap[tid] = Map<String, dynamic>.from(t);
+                    }
+                  }
+                  for (final t in _fetchedTournaments) {
+                    final tid = (t['id'] ?? '').toString().trim();
+                    if (tid.isEmpty) continue;
+                    final existing = mergedTournamentsMap[tid];
+                    if (existing == null) {
+                      mergedTournamentsMap[tid] = Map<String, dynamic>.from(t);
+                    } else {
+                      final existingProof =
+                          (existing['proof_url'] ?? '').toString().trim();
+                      final fetchedProof =
+                          (t['proof_url'] ?? '').toString().trim();
+                      mergedTournamentsMap[tid] = {
+                        ...existing,
+                        ...t,
+                        if (existingProof.isNotEmpty && fetchedProof.isEmpty)
+                          'proof_url': existingProof,
+                      };
+                    }
+                  }
+                  final tournaments = mergedTournamentsMap.values.toList();
+
                   final pendingTournaments = tournaments.where((t) {
                     final proofUrl = (t['proof_url'] ?? '').toString().trim();
                     final proofStatus = (t['proof_status'] ?? 'pending')
                         .toString()
+                        .trim()
+                        .toLowerCase();
+                    final status = (t['status'] ?? '')
+                        .toString()
+                        .trim()
                         .toLowerCase();
                     if (proofUrl.isEmpty) return false;
-                    if (proofStatus != 'pending' &&
-                        proofStatus != 'under_review' &&
-                        proofStatus != 'submitted') {
+                    if (status == 'completed') return false;
+                    if (proofStatus == 'approved' ||
+                        proofStatus == 'accepted' ||
+                        proofStatus == 'rejected' ||
+                        proofStatus == 'declined') {
                       return false;
                     }
                     if (_searchQuery.isNotEmpty) {
@@ -1112,6 +1262,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   }
 
                   final filteredTournClaims = allTournClaims.where((c) {
+                    if (_claimStatusFilter == 'new_proof') {
+                      return false;
+                    }
                     final st = _normalizeClaimStatus(c['status']);
                     if (_claimStatusFilter != 'all' &&
                         st != _claimStatusFilter) {
@@ -1142,6 +1295,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   if (tournSnapshot.connectionState ==
                           ConnectionState.waiting &&
                       !tournSnapshot.hasData &&
+                      _fetchedTournaments.isEmpty &&
                       allTournClaims.isEmpty) {
                     return const Center(
                       child: CircularProgressIndicator(
@@ -1259,6 +1413,12 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                             ),
                             const SizedBox(width: 8),
                             _buildStatusFilterChip(
+                              '🆕 New Proof (${pendingTournaments.length})',
+                              'new_proof',
+                              const Color(0xFFFF8A00),
+                            ),
+                            const SizedBox(width: 8),
+                            _buildStatusFilterChip(
                               '⏳ Pending ($pendingClaimsCount)',
                               'pending',
                               const Color(0xFFFFB800),
@@ -1279,7 +1439,44 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      if (filteredTournClaims.isEmpty)
+                      if (_claimStatusFilter == 'new_proof') ...[
+                        if (pendingTournaments.isEmpty)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 18,
+                            ),
+                            decoration: BoxDecoration(
+                              color: ThemeService.card,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: ThemeService.border),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.fact_check_rounded,
+                                  color: Color(0xFFFF8A00),
+                                  size: 22,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'No new tournament win proofs awaiting review right now.',
+                                    style: TextStyle(
+                                      color: ThemeService.textSecondary,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          ...pendingTournaments
+                              .map(_buildTournamentProofReviewCard),
+                      ] else if (filteredTournClaims.isEmpty)
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(

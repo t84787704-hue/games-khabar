@@ -45,7 +45,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   // Timeline windows (minutes)
   static const int kRoomShareLeadMinutes = 15; // 10–15 minutes before match start
   static const int kEntryLockLeadMinutes = 3; // 2–3 minutes before custom room start
-  static const int kWinProofUnlockAfterStartMinutes = 20; // 20 minutes after match start
+  static const int kWinProofUnlockAfterStartMinutes = 0; // No time restriction on win proof upload
 
   Map<String, dynamic>? _tournament;
   List<Map<String, dynamic>> _registrations = [];
@@ -187,34 +187,17 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     return nowUtc.isAfter(matchUtc) || nowUtc.isAtSameMomentAs(matchUtc);
   }
 
-  /// Automatically unlocks Win Proof submission 20 minutes after tournament/match start time
-  /// without waiting for a live game-server match completion signal.
+  /// Win Proof submission is available at any time without any 20-minute timer restriction.
   bool _isWinProofUnlocked(DateTime? matchTime, String rawStatus) {
     final lower = rawStatus.trim().toLowerCase();
-    if (lower == 'completed' || lower == 'ended' || lower == 'finished') {
-      return true;
+    if (lower == 'cancelled') {
+      return false;
     }
-    if (matchTime != null) {
-      final unlockUtc = matchTime
-          .toUtc()
-          .add(const Duration(minutes: kWinProofUnlockAfterStartMinutes));
-      final nowUtc = DateTime.now().toUtc();
-      return nowUtc.isAfter(unlockUtc) || nowUtc.isAtSameMomentAs(unlockUtc);
-    }
-    return lower == 'live' ||
-        lower == 'active' ||
-        lower == 'ongoing' ||
-        lower == 'in_progress';
+    return true;
   }
 
   int _minutesUntilWinProofUnlock(DateTime? matchTime) {
-    if (matchTime == null) return 0;
-    final unlockUtc = matchTime
-        .toUtc()
-        .add(const Duration(minutes: kWinProofUnlockAfterStartMinutes));
-    final diffSeconds = unlockUtc.difference(DateTime.now().toUtc()).inSeconds;
-    if (diffSeconds <= 0) return 0;
-    return (diffSeconds / 60).ceil();
+    return 0;
   }
 
   String get effectiveTournamentId {
@@ -1405,29 +1388,6 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   }
 
   Future<void> _pickAndUploadProof() async {
-    final rawStatus =
-        (_tournament?['status'] ?? 'upcoming').toString().trim().toLowerCase();
-    final rawProofStatus =
-        (_tournament?['proof_status'] ?? '').toString().trim().toLowerCase();
-    final matchTimeStr = _tournament?['match_time']?.toString();
-    final matchTime =
-        matchTimeStr != null ? DateTime.tryParse(matchTimeStr)?.toLocal() : null;
-
-    if (!_isWinProofUnlocked(matchTime, rawStatus) &&
-        rawProofStatus != 'rejected') {
-      final minsLeft = _minutesUntilWinProofUnlock(matchTime);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            minsLeft > 0
-                ? 'Win Proof upload unlocks 20 minutes after match start ($minsLeft min remaining).'
-                : 'Win Proof upload unlocks automatically 20 minutes after match start.',
-          ),
-          backgroundColor: const Color(0xFFFF8A00),
-        ),
-      );
-      return;
-    }
 
     final tId = effectiveTournamentId;
     String teamId = _myTeamId ?? '';
@@ -1564,13 +1524,35 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       }
 
       final nowIso = DateTime.now().toUtc().toIso8601String();
-      await SupabaseService.client.from('tournaments').update({
-        'proof_url': uploadedUrl,
-        'proof_status': 'under_review',
-        if (teamId.isNotEmpty) 'proof_team_id': teamId,
-        'proof_team_name': teamName,
-        'submitted_at': nowIso,
-      }).eq('id', tId);
+      try {
+        await SupabaseService.client.from('tournaments').update({
+          'proof_url': uploadedUrl,
+          'proof_status': 'under_review',
+          if (teamId.isNotEmpty) 'proof_team_id': teamId,
+          'proof_team_name': teamName,
+          'submitted_at': nowIso,
+        }).eq('id', tId);
+      } catch (_) {
+        try {
+          await SupabaseService.client.from('tournaments').update({
+            'proof_url': uploadedUrl,
+            'proof_status': 'under_review',
+            if (teamId.isNotEmpty) 'proof_team_id': teamId,
+            'proof_team_name': teamName,
+          }).eq('id', tId);
+        } catch (_) {
+          try {
+            await SupabaseService.client.from('tournaments').update({
+              'proof_url': uploadedUrl,
+              'proof_status': 'under_review',
+            }).eq('id', tId);
+          } catch (_) {
+            await SupabaseService.client.from('tournaments').update({
+              'proof_url': uploadedUrl,
+            }).eq('id', tId);
+          }
+        }
+      }
 
       // Clear any previous rejection reason best-effort
       try {
@@ -1591,7 +1573,17 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               })
               .eq('tournament_id', tId)
               .eq('team_id', teamId);
-        } catch (_) {}
+        } catch (_) {
+          try {
+            await SupabaseService.client
+                .from('tournament_registrations')
+                .update({
+                  'proof_url': uploadedUrl,
+                })
+                .eq('tournament_id', tId)
+                .eq('team_id', teamId);
+          } catch (_) {}
+        }
       }
 
       if (mounted) {
@@ -1788,22 +1780,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
         final bool isMatchActiveOrStarted =
             !isCancelledUnder2 && _hasMatchStarted(matchTime, rawStatus);
-        final bool isWinProofWindowUnlocked =
-            !isCancelledUnder2 &&
-            (_isWinProofUnlocked(matchTime, rawStatus) || isProofRejected);
-        final int minsUntilWinProofUnlock =
-            _minutesUntilWinProofUnlock(matchTime);
-        final String formattedProofUnlockTime = matchTime != null
-            ? DateFormat('hh:mm a').format(
-                matchTime.add(
-                  const Duration(minutes: kWinProofUnlockAfterStartMinutes),
-                ),
-              )
-            : '20m after start';
+        final bool isWinProofWindowUnlocked = !isCancelledUnder2;
+        final int minsUntilWinProofUnlock = 0;
+        final String formattedProofUnlockTime = 'Anytime';
 
-        // Win proof upload unlocks automatically 20 minutes after match start time
-        // without requiring a live game-server completion signal, and works reliably
-        // even for smaller team counts (minimum 2 squads) or testing.
         final bool canUploadWinProof = isWinProofWindowUnlocked &&
             !isTournamentCompleted &&
             !hasProofUploaded;
@@ -2225,9 +2205,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                   ? 'Tournament Status: Cancelled (< 2 Teams • Entry Fee Auto-Refunded)'
                                                   : 'Tournament Status: Cancelled (< 2 Teams)')
                                               : canUploadWinProof
-                                                  ? 'Tournament Status: Win Proof Unlocked (20m Elapsed • Submit Winning Screenshot)'
+                                                  ? 'Tournament Status: Open • Submit Winning Screenshot Anytime'
                                                   : isMatchActiveOrStarted
-                                                      ? 'Tournament Status: Match Live • Win Proof Unlocks in ${minsUntilWinProofUnlock}m ($formattedProofUnlockTime)'
+                                                      ? 'Tournament Status: Match Live • Submit Winning Screenshot Anytime'
                                                       : isSlotsFull
                                                           ? 'Tournament Status: Slots Full ($maxTeams / $maxTeams) • Entries Locked & Match Proceeding'
                                                           : isEntryLockedProceeding
@@ -2359,7 +2339,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                     Text(
                                       '• Format ($mode): $slotMeaning ($maxSlotsHelperText).\n'
                                       '• Room ID & Entry Lock: Room ID & Password are shared 10–15 minutes before match start. Registration caps at $maxTeams slots and locks 2–3 minutes before custom room start (or when full).\n'
-                                      '• Auto Win Proof Unlock: Win Proof submission unlocks automatically 20 minutes after match start time.\n'
+                                      '• Win Proof Upload: Teams can upload and submit their winning match screenshot at any time.\n'
                                       '${entryFeeCoins > 0 ? "• Minimum 2 Squads/Teams Rule: At least 2 squads/teams must join before entry lock for the match to proceed. If fewer than 2 join, the tournament cancels and the entry fee auto-refunds to your G-Coins Wallet." : "• Minimum 2 Squads/Teams Rule: At least 2 squads/teams must join before entry lock for the match to proceed."}',
                                       style: TextStyle(
                                         color: textSec,
@@ -2808,306 +2788,42 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                           ),
                                         ),
                                       ],
-                                      if (isUserInWinningTeam) ...[
-                                        const SizedBox(height: 12),
-                                        StreamBuilder<List<Map<String, dynamic>>>(
-                                          stream: currentUid.isNotEmpty
-                                              ? SupabaseService.getRealtimeRewardClaims(
-                                                  userId: currentUid,
-                                                )
-                                              : const Stream.empty(),
-                                          initialData: SupabaseService.cachedRewardClaims,
-                                          builder: (context, claimSnap) {
-                                            final List<Map<String, dynamic>> mergedClaims = [
-                                              ...(claimSnap.data ?? const <Map<String, dynamic>>[]),
-                                              ...SupabaseService.cachedRewardClaims,
-                                            ];
-                                            final String tId = effectiveTournamentId.trim();
-                                            final String resolvedTid = (_winnerTeamId ??
-                                                    _tournament?['winner_team_id'] ??
-                                                    _tournament?['proof_team_id'] ??
-                                                    _myTeamId ??
-                                                    '')
-                                                .toString()
-                                                .trim();
-                                            final String viewerLower = currentUid.toLowerCase();
-                                            final String viewerUuidLower = currentUid.isNotEmpty
-                                                ? SupabaseService.toUuid(currentUid).toLowerCase()
-                                                : '';
-
-                                            Map<String, dynamic>? myTournClaim;
-                                            for (final c in mergedClaims) {
-                                              final String cUid = (c['user_id'] ?? '').toString().trim();
-                                              final String cLower = cUid.toLowerCase();
-                                              final String cUuidLower = cUid.isNotEmpty
-                                                  ? SupabaseService.toUuid(cUid).toLowerCase()
-                                                  : '';
-                                              final bool isMe = currentUid.isNotEmpty &&
-                                                  (cUid == currentUid ||
-                                                      cLower == viewerLower ||
-                                                      cUuidLower == viewerUuidLower);
-                                              if (!isMe) continue;
-                                              final String wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
-                                              final String rl = (c['reward_label'] ?? '').toString().toLowerCase();
-                                              if (!wk.startsWith('tourn_') && !rl.contains('tournament')) {
-                                                continue;
-                                              }
-                                              if (tId.isNotEmpty && wk == 'tourn_${tId.toLowerCase()}') {
-                                                myTournClaim = c;
-                                                if (TeamService.isRedeemedOrSubmittedClaim(c)) break;
-                                              } else if (myTournClaim == null) {
-                                                final String cTeamId = (c['team_id'] ?? '').toString().trim();
-                                                if (resolvedTid.isEmpty || cTeamId.isEmpty || cTeamId == resolvedTid) {
-                                                  myTournClaim = c;
-                                                }
-                                              }
-                                            }
-
-                                            final bool hasClaimedTourn =
-                                                TeamService.isRedeemedOrSubmittedClaim(myTournClaim);
-                                            final String claimStatus =
-                                                (myTournClaim?['status'] ?? '').toString().trim().toLowerCase();
-                                            final bool isDeliveredTourn =
-                                                claimStatus == 'delivered' || claimStatus == 'completed';
-                                            final String deliveryProofUrl =
-                                                (myTournClaim?['proof_image_url'] ?? '').toString().trim();
-
-                                            return Column(
-                                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                                              children: [
-                                                if (!hasClaimedTourn)
-                                                  SizedBox(
-                                                    width: double.infinity,
-                                                    child: ElevatedButton.icon(
-                                                      style: ElevatedButton.styleFrom(
-                                                        backgroundColor: const Color(0xFF00FF88),
-                                                        foregroundColor: Colors.black,
-                                                        padding: const EdgeInsets.symmetric(
-                                                          vertical: 12,
-                                                        ),
-                                                        shape: RoundedRectangleBorder(
-                                                          borderRadius: BorderRadius.circular(10),
-                                                        ),
-                                                        elevation: 2,
-                                                      ),
-                                                      icon: const Icon(
-                                                        Icons.redeem_rounded,
-                                                        size: 18,
-                                                        color: Colors.black,
-                                                      ),
-                                                      label: Text(
-                                                        'Claim $ucDiamondsMemberShareLabel (1,500 Scale)',
-                                                        style: const TextStyle(
-                                                          fontWeight: FontWeight.w900,
-                                                          fontSize: 12.5,
-                                                        ),
-                                                      ),
-                                                      onPressed: () {
-                                                        final TeamModel? cachedWinnerTeam = resolvedTid.isNotEmpty
-                                                            ? TeamService().getCachedTeam(resolvedTid)
-                                                            : null;
-                                                        final List<String> effectiveMembers = _winnerMemberIds.isNotEmpty
-                                                            ? _winnerMemberIds
-                                                            : (cachedWinnerTeam != null &&
-                                                                    cachedWinnerTeam.members.isNotEmpty
-                                                                ? cachedWinnerTeam.members
-                                                                : [currentUid]);
-                                                        final TeamModel activeWinnerTeam = cachedWinnerTeam != null
-                                                            ? cachedWinnerTeam.copyWith(
-                                                                wins: cachedWinnerTeam.wins > 0
-                                                                    ? cachedWinnerTeam.wins
-                                                                    : 1,
-                                                                points: cachedWinnerTeam.points >= 25
-                                                                    ? cachedWinnerTeam.points
-                                                                    : 25,
-                                                                members: effectiveMembers,
-                                                              )
-                                                            : TeamModel(
-                                                                id: resolvedTid.isNotEmpty
-                                                                    ? resolvedTid
-                                                                    : 'winner_team',
-                                                                name: winnerDisplay,
-                                                                tag: _winnerTeamTag ?? 'WIN',
-                                                                leaderId: _winnerLeaderId ?? currentUid,
-                                                                leaderName: winnerDisplay,
-                                                                game: game.toUpperCase().contains('PUBG')
-                                                                    ? 'PUBG Mobile'
-                                                                    : 'Free Fire',
-                                                                wins: 1,
-                                                                points: 25,
-                                                                createdAt: DateTime.now(),
-                                                                members: effectiveMembers,
-                                                              );
-                                                        final String tournClaimKey = tId.isNotEmpty
-                                                            ? 'tourn_$tId'
-                                                            : 'tourn_${activeWinnerTeam.id}_w${activeWinnerTeam.wins > 0 ? activeWinnerTeam.wins : 1}';
-                                                        CoinWalletScreen.openWinnerTeamMemberClaimDialog(
-                                                          context: context,
-                                                          activeTeam: activeWinnerTeam,
-                                                          userId: currentUid,
-                                                          specificUnclaimedClaim: myTournClaim,
-                                                          isTournamentReward: true,
-                                                          tournamentWeekKey: tournClaimKey,
-                                                          onClaimSubmitted: () {
-                                                            if (mounted) setState(() {});
-                                                          },
-                                                        );
-                                                      },
-                                                    ),
-                                                  )
-                                                else
-                                                  Container(
-                                                    width: double.infinity,
-                                                    padding: const EdgeInsets.symmetric(
-                                                      horizontal: 12,
-                                                      vertical: 10,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      color: const Color(0xFF00FF88).withOpacity(0.14),
-                                                      borderRadius: BorderRadius.circular(10),
-                                                      border: Border.all(
-                                                        color: const Color(0xFF00FF88).withOpacity(0.55),
-                                                      ),
-                                                    ),
-                                                    child: Row(
-                                                      mainAxisAlignment: MainAxisAlignment.center,
-                                                      children: [
-                                                        Icon(
-                                                          isDeliveredTourn
-                                                              ? Icons.verified_rounded
-                                                              : Icons.check_circle_rounded,
-                                                          size: 17,
-                                                          color: const Color(0xFF00FF88),
-                                                        ),
-                                                        const SizedBox(width: 7),
-                                                        Flexible(
-                                                          child: Text(
-                                                            isDeliveredTourn
-                                                                ? 'Tournament Reward Delivered ✅'
-                                                                : 'Tournament Reward Claimed (Pending Delivery)',
-                                                            textAlign: TextAlign.center,
-                                                            style: const TextStyle(
-                                                              color: Color(0xFF00FF88),
-                                                              fontWeight: FontWeight.w900,
-                                                              fontSize: 12,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                if (deliveryProofUrl.isNotEmpty) ...[
-                                                  const SizedBox(height: 10),
-                                                  GestureDetector(
-                                                    onTap: () => _openProofImagePreview(
-                                                      deliveryProofUrl,
-                                                      'Delivery Proof • $winnerDisplay',
-                                                    ),
-                                                    child: Container(
-                                                      padding: const EdgeInsets.all(10),
-                                                      decoration: BoxDecoration(
-                                                        color: const Color(0xFF00FF88).withOpacity(0.10),
-                                                        borderRadius: BorderRadius.circular(12),
-                                                        border: Border.all(
-                                                          color: const Color(0xFF00FF88).withOpacity(0.45),
-                                                        ),
-                                                      ),
-                                                      child: Row(
-                                                        children: [
-                                                          ClipRRect(
-                                                            borderRadius: BorderRadius.circular(8),
-                                                            child: Image.network(
-                                                              deliveryProofUrl,
-                                                              width: 56,
-                                                              height: 56,
-                                                              fit: BoxFit.cover,
-                                                              errorBuilder: (_, __, ___) => Container(
-                                                                width: 56,
-                                                                height: 56,
-                                                                color: Colors.black26,
-                                                                child: const Icon(
-                                                                  Icons.verified_rounded,
-                                                                  color: Color(0xFF00FF88),
-                                                                ),
-                                                              ),
-                                                            ),
-                                                          ),
-                                                          const SizedBox(width: 10),
-                                                          const Expanded(
-                                                            child: Column(
-                                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                                              children: [
-                                                                Text(
-                                                                  'Admin Delivery Proof Uploaded',
-                                                                  style: TextStyle(
-                                                                    color: Color(0xFF00FF88),
-                                                                    fontWeight: FontWeight.w900,
-                                                                    fontSize: 12,
-                                                                  ),
-                                                                ),
-                                                                SizedBox(height: 2),
-                                                                Text(
-                                                                  'Tap to view full-screen delivery proof screenshot',
-                                                                  style: TextStyle(
-                                                                    color: Colors.white70,
-                                                                    fontSize: 10.8,
-                                                                    fontWeight: FontWeight.w600,
-                                                                  ),
-                                                                ),
-                                                              ],
-                                                            ),
-                                                          ),
-                                                          const Icon(
-                                                            Icons.zoom_in_rounded,
-                                                            color: Color(0xFF00FF88),
-                                                            size: 18,
-                                                          ),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ],
-                                            );
-                                          },
-                                        ),
-                                        const SizedBox(height: 8),
-                                        SizedBox(
-                                          width: double.infinity,
-                                          child: ElevatedButton.icon(
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor:
-                                                  const Color(0xFFFFD700),
-                                              foregroundColor: Colors.black,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                vertical: 11,
-                                              ),
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                              ),
-                                              elevation: 2,
+                                      const SizedBox(height: 12),
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor:
+                                                const Color(0xFFFFD700),
+                                            foregroundColor: Colors.black,
+                                            padding:
+                                                const EdgeInsets.symmetric(
+                                              vertical: 11,
                                             ),
-                                            icon: const Text(
-                                              '✨',
-                                              style: TextStyle(fontSize: 14),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
                                             ),
-                                            label: const Text(
-                                              'View Champions Ceremony 👑',
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.w900,
-                                                fontSize: 12.5,
-                                              ),
-                                            ),
-                                            onPressed: () =>
-                                                _showChampionsCeremonyDialog(
-                                              winnerDisplay,
-                                              prizePool,
+                                            elevation: 2,
+                                          ),
+                                          icon: const Text(
+                                            '✨',
+                                            style: TextStyle(fontSize: 14),
+                                          ),
+                                          label: const Text(
+                                            'View Champions Ceremony 👑',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 12.5,
                                             ),
                                           ),
+                                          onPressed: () =>
+                                              _showChampionsCeremonyDialog(
+                                            winnerDisplay,
+                                            prizePool,
+                                          ),
                                         ),
-                                      ],
+                                      ),
                                     ],
                                   ),
                                 ),
