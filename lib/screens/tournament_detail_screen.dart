@@ -2999,9 +2999,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                 if (deliveryProofUrl.isNotEmpty) ...[
                                                   const SizedBox(height: 10),
                                                   GestureDetector(
-                                                    onTap: () => _showFullScreenProof(
-                                                      context,
+                                                    onTap: () => _openProofImagePreview(
                                                       deliveryProofUrl,
+                                                      'Delivery Proof • $winnerDisplay',
                                                     ),
                                                     child: Container(
                                                       padding: const EdgeInsets.all(10),
