@@ -947,6 +947,12 @@ class TeamService {
     }
   }
 
+  /// Returns the primary team for the given user, or null if not in any team.
+  Future<TeamModel?> getUserTeam(String userId) async {
+    final teams = await getUserTeams(userId);
+    return teams.isNotEmpty ? teams.first : null;
+  }
+
   /// Stream of user teams (includes both leader and joined member teams)
   Stream<List<TeamModel>> getUserTeamsStream(String userId) {
     return _getUserTeamsStreamInternal(userId).asBroadcastStream();

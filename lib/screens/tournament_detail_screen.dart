@@ -307,10 +307,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
       if (_myTeamId == null || _myTeamId!.isEmpty) {
         try {
-          final cachedMyTeam = await TeamService().getUserTeam(uid);
-          if (cachedMyTeam != null) {
-            _myTeamId = cachedMyTeam.id;
-            _myTeamName = cachedMyTeam.name;
+          final myTeams = await TeamService().getUserTeams(uid);
+          if (myTeams.isNotEmpty) {
+            _myTeamId = myTeams.first.id;
+            _myTeamName = myTeams.first.name;
           }
         } catch (_) {}
       }
