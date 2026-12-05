@@ -438,6 +438,7 @@ class DmGroupChatService {
 
   static const String _groupsRegistryStorageKey = 'dm_groups_registry_v2';
   static const String _groupMessagesKeyPrefix = 'dm_group_msgs_v2_';
+  static const String _deletedGroupIdsKey = 'dm_deleted_group_ids_v2';
 
   final _client = SupabaseService.client;
   final _dmService = DirectMessageService();
@@ -447,6 +448,7 @@ class DmGroupChatService {
   static final Map<String, List<ChatMessage>> _groupMessagesCache = {};
   static final Map<String, Map<String, String>> _senderProfileCache = {};
   static final Set<String> _ensuredGroupVirtualUsers = {};
+  static final Set<String> _deletedGroupIds = {};
 
   static final ValueNotifier<int> groupRevisionNotifier = ValueNotifier<int>(0);
 
@@ -454,10 +456,20 @@ class DmGroupChatService {
     groupRevisionNotifier.value = groupRevisionNotifier.value + 1;
   }
 
+  bool _isAllowedCustomGroup(DmGroupChat group) {
+    final cleanId = group.id.trim();
+    if (cleanId.isEmpty) return false;
+    if (group.isTeamGroup || cleanId.startsWith('team_')) return false;
+    if (_deletedGroupIds.contains(cleanId)) return false;
+    return true;
+  }
+
   DmGroupChat? getCachedGroup(String groupId) {
     final clean = groupId.trim();
-    if (clean.isEmpty) return null;
-    return _groupsCache[clean];
+    if (clean.isEmpty || _deletedGroupIds.contains(clean)) return null;
+    final g = _groupsCache[clean];
+    if (g != null && !_isAllowedCustomGroup(g)) return null;
+    return g;
   }
 
   List<ChatMessage> getCachedGroupMessages(String groupId) {
@@ -470,9 +482,12 @@ class DmGroupChatService {
   Future<void> _saveGroupsRegistryToPrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_deletedGroupIdsKey, _deletedGroupIds.toList());
       final mapToSave = <String, dynamic>{};
       _groupsCache.forEach((key, group) {
-        mapToSave[key] = group.toMap();
+        if (_isAllowedCustomGroup(group)) {
+          mapToSave[key] = group.toMap();
+        }
       });
       await prefs.setString(_groupsRegistryStorageKey, jsonEncode(mapToSave));
     } catch (e) {
@@ -483,6 +498,11 @@ class DmGroupChatService {
   Future<void> _loadGroupsRegistryFromPrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final deletedList = prefs.getStringList(_deletedGroupIdsKey);
+      if (deletedList != null) {
+        _deletedGroupIds.addAll(deletedList.map((e) => e.trim()).where((e) => e.isNotEmpty));
+      }
+      _groupsCache.removeWhere((k, g) => !_isAllowedCustomGroup(g));
       final raw = prefs.getString(_groupsRegistryStorageKey);
       if (raw == null || raw.trim().isEmpty) return;
       final decoded = jsonDecode(raw);
@@ -490,7 +510,7 @@ class DmGroupChatService {
         decoded.forEach((k, v) {
           if (v is Map) {
             final grp = DmGroupChat.fromMap(Map<String, dynamic>.from(v));
-            if (grp.id.isNotEmpty) {
+            if (_isAllowedCustomGroup(grp)) {
               final existing = _groupsCache[grp.id];
               _groupsCache[grp.id] = existing != null
                   ? _mergeGroupStates(existing, grp)
@@ -907,11 +927,13 @@ class DmGroupChatService {
   }
 
   /// Loads and synchronizes all groups:
-  /// - Groups where the user is an active member (both Team Groups and Custom Groups)
-  /// - Discoverable Team & Custom Groups where the user is not yet a member so they can
-  ///   send a Join Request (even if the team already has 4 official roster members!).
+  /// Loads and synchronizes user-created custom groups where the user is a member.
+  /// Team groups are never auto-created or shown in the DM Groups list.
   Future<List<DmGroupChat>> fetchAllGroupsForUser(String userId) async {
     await _loadGroupsRegistryFromPrefs();
+
+    // Ensure no auto-created team groups or deleted groups remain in cache
+    _groupsCache.removeWhere((k, g) => !_isAllowedCustomGroup(g));
 
     final myAuthUid = _client.auth.currentUser?.id ?? '';
     final myGamerUid = GamerAuthService().currentGamer?.uid ?? '';
@@ -925,30 +947,7 @@ class DmGroupChatService {
       myAliases.add(effectiveUid.toLowerCase());
     }
 
-    // 1. Fetch user's teams & all public teams so team groups are always available
-    try {
-      final results = await Future.wait<List<TeamModel>>([
-        if (effectiveUid.isNotEmpty)
-          _teamService.getUserTeams(effectiveUid)
-        else
-          Future.value(const <TeamModel>[]),
-        _teamService.getTeams(),
-      ]);
-
-      final allTeams = <String, TeamModel>{};
-      for (final t in [...results[0], ...results[1]]) {
-        if (t.id.trim().isNotEmpty) {
-          allTeams[t.id.trim()] = t;
-        }
-      }
-      for (final team in allTeams.values) {
-        syncTeamToGroupChat(team);
-      }
-    } catch (e) {
-      debugPrint('[DmGroupChatService] Team group sync note: $e');
-    }
-
-    // 2. Fetch virtual group records from `public.users` (`uid LIKE 'dm_group_%'`)
+    // 1. Fetch virtual custom group records from `public.users` (`uid LIKE 'dm_group_%'`)
     try {
       final rows = await _client
           .from('users')
@@ -963,9 +962,17 @@ class DmGroupChatService {
           try {
             final decoded = jsonDecode(rawBio);
             if (decoded is Map) {
+              if (decoded['is_deleted'] == true) {
+                final delId = (decoded['id'] ?? '').toString().trim();
+                if (delId.isNotEmpty) {
+                  _deletedGroupIds.add(delId);
+                  _groupsCache.remove(delId);
+                }
+                continue;
+              }
               final parsed =
                   DmGroupChat.fromMap(Map<String, dynamic>.from(decoded));
-              if (parsed.id.isNotEmpty) {
+              if (_isAllowedCustomGroup(parsed)) {
                 final existing = _groupsCache[parsed.id];
                 _groupsCache[parsed.id] = existing != null
                     ? _mergeGroupStates(existing, parsed)
@@ -977,14 +984,16 @@ class DmGroupChatService {
       }
     } catch (_) {}
 
-    // 3. Inspect recent `direct_messages` rows for group sync payloads and latest group messages
+    // 2. Inspect recent `direct_messages` rows for custom group sync payloads and latest group messages
     try {
       final queryUuids = myAliases
           .where((a) => TeamService.isValidUuid(a))
           .map((a) => a.toLowerCase())
           .toSet();
       for (final grp in _groupsCache.values) {
-        queryUuids.add(grp.groupUuid.toLowerCase());
+        if (_isAllowedCustomGroup(grp)) {
+          queryUuids.add(grp.groupUuid.toLowerCase());
+        }
       }
       if (queryUuids.isNotEmpty) {
         final filterParts = <String>[];
@@ -1007,8 +1016,19 @@ class DmGroupChatService {
           if (msg.groupSyncPayload != null &&
               msg.groupSyncPayload!.isNotEmpty) {
             try {
+              if (msg.groupSyncPayload!['is_deleted'] == true) {
+                final delId =
+                    (msg.groupSyncPayload!['id'] ?? msg.groupId ?? '')
+                        .toString()
+                        .trim();
+                if (delId.isNotEmpty) {
+                  _deletedGroupIds.add(delId);
+                  _groupsCache.remove(delId);
+                }
+                continue;
+              }
               final syncedGroup = DmGroupChat.fromMap(msg.groupSyncPayload!);
-              if (syncedGroup.id.isNotEmpty) {
+              if (_isAllowedCustomGroup(syncedGroup)) {
                 final existing = _groupsCache[syncedGroup.id];
                 _groupsCache[syncedGroup.id] = existing != null
                     ? _mergeGroupStates(existing, syncedGroup)
@@ -1018,11 +1038,14 @@ class DmGroupChatService {
           }
 
           final gId = (msg.groupId ?? '').trim();
-          if (gId.isNotEmpty && !msg.isSilentGroupSync) {
+          if (gId.isNotEmpty &&
+              !gId.startsWith('team_') &&
+              !_deletedGroupIds.contains(gId) &&
+              !msg.isSilentGroupSync) {
             final existingGrp = _groupsCache[gId];
             if (existingGrp != null &&
-                (msg.createdAt.isAfter(existingGrp.lastMessageTime) ||
-                    existingGrp.lastMessage.startsWith('Team & friends squad'))) {
+                _isAllowedCustomGroup(existingGrp) &&
+                msg.createdAt.isAfter(existingGrp.lastMessageTime)) {
               final preview = msg.hasAudio
                   ? '🎤 Voice message'
                   : (msg.hasImage && msg.message.trim().isEmpty
@@ -1042,16 +1065,16 @@ class DmGroupChatService {
       debugPrint('[DmGroupChatService] Group messages sync note: $e');
     }
 
+    _groupsCache.removeWhere((k, g) => !_isAllowedCustomGroup(g));
     await _saveGroupsRegistryToPrefs();
 
-    final allGroups = _groupsCache.values.toList()
-      ..sort((a, b) {
-        final aMember = a.isUserMember(effectiveUid, myAliases);
-        final bMember = b.isUserMember(effectiveUid, myAliases);
-        if (aMember != bMember) return aMember ? -1 : 1;
-        return b.lastMessageTime.compareTo(a.lastMessageTime);
-      });
-    return allGroups;
+    final customGroups = _groupsCache.values
+        .where((g) =>
+            _isAllowedCustomGroup(g) &&
+            g.isUserMember(effectiveUid, myAliases))
+        .toList()
+      ..sort((a, b) => b.lastMessageTime.compareTo(a.lastMessageTime));
+    return customGroups;
   }
 
   /// Creates a new custom DM group and invites/adds the selected friends.
@@ -1468,6 +1491,56 @@ class DmGroupChatService {
     );
 
     return updatedGroup;
+  }
+
+  /// Permanently deletes a group (for creator/admin), removing it from local cache,
+  /// SharedPreferences, `public.users`, and `public.direct_messages`.
+  Future<bool> deleteGroup(String groupId, String currentUserId) async {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return false;
+
+    final existing = _groupsCache.remove(cleanId);
+    _groupMessagesCache.remove(cleanId);
+    _deletedGroupIds.add(cleanId);
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('$_groupMessagesKeyPrefix$cleanId');
+    } catch (_) {}
+
+    await _saveGroupsRegistryToPrefs();
+    _notifyGroupChanged();
+
+    final gUuid =
+        existing?.groupUuid ?? SupabaseService.toUuid('dm_group_$cleanId');
+
+    // Delete from Supabase tables in background / best-effort
+    try {
+      await _client
+          .from('direct_messages')
+          .delete()
+          .or('receiver_id.eq.$gUuid,sender_id.eq.$gUuid');
+    } catch (e) {
+      debugPrint('[DmGroupChatService] deleteGroup direct_messages note: $e');
+    }
+
+    try {
+      await _client
+          .from('messages')
+          .delete()
+          .or('receiver_id.eq.$gUuid,sender_id.eq.$gUuid');
+    } catch (_) {}
+
+    try {
+      await _client
+          .from('users')
+          .delete()
+          .or('id.eq.$gUuid,uid.eq.dm_group_$cleanId');
+    } catch (e) {
+      debugPrint('[DmGroupChatService] deleteGroup users note: $e');
+    }
+
+    return true;
   }
 
   /// Fetches suggested friends/allies/teammates/recent DM contacts so the user can easily

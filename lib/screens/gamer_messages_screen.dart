@@ -444,6 +444,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     }).toList();
 
     final filteredGroups = _allGroups.where((g) {
+      if (g.isTeamGroup || g.id.startsWith('team_')) return false;
       if (qLower.isEmpty) return true;
       return g.name.toLowerCase().contains(qLower) ||
           (g.teamTag ?? '').toLowerCase().contains(qLower) ||
@@ -453,7 +454,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     }).toList();
 
     final myGroups = filteredGroups
-        .where((g) => g.isUserMember(_effectiveMyId, _myAliases))
+        .where(
+          (g) =>
+              !g.isTeamGroup &&
+              !g.id.startsWith('team_') &&
+              g.isUserMember(_effectiveMyId, _myAliases),
+        )
         .toList();
 
     final showGroupsSection = _selectedTab == 'groups';
@@ -816,6 +822,53 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     );
   }
 
+  Future<bool> _confirmAndDeleteGroup(DmGroupChat g) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Delete Group?',
+          style: TextStyle(
+            color: ThemeService.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: Text(
+          'Are you sure you want to delete "${g.name}"?',
+          style: TextStyle(color: ThemeService.textSecondary, fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: ThemeService.textSecondary),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return false;
+
+    await _groupService.deleteGroup(g.id, _effectiveMyId);
+    if (mounted) {
+      setState(() {
+        _allGroups.removeWhere((item) => item.id == g.id);
+      });
+    }
+    return true;
+  }
+
   Widget _buildGroupConversationCard(DmGroupChat g) {
     final isDark = ThemeService.isDarkMode;
     final previewPrefix = g.lastMessageSenderName.trim().isNotEmpty
@@ -824,93 +877,145 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     final previewText = g.lastMessage.trim().isNotEmpty
         ? '$previewPrefix${g.lastMessage.trim()}'
         : 'Tap to open group chat';
+    final canDelete = g.isUserLeaderOrCreator(_effectiveMyId, _myAliases) ||
+        g.isUserAdminOrCanApprove(_effectiveMyId, _myAliases);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: ThemeService.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: ThemeService.border,
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(isDark ? 0.25 : 0.04),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
+    return Dismissible(
+      key: ValueKey('dm_group_card_${g.id}'),
+      direction: DismissDirection.endToStart,
+      confirmDismiss: (_) => _confirmAndDeleteGroup(g),
+      background: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        alignment: Alignment.centerRight,
+        decoration: BoxDecoration(
+          color: const Color(0xFFFF4655),
           borderRadius: BorderRadius.circular(16),
-          onTap: () => _openGroupChat(g),
-          onLongPress: () => _openGroupInfoSheet(g),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Container(
-                  width: 50,
-                  height: 50,
-                  decoration: BoxDecoration(
-                    color: ThemeService.cardSecondary,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: ThemeService.border,
-                      width: 1.4,
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.delete_outline_rounded, color: Colors.white, size: 22),
+            SizedBox(width: 6),
+            Text(
+              'Delete',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
+      ),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(
+          color: ThemeService.card,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: ThemeService.border,
+            width: 1.2,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(isDark ? 0.25 : 0.04),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(16),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _openGroupChat(g),
+            onLongPress: () => _openGroupInfoSheet(g),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 50,
+                    height: 50,
+                    decoration: BoxDecoration(
+                      color: ThemeService.cardSecondary,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: ThemeService.border,
+                        width: 1.4,
+                      ),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: DmGroupAvatarWidget(
+                        rawPhotoUrl: g.avatarUrl,
+                        name: g.name,
+                        size: 50,
+                        isTeamGroup: g.isTeamGroup,
+                      ),
                     ),
                   ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: DmGroupAvatarWidget(
-                      rawPhotoUrl: g.avatarUrl,
-                      name: g.name,
-                      size: 50,
-                      isTeamGroup: g.isTeamGroup,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          g.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          previewText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        g.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        _formatTime(g.lastMessageTime),
                         style: TextStyle(
-                          color: ThemeService.textPrimary,
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
+                          color: ThemeService.textSecondary.withOpacity(0.75),
+                          fontSize: 11,
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        previewText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: ThemeService.textSecondary,
-                          fontSize: 13,
+                      if (canDelete) ...[
+                        const SizedBox(height: 4),
+                        InkWell(
+                          onTap: () => _confirmAndDeleteGroup(g),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color:
+                                  const Color(0xFFFF4655).withOpacity(0.85),
+                            ),
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  _formatTime(g.lastMessageTime),
-                  style: TextStyle(
-                    color: ThemeService.textSecondary.withOpacity(0.75),
-                    fontSize: 11,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

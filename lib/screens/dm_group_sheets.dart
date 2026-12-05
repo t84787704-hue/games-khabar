@@ -363,134 +363,180 @@ class _DmCreateGroupSheetState extends State<DmCreateGroupSheet> {
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
               children: [
-                // Avatar Preset + Group Name Row
+                // 1. Prominent Group Name Field at the very top
                 Row(
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
-                      child: DmGroupAvatarWidget(
-                        rawPhotoUrl: _selectedPreset,
-                        name: _nameController.text.trim().isNotEmpty
-                            ? _nameController.text.trim()
-                            : 'G',
-                        size: 56,
+                    Text(
+                      'Group Name',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        decoration: BoxDecoration(
-                          color: ThemeService.cardSecondary,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: ThemeService.border),
-                        ),
-                        child: TextField(
-                          controller: _nameController,
-                          style: TextStyle(
-                            color: ThemeService.textPrimary,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14.5,
-                          ),
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            hintText: 'Group Name (e.g. Night Squad, Customs)',
-                            hintStyle: TextStyle(
-                              color:
-                                  ThemeService.textSecondary.withOpacity(0.6),
-                              fontSize: 13,
-                              fontWeight: FontWeight.normal,
-                            ),
-                            border: InputBorder.none,
-                          ),
-                        ),
+                    const SizedBox(width: 4),
+                    const Text(
+                      '*',
+                      style: TextStyle(
+                        color: Color(0xFFFF4655),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w900,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                // Avatar Icon Presets
-                SizedBox(
-                  height: 36,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _presets.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                    itemBuilder: (context, idx) {
-                      final p = _presets[idx];
-                      final isSelected = _selectedPreset == p['id'];
-                      return InkWell(
-                        onTap: () =>
-                            setState(() => _selectedPreset = p['id']!),
-                        borderRadius: BorderRadius.circular(18),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? neonBlue.withOpacity(0.2)
-                                : ThemeService.cardSecondary,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: isSelected ? neonCyan : ThemeService.border,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ClipOval(
-                                child: DmGroupAvatarWidget(
-                                  rawPhotoUrl: p['id']!,
-                                  name: p['label']!,
-                                  size: 18,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                p['label']!,
-                                style: TextStyle(
-                                  color: isSelected
-                                      ? neonCyan
-                                      : ThemeService.textSecondary,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 10),
-                // Optional Description + Game Tag
+                const SizedBox(height: 6),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
                   decoration: BoxDecoration(
                     color: ThemeService.cardSecondary,
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: ThemeService.border),
+                    border: Border.all(
+                      color: _nameController.text.trim().isNotEmpty
+                          ? neonCyan
+                          : neonBlue.withOpacity(0.55),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: TextField(
+                    controller: _nameController,
+                    autofocus: true,
+                    textInputAction: TextInputAction.next,
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 15,
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      icon: const Icon(
+                        Icons.groups_rounded,
+                        color: neonCyan,
+                        size: 20,
+                      ),
+                      hintText: 'Enter Group Name...',
+                      hintStyle: TextStyle(
+                        color: ThemeService.textSecondary.withOpacity(0.65),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      border: InputBorder.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // 2. Description (optional) clearly below Group Name
+                Text(
+                  'Description (optional)',
+                  style: TextStyle(
+                    color: ThemeService.textSecondary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: ThemeService.cardSecondary,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: ThemeService.border, width: 1.2),
                   ),
                   child: TextField(
                     controller: _descController,
                     style: TextStyle(
                       color: ThemeService.textPrimary,
-                      fontSize: 13,
+                      fontSize: 13.5,
                     ),
                     decoration: InputDecoration(
-                      hintText: 'Group description or rules (optional)',
+                      hintText: 'Group description or topic (optional)',
                       hintStyle: TextStyle(
                         color: ThemeService.textSecondary.withOpacity(0.6),
-                        fontSize: 12.5,
+                        fontSize: 13,
                       ),
                       border: InputBorder.none,
                     ),
                   ),
+                ),
+                const SizedBox(height: 14),
+
+                // 3. Avatar Icon Preset Picker
+                Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: DmGroupAvatarWidget(
+                        rawPhotoUrl: _selectedPreset,
+                        name: _nameController.text.trim().isNotEmpty
+                            ? _nameController.text.trim()
+                            : 'G',
+                        size: 42,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SizedBox(
+                        height: 36,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: _presets.length,
+                          separatorBuilder: (_, __) => const SizedBox(width: 8),
+                          itemBuilder: (context, idx) {
+                            final p = _presets[idx];
+                            final isSelected = _selectedPreset == p['id'];
+                            return InkWell(
+                              onTap: () =>
+                                  setState(() => _selectedPreset = p['id']!),
+                              borderRadius: BorderRadius.circular(18),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? neonBlue.withOpacity(0.2)
+                                      : ThemeService.cardSecondary,
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? neonCyan
+                                        : ThemeService.border,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ClipOval(
+                                      child: DmGroupAvatarWidget(
+                                        rawPhotoUrl: p['id']!,
+                                        name: p['label']!,
+                                        size: 18,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      p['label']!,
+                                      style: TextStyle(
+                                        color: isSelected
+                                            ? neonCyan
+                                            : ThemeService.textSecondary,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 14),
                 Row(
@@ -1271,6 +1317,50 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
     widget.onLeftGroup?.call();
   }
 
+  Future<void> _deleteGroup() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Delete Group?',
+          style: TextStyle(
+            color: ThemeService.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: Text(
+          'Are you sure you want to permanently delete "${_group.name}" and all its messages?',
+          style: TextStyle(color: ThemeService.textSecondary, fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: ThemeService.textSecondary),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete Group'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    await _groupService.deleteGroup(_group.id, widget.currentUserId);
+    if (!mounted) return;
+    Navigator.pop(context);
+    widget.onLeftGroup?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
     final isMember = _group.isUserMember(
@@ -1520,6 +1610,29 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                     icon: const Icon(Icons.exit_to_app_rounded, size: 19),
                     label: const Text(
                       'Leave Group',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                  ),
+                ],
+                if (isLeaderOrCreator || canApproveOrManage) ...[
+                  const SizedBox(height: 10),
+                  ElevatedButton.icon(
+                    onPressed: _deleteGroup,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFFF4655),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      elevation: 0,
+                    ),
+                    icon: const Icon(Icons.delete_forever_rounded, size: 20),
+                    label: const Text(
+                      'Delete Group',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
                         fontSize: 13.5,
