@@ -29,6 +29,7 @@ import 'admin/admin_team_matches_screen.dart';
 import 'admin/admin_proofs_tabs.dart';
 import 'admin/admin_reports_tab.dart';
 import 'admin/admin_uc_requests_tab.dart';
+import 'admin/admin_tournament_claims_tab.dart';
 import 'gamer_profile_screen.dart';
 import 'tournament_detail_screen.dart';
 
@@ -56,7 +57,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 11, vsync: this);
+    _tabController = TabController(length: 12, vsync: this);
     _ensureSampleQueueExists();
   }
 
@@ -220,6 +221,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen>
                           const Tab(text: 'Team Matches ⚔️'),
                           _buildReportsTabTitle(),
                           const Tab(text: 'Weekly Reward 🎁'),
+                          const Tab(text: 'Tournament Claims 🎁'),
                           const Tab(text: 'Coins'),
                           const Tab(text: 'Under Review 🔍'),
                           _buildHistoryTabTitle(),
@@ -240,6 +242,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen>
                   const AdminTeamMatchesScreen(),
                   const AdminReportsTab(),
                   const AdminUcRequestsTab(),
+                  const AdminTournamentClaimsTab(),
                   _buildCoinsTab(),
                   const AdminUnderReviewTab(),
                   const AdminProofHistoryTab(),

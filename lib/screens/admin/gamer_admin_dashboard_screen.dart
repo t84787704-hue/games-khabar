@@ -22,6 +22,7 @@ import 'admin_under_review_tab.dart';
 import 'admin_proof_history_tab.dart';
 import 'admin_games_tab.dart';
 import 'admin_topup_logos_tab.dart';
+import 'admin_tournament_claims_tab.dart';
 
 class GamerAdminDashboardScreen extends StatefulWidget {
   const GamerAdminDashboardScreen({super.key});
@@ -41,16 +42,17 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     const AdminGamesTab(),              // 3: Games Management
     const AdminRankVerifyTab(),         // 4: Rank Verification
     const AdminBlueTickTab(),           // 5: Blue Tick Requests
-    const AdminUcRequestsTab(),         // 6: UC Requests
-    const AdminTopUpLogosTab(),         // 7: Top-Up Providers Logos (Zong, Ufone, Telenor, JazzCash)
-    const AdminUcHistoryTab(),          // 8: UC History
-    const AdminPostsModerationTab(),    // 9: Posts Moderation
-    const AdminTeamMatchesTab(),        // 10: Team Matches
-    const AdminReportsTab(),            // 11: Reports Management
-    const AdminCoinsVaultTab(),         // 12: Coins Vault
-    const AdminReferralsTrackerTab(),   // 13: Referrals Tracker
-    const AdminUnderReviewTab(),        // 14: Under Review
-    const AdminProofHistoryTab(),       // 15: Proof History
+    const AdminUcRequestsTab(),         // 6: Weekly Reward
+    const AdminTournamentClaimsTab(),   // 7: Tournament & Claimed Rewards (Game-Wise)
+    const AdminTopUpLogosTab(),         // 8: Top-Up Providers Logos (Zong, Ufone, Telenor, JazzCash)
+    const AdminUcHistoryTab(),          // 9: UC History
+    const AdminPostsModerationTab(),    // 10: Posts Moderation
+    const AdminTeamMatchesTab(),        // 11: Team Matches
+    const AdminReportsTab(),            // 12: Reports Management
+    const AdminCoinsVaultTab(),         // 13: Coins Vault
+    const AdminReferralsTrackerTab(),   // 14: Referrals Tracker
+    const AdminUnderReviewTab(),        // 15: Under Review
+    const AdminProofHistoryTab(),       // 16: Proof History
   ];
 
   // Tabs ke naam Drawer ke liye
@@ -62,6 +64,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     'Rank Verification',
     'Blue Tick Requests',
     'Weekly Reward',
+    'Tournament & Claimed Rewards',
     'Top-Up Providers Logos',
     'Reward Claims History',
     'Posts Moderation',
@@ -102,7 +105,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '16 Modular Tabs Panel',
+                    '${_tabTitles.length} Modular Tabs Panel',
                     style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 12, fontWeight: FontWeight.bold),
                   ),
                 ],
@@ -150,15 +153,16 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
       case 4: return Icons.verified_rounded;
       case 5: return Icons.verified_user_rounded;
       case 6: return Icons.flash_on_rounded;
-      case 7: return Icons.phone_android_rounded;
-      case 8: return Icons.history_rounded;
-      case 9: return Icons.dynamic_feed_rounded;
-      case 10: return Icons.sports_esports_rounded;
-      case 11: return Icons.report_rounded;
-      case 12: return Icons.monetization_on_rounded;
-      case 13: return Icons.group_rounded;
-      case 14: return Icons.rate_review_rounded;
-      case 15: return Icons.history_edu_rounded;
+      case 7: return Icons.card_giftcard_rounded;
+      case 8: return Icons.phone_android_rounded;
+      case 9: return Icons.history_rounded;
+      case 10: return Icons.dynamic_feed_rounded;
+      case 11: return Icons.sports_esports_rounded;
+      case 12: return Icons.report_rounded;
+      case 13: return Icons.monetization_on_rounded;
+      case 14: return Icons.group_rounded;
+      case 15: return Icons.rate_review_rounded;
+      case 16: return Icons.history_edu_rounded;
       default: return Icons.folder_rounded;
     }
   }

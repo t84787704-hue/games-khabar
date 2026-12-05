@@ -2621,6 +2621,13 @@ class TeamService {
 
       Map<String, dynamic>? existingForMember;
       for (final row in existingRows) {
+        final String rWeek = (row['week_key'] ?? '').toString().trim();
+        if (!rWeek.toLowerCase().startsWith('tourn_')) continue;
+        if (rWeek.toLowerCase().startsWith('tourn_proof_') ||
+            (row['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                'WIN_PROOF') {
+          continue;
+        }
         final String rUid = (row['user_id'] ?? '').toString().trim();
         if (rUid.isEmpty) continue;
         final bool sameUser = rUid.toLowerCase() == cleanUid.toLowerCase() ||
@@ -2630,14 +2637,13 @@ class TeamService {
         final String rGame = normalizeGameKey((row['game_name'] ?? '').toString());
         if (rGame.isNotEmpty && rGame != normalizedGame) continue;
 
-        final String rWeek = (row['week_key'] ?? '').toString().trim();
-        if (!rWeek.toLowerCase().startsWith('tourn_')) continue;
         final String baseWeek = normalizeBaseTournamentWeekKey(rWeek);
         final String rStatus = (row['status'] ?? '').toString().trim().toLowerCase();
         if (rStatus == 'rejected') continue;
 
         if (baseWeek.toLowerCase() == tournWeekKey.toLowerCase() ||
-            skipIfAnyTournamentClaimExistsForUser) {
+            skipIfAnyTournamentClaimExistsForUser ||
+            tournWeekKey.contains('_w')) {
           existingForMember = row;
           break;
         }

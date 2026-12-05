@@ -3290,7 +3290,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                           const Text('🎁', style: TextStyle(fontSize: 12)),
                                                           const SizedBox(width: 5),
                                                           Text(
-                                                            'Rewards (UC / Diamonds)',
+                                                            'Giveaway Reward',
                                                             style: TextStyle(
                                                               color: _profileWalletRewardsTab == 1
                                                                   ? const Color(0xFF00FF88)
@@ -3499,547 +3499,449 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     final String cleanUuidLower =
         SupabaseService.toUuid(cleanUid).toLowerCase();
 
-    return FutureBuilder<TeamModel?>(
-      future: TeamService().getUserTeam(cleanUid),
-      builder: (context, teamSnap) {
-        final TeamModel? rawTeam = teamSnap.data;
-        final bool isVerifiedMember = rawTeam != null &&
-            (rawTeam.leaderId.trim().toLowerCase() == cleanUidLower ||
-                SupabaseService.toUuid(rawTeam.leaderId).toLowerCase() ==
-                    cleanUuidLower ||
-                rawTeam.cappedMembers.any(
-                  (m) =>
-                      m.trim().toLowerCase() == cleanUidLower ||
-                      (m.trim().isNotEmpty &&
-                          SupabaseService.toUuid(m.trim()).toLowerCase() ==
-                              cleanUuidLower),
-                ));
-        final TeamModel? userTeam = isVerifiedMember ? rawTeam : null;
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: SupabaseService.getRealtimeRewardClaims(),
+      initialData: SupabaseService.cachedRewardClaims,
+      builder: (context, claimsSnap) {
+        final Map<String, Map<String, dynamic>> mergedByKey = {};
+        void mergeClaim(Map<String, dynamic> c) {
+          final String id = (c['id'] ?? '').toString().trim();
+          final String code = (c['claim_code'] ?? '').toString().trim();
+          final String uid = (c['user_id'] ?? '').toString().trim();
+          final String wk = (c['week_key'] ?? '').toString().trim();
+          final String gm = (c['game_name'] ?? '').toString().trim();
+          final String key = id.isNotEmpty
+              ? 'id:$id'
+              : (code.isNotEmpty ? 'code:$code' : 'u:$uid|w:$wk|g:$gm');
+          mergedByKey[key] = c;
+        }
 
-        return StreamBuilder<List<Map<String, dynamic>>>(
-          stream: SupabaseService.getRealtimeRewardClaims(),
-          initialData: SupabaseService.cachedRewardClaims,
-          builder: (context, claimsSnap) {
-            final Map<String, Map<String, dynamic>> mergedByKey = {};
-            void mergeClaim(Map<String, dynamic> c) {
-              final String id = (c['id'] ?? '').toString().trim();
-              final String code = (c['claim_code'] ?? '').toString().trim();
-              final String uid = (c['user_id'] ?? '').toString().trim();
-              final String wk = (c['week_key'] ?? '').toString().trim();
-              final String gm = (c['game_name'] ?? '').toString().trim();
-              final String key = id.isNotEmpty
-                  ? 'id:$id'
-                  : (code.isNotEmpty ? 'code:$code' : 'u:$uid|w:$wk|g:$gm');
-              mergedByKey[key] = c;
-            }
+        for (final c in SupabaseService.cachedRewardClaims) {
+          mergeClaim(c);
+        }
+        for (final c in (claimsSnap.data ?? const <Map<String, dynamic>>[])) {
+          mergeClaim(c);
+        }
+        final List<Map<String, dynamic>> allClaims =
+            mergedByKey.values.toList();
 
-            for (final c in SupabaseService.cachedRewardClaims) {
-              mergeClaim(c);
-            }
-            for (final c in (claimsSnap.data ?? const <Map<String, dynamic>>[])) {
-              mergeClaim(c);
-            }
-            final List<Map<String, dynamic>> allClaims =
-                mergedByKey.values.toList();
+        final List<Map<String, dynamic>> myClaimedRewards = [];
+        for (final c in allClaims) {
+          final String cWeek = (c['week_key'] ?? '').toString().trim();
+          if (cWeek.toLowerCase().startsWith('tourn_proof_') ||
+              (c['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                  'WIN_PROOF') {
+            continue;
+          }
+          final String cUid = (c['user_id'] ?? '').toString().trim();
+          final bool isMine = cUid == cleanUid ||
+              cUid.toLowerCase() == cleanUidLower ||
+              (cUid.isNotEmpty &&
+                  SupabaseService.toUuid(cUid).toLowerCase() ==
+                      cleanUuidLower);
+          if (!isMine) continue;
+          if (TeamService.isRedeemedOrSubmittedClaim(c)) {
+            myClaimedRewards.add(c);
+          }
+        }
 
-            Map<String, dynamic>? myUnclaimedTourn;
-            Map<String, dynamic>? mySubmittedTourn;
-            final Set<String> myRedeemedBaseKeys = <String>{};
-            final Set<String> myRedeemedExactKeys = <String>{};
+        myClaimedRewards.sort((a, b) {
+          final String aCreated = (a['created_at'] ?? '').toString();
+          final String bCreated = (b['created_at'] ?? '').toString();
+          return bCreated.compareTo(aCreated);
+        });
 
-            for (final c in allClaims) {
-              final String cWeek = (c['week_key'] ?? '').toString().trim();
-              if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
-              final String cUid = (c['user_id'] ?? '').toString().trim();
-              final bool isMine = cUid == cleanUid ||
-                  cUid.toLowerCase() == cleanUidLower ||
-                  (cUid.isNotEmpty &&
-                      SupabaseService.toUuid(cUid).toLowerCase() ==
-                          cleanUuidLower);
-              if (!isMine) continue;
-              final String status =
-                  (c['status'] ?? 'pending').toString().trim().toLowerCase();
-              if (status == 'rejected') continue;
-              if (TeamService.isRedeemedOrSubmittedClaim(c)) {
-                final String baseW =
-                    TeamService.normalizeBaseTournamentWeekKey(cWeek);
-                myRedeemedExactKeys.add(cWeek.toLowerCase());
-                myRedeemedBaseKeys.add(baseW.toLowerCase());
-                mySubmittedTourn ??= c;
-              }
-            }
+        final bool isDark = ThemeService.isDarkMode;
 
-            for (final c in allClaims) {
-              final String cWeek = (c['week_key'] ?? '').toString().trim();
-              if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
-              final String cUid = (c['user_id'] ?? '').toString().trim();
-              final bool isMine = cUid == cleanUid ||
-                  cUid.toLowerCase() == cleanUidLower ||
-                  (cUid.isNotEmpty &&
-                      SupabaseService.toUuid(cUid).toLowerCase() ==
-                          cleanUuidLower);
-              if (!isMine) continue;
-              if (TeamService.isUnclaimedRewardClaim(c)) {
-                final String baseW =
-                    TeamService.normalizeBaseTournamentWeekKey(cWeek);
-                if (!myRedeemedExactKeys.contains(cWeek.toLowerCase()) &&
-                    !myRedeemedBaseKeys.contains(baseW.toLowerCase())) {
-                  myUnclaimedTourn = c;
-                  break;
-                }
-              }
-            }
-
-            String? unclaimedTeamTournBaseKey;
-            if (myUnclaimedTourn == null && userTeam != null) {
-              final String effTeamIdLower = userTeam.id.trim().toLowerCase();
-              final String effTeamUuidLower =
-                  SupabaseService.toUuid(userTeam.id).toLowerCase();
-              final String effTeamNameLower =
-                  userTeam.name.trim().toLowerCase();
-              for (final c in allClaims) {
-                final String cWeek = (c['week_key'] ?? '').toString().trim();
-                if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
-                final String cStatus =
-                    (c['status'] ?? '').toString().trim().toLowerCase();
-                if (cStatus == 'rejected') continue;
-                final String cTeamId =
-                    (c['team_id'] ?? '').toString().trim().toLowerCase();
-                final String cTeamUuid = cTeamId.isNotEmpty
-                    ? SupabaseService.toUuid(cTeamId).toLowerCase()
-                    : '';
-                final String cTeamName =
-                    (c['team_name'] ?? '').toString().trim().toLowerCase();
-                final bool sameTeam = (cTeamId.isNotEmpty &&
-                        (cTeamId == effTeamIdLower ||
-                            cTeamUuid == effTeamUuidLower)) ||
-                    (effTeamNameLower.isNotEmpty &&
-                        (cTeamName == effTeamNameLower ||
-                            cTeamName.startsWith('$effTeamNameLower [')));
-                if (!sameTeam) continue;
-                final String baseW =
-                    TeamService.normalizeBaseTournamentWeekKey(cWeek);
-                if (baseW.isNotEmpty &&
-                    !myRedeemedBaseKeys.contains(baseW.toLowerCase())) {
-                  unclaimedTeamTournBaseKey = baseW;
-                  break;
-                }
-              }
-            }
-
-            TeamModel? resolvedTeam = userTeam;
-            if (resolvedTeam == null &&
-                (myUnclaimedTourn != null || mySubmittedTourn != null)) {
-              final Map<String, dynamic> refClaim =
-                  (myUnclaimedTourn ?? mySubmittedTourn)!;
-              final String cTeamId =
-                  (refClaim['team_id'] ?? 'tourn_team').toString().trim();
-              final String cTeamName =
-                  (refClaim['team_name'] ?? 'Winning Team').toString().trim();
-              final String cGame =
-                  (refClaim['game_name'] ?? 'Free Fire').toString().trim();
-              resolvedTeam = TeamModel(
-                id: cTeamId.isNotEmpty ? cTeamId : 'tourn_team',
-                name: cTeamName.isNotEmpty ? cTeamName : 'Winning Team',
-                tag: cTeamName.length >= 3
-                    ? cTeamName.substring(0, 3).toUpperCase()
-                    : 'WIN',
-                game: cGame.toLowerCase().contains('pubg')
-                    ? 'PUBG Mobile'
-                    : 'Free Fire',
-                leaderId: cleanUid,
-                leaderName: 'Winner',
-                members: [cleanUid],
-                wins: 1,
-                points: 25,
-                createdAt: DateTime.now(),
-              );
-            }
-
-            if (resolvedTeam == null) {
-              return const SizedBox.shrink();
-            }
-
-            final int teamWins = resolvedTeam.wins;
-            final int teamPts = resolvedTeam.points;
-            final String defaultTournWk =
-                'tourn_${SupabaseService.toUuid(resolvedTeam.id)}_w${teamWins > 0 ? teamWins : 1}';
-            final bool hasUnredeemedWinCount =
-                (teamWins > 0 || teamPts >= 25) &&
-                    myRedeemedBaseKeys.length < (teamWins > 0 ? teamWins : 1) &&
-                    !myRedeemedBaseKeys.contains(defaultTournWk.toLowerCase());
-
-            final String targetTournWeekKey = myUnclaimedTourn != null
-                ? (myUnclaimedTourn['week_key'] ?? '').toString().trim()
-                : (unclaimedTeamTournBaseKey ?? defaultTournWk);
-            final String targetBaseTournWeekKey =
-                TeamService.normalizeBaseTournamentWeekKey(targetTournWeekKey);
-            final String normalizedGameKey =
-                CoinWalletScreen.normalizeGameKeyForClaim(resolvedTeam.game);
-
-            final bool sessionClaimed = TeamService.hasUserClaimedInSession(
-              userId: cleanUid,
-              gameKey: normalizedGameKey,
-              weekKeys: [targetTournWeekKey, targetBaseTournWeekKey],
-            );
-
-            final bool canClaim = !sessionClaimed &&
-                (myUnclaimedTourn != null ||
-                    unclaimedTeamTournBaseKey != null ||
-                    hasUnredeemedWinCount);
-            final bool isClaimed = !canClaim &&
-                (mySubmittedTourn != null ||
-                    myRedeemedBaseKeys.isNotEmpty ||
-                    sessionClaimed);
-
-            if (!canClaim && !isClaimed) {
-              return const SizedBox.shrink();
-            }
-
-            final int memberCount =
-                resolvedTeam.memberCount.clamp(1, 4);
-            final int equalPkrShare = TeamService.getEqualPkrShare(memberCount);
-            final String shareLabel =
-                CoinWalletScreen.getConsistentRewardLabelForShare(
-              resolvedTeam.game,
-              equalPkrShare,
-            );
-            final String claimCode =
-                (mySubmittedTourn?['claim_code'] ?? '').toString().trim();
-            final String claimStatus =
-                (mySubmittedTourn?['status'] ?? '').toString().trim().toLowerCase();
-            final bool isDelivered =
-                isClaimed && (claimStatus == 'delivered' || claimStatus == 'completed');
-            final String deliveryProofUrl =
-                (mySubmittedTourn?['proof_image_url'] ?? '').toString().trim();
-            final bool isDark = ThemeService.isDarkMode;
-
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF00FF88).withOpacity(0.08)
-                      : const Color(0xFFECFDF5),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: const Color(0xFF00FF88).withOpacity(0.5),
-                    width: 1.2,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? const Color(0xFF00FF88).withOpacity(0.08)
+                  : const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: const Color(0xFF00FF88).withOpacity(0.5),
+                width: 1.2,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFFD700).withOpacity(0.18),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: const Color(0xFFFFD700).withOpacity(0.6),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFD700).withOpacity(0.18),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFFFFD700).withOpacity(0.6),
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.card_giftcard_rounded,
+                        color: Color(0xFFFFD700),
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '🎁 Giveaway Reward',
+                            style: TextStyle(
+                              color: ThemeService.textPrimary,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13.5,
                             ),
                           ),
-                          child: const Icon(
-                            Icons.emoji_events_rounded,
-                            color: Color(0xFFFFD700),
-                            size: 20,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Tournament Winner Reward',
-                                style: TextStyle(
-                                  color: ThemeService.textPrimary,
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 13.5,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${resolvedTeam.name} • $shareLabel ($equalPkrShare PKR Share)',
-                                style: TextStyle(
-                                  color: isDark
-                                      ? const Color(0xFF00FF88)
-                                      : const Color(0xFF047857),
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF00FF88).withOpacity(0.16),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: const Color(0xFF00FF88).withOpacity(0.55),
-                            ),
-                          ),
-                          child: Text(
-                            canClaim
-                                ? 'Claimable'
-                                : (isDelivered ? 'Delivered ✅' : 'Claimed'),
+                          const SizedBox(height: 2),
+                          Text(
+                            myClaimedRewards.isEmpty
+                                ? 'Claim your eligible share inside Redeem Game Currency or Tournament Winner Rewards'
+                                : '${myClaimedRewards.length} Claimed Reward${myClaimedRewards.length == 1 ? "" : "s"} • UC & Diamonds',
                             style: TextStyle(
                               color: isDark
                                   ? const Color(0xFF00FF88)
                                   : const Color(0xFF047857),
-                              fontWeight: FontWeight.w900,
-                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 11.2,
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 10),
-                    if (canClaim)
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF00FF88),
-                            foregroundColor: Colors.black,
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            shape: RoundedRectangleBorder(
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF00FF88).withOpacity(0.16),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: const Color(0xFF00FF88).withOpacity(0.55),
+                        ),
+                      ),
+                      child: Text(
+                        '${myClaimedRewards.length} Claimed',
+                        style: TextStyle(
+                          color: isDark
+                              ? const Color(0xFF00FF88)
+                              : const Color(0xFF047857),
+                          fontWeight: FontWeight.w900,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (myClaimedRewards.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  ...myClaimedRewards.map((claim) {
+                    final String cWeek =
+                        (claim['week_key'] ?? '').toString().trim();
+                    final bool isTourn =
+                        cWeek.toLowerCase().startsWith('tourn_');
+                    final String gameName =
+                        (claim['game_name'] ?? 'Free Fire').toString().trim();
+                    final String rawLabel =
+                        (claim['reward_label'] ?? '').toString().trim();
+                    final int sharePkr =
+                        int.tryParse((claim['share_pkr'] ?? '375').toString()) ??
+                            375;
+                    final String normalizedLabel =
+                        CoinWalletScreen.getConsistentRewardLabelForShare(
+                      gameName,
+                      sharePkr,
+                    );
+                    final String displayRewardLabel =
+                        rawLabel.isNotEmpty ? rawLabel : normalizedLabel;
+                    final String teamName =
+                        (claim['team_name'] ?? 'Winning Team').toString().trim();
+                    final String playerUid =
+                        (claim['player_uid'] ?? '').toString().trim();
+                    final String playerIgn =
+                        (claim['player_ign'] ?? '').toString().trim();
+                    final String claimCode =
+                        (claim['claim_code'] ?? '').toString().trim();
+                    final String claimStatus =
+                        (claim['status'] ?? 'pending')
+                            .toString()
+                            .trim()
+                            .toLowerCase();
+                    final bool isDelivered = claimStatus == 'delivered' ||
+                        claimStatus == 'completed';
+                    final bool isRejected = claimStatus == 'rejected';
+                    final String deliveryProofUrl = [
+                      claim['proof_image_url'],
+                      claim['delivery_proof_url'],
+                      claim['proof_url'],
+                    ]
+                        .map((e) => (e ?? '').toString().trim())
+                        .firstWhere(
+                          (u) => u.startsWith('http'),
+                          orElse: () => '',
+                        );
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? Colors.black.withOpacity(0.28)
+                            : Colors.white,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: isDelivered
+                              ? const Color(0xFF00FF88).withOpacity(0.55)
+                              : (isRejected
+                                  ? Colors.redAccent.withOpacity(0.5)
+                                  : const Color(0xFFFFD700).withOpacity(0.45)),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                gameName.toLowerCase().contains('pubg')
+                                    ? '🪖'
+                                    : '🔥',
+                                style: const TextStyle(fontSize: 15),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${isTourn ? "Tournament Win" : "Weekly #1"} • $gameName ($displayRewardLabel)',
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: (isDelivered
+                                          ? const Color(0xFF00FF88)
+                                          : (isRejected
+                                              ? Colors.redAccent
+                                              : const Color(0xFFFFD700)))
+                                      .withOpacity(0.16),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  isDelivered
+                                      ? 'Delivered ✅'
+                                      : (isRejected
+                                          ? 'Rejected'
+                                          : 'Claimed (4h)'),
+                                  style: TextStyle(
+                                    color: isDelivered
+                                        ? (isDark
+                                            ? const Color(0xFF00FF88)
+                                            : const Color(0xFF047857))
+                                        : (isRejected
+                                            ? Colors.redAccent
+                                            : const Color(0xFFD97706)),
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 10,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Team: $teamName • Share: $sharePkr PKR${claimCode.isNotEmpty ? " • Code: $claimCode" : ""}',
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 10.8,
+                            ),
+                          ),
+                          if (playerUid.isNotEmpty || playerIgn.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              'Game UID: ${playerUid.isNotEmpty ? playerUid : "-"} • IGN: ${playerIgn.isNotEmpty ? playerIgn : "-"}',
+                              style: TextStyle(
+                                color: ThemeService.textSecondary,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                          ],
+                          if (deliveryProofUrl.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            InkWell(
                               borderRadius: BorderRadius.circular(10),
-                            ),
-                            elevation: 0,
-                          ),
-                          icon: const Icon(
-                            Icons.redeem_rounded,
-                            size: 18,
-                            color: Colors.black,
-                          ),
-                          label: Text(
-                            'Claim My Tournament Share ($shareLabel)',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w900,
-                              fontSize: 12.5,
-                              color: Colors.black,
-                            ),
-                          ),
-                          onPressed: () {
-                            CoinWalletScreen.openWinnerTeamMemberClaimDialog(
-                              context: context,
-                              activeTeam: resolvedTeam!,
-                              userId: cleanUid,
-                              specificUnclaimedClaim: myUnclaimedTourn,
-                              isTournamentReward: true,
-                              tournamentWeekKey: targetTournWeekKey,
-                              onClaimSubmitted: () {
-                                if (mounted) setState(() {});
+                              onTap: () {
+                                showDialog(
+                                  context: context,
+                                  builder: (ctx) => Dialog(
+                                    backgroundColor: Colors.transparent,
+                                    insetPadding: const EdgeInsets.all(16),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(14),
+                                      decoration: BoxDecoration(
+                                        color: isDark
+                                            ? const Color(0xFF141824)
+                                            : Colors.white,
+                                        borderRadius: BorderRadius.circular(18),
+                                        border: Border.all(
+                                          color: const Color(0xFF10B981)
+                                              .withOpacity(0.45),
+                                          width: 1.4,
+                                        ),
+                                      ),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              const Icon(
+                                                Icons.verified_rounded,
+                                                color: Color(0xFF10B981),
+                                                size: 20,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  'Admin Delivery Proof${claimCode.isNotEmpty ? " • $claimCode" : ""}',
+                                                  style: TextStyle(
+                                                    color: ThemeService
+                                                        .textPrimary,
+                                                    fontWeight: FontWeight.w900,
+                                                    fontSize: 13.5,
+                                                  ),
+                                                ),
+                                              ),
+                                              IconButton(
+                                                onPressed: () =>
+                                                    Navigator.of(ctx).pop(),
+                                                icon: Icon(
+                                                  Icons.close_rounded,
+                                                  color: ThemeService
+                                                      .textSecondary,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 8),
+                                          ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            child: ConstrainedBox(
+                                              constraints: BoxConstraints(
+                                                maxHeight: MediaQuery.of(ctx)
+                                                        .size
+                                                        .height *
+                                                    0.65,
+                                              ),
+                                              child: InteractiveViewer(
+                                                child: Image.network(
+                                                  deliveryProofUrl,
+                                                  fit: BoxFit.contain,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
                               },
-                            );
-                          },
-                        ),
-                      )
-                    else
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF00FF88).withOpacity(0.12),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: const Color(0xFF00FF88).withOpacity(0.45),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              isDelivered
-                                  ? Icons.verified_rounded
-                                  : Icons.check_circle_rounded,
-                              size: 16,
-                              color: isDark
-                                  ? const Color(0xFF00FF88)
-                                  : const Color(0xFF047857),
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                isDelivered
-                                    ? 'Tournament Reward Delivered ✅${claimCode.isNotEmpty ? " ($claimCode)" : ""}'
-                                    : 'Claimed${claimCode.isNotEmpty ? " ($claimCode)" : ""} • Top-up within 4 hrs',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
+                              child: Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
                                   color: isDark
-                                      ? const Color(0xFF00FF88)
-                                      : const Color(0xFF047857),
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 11.5,
+                                      ? Colors.black.withOpacity(0.25)
+                                      : const Color(0xFFECFDF5),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: const Color(0xFF00FF88)
+                                        .withOpacity(0.4),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Image.network(
+                                        deliveryProofUrl,
+                                        width: 46,
+                                        height: 46,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) =>
+                                            const SizedBox(
+                                          width: 46,
+                                          height: 46,
+                                          child: Icon(
+                                            Icons.verified_rounded,
+                                            color: Color(0xFF00FF88),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Admin Delivery Proof Screenshot',
+                                            style: TextStyle(
+                                              color: isDark
+                                                  ? const Color(0xFF00FF88)
+                                                  : const Color(0xFF047857),
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 11.2,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'Tap to view full-screen delivery proof',
+                                            style: TextStyle(
+                                              color: ThemeService.textSecondary,
+                                              fontSize: 10.2,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const Icon(
+                                      Icons.open_in_full_rounded,
+                                      size: 16,
+                                      color: Color(0xFF00FF88),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
                           ],
-                        ),
+                        ],
                       ),
-                    if (deliveryProofUrl.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () {
-                          showDialog(
-                            context: context,
-                            builder: (ctx) => Dialog(
-                              backgroundColor: Colors.transparent,
-                              insetPadding: const EdgeInsets.all(16),
-                              child: Container(
-                                padding: const EdgeInsets.all(14),
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? const Color(0xFF141824)
-                                      : Colors.white,
-                                  borderRadius: BorderRadius.circular(18),
-                                  border: Border.all(
-                                    color: const Color(0xFF10B981)
-                                        .withOpacity(0.45),
-                                    width: 1.4,
-                                  ),
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.verified_rounded,
-                                          color: Color(0xFF10B981),
-                                          size: 20,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            'Admin Delivery Proof${claimCode.isNotEmpty ? " • $claimCode" : ""}',
-                                            style: TextStyle(
-                                              color: ThemeService.textPrimary,
-                                              fontWeight: FontWeight.w900,
-                                              fontSize: 13.5,
-                                            ),
-                                          ),
-                                        ),
-                                        IconButton(
-                                          onPressed: () =>
-                                              Navigator.of(ctx).pop(),
-                                          icon: Icon(
-                                            Icons.close_rounded,
-                                            color: ThemeService.textSecondary,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: ConstrainedBox(
-                                        constraints: BoxConstraints(
-                                          maxHeight: MediaQuery.of(ctx)
-                                                  .size
-                                                  .height *
-                                              0.65,
-                                        ),
-                                        child: InteractiveViewer(
-                                          child: Image.network(
-                                            deliveryProofUrl,
-                                            fit: BoxFit.contain,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? Colors.black.withOpacity(0.25)
-                                : Colors.white,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: const Color(0xFF00FF88).withOpacity(0.4),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: Image.network(
-                                  deliveryProofUrl,
-                                  width: 48,
-                                  height: 48,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => const SizedBox(
-                                    width: 48,
-                                    height: 48,
-                                    child: Icon(
-                                      Icons.verified_rounded,
-                                      color: Color(0xFF00FF88),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Admin Delivery Proof Screenshot',
-                                      style: TextStyle(
-                                        color: isDark
-                                            ? const Color(0xFF00FF88)
-                                            : const Color(0xFF047857),
-                                        fontWeight: FontWeight.w900,
-                                        fontSize: 11.5,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'Tap to view full-screen delivery proof',
-                                      style: TextStyle(
-                                        color: ThemeService.textSecondary,
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const Icon(
-                                Icons.open_in_full_rounded,
-                                size: 16,
-                                color: Color(0xFF00FF88),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            );
-          },
+                    );
+                  }),
+                ],
+              ],
+            ),
+          ),
         );
       },
     );

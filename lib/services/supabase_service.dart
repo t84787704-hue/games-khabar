@@ -1892,14 +1892,24 @@ class SupabaseService {
     final String targetGame =
         (normalizedClaim['game_name'] ?? '').toString().trim().toLowerCase();
     final String rawWk = (normalizedClaim['week_key'] ?? '').toString().trim();
-    final String baseWk = rawWk.contains('_r') ? rawWk.split('_r').first : rawWk;
+    final bool isWinProofRecord =
+        rawWk.toLowerCase().startsWith('tourn_proof_') ||
+            (normalizedClaim['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                'WIN_PROOF';
+    final String baseWk = rawWk.split('_u_').first.split('_r').first.trim();
 
     final updated = List<Map<String, dynamic>>.from(_cachedRewardClaims);
 
-    // If incoming status is 'unclaimed', do not overwrite or re-insert if this user
-    // already has a redeemed/submitted/delivered claim for the same game + baseWk.
-    if (status == 'unclaimed' && targetUid.isNotEmpty && baseWk.isNotEmpty) {
+    // If incoming status is 'unclaimed' (and not a win proof submission), do not overwrite or re-insert
+    // if this user already has a redeemed/submitted/delivered claim for the same game + baseWk (or any tournament claim).
+    if (!isWinProofRecord &&
+        status == 'unclaimed' &&
+        targetUid.isNotEmpty &&
+        baseWk.isNotEmpty) {
+      final bool isIncomingTourn = rawWk.toLowerCase().startsWith('tourn_');
       final bool hasExistingRedeemed = updated.any((c) {
+        final String cWk = (c['week_key'] ?? '').toString().trim();
+        if (cWk.toLowerCase().startsWith('tourn_proof_')) return false;
         final String cStatus = (c['status'] ?? '').toString().trim().toLowerCase();
         if (cStatus.isEmpty || cStatus == 'unclaimed' || cStatus == 'rejected') {
           return false;
@@ -1914,9 +1924,15 @@ class SupabaseService {
         if (targetGame.isNotEmpty && cGame.isNotEmpty && cGame != targetGame) {
           return false;
         }
-        final String cWk = (c['week_key'] ?? '').toString().trim();
-        final String cBaseWk = cWk.contains('_r') ? cWk.split('_r').first : cWk;
-        return cBaseWk == baseWk;
+        final String cBaseWk = cWk.split('_u_').first.split('_r').first.trim();
+        if (cBaseWk.toLowerCase() == baseWk.toLowerCase()) return true;
+        // Also prevent synthetic _w1 unclaimed key from re-inserting if user already redeemed a tournament win for this team/game
+        if (isIncomingTourn &&
+            baseWk.contains('_w') &&
+            cWk.toLowerCase().startsWith('tourn_')) {
+          return true;
+        }
+        return false;
       });
       if (hasExistingRedeemed) {
         return;
@@ -1949,11 +1965,18 @@ class SupabaseService {
     }
 
     // If this claim has been submitted/redeemed/delivered by the user, purge any stale
-    // 'unclaimed' placeholder rows for the same user + game + base week cycle so the
-    // user's claim button immediately stays disabled/blurred and never reverts to active.
-    if (status.isNotEmpty && status != 'unclaimed' && status != 'rejected') {
+    // 'unclaimed' placeholder rows for the same user + game + base week cycle (and for
+    // tournament claims, also purge any synthetic 'tourn_<teamId>_w...' unclaimed rows for that user)
+    // so the user's claim button immediately locks after the FIRST claim and never allows a second claim.
+    if (!isWinProofRecord &&
+        status.isNotEmpty &&
+        status != 'unclaimed' &&
+        status != 'rejected') {
       if (targetUid.isNotEmpty) {
+        final bool isTournClaim = rawWk.toLowerCase().startsWith('tourn_');
         updated.removeWhere((c) {
+          final String cWk = (c['week_key'] ?? '').toString().trim();
+          if (cWk.toLowerCase().startsWith('tourn_proof_')) return false;
           final String cStatus =
               (c['status'] ?? '').toString().trim().toLowerCase();
           if (cStatus != 'unclaimed') return false;
@@ -1970,9 +1993,13 @@ class SupabaseService {
             return false;
           }
 
-          final String cWk = (c['week_key'] ?? '').toString().trim();
-          final String cBaseWk = cWk.contains('_r') ? cWk.split('_r').first : cWk;
-          if (baseWk.isNotEmpty && cBaseWk.isNotEmpty && cBaseWk != baseWk) {
+          final String cBaseWk = cWk.split('_u_').first.split('_r').first.trim();
+          if (isTournClaim && cWk.toLowerCase().startsWith('tourn_')) {
+            return true;
+          }
+          if (baseWk.isNotEmpty &&
+              cBaseWk.isNotEmpty &&
+              cBaseWk.toLowerCase() != baseWk.toLowerCase()) {
             return false;
           }
           return true;
@@ -2025,6 +2052,7 @@ class SupabaseService {
 
     final Set<String> seenClaimIdentities = <String>{};
     final Set<String> seenUserGameWeekKeys = <String>{};
+    final Set<String> seenUserTournRedeemedGames = <String>{};
     final List<Map<String, dynamic>> deduplicated = <Map<String, dynamic>>[];
 
     for (final item in sorted) {
@@ -2040,21 +2068,33 @@ class SupabaseService {
 
       final String status = (item['status'] ?? 'pending').toString().trim().toLowerCase();
       final String uid = (item['user_id'] ?? '').toString().trim().toLowerCase();
+      final String uidUuid = uid.isNotEmpty ? toUuid(uid).toLowerCase() : '';
       final String game = (item['game_name'] ?? '').toString().trim().toLowerCase();
       final String rawWeek = (item['week_key'] ?? '').toString().trim();
-      final String baseWeek = rawWeek.contains('_r') ? rawWeek.split('_r').first : rawWeek;
+      if (rawWeek.toLowerCase().startsWith('tourn_proof_') ||
+          (item['player_uid'] ?? '').toString().trim().toUpperCase() == 'WIN_PROOF') {
+        deduplicated.add(item);
+        continue;
+      }
+      final String baseWeek = rawWeek.split('_u_').first.split('_r').first.trim();
 
-      if (uid.isNotEmpty && baseWeek.isNotEmpty) {
-        final String baseCycleKey = '$uid|$game|$baseWeek';
+      if (uidUuid.isNotEmpty && baseWeek.isNotEmpty) {
+        final String baseCycleKey = '$uidUuid|$game|${baseWeek.toLowerCase()}';
+        final String userGameTournKey = '$uidUuid|$game|tourn';
+        final bool isTourn = baseWeek.toLowerCase().startsWith('tourn_');
         // Only suppress duplicate 'unclaimed' placeholder rows when a real claim already exists
         // for that user + game + week cycle; never drop distinct submitted pending/delivered claims.
         if (status == 'unclaimed') {
-          if (seenUserGameWeekKeys.contains(baseCycleKey)) {
+          if (seenUserGameWeekKeys.contains(baseCycleKey) ||
+              (isTourn && seenUserTournRedeemedGames.contains(userGameTournKey))) {
             continue;
           }
           seenUserGameWeekKeys.add(baseCycleKey);
         } else if (status != 'rejected') {
           seenUserGameWeekKeys.add(baseCycleKey);
+          if (isTourn) {
+            seenUserTournRedeemedGames.add(userGameTournKey);
+          }
         }
       }
       deduplicated.add(item);

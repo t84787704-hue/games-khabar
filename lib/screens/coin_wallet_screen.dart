@@ -277,7 +277,14 @@ class CoinWalletScreen extends StatefulWidget {
 
         // Collect all weeks already redeemed or delivered by this user in this game
         // (ALWAYS include past delivered weeks so a stale unclaimed row from an old delivered week is never picked again!)
+        final Set<String> redeemedTournBaseWeeks = <String>{};
         for (final row in candidateRows) {
+          final String rWeek = (row['week_key'] ?? '').toString().trim();
+          if (rWeek.toLowerCase().startsWith('tourn_proof_') ||
+              (row['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                  'WIN_PROOF') {
+            continue;
+          }
           final String rowUid = (row['user_id'] ?? '').toString().trim();
           final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
           final bool uidMatch = rowUid == cleanUid ||
@@ -287,8 +294,8 @@ class CoinWalletScreen extends StatefulWidget {
           final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
           if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
           if (TeamService.isRedeemedOrSubmittedClaim(row)) {
-            final String rWeek = (row['week_key'] ?? '').toString().trim();
-            final String baseWeek = rWeek.toLowerCase().startsWith('tourn_')
+            final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
+            final String baseWeek = isRowTourn
                 ? TeamService.normalizeBaseTournamentWeekKey(rWeek)
                 : rWeek.split('_r').first.trim();
             if (rWeek.isNotEmpty) {
@@ -296,29 +303,45 @@ class CoinWalletScreen extends StatefulWidget {
             }
             if (baseWeek.isNotEmpty) {
               redeemedExactWeeks.add(baseWeek.toLowerCase());
+              if (isRowTourn) {
+                redeemedTournBaseWeeks.add(baseWeek.toLowerCase());
+              }
             }
           }
         }
+
+        final int effectiveTournWinQuota = activeTeam.wins > 0
+            ? activeTeam.wins
+            : (activeTeam.points >= 25 ? (activeTeam.points ~/ 25).clamp(1, 99) : 1);
+        final bool reachedTournWinQuota = effectiveIsTournament &&
+            redeemedTournBaseWeeks.length >= effectiveTournWinQuota;
 
         final String normalizedTargetBaseWeek = effectiveIsTournament
             ? TeamService.normalizeBaseTournamentWeekKey(targetClaimWeekKey).toLowerCase()
             : targetClaimWeekKey.split('_r').first.trim().toLowerCase();
 
-        // If specificUnclaimedClaim was passed in, verify this specific user hasn't already redeemed its base week
+        // If specificUnclaimedClaim was passed in, verify this specific user hasn't already redeemed its base week or reached quota
         if (targetUnclaimedClaim != null) {
           final String specWeek = (targetUnclaimedClaim['week_key'] ?? '').toString().trim();
           final String specBase = specWeek.toLowerCase().startsWith('tourn_')
               ? TeamService.normalizeBaseTournamentWeekKey(specWeek).toLowerCase()
               : specWeek.split('_r').first.trim().toLowerCase();
-          if ((specWeek.isNotEmpty && redeemedExactWeeks.contains(specWeek.toLowerCase())) ||
+          if (reachedTournWinQuota ||
+              (specWeek.isNotEmpty && redeemedExactWeeks.contains(specWeek.toLowerCase())) ||
               (specBase.isNotEmpty && redeemedExactWeeks.contains(specBase))) {
             targetUnclaimedClaim = null;
           }
         }
 
         // Prioritize any persistent 'unclaimed' reward for this user matching the reward type (weekly vs tournament)
-        if (targetUnclaimedClaim == null) {
+        if (targetUnclaimedClaim == null && !reachedTournWinQuota) {
           for (final row in candidateRows) {
+            final String rWeek = (row['week_key'] ?? '').toString().trim();
+            if (rWeek.toLowerCase().startsWith('tourn_proof_') ||
+                (row['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                    'WIN_PROOF') {
+              continue;
+            }
             final String rowUid = (row['user_id'] ?? '').toString().trim();
             final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
             final bool uidMatch = rowUid == cleanUid ||
@@ -328,7 +351,6 @@ class CoinWalletScreen extends StatefulWidget {
             final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
             if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
             if (TeamService.isUnclaimedRewardClaim(row)) {
-              final String rWeek = (row['week_key'] ?? '').toString().trim();
               final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
               if (isRowTourn != effectiveIsTournament) continue;
               final String baseWeek = isRowTourn
@@ -350,9 +372,15 @@ class CoinWalletScreen extends StatefulWidget {
           }
         }
 
-        // If no unclaimed reward exists, check if the target cycle is already redeemed by this user
+        // If no unclaimed reward exists, check if the target cycle (or user's tournament quota) is already redeemed by this user
         if (targetUnclaimedClaim == null) {
           for (final row in candidateRows) {
+            final String rWeek = (row['week_key'] ?? '').toString().trim();
+            if (rWeek.toLowerCase().startsWith('tourn_proof_') ||
+                (row['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                    'WIN_PROOF') {
+              continue;
+            }
             final String rowUid = (row['user_id'] ?? '').toString().trim();
             final String rowUuid = rowUid.isNotEmpty ? SupabaseService.toUuid(rowUid) : '';
             final bool uidMatch = rowUid == cleanUid ||
@@ -362,7 +390,6 @@ class CoinWalletScreen extends StatefulWidget {
             final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
             if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
             if (!TeamService.isRedeemedOrSubmittedClaim(row)) continue;
-            final String rWeek = (row['week_key'] ?? '').toString().trim();
             final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
             if (isRowTourn != effectiveIsTournament) continue;
             final String rBaseWeek = isRowTourn
@@ -370,7 +397,8 @@ class CoinWalletScreen extends StatefulWidget {
                 : rWeek.split('_r').first.trim().toLowerCase();
             final bool matchesTargetWeek = rWeek.toLowerCase() == targetClaimWeekKey.toLowerCase() ||
                 rBaseWeek == normalizedTargetBaseWeek ||
-                rWeek.startsWith('${targetClaimWeekKey}_r');
+                rWeek.startsWith('${targetClaimWeekKey}_r') ||
+                (effectiveIsTournament && reachedTournWinQuota);
             final bool matchesCurrentOrConcluded = effectiveIsTournament
                 ? matchesTargetWeek
                 : (matchesTargetWeek ||
@@ -935,18 +963,51 @@ class CoinWalletScreen extends StatefulWidget {
           ? '${baseRedeemWeekKey}_u_${shortMemberUid.length >= 6 ? shortMemberUid.substring(0, 6) : shortMemberUid}'
           : activeRedeemWeekKey;
 
+      final int effectiveTournWinQuotaForSubmit = activeTeam.wins > 0
+          ? activeTeam.wins
+          : (activeTeam.points >= 25 ? (activeTeam.points ~/ 25).clamp(1, 99) : 1);
+      final Set<String> existingRedeemedTournBasesForUser = <String>{};
+      final List<String> allUnclaimedTournIdsForUser = <String>[];
+
       for (final rawDup in dupRows) {
         final d = Map<String, dynamic>.from(rawDup);
         final String dWeek = (d['week_key'] ?? '').toString().trim();
-        final String dBase = isRedeemTourn
+        if (dWeek.toLowerCase().startsWith('tourn_proof_') ||
+            (d['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                'WIN_PROOF') {
+          continue;
+        }
+        final bool isRowTourn = dWeek.toLowerCase().startsWith('tourn_');
+        final String dBase = isRowTourn
             ? TeamService.normalizeBaseTournamentWeekKey(dWeek)
             : dWeek.split('_r').first.trim();
+        final String dStatus = (d['status'] ?? 'pending').toString().trim().toLowerCase();
+        if (isRedeemTourn && isRowTourn) {
+          if (TeamService.isRedeemedOrSubmittedClaim(d)) {
+            existingRedeemedTournBasesForUser.add(dBase.toLowerCase());
+            if (dWeek.toLowerCase() == activeRedeemWeekKey.toLowerCase() ||
+                dBase.toLowerCase() == baseRedeemWeekKey.toLowerCase() ||
+                existingRedeemedTournBasesForUser.length >=
+                    effectiveTournWinQuotaForSubmit) {
+              activeOrDeliveredDup = d;
+              break;
+            }
+          } else if (dStatus == 'unclaimed') {
+            existingUnclaimedDbRow ??= d;
+            final String dId = (d['id'] ?? '').toString().trim();
+            if (dId.isNotEmpty && !allUnclaimedTournIdsForUser.contains(dId)) {
+              allUnclaimedTournIdsForUser.add(dId);
+            }
+          } else if (dStatus == 'rejected') {
+            hasRejectedSameWeekRow = true;
+          }
+          continue;
+        }
         if (dWeek.toLowerCase() != activeRedeemWeekKey.toLowerCase() &&
             dBase.toLowerCase() != baseRedeemWeekKey.toLowerCase() &&
             !dWeek.startsWith('${activeRedeemWeekKey}_r')) {
           continue;
         }
-        final String dStatus = (d['status'] ?? 'pending').toString().trim().toLowerCase();
         if (TeamService.isRedeemedOrSubmittedClaim(d)) {
           activeOrDeliveredDup = d;
           break;
@@ -969,10 +1030,18 @@ class CoinWalletScreen extends StatefulWidget {
       }
       if (activeOrDeliveredDup != null) {
         SupabaseService.upsertCachedRewardClaim(activeOrDeliveredDup);
+        final String syntheticTeamWk =
+            'tourn_${SupabaseService.toUuid(activeTeam.id)}_w$effectiveTournWinQuotaForSubmit';
         TeamService.markUserClaimedInSession(
           userId: cleanUid,
           gameKey: normalizedGameKey,
-          weekKeys: [activeRedeemWeekKey, baseRedeemWeekKey, perMemberTournWeekKey, weekKey],
+          weekKeys: [
+            activeRedeemWeekKey,
+            baseRedeemWeekKey,
+            perMemberTournWeekKey,
+            syntheticTeamWk,
+            weekKey,
+          ],
         );
         onClaimSubmitted?.call();
         if (!context.mounted) return;
@@ -1041,6 +1110,24 @@ class CoinWalletScreen extends StatefulWidget {
               .from('reward_claims')
               .insert(newClaimPayload)
               .select();
+        }
+        // Clean up any leftover duplicate 'unclaimed' tournament rows for THIS user in DB
+        if (isRedeemTourn && allUnclaimedTournIdsForUser.isNotEmpty) {
+          final String usedId = insertedRows.isNotEmpty
+              ? (insertedRows.first['id'] ?? '').toString().trim()
+              : unclaimedRowId;
+          for (final extraId in allUnclaimedTournIdsForUser) {
+            if (extraId.isNotEmpty && extraId != usedId) {
+              try {
+                await SupabaseService.client
+                    .from('reward_claims')
+                    .delete()
+                    .eq('id', extraId)
+                    .eq('user_id', cleanUid)
+                    .eq('status', 'unclaimed');
+              } catch (_) {}
+            }
+          }
         }
       } catch (insertErr) {
         final errStr = insertErr.toString().toLowerCase();
@@ -1136,11 +1223,17 @@ class CoinWalletScreen extends StatefulWidget {
         });
       }
 
+      final String syntheticTeamWkAfter =
+          'tourn_${SupabaseService.toUuid(activeTeam.id)}_w$effectiveTournWinQuotaForSubmit';
       TeamService.markUserClaimedInSession(
         userId: cleanUid,
         gameKey: gameName,
         weekKeys: [
           activeRedeemWeekKey,
+          baseRedeemWeekKey,
+          perMemberTournWeekKey,
+          effectiveWeekKey,
+          syntheticTeamWkAfter,
           TeamService.getWeekCycleKey(),
           TeamService.getConcludedWeekKey(),
         ],
@@ -1304,6 +1397,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
   bool _isWatchingAd = false;
   bool _isContributingCoins = false;
   String _selectedGameTab = 'Free Fire';
+  String _selectedTournamentGameTab = 'Free Fire';
   String _selectedContributionMode = 'custom'; // 'all', 'custom', 'zero'
   String? _selectedContributeTeamId;
   List<TeamModel> _userTeams = [];
@@ -5939,6 +6033,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'title': '165 UC',
               'subtitle': '375 PKR Equal Share (4/4)',
               'fullTitle': '165 UC (375 PKR Share)',
+              'sharePkr': 375,
+              'memberTier': 4,
               'cost': 1200,
               'accent': const Color(0xFFFFB800),
             },
@@ -5946,6 +6042,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'title': '180 UC',
               'subtitle': '500 PKR Share (3/3)',
               'fullTitle': '180 UC (500 PKR Share)',
+              'sharePkr': 500,
+              'memberTier': 3,
               'cost': 1600,
               'accent': const Color(0xFFF59E0B),
             },
@@ -5953,6 +6051,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'title': '325 UC',
               'subtitle': '750 PKR Share (2/2)',
               'fullTitle': '325 UC (750 PKR Share)',
+              'sharePkr': 750,
+              'memberTier': 2,
               'cost': 2800,
               'accent': const Color(0xFFD97706),
             },
@@ -5960,6 +6060,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'title': '660 UC',
               'subtitle': '1,500 PKR #1 Pool (1/1)',
               'fullTitle': '660 UC (1,500 PKR #1 Pool)',
+              'sharePkr': 1500,
+              'memberTier': 1,
               'cost': 5400,
               'accent': const Color(0xFF10B981),
             },
@@ -5969,6 +6071,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'title': '130 Diamonds',
               'subtitle': '375 PKR Equal Share (4/4)',
               'fullTitle': '130 Diamonds (375 PKR Share)',
+              'sharePkr': 375,
+              'memberTier': 4,
               'cost': 650,
               'accent': const Color(0xFF38BDF8),
             },
@@ -5976,6 +6080,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'title': '200 Diamonds',
               'subtitle': '500 PKR Share (3/3)',
               'fullTitle': '200 Diamonds (500 PKR Share)',
+              'sharePkr': 500,
+              'memberTier': 3,
               'cost': 950,
               'accent': const Color(0xFF0EA5E9),
             },
@@ -5983,6 +6089,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'title': '310 Diamonds',
               'subtitle': '750 PKR Share (2/2)',
               'fullTitle': '310 Diamonds (750 PKR Share)',
+              'sharePkr': 750,
+              'memberTier': 2,
               'cost': 1400,
               'accent': const Color(0xFF0284C7),
             },
@@ -5990,6 +6098,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'title': '520 Diamonds',
               'subtitle': '1,500 PKR #1 Pool (1/1)',
               'fullTitle': '520 Diamonds (1,500 PKR #1 Pool)',
+              'sharePkr': 1500,
+              'memberTier': 1,
               'cost': 2200,
               'accent': const Color(0xFF10B981),
             },
@@ -6039,7 +6149,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        'Redeem Game Currency',
+                        'Weekly #1 Team Rewards',
                         style: TextStyle(
                           color: ThemeService.textPrimary,
                           fontSize: 15,
@@ -6049,7 +6159,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'PUBG Mobile (UC) • Free Fire (Diamonds)',
+                      'Free Fire (Diamonds) • PUBG Mobile (UC)',
                       style: TextStyle(
                         color: ThemeService.textSecondary,
                         fontSize: 11.5,
@@ -6214,14 +6324,21 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                   box['subtitle'] as String;
                               final String fullTitle =
                                   box['fullTitle'] as String;
+                              final int boxSharePkr =
+                                  (box['sharePkr'] as int?) ?? 375;
                               final int cost = box['cost'] as int;
                               final Color accentColor = box['accent'] as Color;
+                              final bool isMatchingShareTier =
+                                  boxSharePkr == evalEqualPkrShare;
                               final bool canRedeem = !isLoadingTeams &&
-                                  isClaimUnlockedInSelectedGame;
+                                  isClaimUnlockedInSelectedGame &&
+                                  isMatchingShareTier;
+                              final bool isThisTierClaimed =
+                                  hasCurrentUserClaimedCurrentCycleInSelectedGame &&
+                                      isMatchingShareTier;
                               final Color pillColor = isLoadingTeams
                                   ? ThemeService.textSecondary
-                                  : ((canRedeem ||
-                                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                                  : ((canRedeem || isThisTierClaimed)
                                       ? greenText
                                       : amberText);
 
@@ -6230,7 +6347,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                 child: InkWell(
                                   borderRadius: BorderRadius.circular(14),
                                   onTap: (isLoadingTeams ||
-                                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                                          hasCurrentUserClaimedCurrentCycleInSelectedGame ||
+                                          (isClaimUnlockedInSelectedGame &&
+                                              !isMatchingShareTier))
                                       ? null
                                       : () => _redeemPack(
                                             _selectedGameTab,
@@ -6248,8 +6367,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                       color: ThemeService.cardSecondary,
                                       borderRadius: BorderRadius.circular(14),
                                       border: Border.all(
-                                        color: (canRedeem ||
-                                                hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                                        color: (canRedeem || isThisTierClaimed)
                                             ? GamerTheme.neonGreen
                                                 .withOpacity(0.5)
                                             : accentColor.withOpacity(0.42),
@@ -6328,27 +6446,20 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                         ),
                                         const SizedBox(height: 10),
                                         IgnorePointer(
-                                          ignoring:
-                                              hasCurrentUserClaimedCurrentCycleInSelectedGame,
+                                          ignoring: isThisTierClaimed,
                                           child: ClipRRect(
                                             borderRadius:
                                                 BorderRadius.circular(8),
                                             child: ImageFiltered(
                                               imageFilter: ImageFilter.blur(
                                                 sigmaX:
-                                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                                        ? 1.5
-                                                        : 0.0,
+                                                    isThisTierClaimed ? 1.5 : 0.0,
                                                 sigmaY:
-                                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                                        ? 1.5
-                                                        : 0.0,
+                                                    isThisTierClaimed ? 1.5 : 0.0,
                                               ),
                                               child: Opacity(
                                                 opacity:
-                                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                                        ? 0.48
-                                                        : 1.0,
+                                                    isThisTierClaimed ? 0.48 : 1.0,
                                                 child: Container(
                                                   width: double.infinity,
                                                   padding:
@@ -6377,7 +6488,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                             .center,
                                                     children: [
                                                       Icon(
-                                                        hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                        isThisTierClaimed
                                                             ? Icons
                                                                 .check_circle_rounded
                                                             : (canRedeem
@@ -6395,7 +6506,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                         child: Text(
                                                           isLoadingTeams
                                                               ? 'Checking...'
-                                                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                              : (isThisTierClaimed
                                                                   ? 'Claimed'
                                                                   : (!hasTeam &&
                                                                           !canRedeem
@@ -6620,7 +6731,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     );
   }
 
-  /// Right Page (Page 1): Strictly A-to-Z Rewards Section (Weekly Winner Rewards + Tournament Winner Rewards + Claim Options & Delivery Statuses)
+  /// Right Page (Page 1): Strictly A-to-Z Rewards Section (Upper: Weekly Winner Rewards by Game + Lower: Tournament Winner Rewards by Game + Claim Options & Delivery Statuses)
   Widget _buildRewardsSectionPage(
     CoinWallet wallet,
     bool isDark,
@@ -6633,19 +6744,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Active Game Rewards Hub (2x2 Grid: PUBG UC & Free Fire Diamonds — Weekly #1 & Tournament Wins on 1,500 PKR Scale)
-          _buildTournamentWinRewardsSectionCard(
-            wallet: wallet,
-            activeTeams: activeTeams,
-            isDark: isDark,
+          // 1. Upper Section: Weekly #1 Team Winner Rewards (Grouped cleanly by Game: Free Fire & PUBG Mobile)
+          _buildRedeemGameCurrencySection(
+            wallet,
+            activeTeams,
             isLoadingTeams: isLoadingTeams,
           ),
           const SizedBox(height: 16),
 
-          // 2. Weekly #1 Team Winner Rewards & Per-Game Claim Options (2x2 Grid on 1,500 PKR Pool in UC / Diamonds)
-          _buildRedeemGameCurrencySection(
-            wallet,
-            activeTeams,
+          // 2. Lower Section: Tournament Winner Rewards (Clearly separated below, grouped cleanly by Game: Free Fire & PUBG Mobile, with per-member share tier enablement)
+          _buildTournamentWinRewardsSectionCard(
+            wallet: wallet,
+            activeTeams: activeTeams,
+            isDark: isDark,
             isLoadingTeams: isLoadingTeams,
           ),
           const SizedBox(height: 16),
@@ -6750,6 +6861,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             for (final c in allClaims) {
               final String cWeek = (c['week_key'] ?? '').toString().trim();
               if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+              if (cWeek.toLowerCase().startsWith('tourn_proof_') ||
+                  (c['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                      'WIN_PROOF') {
+                continue;
+              }
               final String cGame =
                   (c['game_name'] ?? '').toString().trim().toLowerCase();
               if (cGame.isNotEmpty && cGame != normalizedKey) continue;
@@ -6773,28 +6889,43 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               }
             }
 
+            final int teamWinQuotaPrelim = (effectiveTeam?.wins ?? 0) > 0
+                ? effectiveTeam!.wins
+                : ((effectiveTeam?.points ?? 0) >= 25
+                    ? (effectiveTeam!.points ~/ 25).clamp(1, 99)
+                    : 1);
+            final bool userReachedWinQuota =
+                redeemedBaseKeys.length >= teamWinQuotaPrelim;
+
             // 2. Find any persistent 'unclaimed' tournament row belonging to THIS user (`cleanUid`)
-            for (final c in allClaims) {
-              final String cWeek = (c['week_key'] ?? '').toString().trim();
-              if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
-              final String cGame =
-                  (c['game_name'] ?? '').toString().trim().toLowerCase();
-              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
-              final String cUid = (c['user_id'] ?? '').toString().trim();
-              final bool userMatches = cUid == cleanUid ||
-                  cUid.toLowerCase() == cleanUidLower ||
-                  (cleanUuidLower.isNotEmpty &&
-                      cUid.isNotEmpty &&
-                      SupabaseService.toUuid(cUid).toLowerCase() ==
-                          cleanUuidLower);
-              if (!userMatches) continue;
-              if (TeamService.isUnclaimedRewardClaim(c)) {
-                final String baseW =
-                    TeamService.normalizeBaseTournamentWeekKey(cWeek);
-                if (!redeemedExactKeys.contains(cWeek.toLowerCase()) &&
-                    !redeemedBaseKeys.contains(baseW.toLowerCase())) {
-                  unclaimedTourn = c;
-                  break;
+            if (!userReachedWinQuota) {
+              for (final c in allClaims) {
+                final String cWeek = (c['week_key'] ?? '').toString().trim();
+                if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+                if (cWeek.toLowerCase().startsWith('tourn_proof_') ||
+                    (c['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                        'WIN_PROOF') {
+                  continue;
+                }
+                final String cGame =
+                    (c['game_name'] ?? '').toString().trim().toLowerCase();
+                if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+                final String cUid = (c['user_id'] ?? '').toString().trim();
+                final bool userMatches = cUid == cleanUid ||
+                    cUid.toLowerCase() == cleanUidLower ||
+                    (cleanUuidLower.isNotEmpty &&
+                        cUid.isNotEmpty &&
+                        SupabaseService.toUuid(cUid).toLowerCase() ==
+                            cleanUuidLower);
+                if (!userMatches) continue;
+                if (TeamService.isUnclaimedRewardClaim(c)) {
+                  final String baseW =
+                      TeamService.normalizeBaseTournamentWeekKey(cWeek);
+                  if (!redeemedExactKeys.contains(cWeek.toLowerCase()) &&
+                      !redeemedBaseKeys.contains(baseW.toLowerCase())) {
+                    unclaimedTourn = c;
+                    break;
+                  }
                 }
               }
             }
@@ -6803,7 +6934,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             // so that if one teammate already claimed (or if the tournament row was deleted),
             // other members of the winning team still see their unclaimed tournament win!
             String? unclaimedTeamTournBaseKey;
-            if (unclaimedTourn == null &&
+            if (!userReachedWinQuota &&
+                unclaimedTourn == null &&
                 effectiveTeam != null &&
                 matchesTeamGame) {
               final String effTeamIdLower = effectiveTeam.id.trim().toLowerCase();
@@ -6814,6 +6946,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               for (final c in allClaims) {
                 final String cWeek = (c['week_key'] ?? '').toString().trim();
                 if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+                if (cWeek.toLowerCase().startsWith('tourn_proof_') ||
+                    (c['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                        'WIN_PROOF') {
+                  continue;
+                }
                 final String cGame =
                     (c['game_name'] ?? '').toString().trim().toLowerCase();
                 if (cGame.isNotEmpty && cGame != normalizedKey) continue;
@@ -6874,16 +7011,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     ? resolvedTeam!.points
                     : gWins * 25)
                 : 0;
+            final int effectiveWinQuota = gWins > 0
+                ? gWins
+                : (gPts >= 25 ? (gPts ~/ 25).clamp(1, 99) : 1);
             final String defaultTournWk =
                 (resolvedTeam != null && effectiveMatchesGame)
-                    ? 'tourn_${SupabaseService.toUuid(resolvedTeam.id)}_w${gWins > 0 ? gWins : 1}'
+                    ? 'tourn_${SupabaseService.toUuid(resolvedTeam.id)}_w$effectiveWinQuota'
                     : 'tourn_win';
 
-            // Check if the team has more tournament wins (`gWins`) than this specific member has redeemed (`redeemedBaseKeys.length`)
+            // Check if the team has more tournament wins (`effectiveWinQuota`) than this specific member has redeemed (`redeemedBaseKeys.length`)
             final bool hasUnredeemedTeamWinCount = resolvedTeam != null &&
                 effectiveMatchesGame &&
                 (gWins > 0 || gPts >= 25) &&
-                redeemedBaseKeys.length < (gWins > 0 ? gWins : 1) &&
+                redeemedBaseKeys.length < effectiveWinQuota &&
                 !redeemedBaseKeys.contains(defaultTournWk.toLowerCase());
 
             final String targetTournWeekKey = unclaimedTourn != null
@@ -6898,10 +7038,14 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               weekKeys: [
                 targetTournWeekKey,
                 targetBaseTournWeekKey,
+                defaultTournWk,
               ],
             );
 
             final bool hasUnclaimedTournamentForMe = !sessionClaimed &&
+                redeemedBaseKeys.length < effectiveWinQuota &&
+                !redeemedBaseKeys
+                    .contains(targetBaseTournWeekKey.toLowerCase()) &&
                 (unclaimedTourn != null ||
                     unclaimedTeamTournBaseKey != null ||
                     hasUnredeemedTeamWinCount);
@@ -7047,66 +7191,104 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           }
         }
 
-        final pubgWeekly =
-            evalGameCardState('PUBG Mobile', isTournamentCard: false);
-        final ffWeekly =
-            evalGameCardState('Free Fire', isTournamentCard: false);
-        final pubgTourn =
-            evalGameCardState('PUBG Mobile', isTournamentCard: true);
-        final ffTourn = evalGameCardState('Free Fire', isTournamentCard: true);
+        final games = TeamService.supportedGames; // ['Free Fire', 'PUBG Mobile']
+        if (!games.contains(_selectedTournamentGameTab)) {
+          _selectedTournamentGameTab = games.first;
+        }
+        final Map<String, dynamic> selectedTournState =
+            evalGameCardState(_selectedTournamentGameTab, isTournamentCard: true);
+        final bool canClaimTournInSelectedGame =
+            selectedTournState['canClaim'] == true;
+        final bool isClaimedTournInSelectedGame =
+            selectedTournState['isClaimed'] == true;
+        final bool isDeliveredTournInSelectedGame =
+            selectedTournState['isDelivered'] == true;
+        final TeamModel? targetTournTeam =
+            selectedTournState['team'] as TeamModel?;
+        final Map<String, dynamic>? activeClaimRow =
+            (selectedTournState['unclaimedClaim'] ??
+                    selectedTournState['submittedClaim'])
+                as Map<String, dynamic>?;
+        final int claimRowSharePkr =
+            (activeClaimRow?['share_amount_pkr'] as num?)?.toInt() ?? 0;
+        final int activeTournSharePkr = (claimRowSharePkr == 375 ||
+                claimRowSharePkr == 500 ||
+                claimRowSharePkr == 750 ||
+                claimRowSharePkr == 1500)
+            ? claimRowSharePkr
+            : ((selectedTournState['equalPkrShare'] as int?) ?? 375);
 
         final Color goldColor =
             isDark ? const Color(0xFFFFB800) : const Color(0xFFB45309);
         final Color greenColor =
             isDark ? GamerTheme.neonGreen : const Color(0xFF047857);
+        final Color headerBadgeColor =
+            (canClaimTournInSelectedGame || isClaimedTournInSelectedGame)
+                ? greenColor
+                : goldColor;
 
-        final List<Map<String, dynamic>> rewardCards = [
-          {
-            'game': 'PUBG Mobile',
-            'title': 'PUBG Mobile UC',
-            'subtitle': 'Weekly #1 • 660 UC (1,500 PKR)',
-            'accent': const Color(0xFFFFB800),
-            'isTournament': false,
-            'state': pubgWeekly,
-            'packTitle': '660 UC (1,500 PKR #1 Pool)',
-            'packCost': 5400,
-          },
-          {
-            'game': 'Free Fire',
-            'title': 'Free Fire Diamonds',
-            'subtitle': 'Weekly #1 • 520 Dia (1,500 PKR)',
-            'accent': const Color(0xFF38BDF8),
-            'isTournament': false,
-            'state': ffWeekly,
-            'packTitle': '520 Diamonds (1,500 PKR #1 Pool)',
-            'packCost': 2200,
-          },
-          {
-            'game': 'PUBG Mobile',
-            'title': 'PUBG Tournament',
-            'subtitle': '+25 Pts/Win • 660 UC Pool',
-            'accent': const Color(0xFFF59E0B),
-            'isTournament': true,
-            'state': pubgTourn,
-          },
-          {
-            'game': 'Free Fire',
-            'title': 'FF Tournament',
-            'subtitle': '+25 Pts/Win • 520 Dia Pool',
-            'accent': const Color(0xFF0EA5E9),
-            'isTournament': true,
-            'state': ffTourn,
-          },
-        ];
-
-        final Map<String, dynamic>? activeTournRewardState =
-            (pubgTourn['canClaim'] == true)
-                ? pubgTourn
-                : ((ffTourn['canClaim'] == true)
-                    ? ffTourn
-                    : ((pubgTourn['isClaimed'] == true)
-                        ? pubgTourn
-                        : ((ffTourn['isClaimed'] == true) ? ffTourn : null)));
+        final List<Map<String, dynamic>> tournamentTierBoxes =
+            _selectedTournamentGameTab == 'PUBG Mobile'
+                ? [
+                    {
+                      'title': '165 UC',
+                      'subtitle': '375 PKR Equal Share (4/4)',
+                      'sharePkr': 375,
+                      'memberTier': 4,
+                      'accent': const Color(0xFFFFB800),
+                    },
+                    {
+                      'title': '180 UC',
+                      'subtitle': '500 PKR Share (3/3)',
+                      'sharePkr': 500,
+                      'memberTier': 3,
+                      'accent': const Color(0xFFF59E0B),
+                    },
+                    {
+                      'title': '325 UC',
+                      'subtitle': '750 PKR Share (2/2)',
+                      'sharePkr': 750,
+                      'memberTier': 2,
+                      'accent': const Color(0xFFD97706),
+                    },
+                    {
+                      'title': '660 UC',
+                      'subtitle': '1,500 PKR Winner Pool (1/1)',
+                      'sharePkr': 1500,
+                      'memberTier': 1,
+                      'accent': const Color(0xFF10B981),
+                    },
+                  ]
+                : [
+                    {
+                      'title': '130 Diamonds',
+                      'subtitle': '375 PKR Equal Share (4/4)',
+                      'sharePkr': 375,
+                      'memberTier': 4,
+                      'accent': const Color(0xFF38BDF8),
+                    },
+                    {
+                      'title': '200 Diamonds',
+                      'subtitle': '500 PKR Share (3/3)',
+                      'sharePkr': 500,
+                      'memberTier': 3,
+                      'accent': const Color(0xFF0EA5E9),
+                    },
+                    {
+                      'title': '310 Diamonds',
+                      'subtitle': '750 PKR Share (2/2)',
+                      'sharePkr': 750,
+                      'memberTier': 2,
+                      'accent': const Color(0xFF0284C7),
+                    },
+                    {
+                      'title': '520 Diamonds',
+                      'subtitle': '1,500 PKR Winner Pool (1/1)',
+                      'sharePkr': 1500,
+                      'memberTier': 1,
+                      'accent': const Color(0xFF10B981),
+                    },
+                  ];
 
         return Container(
           width: double.infinity,
@@ -7127,15 +7309,15 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: goldColor.withOpacity(0.14),
+                      color: headerBadgeColor.withOpacity(0.14),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: goldColor.withOpacity(0.45),
+                        color: headerBadgeColor.withOpacity(0.45),
                       ),
                     ),
                     child: Icon(
                       Icons.emoji_events_rounded,
-                      color: goldColor,
+                      color: headerBadgeColor,
                       size: 18,
                     ),
                   ),
@@ -7145,7 +7327,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Game Rewards (UC & Diamonds)',
+                          'Tournament Winner Rewards',
                           style: TextStyle(
                             color: ThemeService.textPrimary,
                             fontWeight: FontWeight.w900,
@@ -7154,7 +7336,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'PUBG Mobile • Free Fire • 1,500 PKR Scale',
+                          'Free Fire (Diamonds) • PUBG Mobile (UC) • +25 Pts/Win',
                           style: TextStyle(
                             color: ThemeService.textSecondary,
                             fontWeight: FontWeight.w700,
@@ -7170,16 +7352,22 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: greenColor.withOpacity(0.16),
+                      color: headerBadgeColor.withOpacity(0.16),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
-                        color: greenColor.withOpacity(0.6),
+                        color: headerBadgeColor.withOpacity(0.6),
                       ),
                     ),
                     child: Text(
-                      '$teamPoints PTS • ${teamWins}W',
+                      isClaimedTournInSelectedGame
+                          ? (isDeliveredTournInSelectedGame
+                              ? 'DELIVERED ✅'
+                              : 'CLAIMED ✓')
+                          : (canClaimTournInSelectedGame
+                              ? 'CLAIM READY'
+                              : '$teamPoints PTS • ${teamWins}W'),
                       style: TextStyle(
-                        color: greenColor,
+                        color: headerBadgeColor,
                         fontWeight: FontWeight.w900,
                         fontSize: 10,
                         letterSpacing: 0.3,
@@ -7190,9 +7378,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               ),
               const SizedBox(height: 10),
               Text(
-                primaryTeam == null
-                    ? 'Winning an official tournament awards +25 Leaderboard Points per win (0 G-Coins) and unlocks a 1,500 PKR scale pool for PUBG Mobile (660 UC) or Free Fire (520 Diamonds). Join or create a team to compete!'
-                    : 'Weekly #1 & Tournament Win rewards for ${primaryTeam.name} [${primaryTeam.tag}] are calculated on the 1,500 PKR scale (660 UC or 520 Diamonds split equally per member). Tournament wins award +25 Leaderboard Points (0 G-Coins).',
+                isClaimedTournInSelectedGame
+                    ? 'Your $_selectedTournamentGameTab tournament share (${NumberFormat('#,###').format(activeTournSharePkr)} PKR) has been claimed. Other unclaimed teammates can still claim their share independently.'
+                    : (canClaimTournInSelectedGame
+                        ? 'Your $_selectedTournamentGameTab tournament win proof is approved (+25 Pts)! Tap your matching ${NumberFormat('#,###').format(activeTournSharePkr)} PKR share tier card below to claim your reward.'
+                        : (primaryTeam == null
+                            ? 'Winning an official tournament awards +25 Leaderboard Points per win (0 G-Coins) and unlocks your member share tier on the 1,500 PKR pool for Free Fire (520 Diamonds) or PUBG Mobile (660 UC).'
+                            : 'Tournament Win rewards for ${primaryTeam.name} [${primaryTeam.tag}] unlock on your matching member share tier (${NumberFormat('#,###').format(activeTournSharePkr)} PKR share) once admin approves your tournament win proof (+25 Pts).')),
                 style: TextStyle(
                   color: ThemeService.textSecondary,
                   fontSize: 11.5,
@@ -7200,222 +7392,78 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   height: 1.35,
                 ),
               ),
-              if (activeTournRewardState != null) ...[
-                const SizedBox(height: 12),
-                Builder(
-                  builder: (context) {
-                    final bool canClaimTourn =
-                        activeTournRewardState['canClaim'] == true;
-                    final bool isDeliveredTourn =
-                        activeTournRewardState['isDelivered'] == true;
-                    final TeamModel? tournTeam =
-                        activeTournRewardState['team'] as TeamModel?;
-                    final Map<String, dynamic>? tournClaimRow =
-                        (activeTournRewardState['unclaimedClaim'] ??
-                                activeTournRewardState['submittedClaim'])
-                            as Map<String, dynamic>?;
-                    final String shareLbl =
-                        (activeTournRewardState['shareLabel'] ?? '')
-                            .toString()
-                            .split('(')
-                            .first
-                            .trim();
-                    final String rewardDetailText =
-                        ((tournClaimRow?['reward_label'] ?? '')
-                                .toString()
-                                .trim()
-                                .isNotEmpty)
-                            ? (tournClaimRow!['reward_label']).toString().trim()
-                            : '$shareLbl • Tournament Victory';
-                    final String tournDeliveryProofUrl =
-                        (tournClaimRow?['proof_image_url'] ?? '')
-                            .toString()
-                            .trim();
-                    final String tournClaimCode =
-                        (tournClaimRow?['claim_code'] ?? '#RW')
-                            .toString()
-                            .trim();
-                    final String tournPlayerUid =
-                        (tournClaimRow?['player_uid'] ?? '')
-                            .toString()
-                            .trim();
-                    return Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: greenColor.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: greenColor.withOpacity(0.55),
-                          width: 1.2,
-                        ),
+              const SizedBox(height: 12),
+              // Clean Game Selector Tabs for Tournament Winner Rewards: Free Fire & PUBG Mobile
+              Row(
+                children: games.map((game) {
+                  final bool isSelected = game == _selectedTournamentGameTab;
+                  final bool isPubgTab = game == 'PUBG Mobile';
+                  final Color tabAccent = isPubgTab
+                      ? const Color(0xFFFFB800)
+                      : const Color(0xFF38BDF8);
+                  return Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        right: game == games.first ? 5 : 0,
+                        left: game == games.last ? 5 : 0,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(11),
+                        onTap: () =>
+                            setState(() => _selectedTournamentGameTab = game),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? tabAccent.withOpacity(0.16)
+                                : ThemeService.cardSecondary,
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: isSelected
+                                  ? tabAccent.withOpacity(0.75)
+                                  : ThemeService.border,
+                              width: 1.15,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(
-                                Icons.emoji_events_rounded,
-                                color: goldColor,
-                                size: 18,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Tournament Winner Reward${tournTeam != null ? ' • ${tournTeam.name}' : ''}',
-                                      style: TextStyle(
-                                        color: ThemeService.textPrimary,
-                                        fontWeight: FontWeight.w900,
-                                        fontSize: 12.8,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      rewardDetailText,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: greenColor,
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 11.2,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (canClaimTourn && tournTeam != null)
-                                ElevatedButton.icon(
-                                  onPressed: () {
-                                    CoinWalletScreen
-                                        .openWinnerTeamMemberClaimDialog(
-                                      context: context,
-                                      activeTeam: tournTeam,
-                                      userId: cleanUid,
-                                      specificUnclaimedClaim:
-                                          activeTournRewardState[
-                                                  'unclaimedClaim']
-                                              as Map<String, dynamic>?,
-                                      isTournamentReward: true,
-                                      tournamentWeekKey:
-                                          (activeTournRewardState['weekKey'] ??
-                                                  '')
-                                              .toString(),
-                                      onClaimSubmitted: () {
-                                        if (mounted) setState(() {});
-                                      },
-                                    );
-                                  },
-                                  icon: const Icon(
-                                    Icons.redeem_rounded,
-                                    size: 15,
-                                    color: Colors.black,
-                                  ),
-                                  label: const Text(
-                                    'Claim',
-                                    style: TextStyle(
-                                      color: Colors.black,
-                                      fontWeight: FontWeight.w900,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFFFFB800),
-                                    foregroundColor: Colors.black,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 8,
-                                    ),
-                                    minimumSize: const Size(76, 34),
-                                    elevation: 0,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(9),
-                                    ),
-                                  ),
-                                )
-                              else
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: greenColor.withOpacity(0.16),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: greenColor.withOpacity(0.5),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    isDeliveredTourn ? 'Delivered ✅' : 'Claimed ✓',
-                                    style: TextStyle(
-                                      color: greenColor,
-                                      fontWeight: FontWeight.w900,
-                                      fontSize: 10.5,
-                                    ),
+                              RewardCurrencyIcon.fromGameOrText(game, size: 15),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  isPubgTab
+                                      ? 'PUBG Mobile (UC)'
+                                      : 'Free Fire (Diamonds)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isSelected
+                                        ? (isDark
+                                            ? Colors.white
+                                            : ThemeService.textPrimary)
+                                        : ThemeService.textSecondary,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 11.5,
                                   ),
                                 ),
+                              ),
                             ],
                           ),
-                          if (tournDeliveryProofUrl.isNotEmpty) ...[
-                            const SizedBox(height: 10),
-                            _buildDeliveryProofThumbnail(
-                              imageUrl: tournDeliveryProofUrl,
-                              claimCode: tournClaimCode,
-                              playerUid: tournPlayerUid,
-                            ),
-                          ],
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ] else if (primaryTeam == null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: goldColor.withOpacity(0.11),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: goldColor.withOpacity(0.45),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.lock_outline_rounded,
-                        size: 15,
-                        color: goldColor,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Join or create a team and win a tournament (+25 Pts) to unlock 1,500 PKR scale PUBG UC & Free Fire Diamonds.',
-                          style: TextStyle(
-                            color: goldColor,
-                            fontSize: 11.2,
-                            fontWeight: FontWeight.w800,
-                            height: 1.3,
-                          ),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 14),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
               Column(
                 children: [
                   for (int rowIndex = 0;
-                      rowIndex < rewardCards.length;
+                      rowIndex < tournamentTierBoxes.length;
                       rowIndex += 2) ...[
                     if (rowIndex > 0) const SizedBox(height: 10),
                     IntrinsicHeight(
@@ -7423,102 +7471,106 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           for (int col = 0;
-                              col < 2 && (rowIndex + col) < rewardCards.length;
+                              col < 2 &&
+                                  (rowIndex + col) < tournamentTierBoxes.length;
                               col++) ...[
                             if (col > 0) const SizedBox(width: 10),
                             Expanded(
                               child: Builder(
                                 builder: (context) {
-                                  final card = rewardCards[rowIndex + col];
-                                  final String game = card['game'] as String;
-                                  final String title = card['title'] as String;
+                                  final box =
+                                      tournamentTierBoxes[rowIndex + col];
+                                  final String title = box['title'] as String;
                                   final String subtitle =
-                                      card['subtitle'] as String;
-                                  final Color accent = card['accent'] as Color;
-                                  final bool isTournament =
-                                      card['isTournament'] as bool;
-                                  final Map<String, dynamic> st =
-                                      card['state'] as Map<String, dynamic>;
-                                  final bool isClaimed =
-                                      st['isClaimed'] == true;
-                                  final bool isDelivered =
-                                      st['isDelivered'] == true;
-                                  final bool canClaim = st['canClaim'] == true;
-                                  final String shareLabel =
-                                      (st['shareLabel'] ?? '')
-                                          .toString()
-                                          .split('(')
-                                          .first
-                                          .trim();
-                                  final TeamModel? targetTeam =
-                                      st['team'] as TeamModel?;
+                                      box['subtitle'] as String;
+                                  final int boxSharePkr =
+                                      box['sharePkr'] as int;
+                                  final Color accent = box['accent'] as Color;
+                                  final bool isMatchingShareTier =
+                                      boxSharePkr == activeTournSharePkr;
+                                  final bool canClaimThisTier =
+                                      !isLoadingTeams &&
+                                          canClaimTournInSelectedGame &&
+                                          isMatchingShareTier;
+                                  final bool isThisTierClaimed =
+                                      isClaimedTournInSelectedGame &&
+                                          isMatchingShareTier;
+                                  final Color statusColor = (canClaimThisTier ||
+                                          isThisTierClaimed)
+                                      ? greenColor
+                                      : goldColor;
 
-                                  final Color statusColor =
-                                      (canClaim || isClaimed)
-                                          ? greenColor
-                                          : goldColor;
-
-                                  void handleCardTap() {
-                                    if (isLoadingTeams || isClaimed) return;
-                                    setState(() => _selectedGameTab = game);
-                                    if (isTournament) {
-                                      if (canClaim && targetTeam != null) {
-                                        CoinWalletScreen
-                                            .openWinnerTeamMemberClaimDialog(
-                                          context: context,
-                                          activeTeam: targetTeam,
-                                          userId: cleanUid,
-                                          specificUnclaimedClaim:
-                                              st['unclaimedClaim']
-                                                  as Map<String, dynamic>?,
-                                          isTournamentReward: true,
-                                          tournamentWeekKey:
-                                              (st['weekKey'] ?? '').toString(),
-                                          onClaimSubmitted: () {
-                                            if (mounted) setState(() {});
-                                          },
-                                        );
-                                      } else {
-                                        ScaffoldMessenger.of(context)
-                                          ..hideCurrentSnackBar()
-                                          ..showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                targetTeam == null
-                                                    ? '🏆 Join or create a $game team and win an official tournament (+25 Pts) to unlock 1,500 PKR scale ${game == 'PUBG Mobile' ? 'UC' : 'Diamonds'}.'
-                                                    : '🏆 Win an official $game tournament (+25 Leaderboard Pts • No Coins) to claim your $shareLabel share!',
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                  fontWeight: FontWeight.w800,
-                                                  fontSize: 12.5,
-                                                ),
-                                              ),
-                                              backgroundColor:
-                                                  const Color(0xFF0F172A),
-                                              behavior:
-                                                  SnackBarBehavior.floating,
-                                            ),
-                                          );
-                                      }
-                                    } else {
-                                      final String packTitle =
-                                          (card['packTitle'] ?? '').toString();
-                                      final int packCost =
-                                          (card['packCost'] as int?) ?? 2200;
-                                      _redeemPack(
-                                        game,
-                                        packTitle,
-                                        packCost,
-                                        wallet,
-                                        activeTeams,
+                                  void handleTournTierTap() {
+                                    if (isLoadingTeams || isThisTierClaimed) {
+                                      return;
+                                    }
+                                    if (canClaimThisTier &&
+                                        targetTournTeam != null) {
+                                      CoinWalletScreen
+                                          .openWinnerTeamMemberClaimDialog(
+                                        context: context,
+                                        activeTeam: targetTournTeam,
+                                        userId: cleanUid,
+                                        specificUnclaimedClaim:
+                                            selectedTournState['unclaimedClaim']
+                                                as Map<String, dynamic>?,
+                                        isTournamentReward: true,
+                                        tournamentWeekKey:
+                                            (selectedTournState['weekKey'] ??
+                                                    '')
+                                                .toString(),
+                                        onClaimSubmitted: () {
+                                          if (mounted) setState(() {});
+                                        },
                                       );
+                                    } else if (canClaimTournInSelectedGame &&
+                                        !isMatchingShareTier) {
+                                      ScaffoldMessenger.of(context)
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              '🏆 Your team\'s active member share is ${NumberFormat('#,###').format(activeTournSharePkr)} PKR. Tap the matching ${NumberFormat('#,###').format(activeTournSharePkr)} PKR Share card to claim!',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                            backgroundColor:
+                                                const Color(0xFF0F172A),
+                                            behavior: SnackBarBehavior.floating,
+                                          ),
+                                        );
+                                    } else {
+                                      ScaffoldMessenger.of(context)
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              targetTournTeam == null
+                                                  ? '🏆 Join or create a $_selectedTournamentGameTab team and win an official tournament (+25 Pts) to unlock 1,500 PKR scale ${_selectedTournamentGameTab == 'PUBG Mobile' ? 'UC' : 'Diamonds'}.'
+                                                  : '🏆 Win an official $_selectedTournamentGameTab tournament (+25 Leaderboard Pts • No Coins) and get proof approved to claim your $title share!',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                            backgroundColor:
+                                                const Color(0xFF0F172A),
+                                            behavior: SnackBarBehavior.floating,
+                                          ),
+                                        );
                                     }
                                   }
 
                                   return Material(
                                     color: Colors.transparent,
                                     child: InkWell(
-                                      onTap: isClaimed ? null : handleCardTap,
+                                      onTap: isThisTierClaimed
+                                          ? null
+                                          : handleTournTierTap,
                                       borderRadius: BorderRadius.circular(14),
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(
@@ -7530,7 +7582,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                           borderRadius:
                                               BorderRadius.circular(14),
                                           border: Border.all(
-                                            color: (canClaim || isClaimed)
+                                            color: (canClaimThisTier ||
+                                                    isThisTierClaimed)
                                                 ? GamerTheme.neonGreen
                                                     .withOpacity(0.5)
                                                 : accent.withOpacity(0.42),
@@ -7565,7 +7618,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                   child: Center(
                                                     child: RewardCurrencyIcon
                                                         .fromGameOrText(
-                                                      game,
+                                                      _selectedTournamentGameTab,
                                                       size: 17,
                                                     ),
                                                   ),
@@ -7584,7 +7637,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                         style: TextStyle(
                                                           color: ThemeService
                                                               .textPrimary,
-                                                          fontSize: 12.2,
+                                                          fontSize: 12.8,
                                                           fontWeight:
                                                               FontWeight.w900,
                                                           height: 1.2,
@@ -7611,20 +7664,23 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                             ),
                                             const SizedBox(height: 10),
                                             IgnorePointer(
-                                              ignoring: isClaimed,
+                                              ignoring: isThisTierClaimed,
                                               child: ClipRRect(
                                                 borderRadius:
                                                     BorderRadius.circular(8),
                                                 child: ImageFiltered(
                                                   imageFilter: ImageFilter.blur(
-                                                    sigmaX:
-                                                        isClaimed ? 1.5 : 0.0,
-                                                    sigmaY:
-                                                        isClaimed ? 1.5 : 0.0,
+                                                    sigmaX: isThisTierClaimed
+                                                        ? 1.5
+                                                        : 0.0,
+                                                    sigmaY: isThisTierClaimed
+                                                        ? 1.5
+                                                        : 0.0,
                                                   ),
                                                   child: Opacity(
-                                                    opacity:
-                                                        isClaimed ? 0.48 : 1.0,
+                                                    opacity: isThisTierClaimed
+                                                        ? 0.48
+                                                        : 1.0,
                                                     child: Container(
                                                       width: double.infinity,
                                                       padding: const EdgeInsets
@@ -7633,7 +7689,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                         vertical: 5,
                                                       ),
                                                       decoration: BoxDecoration(
-                                                        color: canClaim
+                                                        color: canClaimThisTier
                                                             ? GamerTheme
                                                                 .neonGreen
                                                             : statusColor
@@ -7643,12 +7699,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                             BorderRadius
                                                                 .circular(8),
                                                         border: Border.all(
-                                                          color: canClaim
-                                                              ? GamerTheme
-                                                                  .neonGreen
-                                                              : statusColor
-                                                                  .withOpacity(
-                                                                      0.42),
+                                                          color:
+                                                              canClaimThisTier
+                                                                  ? GamerTheme
+                                                                      .neonGreen
+                                                                  : statusColor
+                                                                      .withOpacity(
+                                                                          0.42),
                                                         ),
                                                       ),
                                                       child: Row(
@@ -7657,42 +7714,39 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                                 .center,
                                                         children: [
                                                           Icon(
-                                                            isClaimed
-                                                                ? (isDelivered
+                                                            isThisTierClaimed
+                                                                ? (isDeliveredTournInSelectedGame
                                                                     ? Icons
                                                                         .verified_rounded
                                                                     : Icons
                                                                         .check_circle_rounded)
-                                                                : (canClaim
+                                                                : (canClaimThisTier
                                                                     ? Icons
                                                                         .redeem_rounded
-                                                                    : (isTournament
-                                                                        ? Icons
-                                                                            .emoji_events_rounded
-                                                                        : Icons
-                                                                            .lock_clock_rounded)),
+                                                                    : Icons
+                                                                        .emoji_events_rounded),
                                                             size: 11.5,
-                                                            color: canClaim
-                                                                ? Colors.black
-                                                                : statusColor,
+                                                            color:
+                                                                canClaimThisTier
+                                                                    ? Colors
+                                                                        .black
+                                                                    : statusColor,
                                                           ),
                                                           const SizedBox(
                                                               width: 4),
                                                           Flexible(
                                                             child: Text(
-                                                              isClaimed
-                                                                  ? (isDelivered
+                                                              isThisTierClaimed
+                                                                  ? (isDeliveredTournInSelectedGame
                                                                       ? 'Delivered'
                                                                       : 'Claimed (4h)')
-                                                                  : (canClaim
-                                                                      ? 'Claim $shareLabel'
-                                                                      : (isTournament
-                                                                          ? 'Win (+25 Pts)'
-                                                                          : 'Rank #1 Pool')),
+                                                                  : (canClaimThisTier
+                                                                      ? 'Claim $title'
+                                                                      : 'Win (+25 Pts)'),
                                                               maxLines: 1,
                                                               softWrap: true,
                                                               style: TextStyle(
-                                                                color: canClaim
+                                                                color: canClaimThisTier
                                                                     ? Colors
                                                                         .black
                                                                     : statusColor,

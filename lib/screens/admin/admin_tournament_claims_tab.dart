@@ -1,0 +1,1258 @@
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../services/supabase_service.dart';
+import '../../services/team_service.dart';
+import '../../services/theme_service.dart';
+import '../../services/notification_service.dart';
+import '../coin_wallet_screen.dart';
+
+class AdminTournamentClaimsTab extends StatefulWidget {
+  const AdminTournamentClaimsTab({super.key});
+
+  @override
+  State<AdminTournamentClaimsTab> createState() =>
+      _AdminTournamentClaimsTabState();
+}
+
+class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
+  bool _isLoading = true;
+  List<Map<String, dynamic>> _claims = [];
+  String _selectedGameTab = 'Free Fire'; // 'Free Fire', 'PUBG Mobile', 'Other Games', 'All Games'
+  String _statusFilter = 'All'; // 'All', 'Pending', 'Delivered', 'Rejected'
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
+  final Map<String, bool> _busyClaims = {};
+
+  SupabaseClient get _client => SupabaseService.client;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadClaims();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  static String _classifyGameCategory(String rawGameName) {
+    final String lower = rawGameName.trim().toLowerCase();
+    if (lower.contains('free fire') ||
+        lower == 'ff' ||
+        lower.contains('freefire')) {
+      return 'Free Fire';
+    }
+    if (lower.contains('pubg') || lower.contains('bgmi')) {
+      return 'PUBG Mobile';
+    }
+    return 'Other Games';
+  }
+
+  static String _resolveProofImageUrl(Map<String, dynamic> row) {
+    final List<String> keys = [
+      'proof_image_url',
+      'delivery_proof_url',
+      'proof_url',
+      'win_proof_url',
+      'image_url',
+    ];
+    for (final k in keys) {
+      final String val = (row[k] ?? '').toString().trim();
+      if (val.isNotEmpty &&
+          val.toLowerCase() != 'null' &&
+          (val.startsWith('http://') ||
+              val.startsWith('https://') ||
+              val.startsWith('data:image/'))) {
+        return val;
+      }
+    }
+    return '';
+  }
+
+  Future<void> _loadClaims() async {
+    if (mounted) {
+      setState(() => _isLoading = true);
+    }
+    try {
+      final List<Map<String, dynamic>> rawRows = [];
+      try {
+        final res = await _client
+            .from('reward_claims')
+            .select()
+            .order('created_at', ascending: false);
+        rawRows.addAll(
+          (res as List)
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList(),
+        );
+      } catch (e) {
+        debugPrint('Error loading reward_claims: $e');
+      }
+
+      final Map<String, Map<String, dynamic>> merged = {};
+      void addClaim(Map<String, dynamic> c) {
+        final String wk = (c['week_key'] ?? '').toString().trim();
+        final String pUid =
+            (c['player_uid'] ?? '').toString().trim().toUpperCase();
+        if (wk.toLowerCase().startsWith('tourn_proof_') ||
+            pUid == 'WIN_PROOF') {
+          return;
+        }
+        if (!TeamService.isRedeemedOrSubmittedClaim(c)) {
+          return;
+        }
+        final String id = (c['id'] ?? '').toString().trim();
+        final String code = (c['claim_code'] ?? '').toString().trim();
+        final String uid = (c['user_id'] ?? '').toString().trim();
+        final String gm = (c['game_name'] ?? '').toString().trim();
+        final String key = id.isNotEmpty
+            ? 'id:$id'
+            : (code.isNotEmpty ? 'code:$code' : 'u:$uid|w:$wk|g:$gm');
+        merged[key] = c;
+      }
+
+      for (final c in SupabaseService.cachedRewardClaims) {
+        addClaim(c);
+      }
+      for (final c in rawRows) {
+        addClaim(c);
+      }
+
+      final List<Map<String, dynamic>> list = merged.values.toList();
+      list.sort((a, b) {
+        final String aCreated = (a['created_at'] ?? '').toString();
+        final String bCreated = (b['created_at'] ?? '').toString();
+        return bCreated.compareTo(aCreated);
+      });
+
+      if (mounted) {
+        setState(() {
+          _claims = list;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  List<Map<String, dynamic>> _filteredClaimsForGame(String gameTab) {
+    return _claims.where((c) {
+      final String gameName = (c['game_name'] ?? 'Free Fire').toString();
+      final String cat = _classifyGameCategory(gameName);
+      if (gameTab != 'All Games' && cat != gameTab) {
+        return false;
+      }
+
+      final String status =
+          (c['status'] ?? 'pending').toString().trim().toLowerCase();
+      if (_statusFilter == 'Pending' &&
+          status != 'pending' &&
+          status != 'processing') {
+        return false;
+      }
+      if (_statusFilter == 'Delivered' &&
+          status != 'delivered' &&
+          status != 'completed') {
+        return false;
+      }
+      if (_statusFilter == 'Rejected' && status != 'rejected') {
+        return false;
+      }
+
+      if (_searchQuery.trim().isNotEmpty) {
+        final String q = _searchQuery.trim().toLowerCase();
+        final String code = (c['claim_code'] ?? '').toString().toLowerCase();
+        final String team = (c['team_name'] ?? '').toString().toLowerCase();
+        final String uid = (c['player_uid'] ?? '').toString().toLowerCase();
+        final String ign = (c['player_ign'] ?? '').toString().toLowerCase();
+        final String game = (c['game_name'] ?? '').toString().toLowerCase();
+        if (!code.contains(q) &&
+            !team.contains(q) &&
+            !uid.contains(q) &&
+            !ign.contains(q) &&
+            !game.contains(q)) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+  }
+
+  int _countForGameTab(String gameTab) {
+    if (gameTab == 'All Games') return _claims.length;
+    return _claims.where((c) {
+      final String gameName = (c['game_name'] ?? 'Free Fire').toString();
+      return _classifyGameCategory(gameName) == gameTab;
+    }).length;
+  }
+
+  Future<String?> _pickAndUploadDeliveryProofBytes({
+    required String claimCodeOrId,
+  }) async {
+    final ImagePicker picker = ImagePicker();
+    final XFile? picked = await picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 85,
+    );
+    if (picked == null) return null;
+
+    final Uint8List bytes = await picked.readAsBytes();
+    final String ext = picked.name.contains('.')
+        ? picked.name.split('.').last.toLowerCase()
+        : 'jpg';
+    final String safeKey =
+        claimCodeOrId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    final String path =
+        'delivery_proof_${safeKey}_${DateTime.now().millisecondsSinceEpoch}.$ext';
+
+    String publicUrl = '';
+    for (final bucket in const [
+      'reward-proofs',
+      'tournament-proofs',
+      'post-images',
+      'avatars',
+    ]) {
+      try {
+        await _client.storage.from(bucket).uploadBinary(
+              path,
+              bytes,
+              fileOptions:
+                  FileOptions(upsert: true, contentType: 'image/$ext'),
+            );
+        publicUrl = _client.storage.from(bucket).getPublicUrl(path);
+        if (publicUrl.isNotEmpty) break;
+      } catch (_) {}
+    }
+    return publicUrl.isNotEmpty ? publicUrl : null;
+  }
+
+  Future<void> _uploadProofAndMarkDelivered(Map<String, dynamic> claim) async {
+    final String claimId = (claim['id'] ?? '').toString().trim();
+    final String claimCode = (claim['claim_code'] ?? '').toString().trim();
+    final String busyKey = claimId.isNotEmpty ? claimId : claimCode;
+    if (busyKey.isEmpty) return;
+
+    setState(() => _busyClaims[busyKey] = true);
+    try {
+      final String? uploadedUrl = await _pickAndUploadDeliveryProofBytes(
+        claimCodeOrId: busyKey,
+      );
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
+        if (mounted) setState(() => _busyClaims.remove(busyKey));
+        return;
+      }
+
+      await _applyClaimStatusAndProof(
+        claim: claim,
+        newStatus: 'delivered',
+        proofUrl: uploadedUrl,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to upload delivery proof: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busyClaims.remove(busyKey));
+      }
+    }
+  }
+
+  Future<void> _applyClaimStatusAndProof({
+    required Map<String, dynamic> claim,
+    required String newStatus,
+    String? proofUrl,
+  }) async {
+    final String claimId = (claim['id'] ?? '').toString().trim();
+    final String claimCode = (claim['claim_code'] ?? '').toString().trim();
+    final String userId = (claim['user_id'] ?? '').toString().trim();
+    final String rewardLabel =
+        (claim['reward_label'] ?? 'Game Reward').toString().trim();
+    final String gameName =
+        (claim['game_name'] ?? 'Free Fire').toString().trim();
+
+    final Map<String, dynamic> payload = {
+      'status': newStatus,
+      if (proofUrl != null && proofUrl.trim().isNotEmpty)
+        'proof_image_url': proofUrl.trim(),
+      if (newStatus == 'delivered')
+        'delivered_at': DateTime.now().toIso8601String(),
+    };
+
+    try {
+      if (claimId.isNotEmpty) {
+        await _client.from('reward_claims').update(payload).eq('id', claimId);
+      } else if (claimCode.isNotEmpty) {
+        await _client
+            .from('reward_claims')
+            .update(payload)
+            .eq('claim_code', claimCode);
+      }
+    } catch (_) {
+      final Map<String, dynamic> fallbackPayload = {
+        'status': newStatus,
+        if (proofUrl != null && proofUrl.trim().isNotEmpty)
+          'proof_image_url': proofUrl.trim(),
+      };
+      if (claimId.isNotEmpty) {
+        await _client
+            .from('reward_claims')
+            .update(fallbackPayload)
+            .eq('id', claimId);
+      } else if (claimCode.isNotEmpty) {
+        await _client
+            .from('reward_claims')
+            .update(fallbackPayload)
+            .eq('claim_code', claimCode);
+      }
+    }
+
+    // Update in-memory cache immediately so Profile -> Giveaway Reward updates live
+    for (int i = 0; i < SupabaseService.cachedRewardClaims.length; i++) {
+      final c = SupabaseService.cachedRewardClaims[i];
+      final String cId = (c['id'] ?? '').toString().trim();
+      final String cCode = (c['claim_code'] ?? '').toString().trim();
+      if ((claimId.isNotEmpty && cId == claimId) ||
+          (claimCode.isNotEmpty && cCode == claimCode)) {
+        SupabaseService.cachedRewardClaims[i] = {
+          ...c,
+          'status': newStatus,
+          if (proofUrl != null && proofUrl.trim().isNotEmpty)
+            'proof_image_url': proofUrl.trim(),
+        };
+      }
+    }
+
+    if (userId.isNotEmpty && newStatus == 'delivered') {
+      try {
+        await NotificationService().createNotification(
+          userId: userId,
+          title: '🎁 Giveaway Reward Delivered!',
+          body:
+              'Your $gameName reward ($rewardLabel) has been delivered! Check your Profile -> Giveaway Reward for delivery proof.',
+          type: 'reward_delivered',
+        );
+      } catch (_) {}
+    }
+
+    await _loadClaims();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            newStatus == 'delivered'
+                ? 'Marked as Delivered${(proofUrl != null && proofUrl.isNotEmpty) ? " with Delivery Proof ✅" : " ✅"}'
+                : 'Claim status updated to ${newStatus.toUpperCase()}',
+          ),
+          backgroundColor: newStatus == 'delivered'
+              ? const Color(0xFF10B981)
+              : Colors.orangeAccent,
+        ),
+      );
+    }
+  }
+
+  Future<void> _openMarkDeliveredDialog(Map<String, dynamic> claim) async {
+    final String existingProof = _resolveProofImageUrl(claim);
+    String uploadedProofUrl = existingProof;
+    bool isUploadingProof = false;
+    bool isSaving = false;
+
+    final String claimId = (claim['id'] ?? '').toString().trim();
+    final String claimCode = (claim['claim_code'] ?? '').toString().trim();
+    final String busyKey = claimId.isNotEmpty ? claimId : claimCode;
+    final String teamName =
+        (claim['team_name'] ?? 'Winning Team').toString().trim();
+    final String gameName =
+        (claim['game_name'] ?? 'Free Fire').toString().trim();
+    final int sharePkr =
+        int.tryParse((claim['share_pkr'] ?? '375').toString()) ?? 375;
+    final String rewardLabel =
+        (claim['reward_label'] ?? '').toString().trim().isNotEmpty
+            ? (claim['reward_label'] ?? '').toString().trim()
+            : CoinWalletScreen.getConsistentRewardLabelForShare(
+                gameName,
+                sharePkr,
+              );
+    final String playerUid = (claim['player_uid'] ?? '-').toString().trim();
+    final String playerIgn = (claim['player_ign'] ?? '-').toString().trim();
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) {
+        final bool isDark = ThemeService.isDarkMode;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              backgroundColor:
+                  isDark ? const Color(0xFF141923) : Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: const Color(0xFF10B981).withOpacity(0.5),
+                ),
+              ),
+              title: Row(
+                children: [
+                  const Icon(
+                    Icons.verified_rounded,
+                    color: Color(0xFF10B981),
+                    size: 22,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Mark Reward Delivered',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 16,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$gameName • $rewardLabel ($sharePkr PKR)',
+                      style: const TextStyle(
+                        color: Color(0xFF10B981),
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Team: $teamName${claimCode.isNotEmpty ? " • $claimCode" : ""}',
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Player UID: $playerUid • IGN: $playerIgn',
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Delivery Proof Image (Shown in Winner Profile -> Giveaway Reward):',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    if (uploadedProofUrl.isNotEmpty) ...[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.network(
+                          uploadedProofUrl,
+                          height: 150,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Container(
+                            height: 90,
+                            alignment: Alignment.center,
+                            color: Colors.black12,
+                            child: const Text('Delivery proof uploaded ✅'),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF38BDF8),
+                          side: const BorderSide(color: Color(0xFF38BDF8)),
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onPressed: isUploadingProof || isSaving
+                            ? null
+                            : () async {
+                                setDialogState(() => isUploadingProof = true);
+                                try {
+                                  final String? url =
+                                      await _pickAndUploadDeliveryProofBytes(
+                                    claimCodeOrId:
+                                        busyKey.isNotEmpty ? busyKey : 'claim',
+                                  );
+                                  if (url != null && url.isNotEmpty) {
+                                    setDialogState(
+                                      () => uploadedProofUrl = url,
+                                    );
+                                  }
+                                } finally {
+                                  setDialogState(
+                                    () => isUploadingProof = false,
+                                  );
+                                }
+                              },
+                        icon: isUploadingProof
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Color(0xFF38BDF8),
+                                ),
+                              )
+                            : const Icon(Icons.upload_file_rounded, size: 18),
+                        label: Text(
+                          uploadedProofUrl.isEmpty
+                              ? 'Upload Delivery Proof Screenshot'
+                              : 'Change Delivery Proof Screenshot',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSaving
+                      ? null
+                      : () => Navigator.of(dialogCtx).pop(),
+                  child: Text(
+                    'Cancel',
+                    style: TextStyle(color: ThemeService.textSecondary),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF10B981),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: isSaving || isUploadingProof
+                      ? null
+                      : () async {
+                          setDialogState(() => isSaving = true);
+                          Navigator.of(dialogCtx).pop();
+                          await _applyClaimStatusAndProof(
+                            claim: claim,
+                            newStatus: 'delivered',
+                            proofUrl: uploadedProofUrl,
+                          );
+                        },
+                  icon: const Icon(Icons.check_circle_rounded, size: 17),
+                  label: const Text(
+                    'Confirm Delivered',
+                    style: TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showFullScreenImage(String imageUrl, String title) {
+    final bool isDark = ThemeService.isDarkMode;
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(14),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF141824) : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFF10B981).withOpacity(0.5),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.verified_rounded,
+                    color: Color(0xFF10B981),
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      color: ThemeService.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(ctx).size.height * 0.68,
+                  ),
+                  child: InteractiveViewer(
+                    child: Image.network(
+                      imageUrl,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDark = ThemeService.isDarkMode;
+    final List<Map<String, dynamic>> filtered =
+        _filteredClaimsForGame(_selectedGameTab);
+
+    final List<Map<String, String>> gameTabs = [
+      {'key': 'Free Fire', 'label': 'Free Fire', 'emoji': '🔥'},
+      {'key': 'PUBG Mobile', 'label': 'PUBG Mobile', 'emoji': '🪖'},
+      {'key': 'Other Games', 'label': 'Other Games', 'emoji': '🎮'},
+      {'key': 'All Games', 'label': 'All Games', 'emoji': '📋'},
+    ];
+
+    return Column(
+      children: [
+        // Game-wise sub-tabs bar
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          decoration: BoxDecoration(
+            color: ThemeService.card,
+            border: Border(
+              bottom: BorderSide(color: ThemeService.border),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.card_giftcard_rounded,
+                    color: Color(0xFF00FF88),
+                    size: 18,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Game-Wise Reward Claims & Delivery Proofs',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _loadClaims,
+                    tooltip: 'Refresh Claims',
+                    icon: const Icon(
+                      Icons.refresh_rounded,
+                      size: 20,
+                      color: Color(0xFF00FF88),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: gameTabs.map((tab) {
+                    final String key = tab['key']!;
+                    final String label = tab['label']!;
+                    final String emoji = tab['emoji']!;
+                    final bool isSelected = _selectedGameTab == key;
+                    final int count = _countForGameTab(key);
+                    final Color activeColor = key == 'Free Fire'
+                        ? const Color(0xFFFF6B00)
+                        : (key == 'PUBG Mobile'
+                            ? const Color(0xFFF59E0B)
+                            : const Color(0xFF00FF88));
+
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          setState(() => _selectedGameTab = key);
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? activeColor.withOpacity(0.18)
+                                : ThemeService.cardSecondary,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSelected
+                                  ? activeColor
+                                  : ThemeService.border,
+                              width: isSelected ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(emoji, style: const TextStyle(fontSize: 13)),
+                              const SizedBox(width: 6),
+                              Text(
+                                '$label ($count)',
+                                style: TextStyle(
+                                  color: isSelected
+                                      ? activeColor
+                                      : ThemeService.textSecondary,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              // Status filter chips + search bar
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: ['All', 'Pending', 'Delivered', 'Rejected']
+                      .map((status) {
+                    final bool selected = _statusFilter == status;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(
+                          status,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 11.5,
+                            color: selected
+                                ? Colors.black
+                                : ThemeService.textSecondary,
+                          ),
+                        ),
+                        selected: selected,
+                        selectedColor: const Color(0xFF00FF88),
+                        backgroundColor: ThemeService.cardSecondary,
+                        onSelected: (_) {
+                          setState(() => _statusFilter = status);
+                        },
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _searchController,
+                onChanged: (v) => setState(() => _searchQuery = v),
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 12.5,
+                ),
+                decoration: InputDecoration(
+                  hintText:
+                      'Search by Claim Code (#RW-...), Team, Game UID, or IGN...',
+                  hintStyle: TextStyle(
+                    color: ThemeService.textSecondary,
+                    fontSize: 12,
+                  ),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 18,
+                    color: ThemeService.textSecondary,
+                  ),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear_rounded, size: 16),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  fillColor: ThemeService.cardSecondary,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Claims list
+        Expanded(
+          child: _isLoading
+              ? const Center(
+                  child: CircularProgressIndicator(color: Color(0xFF00FF88)),
+                )
+              : filtered.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.redeem_rounded,
+                              size: 46,
+                              color:
+                                  ThemeService.textSecondary.withOpacity(0.5),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'No $_selectedGameTab reward claims found',
+                              style: TextStyle(
+                                color: ThemeService.textPrimary,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'When players claim their $_selectedGameTab share from the Redeem cards, their requests will appear here.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: ThemeService.textSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _loadClaims,
+                      child: ListView.builder(
+                        padding: const EdgeInsets.all(12),
+                        itemCount: filtered.length,
+                        itemBuilder: (context, index) {
+                          final claim = filtered[index];
+                          return _buildClaimCard(claim, isDark);
+                        },
+                      ),
+                    ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildClaimCard(Map<String, dynamic> claim, bool isDark) {
+    final String claimId = (claim['id'] ?? '').toString().trim();
+    final String claimCode = (claim['claim_code'] ?? '').toString().trim();
+    final String busyKey = claimId.isNotEmpty ? claimId : claimCode;
+    final bool isBusy = _busyClaims[busyKey] == true;
+
+    final String weekKey = (claim['week_key'] ?? '').toString().trim();
+    final bool isTournamentClaim = weekKey.toLowerCase().startsWith('tourn_');
+    final String gameName =
+        (claim['game_name'] ?? 'Free Fire').toString().trim();
+    final int sharePkr =
+        int.tryParse((claim['share_pkr'] ?? '375').toString()) ?? 375;
+    final String rawRewardLabel =
+        (claim['reward_label'] ?? '').toString().trim();
+    final String rewardLabel = rawRewardLabel.isNotEmpty
+        ? rawRewardLabel
+        : CoinWalletScreen.getConsistentRewardLabelForShare(
+            gameName,
+            sharePkr,
+          );
+    final String teamName =
+        (claim['team_name'] ?? 'Winning Team').toString().trim();
+    final String playerUid = (claim['player_uid'] ?? '').toString().trim();
+    final String playerIgn = (claim['player_ign'] ?? '').toString().trim();
+    final String status =
+        (claim['status'] ?? 'pending').toString().trim().toLowerCase();
+    final bool isDelivered = status == 'delivered' || status == 'completed';
+    final bool isRejected = status == 'rejected';
+    final String deliveryProofUrl = _resolveProofImageUrl(claim);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: ThemeService.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDelivered
+              ? const Color(0xFF10B981).withOpacity(0.55)
+              : (isRejected
+                  ? Colors.redAccent.withOpacity(0.45)
+                  : const Color(0xFFFFD700).withOpacity(0.5)),
+          width: 1.2,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Top header row
+          Row(
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: (isTournamentClaim
+                          ? const Color(0xFFFFD700)
+                          : const Color(0xFF38BDF8))
+                      .withOpacity(0.16),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  isTournamentClaim ? '🏆 Tournament Win' : '👑 Weekly #1',
+                  style: TextStyle(
+                    color: isTournamentClaim
+                        ? const Color(0xFFFFD700)
+                        : const Color(0xFF38BDF8),
+                    fontWeight: FontWeight.w900,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF00FF88).withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  gameName,
+                  style: const TextStyle(
+                    color: Color(0xFF00FF88),
+                    fontWeight: FontWeight.w900,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: (isDelivered
+                          ? const Color(0xFF10B981)
+                          : (isRejected
+                              ? Colors.redAccent
+                              : const Color(0xFFF59E0B)))
+                      .withOpacity(0.18),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  isDelivered
+                      ? 'DELIVERED ✅'
+                      : (isRejected ? 'REJECTED' : 'PENDING'),
+                  style: TextStyle(
+                    color: isDelivered
+                        ? const Color(0xFF10B981)
+                        : (isRejected
+                            ? Colors.redAccent
+                            : const Color(0xFFF59E0B)),
+                    fontWeight: FontWeight.w900,
+                    fontSize: 10,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '$rewardLabel • $sharePkr PKR Share',
+            style: TextStyle(
+              color: ThemeService.textPrimary,
+              fontWeight: FontWeight.w900,
+              fontSize: 14,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            'Team: $teamName${claimCode.isNotEmpty ? " • Claim ID: $claimCode" : ""}',
+            style: TextStyle(
+              color: ThemeService.textSecondary,
+              fontWeight: FontWeight.w700,
+              fontSize: 11.5,
+            ),
+          ),
+          const SizedBox(height: 8),
+          // Player UID & IGN box with copy button
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: ThemeService.cardSecondary,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Game UID: ${playerUid.isNotEmpty ? playerUid : "-"}',
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'In-Game Name (IGN): ${playerIgn.isNotEmpty ? playerIgn : "-"}',
+                        style: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (playerUid.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Copy Game UID',
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: playerUid));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Copied Game UID: $playerUid'),
+                          duration: const Duration(seconds: 1),
+                        ),
+                      );
+                    },
+                    icon: const Icon(
+                      Icons.copy_rounded,
+                      size: 17,
+                      color: Color(0xFF00FF88),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          // Delivery Proof Image preview if uploaded
+          if (deliveryProofUrl.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => _showFullScreenImage(
+                deliveryProofUrl,
+                'Delivery Proof • ${claimCode.isNotEmpty ? claimCode : teamName}',
+              ),
+              child: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981).withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFF10B981).withOpacity(0.45),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.network(
+                        deliveryProofUrl,
+                        width: 52,
+                        height: 52,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => const SizedBox(
+                          width: 52,
+                          height: 52,
+                          child: Icon(
+                            Icons.verified_rounded,
+                            color: Color(0xFF10B981),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Delivery Proof Screenshot Attached ✅',
+                            style: TextStyle(
+                              color: Color(0xFF10B981),
+                              fontWeight: FontWeight.w900,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Visible to winner in Profile -> Giveaway Reward (Tap to zoom)',
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.open_in_full_rounded,
+                      size: 16,
+                      color: Color(0xFF10B981),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          // Action buttons row
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF10B981),
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                ),
+                onPressed: isBusy ? null : () => _openMarkDeliveredDialog(claim),
+                icon: const Icon(Icons.verified_rounded, size: 16),
+                label: Text(
+                  isDelivered
+                      ? 'Delivered (Update Proof)'
+                      : 'Mark Delivered + Proof',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF38BDF8),
+                  side: const BorderSide(color: Color(0xFF38BDF8)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                ),
+                onPressed: isBusy
+                    ? null
+                    : () => _uploadProofAndMarkDelivered(claim),
+                icon: isBusy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Color(0xFF38BDF8),
+                        ),
+                      )
+                    : const Icon(Icons.upload_file_rounded, size: 16),
+                label: Text(
+                  deliveryProofUrl.isEmpty ? 'Upload Proof' : 'Change Proof',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+              if (!isRejected)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.redAccent,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  ),
+                  onPressed: isBusy
+                      ? null
+                      : () => _applyClaimStatusAndProof(
+                            claim: claim,
+                            newStatus: 'rejected',
+                          ),
+                  icon: const Icon(Icons.cancel_outlined, size: 16),
+                  label: const Text(
+                    'Reject',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
