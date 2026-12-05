@@ -3361,13 +3361,23 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                 onPressed: () async {
                   if (selectedTeamId == null) return;
                   try {
-                    await _supabase.rpc('distribute_match_reward', params: {
-                      'p_team_id': selectedTeamId,
-                      'p_total_prize': prizePool,
-                    });
+                    try {
+                      await _supabase.rpc('distribute_match_reward', params: {
+                        'p_team_id': selectedTeamId,
+                        'p_total_prize': prizePool,
+                      });
+                    } catch (_) {}
+
+                    await TeamService().awardTournamentWinner(
+                      tournamentId: tournamentId,
+                      teamId: selectedTeamId!,
+                      prizePool: prizePool,
+                      tournamentTitle: item['title']?.toString() ?? 'Tournament',
+                    );
 
                     await _supabase.from('tournaments').update({
                       'status': 'completed',
+                      'proof_status': 'approved',
                       'winner_team_id': selectedTeamId,
                     }).eq('id', tournamentId);
 
@@ -3377,7 +3387,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Winner Declared & Prize Coins Distributed to Squad Members! 🏆'),
+                          content: Text('Winner Declared & Tournament Rewards Unlocked for Squad Members! 🏆'),
                           backgroundColor: Color(0xFF00FF88),
                         ),
                       );
@@ -3420,6 +3430,32 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
     if (confirm != true) return;
 
     try {
+      // If this tournament was completed/approved with a winner, ensure unclaimed reward_claims rows
+      // are persisted in public.reward_claims before deleting the tournament row from tournaments.
+      final existingTourn = _tournaments.firstWhere(
+        (t) => t['id']?.toString() == id,
+        orElse: () => <String, dynamic>{},
+      );
+      final String tStatus = (existingTourn['status'] ?? '').toString().trim().toLowerCase();
+      final String pStatus = (existingTourn['proof_status'] ?? '').toString().trim().toLowerCase();
+      final String winTid = (existingTourn['winner_team_id'] ??
+              existingTourn['proof_team_id'] ??
+              existingTourn['submitted_team_id'] ??
+              '')
+          .toString()
+          .trim();
+      if ((tStatus == 'completed' || pStatus == 'approved' || pStatus == 'accepted') &&
+          winTid.isNotEmpty) {
+        try {
+          await TeamService().awardTournamentWinner(
+            tournamentId: id,
+            teamId: winTid,
+            prizePool: 1500,
+            tournamentTitle: (existingTourn['title'] ?? 'Tournament').toString(),
+          );
+        } catch (_) {}
+      }
+
       await _supabase.from('tournaments').delete().eq('id', id);
       _loadTournaments();
     } catch (e) {

@@ -2114,7 +2114,6 @@ class TeamService {
       // 5. Provision UC / Diamonds tournament win reward on the 1,500 scale calculation basis (NO coins awarded)
       if (memberIds.isNotEmpty) {
         final int memberCount = memberIds.length.clamp(1, maxTeamMembers);
-        final int equalScaleShare = (tournamentWinRewardScaleBasis / memberCount).floor();
         final String memberRewardLabel = getTournamentUcDiamondsMemberShareLabel(
           game,
           memberCount: memberCount,
@@ -2124,55 +2123,19 @@ class TeamService {
           game,
           rawScaleOrPool: tournamentWinRewardScaleBasis,
         );
-        final String displayGame = matchesGameName(game, 'PUBG Mobile') ? 'PUBG Mobile' : 'Free Fire';
-        final String tournWeekKey = 'tourn_$tournamentId';
         final String teamTag = (teamRow?['tag'] ?? '').toString().trim();
-        final String fullTeamDisplayName = teamTag.isNotEmpty ? '$teamName [$teamTag]' : teamName;
+
+        await ensurePersistentUnclaimedTournamentRewardRecords(
+          tournamentId: tournamentId,
+          tournamentTitle: tournamentTitle,
+          teamId: teamUuid,
+          teamName: teamName,
+          teamTag: teamTag,
+          gameName: game,
+          memberIds: memberIds,
+        );
 
         for (final uid in memberIds) {
-          final String memberUuid = SupabaseService.toUuid(uid);
-          final String deterministicCode =
-              '#TRW-${tournamentId.replaceAll('-', '').toUpperCase().padRight(4, '0').substring(0, 4)}-${memberUuid.substring(0, 4).toUpperCase()}';
-          final Map<String, dynamic> claimPayload = {
-            'claim_code': deterministicCode,
-            'user_id': memberUuid,
-            'username': 'Squad Champion',
-            'team_id': teamUuid,
-            'team_name': fullTeamDisplayName,
-            'game_name': displayGame,
-            'game_uid': 'PENDING_CLAIM',
-            'ign': 'PENDING_CLAIM',
-            'reward_label': '$memberRewardLabel • $tournamentTitle',
-            'share_amount_pkr': equalScaleShare,
-            'pool_amount_pkr': tournamentWinRewardScaleBasis,
-            'member_count': memberCount,
-            'weekly_coins': newPoints,
-            'rank': 1,
-            'week_key': tournWeekKey,
-            'status': 'unclaimed',
-            'created_at': nowIso,
-            'updated_at': nowIso,
-          };
-
-          try {
-            final existingRows = await SupabaseService.client
-                .from('reward_claims')
-                .select('id, status')
-                .eq('user_id', memberUuid)
-                .eq('week_key', tournWeekKey)
-                .limit(1);
-            if (existingRows.isEmpty) {
-              final inserted = await SupabaseService.client
-                  .from('reward_claims')
-                  .insert(claimPayload)
-                  .select()
-                  .maybeSingle();
-              SupabaseService.upsertCachedRewardClaim(inserted ?? claimPayload);
-            }
-          } catch (_) {
-            SupabaseService.upsertCachedRewardClaim(claimPayload);
-          }
-
           try {
             await NotificationService().sendNotification(
               userId: uid,
@@ -2460,13 +2423,12 @@ class TeamService {
           } catch (_) {}
 
           // For each tournament won by this team:
+          final String teamTag = (teamRow['tag'] ?? '').toString().trim();
+          final String teamGame = (teamRow['game'] ?? 'Free Fire').toString();
           for (int i = 0; i < teamTournaments.length; i++) {
             final t = teamTournaments[i];
-            final tId = (t['id'] ?? '').toString();
+            final tId = (t['id'] ?? '').toString().trim();
             final tTitle = (t['title'] ?? 'Championship Tournament').toString();
-            final prizePool = (t['prize_pool'] is num)
-                ? (t['prize_pool'] as num).toInt()
-                : int.tryParse(t['prize_pool']?.toString() ?? '0') ?? 0;
 
             if (tId.isEmpty) continue;
 
@@ -2487,15 +2449,234 @@ class TeamService {
               });
             } catch (_) {}
 
-            // Note: Tournament victories award +25 Leaderboard Points and 1,500-scale UC/Diamonds rewards (no G-Coins distributed).
+            // Ensure persistent unclaimed tournament reward rows exist in public.reward_claims
+            // for all members of this winning team so they can claim even if the tournament row is later deleted.
+            await ensurePersistentUnclaimedTournamentRewardRecords(
+              tournamentId: tId,
+              tournamentTitle: tTitle,
+              teamId: teamUuid,
+              teamName: teamName,
+              teamTag: teamTag,
+              gameName: teamGame,
+              memberIds: memberIds,
+            );
           }
         } catch (e) {
           debugPrint('[TeamService] Error syncing team $rawTeamId: $e');
         }
       }
+
+      // 4. Also check teams that already have wins > 0 (e.g. if their tournament row was deleted earlier by an admin)
+      // and ensure their members have a persistent tournament reward record if they haven't claimed yet.
+      try {
+        final winningTeams = await SupabaseService.client
+            .from('teams')
+            .select()
+            .gt('wins', 0)
+            .limit(50);
+        for (final rawTeam in winningTeams) {
+          final teamRow = Map<String, dynamic>.from(rawTeam);
+          final String rawTid = (teamRow['id'] ?? '').toString().trim();
+          if (rawTid.isEmpty) continue;
+          final String teamUuid = SupabaseService.toUuid(rawTid);
+          final String teamName = (teamRow['name'] ?? 'Team').toString().trim();
+          final String teamTag = (teamRow['tag'] ?? '').toString().trim();
+          final String teamGame = (teamRow['game'] ?? 'Free Fire').toString().trim();
+          final String leaderId =
+              (teamRow['leader_id'] ?? teamRow['leaderId'] ?? '').toString().trim();
+          final int winsCount = (teamRow['wins'] as num?)?.toInt() ?? 1;
+
+          final List<String> memberIds = [];
+          if (leaderId.isNotEmpty) memberIds.add(leaderId);
+          try {
+            final memberRows = await SupabaseService.client
+                .from('team_members')
+                .select('user_id')
+                .or('team_id.eq.$teamUuid,team_id.eq.$rawTid');
+            for (final m in memberRows) {
+              final uid = (m['user_id'] ?? '').toString().trim();
+              if (uid.isNotEmpty && !memberIds.contains(uid)) {
+                memberIds.add(uid);
+              }
+            }
+          } catch (_) {}
+
+          if (memberIds.isNotEmpty) {
+            await ensurePersistentUnclaimedTournamentRewardRecords(
+              tournamentId: '${teamUuid}_w${winsCount > 0 ? winsCount : 1}',
+              tournamentTitle: 'Tournament Championship',
+              teamId: teamUuid,
+              teamName: teamName,
+              teamTag: teamTag,
+              gameName: teamGame,
+              memberIds: memberIds,
+              skipIfAnyTournamentClaimExistsForUser: true,
+            );
+          }
+        }
+      } catch (_) {}
     } catch (e) {
       debugPrint('[TeamService] syncAllTeamsTournamentWins error: $e');
     }
+  }
+
+  /// Ensures a persistent `unclaimed` tournament winner reward record (`week_key = 'tourn_<tournamentId>'`, `status = 'unclaimed'`)
+  /// exists in `public.reward_claims` (and local cache + SharedPreferences) for each member of a winning team.
+  /// Never overwrites an existing redeemed/pending/delivered record, and persists even if the tournament is deleted from `tournaments`.
+  Future<void> ensurePersistentUnclaimedTournamentRewardRecords({
+    required String tournamentId,
+    required String tournamentTitle,
+    required String teamId,
+    required String teamName,
+    String teamTag = '',
+    required String gameName,
+    required List<String> memberIds,
+    bool skipIfAnyTournamentClaimExistsForUser = false,
+  }) async {
+    final String cleanTournId = tournamentId.trim();
+    if (cleanTournId.isEmpty || memberIds.isEmpty) return;
+
+    final String tournWeekKey = cleanTournId.toLowerCase().startsWith('tourn_')
+        ? cleanTournId
+        : 'tourn_$cleanTournId';
+    final String normalizedGame = normalizeGameKey(gameName);
+    final int memberCount = memberIds.length.clamp(1, maxTeamMembers);
+    final int equalScaleShare = (tournamentWinRewardScaleBasis / memberCount).floor();
+    final String memberRewardLabel = getTournamentUcDiamondsMemberShareLabel(
+      gameName,
+      memberCount: memberCount,
+      scaleBasis: tournamentWinRewardScaleBasis,
+    );
+    final String cleanTitle =
+        tournamentTitle.trim().isNotEmpty ? tournamentTitle.trim() : 'Tournament Victory';
+    final String fullTeamDisplayName =
+        teamTag.trim().isNotEmpty ? '$teamName [${teamTag.trim()}]' : teamName;
+
+    final List<Map<String, dynamic>> existingRows = [];
+    try {
+      final rows = await SupabaseService.client
+          .from('reward_claims')
+          .select()
+          .eq('game_name', normalizedGame)
+          .order('created_at', ascending: false)
+          .limit(200);
+      for (final r in rows) {
+        existingRows.add(Map<String, dynamic>.from(r));
+      }
+    } catch (_) {}
+    for (final c in SupabaseService.cachedRewardClaims) {
+      existingRows.add(Map<String, dynamic>.from(c));
+    }
+
+    for (final rawUid in memberIds) {
+      final String cleanUid = rawUid.trim();
+      if (cleanUid.isEmpty) continue;
+      final String cleanUuidLower = SupabaseService.toUuid(cleanUid).toLowerCase();
+
+      Map<String, dynamic>? existingForMember;
+      for (final row in existingRows) {
+        final String rUid = (row['user_id'] ?? '').toString().trim();
+        if (rUid.isEmpty) continue;
+        final bool sameUser = rUid.toLowerCase() == cleanUid.toLowerCase() ||
+            SupabaseService.toUuid(rUid).toLowerCase() == cleanUuidLower;
+        if (!sameUser) continue;
+
+        final String rGame = normalizeGameKey((row['game_name'] ?? '').toString());
+        if (rGame.isNotEmpty && rGame != normalizedGame) continue;
+
+        final String rWeek = (row['week_key'] ?? '').toString().trim();
+        if (!rWeek.toLowerCase().startsWith('tourn_')) continue;
+        final String baseWeek = rWeek.contains('_r') ? rWeek.split('_r').first : rWeek;
+        final String rStatus = (row['status'] ?? '').toString().trim().toLowerCase();
+        if (rStatus == 'rejected') continue;
+
+        if (baseWeek == tournWeekKey || skipIfAnyTournamentClaimExistsForUser) {
+          existingForMember = row;
+          break;
+        }
+      }
+
+      if (existingForMember != null) {
+        SupabaseService.upsertCachedRewardClaim(existingForMember);
+        continue;
+      }
+
+      final String shortTourn = cleanTournId.replaceAll(RegExp(r'[^0-9A-Za-z]'), '').toUpperCase();
+      final String shortUid = cleanUuidLower.replaceAll('-', '').toUpperCase();
+      final String deterministicCode =
+          '#TRW-${shortTourn.length >= 4 ? shortTourn.substring(0, 4) : shortTourn.padRight(4, '0')}-${shortUid.length >= 4 ? shortUid.substring(0, 4) : shortUid.padRight(4, '0')}';
+
+      final Map<String, dynamic> unclaimedPayload = {
+        'claim_code': deterministicCode,
+        'user_id': cleanUid,
+        'team_id': teamId,
+        'team_name': fullTeamDisplayName,
+        'week_key': tournWeekKey,
+        'game_name': normalizedGame,
+        'player_uid': 'UNCLAIMED',
+        'player_ign': '',
+        'reward_label': '$memberRewardLabel • $cleanTitle',
+        'share_amount_pkr': equalScaleShare,
+        'status': 'unclaimed',
+      };
+
+      try {
+        final inserted = await SupabaseService.client
+            .from('reward_claims')
+            .insert(unclaimedPayload)
+            .select();
+        if (inserted.isNotEmpty) {
+          final rowMap = Map<String, dynamic>.from(inserted.first);
+          rowMap['redeemed_at'] = null;
+          SupabaseService.upsertCachedRewardClaim(rowMap);
+          continue;
+        }
+      } catch (_) {}
+
+      SupabaseService.upsertCachedRewardClaim({
+        ...unclaimedPayload,
+        'redeemed_at': null,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    }
+  }
+
+  /// Ensures a winning team (`team.wins > 0`) has persistent unclaimed tournament reward records
+  /// for its active members even if the tournament row was deleted from `tournaments`.
+  Future<void> ensureTeamWinUnclaimedRewardForTeam(
+    TeamModel team, {
+    String? tournamentId,
+    String? tournamentTitle,
+  }) async {
+    if (team.wins <= 0 && team.points < 25 && (tournamentId == null || tournamentId.trim().isEmpty)) {
+      return;
+    }
+    final List<String> memberIds = <String>[];
+    if (team.leaderId.trim().isNotEmpty) {
+      memberIds.add(team.leaderId.trim());
+    }
+    for (final m in team.cappedMembers) {
+      final cleanM = m.trim();
+      if (cleanM.isNotEmpty && !memberIds.contains(cleanM)) {
+        memberIds.add(cleanM);
+      }
+    }
+    if (memberIds.isEmpty) return;
+
+    final String effectiveTournId = (tournamentId != null && tournamentId.trim().isNotEmpty)
+        ? tournamentId.trim()
+        : '${SupabaseService.toUuid(team.id)}_w${team.wins > 0 ? team.wins : 1}';
+    await ensurePersistentUnclaimedTournamentRewardRecords(
+      tournamentId: effectiveTournId,
+      tournamentTitle: tournamentTitle ?? 'Tournament Championship',
+      teamId: SupabaseService.toUuid(team.id),
+      teamName: team.name,
+      teamTag: team.tag,
+      gameName: team.game,
+      memberIds: memberIds,
+      skipIfAnyTournamentClaimExistsForUser:
+          tournamentId == null || tournamentId.trim().isEmpty,
+    );
   }
 
   /// Backward-compatible alias

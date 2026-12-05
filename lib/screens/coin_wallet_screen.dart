@@ -314,6 +314,13 @@ class CoinWalletScreen extends StatefulWidget {
               final String baseWeek = rWeek.split('_r').first.trim();
               final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
               if (isRowTourn != effectiveIsTournament) continue;
+              if (effectiveIsTournament &&
+                  explicitTournKey.isNotEmpty &&
+                  rWeek.isNotEmpty &&
+                  rWeek != explicitTournKey &&
+                  !rWeek.startsWith('${explicitTournKey}_')) {
+                continue;
+              }
               if (rWeek.isEmpty ||
                   (!redeemedExactWeeks.contains(rWeek) &&
                       !redeemedExactWeeks.contains(baseWeek))) {
@@ -522,7 +529,11 @@ class CoinWalletScreen extends StatefulWidget {
     final String activeTeamCycleWeekKey =
         (teamCycleEval['activeCycleWeekKey'] ?? '').toString().trim();
     final bool isClaimEligible = effectiveIsTournament
-        ? (targetUnclaimedClaim != null || activeTeam.wins > 0 || activeTeam.points >= 25)
+        ? (isTournamentReward ||
+            explicitTournKey.toLowerCase().startsWith('tourn_') ||
+            targetUnclaimedClaim != null ||
+            activeTeam.wins > 0 ||
+            activeTeam.points >= 25)
         : (targetUnclaimedClaim != null ||
             (teamStats['isClaimEligible'] == true) ||
             hasActiveTeamRewardCycle);
@@ -694,7 +705,9 @@ class CoinWalletScreen extends StatefulWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '🥇 Rank #1 Team: ${activeTeam.name} [${activeTeam.tag}] ($memberCount/${TeamModel.maxMembers} active members)',
+                      effectiveIsTournament
+                          ? '🏆 Winning Team: ${activeTeam.name} [${activeTeam.tag}] ($memberCount/${TeamModel.maxMembers} active members)'
+                          : '🥇 Rank #1 Team: ${activeTeam.name} [${activeTeam.tag}] ($memberCount/${TeamModel.maxMembers} active members)',
                       style: TextStyle(
                         color: goldTextColor,
                         fontWeight: FontWeight.w800,
@@ -712,7 +725,9 @@ class CoinWalletScreen extends StatefulWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      '🏆 Total Team Prize: ${NumberFormat('#,###').format(TeamService.weeklyGameRewardPkr)} PKR (Week: $activeRedeemWeekKey)',
+                      effectiveIsTournament
+                          ? '🏆 Tournament Prize Pool: ${NumberFormat('#,###').format(TeamService.weeklyGameRewardPkr)} PKR Scale (+25 Pts)'
+                          : '🏆 Total Team Prize: ${NumberFormat('#,###').format(TeamService.weeklyGameRewardPkr)} PKR (Week: $activeRedeemWeekKey)',
                       style: TextStyle(
                         color: strongBodyTextColor,
                         fontWeight: FontWeight.w700,
@@ -735,8 +750,8 @@ class CoinWalletScreen extends StatefulWidget {
               const SizedBox(height: 10),
               TextField(
                 controller: uidController,
-                readOnly: true,
-                enableInteractiveSelection: false,
+                readOnly: lockedGameUid.isNotEmpty,
+                enableInteractiveSelection: lockedGameUid.isEmpty,
                 style: TextStyle(
                   color: greenTextColor,
                   fontWeight: FontWeight.w900,
@@ -744,29 +759,40 @@ class CoinWalletScreen extends StatefulWidget {
                 ),
                 decoration: InputDecoration(
                   labelText: '$gameName Player UID',
-                  prefixIcon: Icon(Icons.lock_rounded, color: greenTextColor, size: 18),
-                  suffixIcon: Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Chip(
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      backgroundColor: isDark
-                          ? GamerTheme.neonGreen.withOpacity(0.16)
-                          : const Color(0xFFD1FAE5),
-                      side: BorderSide(
-                        color: isDark ? GamerTheme.neonGreen.withOpacity(0.45) : const Color(0xFF059669),
-                      ),
-                      label: Text(
-                        '🔒 Locked',
-                        style: TextStyle(
-                          color: greenTextColor,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
+                  hintText: lockedGameUid.isEmpty ? 'Enter your $gameName UID' : null,
+                  prefixIcon: Icon(
+                    lockedGameUid.isNotEmpty ? Icons.lock_rounded : Icons.badge_rounded,
+                    color: greenTextColor,
+                    size: 18,
                   ),
-                  helperText: '🔒 Auto-filled from profile • Read-only',
+                  suffixIcon: lockedGameUid.isNotEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Chip(
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: isDark
+                                ? GamerTheme.neonGreen.withOpacity(0.16)
+                                : const Color(0xFFD1FAE5),
+                            side: BorderSide(
+                              color: isDark
+                                  ? GamerTheme.neonGreen.withOpacity(0.45)
+                                  : const Color(0xFF059669),
+                            ),
+                            label: Text(
+                              '🔒 Locked',
+                              style: TextStyle(
+                                color: greenTextColor,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        )
+                      : null,
+                  helperText: lockedGameUid.isNotEmpty
+                      ? '🔒 Auto-filled from profile • Read-only'
+                      : 'Enter your $gameName Player UID to receive your reward',
                   helperMaxLines: 2,
                   helperStyle: TextStyle(
                     color: strongBodyTextColor,
@@ -820,9 +846,21 @@ class CoinWalletScreen extends StatefulWidget {
               style: TextStyle(color: Colors.black, fontWeight: FontWeight.w900),
             ),
             onPressed: () {
+              final enteredUid = lockedGameUid.isNotEmpty
+                  ? lockedGameUid
+                  : uidController.text.trim();
+              if (enteredUid.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Please enter your $gameName Player UID first.'),
+                    backgroundColor: const Color(0xFFFF4655),
+                  ),
+                );
+                return;
+              }
               final enteredIgn = ignController.text.trim();
               Navigator.pop(ctx, {
-                'gameUid': lockedGameUid,
+                'gameUid': enteredUid,
                 'gameIgn': enteredIgn,
               });
             },
@@ -6662,15 +6700,39 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               }
             }
 
-            final int gWins = matchesTeamGame ? (effectiveTeam.wins) : 0;
-            final int gPts = matchesTeamGame
-                ? (effectiveTeam.points > 0
-                    ? effectiveTeam.points
+            TeamModel? resolvedTeam = effectiveTeam;
+            if (resolvedTeam == null && (unclaimedTourn != null || submittedTourn != null)) {
+              final Map<String, dynamic> refClaim = (unclaimedTourn ?? submittedTourn)!;
+              final String cTeamId = (refClaim['team_id'] ?? 'tourn_team').toString().trim();
+              final String cTeamName = (refClaim['team_name'] ?? 'Winning Team').toString().trim();
+              resolvedTeam = TeamModel(
+                id: cTeamId.isNotEmpty ? cTeamId : 'tourn_team',
+                name: cTeamName.isNotEmpty ? cTeamName : 'Winning Team',
+                tag: cTeamName.length >= 3
+                    ? cTeamName.substring(0, 3).toUpperCase()
+                    : 'WIN',
+                game: targetGame,
+                leaderId: cleanUid,
+                leaderName: 'Winner',
+                members: [cleanUid],
+                wins: 1,
+                points: 25,
+                createdAt: DateTime.now(),
+              );
+            }
+
+            final bool effectiveMatchesGame =
+                matchesTeamGame || unclaimedTourn != null || submittedTourn != null;
+            final int gWins =
+                effectiveMatchesGame ? (resolvedTeam?.wins ?? 1) : 0;
+            final int gPts = effectiveMatchesGame
+                ? ((resolvedTeam?.points ?? 0) > 0
+                    ? resolvedTeam!.points
                     : gWins * 25)
                 : 0;
             final String defaultTournWk =
-                (effectiveTeam != null && matchesTeamGame)
-                    ? 'tourn_${effectiveTeam.id}_w${gWins > 0 ? gWins : 1}'
+                (resolvedTeam != null && effectiveMatchesGame)
+                    ? 'tourn_${resolvedTeam.id}_w${gWins > 0 ? gWins : 1}'
                     : 'tourn_win';
             final bool sessionClaimed = TeamService.hasUserClaimedInSession(
               userId: cleanUid,
@@ -6690,20 +6752,31 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             final bool isDelivered =
                 (submittedTourn?['status'] ?? '').toString().toLowerCase() ==
                     'delivered';
-            final bool canClaim = effectiveTeam != null &&
-                matchesTeamGame &&
+            final bool canClaim = resolvedTeam != null &&
+                effectiveMatchesGame &&
                 !isClaimed &&
                 (unclaimedTourn != null || gWins > 0 || gPts >= 25);
 
+            if (effectiveTeam != null &&
+                matchesTeamGame &&
+                effectiveTeam.wins > 0 &&
+                unclaimedTourn == null &&
+                !isClaimed) {
+              unawaited(
+                _teamService.ensureTeamWinUnclaimedRewardForTeam(effectiveTeam),
+              );
+            }
+
             return {
-              'team': effectiveTeam,
-              'matchesTeamGame': matchesTeamGame,
+              'team': resolvedTeam,
+              'matchesTeamGame': effectiveMatchesGame,
               'shareLabel': shareLabel,
               'equalPkrShare': equalPkrShare,
               'isClaimed': isClaimed,
               'isDelivered': isDelivered,
               'canClaim': canClaim,
               'unclaimedClaim': unclaimedTourn,
+              'submittedClaim': submittedTourn,
               'weekKey': unclaimedTourn != null
                   ? (unclaimedTourn['week_key'] ?? '').toString()
                   : defaultTournWk,
@@ -6865,6 +6938,15 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           },
         ];
 
+        final Map<String, dynamic>? activeTournRewardState =
+            (pubgTourn['canClaim'] == true)
+                ? pubgTourn
+                : ((ffTourn['canClaim'] == true)
+                    ? ffTourn
+                    : ((pubgTourn['isClaimed'] == true)
+                        ? pubgTourn
+                        : ((ffTourn['isClaimed'] == true) ? ffTourn : null)));
+
         return Container(
           width: double.infinity,
           padding: const EdgeInsets.all(16),
@@ -6957,7 +7039,160 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   height: 1.35,
                 ),
               ),
-              if (primaryTeam == null) ...[
+              if (activeTournRewardState != null) ...[
+                const SizedBox(height: 12),
+                Builder(
+                  builder: (context) {
+                    final bool canClaimTourn =
+                        activeTournRewardState['canClaim'] == true;
+                    final bool isDeliveredTourn =
+                        activeTournRewardState['isDelivered'] == true;
+                    final TeamModel? tournTeam =
+                        activeTournRewardState['team'] as TeamModel?;
+                    final Map<String, dynamic>? tournClaimRow =
+                        (activeTournRewardState['unclaimedClaim'] ??
+                                activeTournRewardState['submittedClaim'])
+                            as Map<String, dynamic>?;
+                    final String shareLbl =
+                        (activeTournRewardState['shareLabel'] ?? '')
+                            .toString()
+                            .split('(')
+                            .first
+                            .trim();
+                    final String rewardDetailText =
+                        ((tournClaimRow?['reward_label'] ?? '')
+                                .toString()
+                                .trim()
+                                .isNotEmpty)
+                            ? (tournClaimRow!['reward_label']).toString().trim()
+                            : '$shareLbl • Tournament Victory';
+                    return Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: greenColor.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: greenColor.withOpacity(0.55),
+                          width: 1.2,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.emoji_events_rounded,
+                                color: goldColor,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Tournament Winner Reward${tournTeam != null ? ' • ${tournTeam.name}' : ''}',
+                                      style: TextStyle(
+                                        color: ThemeService.textPrimary,
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 12.8,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      rewardDetailText,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: greenColor,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 11.2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (canClaimTourn && tournTeam != null)
+                                ElevatedButton.icon(
+                                  onPressed: () {
+                                    CoinWalletScreen
+                                        .openWinnerTeamMemberClaimDialog(
+                                      context: context,
+                                      activeTeam: tournTeam,
+                                      userId: cleanUid,
+                                      specificUnclaimedClaim:
+                                          activeTournRewardState[
+                                                  'unclaimedClaim']
+                                              as Map<String, dynamic>?,
+                                      isTournamentReward: true,
+                                      tournamentWeekKey:
+                                          (activeTournRewardState['weekKey'] ??
+                                                  '')
+                                              .toString(),
+                                      onClaimSubmitted: () {
+                                        if (mounted) setState(() {});
+                                      },
+                                    );
+                                  },
+                                  icon: const Icon(
+                                    Icons.redeem_rounded,
+                                    size: 15,
+                                    color: Colors.black,
+                                  ),
+                                  label: const Text(
+                                    'Claim',
+                                    style: TextStyle(
+                                      color: Colors.black,
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFFFFB800),
+                                    foregroundColor: Colors.black,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
+                                    minimumSize: const Size(76, 34),
+                                    elevation: 0,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(9),
+                                    ),
+                                  ),
+                                )
+                              else
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: greenColor.withOpacity(0.16),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: greenColor.withOpacity(0.5),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    isDeliveredTourn ? 'Delivered ✅' : 'Claimed ✓',
+                                    style: TextStyle(
+                                      color: greenColor,
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 10.5,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ] else if (primaryTeam == null) ...[
                 const SizedBox(height: 10),
                 Container(
                   width: double.infinity,

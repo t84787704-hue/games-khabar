@@ -56,6 +56,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   bool _isUserRegistered = false;
   String? _myTeamId;
   String? _myTeamName;
+  String? _winnerTeamId;
   String? _winnerTeamName;
   String? _winnerTeamTag;
   List<String> _winnerMemberIds = [];
@@ -254,14 +255,18 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   }
 
   Future<void> _resolveMyTeam() async {
-    final uid = currentUid;
+    _myTeamId = null;
+    _myTeamName = null;
+    final uid = currentUid.trim();
     if (uid.isEmpty) return;
+    final uidUuid = SupabaseService.toUuid(uid);
 
     try {
       final leaderTeamRes = await SupabaseService.client
           .from('teams')
           .select('id, name')
-          .eq('leader_id', uid)
+          .or('leader_id.eq.$uid,leader_id.eq.$uidUuid')
+          .limit(1)
           .maybeSingle();
 
       if (leaderTeamRes != null) {
@@ -274,7 +279,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           final capRes = await SupabaseService.client
               .from('teams')
               .select('id, name')
-              .eq('captain_id', uid)
+              .or('captain_id.eq.$uid,captain_id.eq.$uidUuid')
+              .limit(1)
               .maybeSingle();
           if (capRes != null) {
             _myTeamId = capRes['id']?.toString();
@@ -288,12 +294,23 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           final memberRes = await SupabaseService.client
               .from('team_members')
               .select('team_id, teams(name)')
-              .eq('user_id', uid)
+              .or('user_id.eq.$uid,user_id.eq.$uidUuid')
+              .limit(1)
               .maybeSingle();
           if (memberRes != null) {
             _myTeamId = memberRes['team_id']?.toString();
             _myTeamName =
                 (memberRes['teams'] as Map?)?['name']?.toString() ?? _myTeamName;
+          }
+        } catch (_) {}
+      }
+
+      if (_myTeamId == null || _myTeamId!.isEmpty) {
+        try {
+          final cachedMyTeam = await TeamService().getUserTeam(uid);
+          if (cachedMyTeam != null) {
+            _myTeamId = cachedMyTeam.id;
+            _myTeamName = cachedMyTeam.name;
           }
         } catch (_) {}
       }
@@ -459,27 +476,38 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             }
           }
 
-          // Sync existing proof from tournament_registrations if tournament proof_url is empty
+          // Sync existing proof from tournament_registrations only if tournament row has no winner/proof yet
           final regProofUrl = (r['proof_url'] ?? '').toString().trim();
           final regProofStatus =
               (r['proof_status'] ?? '').toString().trim().toLowerCase();
           if (_tournament != null &&
               _isActiveProofStatus(regProofStatus, regProofUrl)) {
+            final curTStatus = (_tournament!['status'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase();
+            final curWinnerTid =
+                (_tournament!['winner_team_id'] ?? '').toString().trim();
             final curTProofUrl =
                 (_tournament!['proof_url'] ?? '').toString().trim();
             final curTProofStatus = (_tournament!['proof_status'] ?? '')
                 .toString()
                 .trim()
                 .toLowerCase();
-            if (!_isActiveProofStatus(curTProofStatus, curTProofUrl)) {
+            final bool isRegApproved =
+                regProofStatus == 'approved' || regProofStatus == 'accepted';
+            if ((curTStatus != 'completed' || isRegApproved) &&
+                curWinnerTid.isEmpty &&
+                !_isActiveProofStatus(curTProofStatus, curTProofUrl)) {
               _tournament!['proof_url'] = regProofUrl;
               _tournament!['proof_status'] =
                   regProofStatus.isEmpty ? 'under_review' : regProofStatus;
               if (rTeam.isNotEmpty) {
                 _tournament!['proof_team_id'] = rTeam;
               }
-              final regTeamName =
-                  (r['teams'] as Map?)?['name']?.toString() ?? _myTeamName;
+              final regTeamName = (r['teams'] as Map?)?['name']?.toString() ??
+                  r['team_name']?.toString() ??
+                  (isMyReg ? _myTeamName : null);
               if (regTeamName != null && regTeamName.isNotEmpty) {
                 _tournament!['proof_team_name'] = regTeamName;
               }
@@ -580,6 +608,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           proofStatus == 'approved' ||
           proofStatus == 'accepted';
 
+      _winnerTeamId = null;
       _winnerTeamName = null;
       _winnerTeamTag = null;
       _winnerLeaderId = null;
@@ -603,21 +632,42 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         if ((winnerTeamId == null || winnerTeamId.isEmpty) &&
             _winnerTeamName != null &&
             _winnerTeamName!.isNotEmpty) {
-          try {
-            final foundTeam = await SupabaseService.client
-                .from('teams')
-                .select('id, name, tag, leader_id')
-                .ilike('name', _winnerTeamName!)
-                .maybeSingle();
-            if (foundTeam != null) {
-              winnerTeamId = foundTeam['id']?.toString();
-              _winnerTeamName =
-                  foundTeam['name']?.toString() ?? _winnerTeamName;
-              _winnerTeamTag = foundTeam['tag']?.toString();
-              _winnerLeaderId = foundTeam['leader_id']?.toString();
+          // Check registrations first for a matching team name
+          for (final r in _registrations) {
+            final tMap = r['teams'] as Map?;
+            final rName =
+                (tMap?['name'] ?? r['team_name'] ?? '').toString().trim();
+            if (rName.isNotEmpty &&
+                rName.toLowerCase() == _winnerTeamName!.toLowerCase()) {
+              winnerTeamId =
+                  (r['team_id'] ?? tMap?['id'] ?? '').toString().trim();
+              _winnerTeamTag = tMap?['tag']?.toString() ?? _winnerTeamTag;
+              _winnerLeaderId =
+                  (tMap?['leader_id'] ?? r['leader_id'] ?? '').toString().trim();
+              break;
             }
-          } catch (_) {}
+          }
+          if (winnerTeamId == null || winnerTeamId.isEmpty) {
+            try {
+              final foundTeam = await SupabaseService.client
+                  .from('teams')
+                  .select('id, name, tag, leader_id')
+                  .ilike('name', _winnerTeamName!)
+                  .limit(1)
+                  .maybeSingle();
+              if (foundTeam != null) {
+                winnerTeamId = foundTeam['id']?.toString();
+                _winnerTeamName =
+                    foundTeam['name']?.toString() ?? _winnerTeamName;
+                _winnerTeamTag = foundTeam['tag']?.toString();
+                _winnerLeaderId = foundTeam['leader_id']?.toString();
+              }
+            } catch (_) {}
+          }
         }
+
+        _winnerTeamId =
+            (winnerTeamId != null && winnerTeamId.isNotEmpty) ? winnerTeamId : null;
 
         if (winnerTeamId != null && winnerTeamId.isNotEmpty) {
           try {
@@ -626,6 +676,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                 .from('teams')
                 .select('name, tag, leader_id')
                 .or('id.eq.$tUuid,id.eq.$winnerTeamId')
+                .limit(1)
                 .maybeSingle();
 
             if (tRes != null) {
@@ -649,8 +700,53 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                 _winnerMemberIds.add(uid);
               }
             }
+
+            final cachedWinTeam = TeamService().getCachedTeam(winnerTeamId);
+            if (cachedWinTeam != null) {
+              if ((_winnerLeaderId == null || _winnerLeaderId!.isEmpty) &&
+                  cachedWinTeam.leaderId.isNotEmpty) {
+                _winnerLeaderId = cachedWinTeam.leaderId;
+              }
+              if (_winnerLeaderId != null &&
+                  _winnerLeaderId!.isNotEmpty &&
+                  !_winnerMemberIds.contains(_winnerLeaderId!)) {
+                _winnerMemberIds.add(_winnerLeaderId!);
+              }
+              for (final mUid in cachedWinTeam.members) {
+                final cleanM = mUid.trim();
+                if (cleanM.isNotEmpty && !_winnerMemberIds.contains(cleanM)) {
+                  _winnerMemberIds.add(cleanM);
+                }
+              }
+            }
           } catch (e) {
             debugPrint('[TournamentDetail] Error loading winner team info: $e');
+          }
+
+          if (_winnerMemberIds.isNotEmpty && tId.isNotEmpty) {
+            final String tournTitle = (_tournament?['title'] ??
+                    _tournament?['name'] ??
+                    'Tournament Championship')
+                .toString()
+                .trim();
+            final String tournGame = (_tournament?['game_name'] ??
+                    _tournament?['game'] ??
+                    'Free Fire')
+                .toString()
+                .trim();
+            unawaited(
+              TeamService()
+                  .ensurePersistentUnclaimedTournamentRewardRecords(
+                    tournamentId: tId,
+                    tournamentTitle: tournTitle,
+                    teamId: SupabaseService.toUuid(winnerTeamId),
+                    teamName: _winnerTeamName ?? 'Winning Team',
+                    teamTag: _winnerTeamTag ?? '',
+                    gameName: tournGame,
+                    memberIds: _winnerMemberIds,
+                  )
+                  .catchError((_) {}),
+            );
           }
 
           if (res != null && rawStatus == 'completed') {
@@ -1026,32 +1122,137 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     return u.isNotEmpty;
   }
 
+  bool _idsMatch(String? a, String? b) {
+    final cleanA = (a ?? '').trim();
+    final cleanB = (b ?? '').trim();
+    if (cleanA.isEmpty || cleanB.isEmpty) return false;
+    if (cleanA.toLowerCase() == cleanB.toLowerCase()) return true;
+    return SupabaseService.toUuid(cleanA).toLowerCase() ==
+        SupabaseService.toUuid(cleanB).toLowerCase();
+  }
+
   bool _doesProofBelongToMyTeam(Map<String, dynamic>? tournamentData) {
     if (tournamentData == null) return false;
     final myTid = (_myTeamId ?? '').trim();
     final myTName = (_myTeamName ?? '').trim().toLowerCase();
-    final proofTid = (tournamentData['proof_team_id'] ??
-            tournamentData['submitted_team_id'] ??
-            tournamentData['winner_team_id'] ??
+    final rawStatus =
+        (tournamentData['status'] ?? '').toString().trim().toLowerCase();
+    final rawProofStatus =
+        (tournamentData['proof_status'] ?? '').toString().trim().toLowerCase();
+    final bool isCompletedOrApproved = rawStatus == 'completed' ||
+        rawProofStatus == 'approved' ||
+        rawProofStatus == 'accepted';
+
+    final proofTid = (isCompletedOrApproved
+            ? (tournamentData['winner_team_id'] ??
+                tournamentData['proof_team_id'] ??
+                tournamentData['submitted_team_id'])
+            : (tournamentData['proof_team_id'] ??
+                tournamentData['submitted_team_id'] ??
+                tournamentData['winner_team_id']))
+        ?.toString()
+        .trim() ??
+        '';
+    final proofTName = (isCompletedOrApproved
+            ? (tournamentData['winner_team_name'] ??
+                tournamentData['proof_team_name'])
+            : (tournamentData['proof_team_name'] ??
+                tournamentData['winner_team_name']))
+        ?.toString()
+        .trim()
+        .toLowerCase() ??
+        '';
+
+    if (myTid.isNotEmpty && proofTid.isNotEmpty) {
+      return _idsMatch(myTid, proofTid);
+    }
+    if (myTName.isNotEmpty && proofTName.isNotEmpty) {
+      return myTName == proofTName;
+    }
+    if (currentUid.isNotEmpty &&
+        _winnerMemberIds.any((m) => _idsMatch(m, currentUid))) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _isCurrentUserInWinningTeam(bool isTournamentCompleted) {
+    if (!isTournamentCompleted) return false;
+    final uid = currentUid.trim();
+    if (uid.isEmpty) return false;
+
+    final String winTid = (_winnerTeamId ??
+            _tournament?['winner_team_id'] ??
+            _tournament?['proof_team_id'] ??
+            _tournament?['submitted_team_id'] ??
             '')
         .toString()
         .trim();
-    final proofTName = (tournamentData['proof_team_name'] ??
-            tournamentData['winner_team_name'] ??
+    final String winTName = (_winnerTeamName ??
+            _tournament?['winner_team_name'] ??
+            _tournament?['proof_team_name'] ??
             '')
         .toString()
         .trim()
         .toLowerCase();
 
-    if (myTid.isNotEmpty && proofTid.isNotEmpty && myTid == proofTid) {
+    if (winTid.isEmpty &&
+        winTName.isEmpty &&
+        (_winnerLeaderId == null || _winnerLeaderId!.trim().isEmpty) &&
+        _winnerMemberIds.isEmpty) {
+      return false;
+    }
+
+    // 1. Direct check against resolved winning team leader or active members list
+    if (_winnerLeaderId != null && _idsMatch(_winnerLeaderId, uid)) {
       return true;
     }
-    if (myTName.isNotEmpty && proofTName.isNotEmpty && myTName == proofTName) {
+    if (_winnerMemberIds.any((m) => _idsMatch(m, uid))) {
       return true;
     }
-    if (currentUid.isNotEmpty && _winnerMemberIds.contains(currentUid)) {
-      return true;
+
+    // 2. Check cached winning team roster in TeamService
+    if (winTid.isNotEmpty) {
+      final cachedWinTeam = TeamService().getCachedTeam(winTid);
+      if (cachedWinTeam != null) {
+        if (_idsMatch(cachedWinTeam.leaderId, uid) ||
+            cachedWinTeam.members.any((m) => _idsMatch(m, uid))) {
+          return true;
+        }
+      }
     }
+
+    // 3. Check if the user's active team matches the winning team (and reject if the user belongs to a different losing team)
+    final String myTid = (_myTeamId ?? '').trim();
+    final String myTName = (_myTeamName ?? '').trim().toLowerCase();
+
+    if (winTid.isNotEmpty && myTid.isNotEmpty) {
+      return _idsMatch(myTid, winTid);
+    }
+    if (winTName.isNotEmpty && myTName.isNotEmpty) {
+      return myTName == winTName;
+    }
+
+    // 4. Fallback only when team membership rows were not yet loaded: check registrations for the winning team
+    for (final r in _registrations) {
+      final rLeader = (r['leader_id'] ?? r['user_id'] ?? '').toString().trim();
+      if (!_idsMatch(rLeader, uid)) continue;
+      final rTid = (r['team_id'] ?? '').toString().trim();
+      final rTName = ((r['teams'] as Map?)?['name'] ?? r['team_name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (winTid.isNotEmpty && rTid.isNotEmpty && _idsMatch(rTid, winTid)) {
+        return true;
+      }
+      if (winTid.isEmpty &&
+          winTName.isNotEmpty &&
+          rTName.isNotEmpty &&
+          rTName == winTName) {
+        return true;
+      }
+    }
+
     return false;
   }
 
@@ -1607,22 +1808,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             !isTournamentCompleted &&
             !hasProofUploaded;
 
-        // Check if current user is part of winning team
-        final bool isUserInWinningTeam = isTournamentCompleted &&
-            currentUid.isNotEmpty &&
-            (_winnerMemberIds.contains(currentUid) ||
-                (_winnerLeaderId != null && _winnerLeaderId == currentUid) ||
-                isProofFromMyTeam ||
-                (_winnerMemberIds.isEmpty &&
-                    _winnerLeaderId == null &&
-                    _registrations.any((r) =>
-                        (r['leader_id']?.toString() == currentUid ||
-                            r['user_id']?.toString() == currentUid) &&
-                        (r['teams']?['name']
-                                ?.toString()
-                                .toLowerCase()
-                                .trim() ==
-                            _winnerTeamName?.toLowerCase().trim()))));
+        // Check if current user is part of winning team (strictly winning team's leader or active members)
+        final bool isUserInWinningTeam =
+            _isCurrentUserInWinningTeam(isTournamentCompleted);
 
         return Scaffold(
           backgroundColor: bg,
@@ -2652,9 +2840,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                               ),
                                             ),
                                             onPressed: () {
+                                              final String tId =
+                                                  effectiveTournamentId.trim();
                                               final String resolvedTid =
-                                                  (_tournament?['winner_team_id'] ??
-                                                          _tournament?['proof_team_id'] ??
+                                                  (_winnerTeamId ??
+                                                          _tournament?[
+                                                              'winner_team_id'] ??
+                                                          _tournament?[
+                                                              'proof_team_id'] ??
                                                           _myTeamId ??
                                                           '')
                                                       .toString()
@@ -2665,35 +2858,75 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                           .getCachedTeam(
                                                               resolvedTid)
                                                       : null;
+                                              final List<String>
+                                                  effectiveMembers =
+                                                  _winnerMemberIds.isNotEmpty
+                                                      ? _winnerMemberIds
+                                                      : (cachedWinnerTeam !=
+                                                                  null &&
+                                                              cachedWinnerTeam
+                                                                  .members
+                                                                  .isNotEmpty
+                                                          ? cachedWinnerTeam
+                                                              .members
+                                                          : [currentUid]);
                                               final TeamModel activeWinnerTeam =
-                                                  cachedWinnerTeam ??
-                                                      TeamModel(
-                                                        id: resolvedTid.isNotEmpty
-                                                            ? resolvedTid
-                                                            : 'winner_team',
-                                                        name: winnerDisplay,
-                                                        tag: _winnerTeamTag ??
-                                                            'WIN',
-                                                        leaderId: _winnerLeaderId ??
-                                                            currentUid,
-                                                        leaderName:
-                                                            winnerDisplay,
-                                                        game: game.contains(
-                                                                'PUBG')
-                                                            ? 'PUBG Mobile'
-                                                            : 'Free Fire',
-                                                        createdAt:
-                                                            DateTime.now(),
-                                                        members: _winnerMemberIds
-                                                                .isNotEmpty
-                                                            ? _winnerMemberIds
-                                                            : [currentUid],
-                                                      );
+                                                  cachedWinnerTeam != null
+                                                      ? cachedWinnerTeam
+                                                          .copyWith(
+                                                          wins: cachedWinnerTeam
+                                                                      .wins >
+                                                                  0
+                                                              ? cachedWinnerTeam
+                                                                  .wins
+                                                              : 1,
+                                                          points: cachedWinnerTeam
+                                                                      .points >=
+                                                                  25
+                                                              ? cachedWinnerTeam
+                                                                  .points
+                                                              : 25,
+                                                          members:
+                                                              effectiveMembers,
+                                                        )
+                                                      : TeamModel(
+                                                          id: resolvedTid
+                                                                  .isNotEmpty
+                                                              ? resolvedTid
+                                                              : 'winner_team',
+                                                          name: winnerDisplay,
+                                                          tag: _winnerTeamTag ??
+                                                              'WIN',
+                                                          leaderId:
+                                                              _winnerLeaderId ??
+                                                                  currentUid,
+                                                          leaderName:
+                                                              winnerDisplay,
+                                                          game: game
+                                                                  .toUpperCase()
+                                                                  .contains(
+                                                                      'PUBG')
+                                                              ? 'PUBG Mobile'
+                                                              : 'Free Fire',
+                                                          wins: 1,
+                                                          points: 25,
+                                                          createdAt:
+                                                              DateTime.now(),
+                                                          members:
+                                                              effectiveMembers,
+                                                        );
+                                              final String tournClaimKey = tId
+                                                      .isNotEmpty
+                                                  ? 'tourn_$tId'
+                                                  : 'tourn_${activeWinnerTeam.id}_w${activeWinnerTeam.wins > 0 ? activeWinnerTeam.wins : 1}';
                                               CoinWalletScreen
                                                   .openWinnerTeamMemberClaimDialog(
                                                 context: context,
                                                 activeTeam: activeWinnerTeam,
                                                 userId: currentUid,
+                                                isTournamentReward: true,
+                                                tournamentWeekKey:
+                                                    tournClaimKey,
                                                 onClaimSubmitted: () {
                                                   if (mounted) setState(() {});
                                                 },

@@ -175,6 +175,30 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     if (confirm != true) return;
 
     try {
+      final existingTourn = _cachedTournaments.firstWhere(
+        (t) => t['id']?.toString() == id,
+        orElse: () => <String, dynamic>{},
+      );
+      final String tStatus = (existingTourn['status'] ?? '').toString().trim().toLowerCase();
+      final String pStatus = (existingTourn['proof_status'] ?? '').toString().trim().toLowerCase();
+      final String winTid = (existingTourn['winner_team_id'] ??
+              existingTourn['proof_team_id'] ??
+              existingTourn['submitted_team_id'] ??
+              '')
+          .toString()
+          .trim();
+      if ((tStatus == 'completed' || pStatus == 'approved' || pStatus == 'accepted') &&
+          winTid.isNotEmpty) {
+        try {
+          await TeamService().awardTournamentWinner(
+            tournamentId: id,
+            teamId: winTid,
+            prizePool: 1500,
+            tournamentTitle: (existingTourn['title'] ?? 'Tournament').toString(),
+          );
+        } catch (_) {}
+      }
+
       await _runWithNetworkRetry(
         () => SupabaseService.client.from('tournaments').delete().eq('id', id),
       );

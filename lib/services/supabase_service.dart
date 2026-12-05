@@ -1834,8 +1834,48 @@ class SupabaseService {
   static List<Map<String, dynamic>> get cachedTournaments => _cachedTournaments;
   static List<Map<String, dynamic>> get cachedProofHistory => _cachedProofHistory;
   static List<Map<String, dynamic>> get cachedRewardClaims => _cachedRewardClaims;
+  static const String _persistentTournClaimsPrefsKey = 'persistent_tourn_reward_claims_v1';
+  static bool _persistentTournClaimsLoaded = false;
+  static final StreamController<List<Map<String, dynamic>>> _rewardClaimsUpdateController =
+      StreamController<List<Map<String, dynamic>>>.broadcast();
 
-  static void upsertCachedRewardClaim(Map<String, dynamic> claim) {
+  static Future<void> _loadPersistentTournClaimsIfNeeded() async {
+    if (_persistentTournClaimsLoaded) return;
+    _persistentTournClaimsLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawJson = prefs.getString(_persistentTournClaimsPrefsKey);
+      if (rawJson != null && rawJson.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              upsertCachedRewardClaim(
+                Map<String, dynamic>.from(item),
+                persistToPrefs: false,
+              );
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> _savePersistentTournClaims() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final tournClaims = _cachedRewardClaims.where((c) {
+        final wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+        return wk.startsWith('tourn_');
+      }).toList();
+      await prefs.setString(_persistentTournClaimsPrefsKey, jsonEncode(tournClaims));
+    } catch (_) {}
+  }
+
+  static void upsertCachedRewardClaim(
+    Map<String, dynamic> claim, {
+    bool persistToPrefs = true,
+  }) {
     final String id = (claim['id'] ?? '').toString().trim();
     final String code = (claim['claim_code'] ?? '').toString().trim();
     if (id.isEmpty && code.isEmpty) return;
@@ -1845,8 +1885,44 @@ class SupabaseService {
         (normalizedClaim['status'] ?? '').toString().trim().toLowerCase();
     final String rawDeliveredAt =
         (normalizedClaim['delivered_at'] ?? '').toString().trim();
+    final String targetUid =
+        (normalizedClaim['user_id'] ?? '').toString().trim().toLowerCase();
+    final String targetUidUuid =
+        targetUid.isNotEmpty ? toUuid(targetUid).toLowerCase() : '';
+    final String targetGame =
+        (normalizedClaim['game_name'] ?? '').toString().trim().toLowerCase();
+    final String rawWk = (normalizedClaim['week_key'] ?? '').toString().trim();
+    final String baseWk = rawWk.contains('_r') ? rawWk.split('_r').first : rawWk;
 
     final updated = List<Map<String, dynamic>>.from(_cachedRewardClaims);
+
+    // If incoming status is 'unclaimed', do not overwrite or re-insert if this user
+    // already has a redeemed/submitted/delivered claim for the same game + baseWk.
+    if (status == 'unclaimed' && targetUid.isNotEmpty && baseWk.isNotEmpty) {
+      final bool hasExistingRedeemed = updated.any((c) {
+        final String cStatus = (c['status'] ?? '').toString().trim().toLowerCase();
+        if (cStatus.isEmpty || cStatus == 'unclaimed' || cStatus == 'rejected') {
+          return false;
+        }
+        final String cUid = (c['user_id'] ?? '').toString().trim().toLowerCase();
+        if (cUid.isEmpty) return false;
+        final String cUidUuid = toUuid(cUid).toLowerCase();
+        final bool sameUser =
+            cUid == targetUid || (targetUidUuid.isNotEmpty && cUidUuid == targetUidUuid);
+        if (!sameUser) return false;
+        final String cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
+        if (targetGame.isNotEmpty && cGame.isNotEmpty && cGame != targetGame) {
+          return false;
+        }
+        final String cWk = (c['week_key'] ?? '').toString().trim();
+        final String cBaseWk = cWk.contains('_r') ? cWk.split('_r').first : cWk;
+        return cBaseWk == baseWk;
+      });
+      if (hasExistingRedeemed) {
+        return;
+      }
+    }
+
     final int idx = updated.indexWhere((c) {
       final cId = (c['id'] ?? '').toString().trim();
       final cCode = (c['claim_code'] ?? '').toString().trim();
@@ -1876,14 +1952,6 @@ class SupabaseService {
     // 'unclaimed' placeholder rows for the same user + game + base week cycle so the
     // user's claim button immediately stays disabled/blurred and never reverts to active.
     if (status.isNotEmpty && status != 'unclaimed' && status != 'rejected') {
-      final String targetUid = (normalizedClaim['user_id'] ?? '').toString().trim().toLowerCase();
-      final String targetUidUuid =
-          targetUid.isNotEmpty ? toUuid(targetUid).toLowerCase() : '';
-      final String targetGame =
-          (normalizedClaim['game_name'] ?? '').toString().trim().toLowerCase();
-      final String rawWk = (normalizedClaim['week_key'] ?? '').toString().trim();
-      final String baseWk = rawWk.contains('_r') ? rawWk.split('_r').first : rawWk;
-
       if (targetUid.isNotEmpty) {
         updated.removeWhere((c) {
           final String cStatus =
@@ -1912,8 +1980,14 @@ class SupabaseService {
       }
     }
 
-    _cachedRewardClaims = updated;
+    _cachedRewardClaims = _deduplicateRewardClaims(updated);
     _cacheTimestamps.removeWhere((k, _) => k.startsWith('reward_claims'));
+    if (persistToPrefs && rawWk.toLowerCase().startsWith('tourn_')) {
+      unawaited(_savePersistentTournClaims());
+    }
+    if (!_rewardClaimsUpdateController.isClosed) {
+      _rewardClaimsUpdateController.add(_cachedRewardClaims);
+    }
   }
 
   static List<Map<String, dynamic>> _deduplicateRewardClaims(
@@ -1999,15 +2073,23 @@ class SupabaseService {
     int limit = 50,
     bool forceRefresh = false,
   }) async {
+    await _loadPersistentTournClaimsIfNeeded();
     final String cleanUid = (userId ?? '').trim();
+    final String cleanUuid = cleanUid.isNotEmpty ? toUuid(cleanUid) : '';
     final String cacheKey =
         cleanUid.isNotEmpty ? 'reward_claims:$cleanUid' : 'reward_claims:all';
 
+    bool matchesUserId(Map<String, dynamic> c) {
+      if (cleanUid.isEmpty) return true;
+      final String u = (c['user_id'] ?? '').toString().trim();
+      if (u.isEmpty) return false;
+      return u.toLowerCase() == cleanUid.toLowerCase() ||
+          toUuid(u).toLowerCase() == cleanUuid.toLowerCase();
+    }
+
     if (!forceRefresh && _isCacheFresh(cacheKey) && _cachedRewardClaims.isNotEmpty) {
       if (cleanUid.isNotEmpty) {
-        final cachedForUser = _cachedRewardClaims
-            .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
-            .toList();
+        final cachedForUser = _cachedRewardClaims.where(matchesUserId).toList();
         if (cachedForUser.isNotEmpty) return _deduplicateRewardClaims(cachedForUser);
       } else {
         return _deduplicateRewardClaims(_cachedRewardClaims);
@@ -2020,22 +2102,19 @@ class SupabaseService {
         final res = await client
             .from('reward_claims')
             .select()
-            .eq('user_id', cleanUid)
+            .or('user_id.eq.$cleanUid,user_id.eq.$cleanUuid')
             .order('created_at', ascending: false)
             .limit(effectiveLimit)
             .timeout(const Duration(seconds: 8));
         if (res is List) {
           final rawList = res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          final list = _deduplicateRewardClaims(rawList);
-          for (final item in list) {
-            upsertCachedRewardClaim(item);
+          for (final item in rawList) {
+            upsertCachedRewardClaim(item, persistToPrefs: false);
           }
+          unawaited(_savePersistentTournClaims());
           _markCacheFresh(cacheKey);
-          if (list.isNotEmpty) return list;
           return _deduplicateRewardClaims(
-            _cachedRewardClaims
-                .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
-                .toList(),
+            _cachedRewardClaims.where(matchesUserId).toList(),
           );
         }
       } else {
@@ -2052,33 +2131,33 @@ class SupabaseService {
           client
               .from('reward_claims')
               .select()
+              .eq('status', 'unclaimed')
+              .order('created_at', ascending: false)
+              .limit(effectiveLimit)
+              .timeout(const Duration(seconds: 8))
+              .catchError((_) => <dynamic>[]),
+          client
+              .from('reward_claims')
+              .select()
               .order('created_at', ascending: false)
               .limit(effectiveLimit)
               .timeout(const Duration(seconds: 8)),
         ]);
 
-        final Map<String, Map<String, dynamic>> mergedMap = {};
         for (final batch in results) {
           if (batch is List) {
             for (final raw in batch) {
               if (raw is Map) {
-                final item = Map<String, dynamic>.from(raw);
-                final id = (item['id'] ?? '').toString().trim();
-                final code = (item['claim_code'] ?? '').toString().trim();
-                final key = id.isNotEmpty ? id : code;
-                if (key.isNotEmpty) {
-                  mergedMap[key] = item;
-                }
+                upsertCachedRewardClaim(
+                  Map<String, dynamic>.from(raw),
+                  persistToPrefs: false,
+                );
               }
             }
           }
         }
 
-        final list = _deduplicateRewardClaims(mergedMap.values.toList());
-
-        if (list.isNotEmpty || _cachedRewardClaims.isEmpty) {
-          _cachedRewardClaims = list;
-        }
+        unawaited(_savePersistentTournClaims());
         _markCacheFresh(cacheKey);
         return _cachedRewardClaims;
       }
@@ -2093,24 +2172,21 @@ class SupabaseService {
         );
         final fallback = _deduplicateRewardClaims(rawFallback);
         if (fallback.isNotEmpty) {
-          if (cleanUid.isEmpty) {
-            _cachedRewardClaims = fallback;
-          } else {
-            for (final item in fallback) {
-              upsertCachedRewardClaim(item);
-            }
+          for (final item in fallback) {
+            upsertCachedRewardClaim(item, persistToPrefs: false);
           }
+          unawaited(_savePersistentTournClaims());
           _markCacheFresh(cacheKey);
-          return fallback;
+          return cleanUid.isNotEmpty
+              ? _deduplicateRewardClaims(_cachedRewardClaims.where(matchesUserId).toList())
+              : _cachedRewardClaims;
         }
       } catch (_) {}
     }
 
     if (cleanUid.isNotEmpty) {
       return _deduplicateRewardClaims(
-        _cachedRewardClaims
-            .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
-            .toList(),
+        _cachedRewardClaims.where(matchesUserId).toList(),
       );
     }
     return _deduplicateRewardClaims(_cachedRewardClaims);
@@ -2493,29 +2569,58 @@ class SupabaseService {
 
   static Stream<List<Map<String, dynamic>>> getRealtimeRewardClaims({String? userId}) {
     final String cleanUid = (userId ?? '').trim();
-    Stream<List<Map<String, dynamic>>> stream() async* {
-      if (_cachedRewardClaims.isNotEmpty) {
-        if (cleanUid.isEmpty) {
-          yield _cachedRewardClaims;
-        } else {
-          final cachedUserClaims = _cachedRewardClaims
-              .where((c) => (c['user_id'] ?? '').toString().trim() == cleanUid)
-              .toList();
-          if (cachedUserClaims.isNotEmpty) {
-            yield cachedUserClaims;
-          }
-        }
-      }
-      while (true) {
-        final list = await fetchRewardClaims(
-          userId: cleanUid.isEmpty ? null : cleanUid,
-          limit: cleanUid.isEmpty ? 50 : 20,
-        );
-        yield list;
-        await Future.delayed(const Duration(seconds: 60));
-      }
+    final String cleanUuid = cleanUid.isNotEmpty ? toUuid(cleanUid) : '';
+
+    List<Map<String, dynamic>> filterForUser(List<Map<String, dynamic>> source) {
+      if (cleanUid.isEmpty) return source;
+      return source.where((c) {
+        final u = (c['user_id'] ?? '').toString().trim();
+        if (u.isEmpty) return false;
+        return u.toLowerCase() == cleanUid.toLowerCase() ||
+            toUuid(u).toLowerCase() == cleanUuid.toLowerCase();
+      }).toList();
     }
 
-    return stream().asBroadcastStream(onCancel: (sub) => sub.cancel());
+    final controller = StreamController<List<Map<String, dynamic>>>.broadcast();
+    StreamSubscription<List<Map<String, dynamic>>>? updateSub;
+    Timer? pollTimer;
+
+    controller.onListen = () async {
+      await _loadPersistentTournClaimsIfNeeded();
+      if (_cachedRewardClaims.isNotEmpty && !controller.isClosed) {
+        final filtered = filterForUser(_cachedRewardClaims);
+        if (cleanUid.isEmpty || filtered.isNotEmpty) {
+          controller.add(filtered);
+        }
+      }
+
+      updateSub = _rewardClaimsUpdateController.stream.listen((latest) {
+        if (!controller.isClosed) {
+          controller.add(filterForUser(latest));
+        }
+      });
+
+      Future<void> poll() async {
+        final list = await fetchRewardClaims(
+          userId: cleanUid.isEmpty ? null : cleanUid,
+          limit: cleanUid.isEmpty ? 50 : 25,
+        );
+        if (!controller.isClosed) {
+          controller.add(list);
+        }
+      }
+
+      unawaited(poll());
+      pollTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+        unawaited(poll());
+      });
+    };
+
+    controller.onCancel = () {
+      updateSub?.cancel();
+      pollTimer?.cancel();
+    };
+
+    return controller.stream;
   }
 }

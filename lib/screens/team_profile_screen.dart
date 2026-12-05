@@ -3639,6 +3639,50 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                   };
                                 }).toList();
 
+                      // Tournament Win Reward state for current viewer (computed before Tab 0 so it can be shown persistently)
+                      final Map<String, dynamic>? viewerTournamentClaim =
+                          isViewerTeamMember ? findMemberTournamentClaim(viewerUid) : null;
+                      final bool hasViewerUnclaimedTournamentWin =
+                          TeamService.isUnclaimedRewardClaim(viewerTournamentClaim);
+                      final bool hasViewerClaimedTournamentWin =
+                          TeamService.isRedeemedOrSubmittedClaim(viewerTournamentClaim);
+                      final bool isViewerTournamentWinDelivered =
+                          (viewerTournamentClaim?['status'] ?? '')
+                                  .toString()
+                                  .trim()
+                                  .toLowerCase() ==
+                              'delivered';
+                      final String viewerTournWeekKey =
+                          (viewerTournamentClaim?['week_key'] ?? 'tourn_${team.id}')
+                              .toString()
+                              .trim();
+                      final bool hasSessionClaimedTourn = isViewerTeamMember &&
+                          TeamService.hasUserClaimedInSession(
+                            userId: viewerUid,
+                            gameKey: normalizedTeamGameKey,
+                            weekKeys: [viewerTournWeekKey],
+                          );
+                      final bool effectiveViewerClaimedTournament =
+                          hasViewerClaimedTournamentWin || hasSessionClaimedTourn;
+                      final bool canViewerClaimTournamentWin = isViewerTeamMember &&
+                          !effectiveViewerClaimedTournament &&
+                          (hasViewerUnclaimedTournamentWin || team.wins > 0);
+                      final String totalPoolCurrencyLabel =
+                          TeamService.matchesGameName(team.game, 'Free Fire')
+                              ? '520 Free Fire Diamonds'
+                              : '660 PUBG Mobile UC';
+                      final String viewerTournamentDetailLabel =
+                          ((viewerTournamentClaim?['reward_label'] ?? '').toString().trim().isNotEmpty)
+                              ? (viewerTournamentClaim!['reward_label']).toString().trim()
+                              : '$primaryRewardAmount • 1,500 PKR Scale';
+
+                      if (isViewerTeamMember &&
+                          team.wins > 0 &&
+                          viewerTournamentClaim == null &&
+                          !effectiveViewerClaimedTournament) {
+                        unawaited(_teamService.ensureTeamWinUnclaimedRewardForTeam(team));
+                      }
+
                       // ========================================================
                       // LEFT SECTION (TAB 0): STRICTLY TEAM G-COINS
                       // ========================================================
@@ -3646,6 +3690,193 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            // Persistent Tournament Winner Reward Claim Card for Winning Team Members
+                            if (isViewerTeamMember &&
+                                (canViewerClaimTournamentWin ||
+                                    effectiveViewerClaimedTournament)) ...[
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? const Color(0xFF00FF88).withOpacity(0.08)
+                                      : const Color(0xFFECFDF5),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: greenBorder,
+                                    width: 1.2,
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.all(7),
+                                          decoration: BoxDecoration(
+                                            color: goldBg,
+                                            borderRadius: BorderRadius.circular(9),
+                                            border: Border.all(
+                                              color: goldBorder.withOpacity(0.6),
+                                            ),
+                                          ),
+                                          child: Icon(
+                                            Icons.emoji_events_rounded,
+                                            size: 18,
+                                            color: goldText,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'Tournament Winner Reward',
+                                                style: TextStyle(
+                                                  color: textPri,
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 13.5,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                viewerTournamentDetailLabel,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: greenBadgeText,
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 11.2,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: greenBg,
+                                            borderRadius: BorderRadius.circular(16),
+                                            border: Border.all(color: greenBorder),
+                                          ),
+                                          child: Text(
+                                            canViewerClaimTournamentWin
+                                                ? 'Claimable'
+                                                : (isViewerTournamentWinDelivered
+                                                    ? 'Delivered'
+                                                    : 'Claimed'),
+                                            style: TextStyle(
+                                              color: greenBadgeText,
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 10.5,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 10),
+                                    if (canViewerClaimTournamentWin)
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: ElevatedButton.icon(
+                                          onPressed: () => CoinWalletScreen
+                                              .openWinnerTeamMemberClaimDialog(
+                                            context: context,
+                                            activeTeam: team,
+                                            userId: viewerUid,
+                                            specificUnclaimedClaim:
+                                                viewerTournamentClaim,
+                                            isTournamentReward: true,
+                                            tournamentWeekKey: viewerTournWeekKey,
+                                            onClaimSubmitted: () {
+                                              if (mounted) setState(() {});
+                                            },
+                                          ),
+                                          icon: const Icon(
+                                            Icons.emoji_events_rounded,
+                                            size: 17,
+                                            color: Colors.black,
+                                          ),
+                                          label: Text(
+                                            'Claim Tournament Reward ($primaryRewardAmount)',
+                                            textAlign: TextAlign.center,
+                                            style: const TextStyle(
+                                              color: Colors.black,
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 12.2,
+                                            ),
+                                          ),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor:
+                                                const Color(0xFFFFB800),
+                                            foregroundColor: Colors.black,
+                                            iconColor: Colors.black,
+                                            minimumSize:
+                                                const Size(double.infinity, 40),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 9,
+                                            ),
+                                            elevation: 0,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    else
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 8,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: greenBg,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(color: greenBorder),
+                                        ),
+                                        child: Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              isViewerTournamentWinDelivered
+                                                  ? Icons.verified_rounded
+                                                  : Icons.check_circle_rounded,
+                                              size: 16,
+                                              color: greenBadgeText,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Flexible(
+                                              child: Text(
+                                                isViewerTournamentWinDelivered
+                                                    ? 'Tournament Win Reward Delivered ✅'
+                                                    : 'Claimed Tournament Reward (Top-up within 4 hrs)',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  color: greenBadgeText,
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 11.5,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+
                             // Combined Weekly G-Coins & Source Summary Banner
                             Container(
                               padding: const EdgeInsets.all(12),
@@ -3858,39 +4089,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           : ((effectiveTeamClaimUnlocked || isViewerEligibleToRedeem)
                               ? 'Rank #1 prize unlocked for all $memberCount/${TeamModel.maxMembers} team members! Each member claims their own $primaryRewardAmount ($pkrShareText).'
                               : 'Finish Rank #1 on the $displayGameLabel weekly leaderboard to unlock $primaryRewardAmount ($pkrShareText) per member.');
-
-                      // Tournament Win Reward state for current viewer
-                      final Map<String, dynamic>? viewerTournamentClaim =
-                          isViewerTeamMember ? findMemberTournamentClaim(viewerUid) : null;
-                      final bool hasViewerUnclaimedTournamentWin =
-                          TeamService.isUnclaimedRewardClaim(viewerTournamentClaim);
-                      final bool hasViewerClaimedTournamentWin =
-                          TeamService.isRedeemedOrSubmittedClaim(viewerTournamentClaim);
-                      final bool isViewerTournamentWinDelivered =
-                          (viewerTournamentClaim?['status'] ?? '')
-                                  .toString()
-                                  .trim()
-                                  .toLowerCase() ==
-                              'delivered';
-                      final String viewerTournWeekKey =
-                          (viewerTournamentClaim?['week_key'] ?? 'tourn_${team.id}')
-                              .toString()
-                              .trim();
-                      final bool hasSessionClaimedTourn = isViewerTeamMember &&
-                          TeamService.hasUserClaimedInSession(
-                            userId: viewerUid,
-                            gameKey: normalizedTeamGameKey,
-                            weekKeys: [viewerTournWeekKey],
-                          );
-                      final bool effectiveViewerClaimedTournament =
-                          hasViewerClaimedTournamentWin || hasSessionClaimedTourn;
-                      final bool canViewerClaimTournamentWin = isViewerTeamMember &&
-                          !effectiveViewerClaimedTournament &&
-                          (hasViewerUnclaimedTournamentWin || team.wins > 0);
-                      final String totalPoolCurrencyLabel =
-                          TeamService.matchesGameName(team.game, 'Free Fire')
-                              ? '520 Free Fire Diamonds'
-                              : '660 PUBG Mobile UC';
 
                       final bool isPubgTeam =
                           TeamService.matchesGameName(team.game, 'PUBG Mobile');
