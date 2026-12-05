@@ -5887,29 +5887,29 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     final List<Map<String, dynamic>> gridBoxes = _selectedGameTab == 'PUBG Mobile'
         ? [
             {
-              'title': '60 UC',
-              'subtitle': '375 PKR Share (4/4)',
-              'fullTitle': '60 UC (375 PKR Share)',
-              'cost': 600,
+              'title': '165 UC',
+              'subtitle': '375 PKR Equal Share (4/4)',
+              'fullTitle': '165 UC (375 PKR Share)',
+              'cost': 1200,
               'accent': const Color(0xFFFFB800),
             },
             {
-              'title': '165 UC',
-              'subtitle': '375 PKR Equal Share',
-              'fullTitle': '165 UC (375 PKR Equal Share)',
-              'cost': 1200,
+              'title': '180 UC',
+              'subtitle': '500 PKR Share (3/3)',
+              'fullTitle': '180 UC (500 PKR Share)',
+              'cost': 1600,
               'accent': const Color(0xFFF59E0B),
             },
             {
               'title': '325 UC',
-              'subtitle': '750 PKR Share (2/4)',
+              'subtitle': '750 PKR Share (2/2)',
               'fullTitle': '325 UC (750 PKR Share)',
               'cost': 2800,
               'accent': const Color(0xFFD97706),
             },
             {
               'title': '660 UC',
-              'subtitle': '1,500 PKR #1 Pool',
+              'subtitle': '1,500 PKR #1 Pool (1/1)',
               'fullTitle': '660 UC (1,500 PKR #1 Pool)',
               'cost': 5400,
               'accent': const Color(0xFF10B981),
@@ -5917,29 +5917,29 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           ]
         : [
             {
-              'title': '100 Diamonds',
-              'subtitle': '375 PKR Share (4/4)',
-              'fullTitle': '100 Diamonds (375 PKR Share)',
-              'cost': 500,
+              'title': '130 Diamonds',
+              'subtitle': '375 PKR Equal Share (4/4)',
+              'fullTitle': '130 Diamonds (375 PKR Share)',
+              'cost': 650,
               'accent': const Color(0xFF38BDF8),
             },
             {
-              'title': '130 Diamonds',
-              'subtitle': '375 PKR Equal Share',
-              'fullTitle': '130 Diamonds (375 PKR Equal Share)',
-              'cost': 650,
+              'title': '200 Diamonds',
+              'subtitle': '500 PKR Share (3/3)',
+              'fullTitle': '200 Diamonds (500 PKR Share)',
+              'cost': 950,
               'accent': const Color(0xFF0EA5E9),
             },
             {
               'title': '310 Diamonds',
-              'subtitle': '750 PKR Share (2/4)',
+              'subtitle': '750 PKR Share (2/2)',
               'fullTitle': '310 Diamonds (750 PKR Share)',
               'cost': 1400,
               'accent': const Color(0xFF0284C7),
             },
             {
               'title': '520 Diamonds',
-              'subtitle': '1,500 PKR #1 Pool',
+              'subtitle': '1,500 PKR #1 Pool (1/1)',
               'fullTitle': '520 Diamonds (1,500 PKR #1 Pool)',
               'cost': 2200,
               'accent': const Color(0xFF10B981),
@@ -6144,207 +6144,251 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           const SizedBox(height: 10),
           _buildPerGameWeeklyTopTeamCard(_selectedGameTab),
           const SizedBox(height: 12),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: gridBoxes.length,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 10,
-              childAspectRatio: 1.65,
-            ),
-            itemBuilder: (context, index) {
-              final box = gridBoxes[index];
-              final String shortTitle = box['title'] as String;
-              final String shortSubtitle = box['subtitle'] as String;
-              final String fullTitle = box['fullTitle'] as String;
-              final int cost = box['cost'] as int;
-              final Color accentColor = box['accent'] as Color;
-              final bool canRedeem =
-                  !isLoadingTeams && isClaimUnlockedInSelectedGame;
-              final Color pillColor = isLoadingTeams
-                  ? ThemeService.textSecondary
-                  : ((canRedeem ||
-                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
-                      ? greenText
-                      : amberText);
+          Column(
+            children: [
+              for (int rowIndex = 0; rowIndex < gridBoxes.length; rowIndex += 2) ...[
+                if (rowIndex > 0) const SizedBox(height: 10),
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (int col = 0;
+                          col < 2 && (rowIndex + col) < gridBoxes.length;
+                          col++) ...[
+                        if (col > 0) const SizedBox(width: 10),
+                        Expanded(
+                          child: Builder(
+                            builder: (context) {
+                              final box = gridBoxes[rowIndex + col];
+                              final String shortTitle = box['title'] as String;
+                              final String shortSubtitle =
+                                  box['subtitle'] as String;
+                              final String fullTitle =
+                                  box['fullTitle'] as String;
+                              final int cost = box['cost'] as int;
+                              final Color accentColor = box['accent'] as Color;
+                              final bool canRedeem = !isLoadingTeams &&
+                                  isClaimUnlockedInSelectedGame;
+                              final Color pillColor = isLoadingTeams
+                                  ? ThemeService.textSecondary
+                                  : ((canRedeem ||
+                                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                                      ? greenText
+                                      : amberText);
 
-              return Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: (isLoadingTeams ||
-                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
-                      ? null
-                      : () => _redeemPack(
-                            _selectedGameTab,
-                            fullTitle,
-                            cost,
-                            wallet,
-                            activeTeams,
-                          ),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ThemeService.cardSecondary,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: (canRedeem ||
-                                hasCurrentUserClaimedCurrentCycleInSelectedGame)
-                            ? GamerTheme.neonGreen.withOpacity(0.5)
-                            : accentColor.withOpacity(0.42),
-                        width: 1.15,
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 38,
-                              height: 38,
-                              decoration: BoxDecoration(
-                                color: accentColor.withOpacity(0.14),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: accentColor.withOpacity(0.55),
-                                  width: 1.15,
-                                ),
-                              ),
-                              child: Center(
-                                child: RewardCurrencyIcon.fromGameOrText(
-                                  _selectedGameTab,
-                                  size: 20,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    shortTitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: ThemeService.textPrimary,
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w900,
+                              return Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: (isLoadingTeams ||
+                                          hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                                      ? null
+                                      : () => _redeemPack(
+                                            _selectedGameTab,
+                                            fullTitle,
+                                            cost,
+                                            wallet,
+                                            activeTeams,
+                                          ),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 10,
                                     ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    shortSubtitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: ThemeService.textSecondary,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        IgnorePointer(
-                          ignoring:
-                              hasCurrentUserClaimedCurrentCycleInSelectedGame,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: ImageFiltered(
-                              imageFilter: ImageFilter.blur(
-                                sigmaX:
-                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                        ? 1.5
-                                        : 0.0,
-                                sigmaY:
-                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                        ? 1.5
-                                        : 0.0,
-                              ),
-                              child: Opacity(
-                                opacity:
-                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                        ? 0.48
-                                        : 1.0,
-                                child: Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: canRedeem
-                                        ? GamerTheme.neonGreen
-                                        : pillColor.withOpacity(0.13),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: canRedeem
-                                          ? GamerTheme.neonGreen
-                                          : pillColor.withOpacity(0.42),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(
-                                        hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                            ? Icons.check_circle_rounded
-                                            : (canRedeem
-                                                ? Icons.redeem_rounded
-                                                : Icons.lock_clock_rounded),
-                                        size: 11.5,
-                                        color: canRedeem
-                                            ? Colors.black
-                                            : pillColor,
+                                    decoration: BoxDecoration(
+                                      color: ThemeService.cardSecondary,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: (canRedeem ||
+                                                hasCurrentUserClaimedCurrentCycleInSelectedGame)
+                                            ? GamerTheme.neonGreen
+                                                .withOpacity(0.5)
+                                            : accentColor.withOpacity(0.42),
+                                        width: 1.15,
                                       ),
-                                      const SizedBox(width: 4),
-                                      Flexible(
-                                        child: Text(
-                                          isLoadingTeams
-                                              ? 'Checking...'
-                                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
-                                                  ? 'Claimed'
-                                                  : (!hasTeam && !canRedeem
-                                                      ? 'Join #1 Team'
-                                                      : (canRedeem
-                                                          ? 'Claim Reward'
-                                                          : (isRankOneInSelectedGame
-                                                              ? 'Live #1 • Mon'
-                                                              : 'Week End #1')))),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: canRedeem
-                                                ? Colors.black
-                                                : pillColor,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w900,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Container(
+                                              width: 32,
+                                              height: 32,
+                                              decoration: BoxDecoration(
+                                                color: accentColor
+                                                    .withOpacity(0.14),
+                                                borderRadius:
+                                                    BorderRadius.circular(9),
+                                                border: Border.all(
+                                                  color: accentColor
+                                                      .withOpacity(0.55),
+                                                  width: 1.15,
+                                                ),
+                                              ),
+                                              child: Center(
+                                                child: RewardCurrencyIcon
+                                                    .fromGameOrText(
+                                                  _selectedGameTab,
+                                                  size: 17,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    shortTitle,
+                                                    maxLines: 2,
+                                                    softWrap: true,
+                                                    style: TextStyle(
+                                                      color: ThemeService
+                                                          .textPrimary,
+                                                      fontSize: 12.8,
+                                                      fontWeight:
+                                                          FontWeight.w900,
+                                                      height: 1.2,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 3),
+                                                  Text(
+                                                    shortSubtitle,
+                                                    maxLines: 2,
+                                                    softWrap: true,
+                                                    style: TextStyle(
+                                                      color: ThemeService
+                                                          .textSecondary,
+                                                      fontSize: 9.8,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      height: 1.25,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 10),
+                                        IgnorePointer(
+                                          ignoring:
+                                              hasCurrentUserClaimedCurrentCycleInSelectedGame,
+                                          child: ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            child: ImageFiltered(
+                                              imageFilter: ImageFilter.blur(
+                                                sigmaX:
+                                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                        ? 1.5
+                                                        : 0.0,
+                                                sigmaY:
+                                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                        ? 1.5
+                                                        : 0.0,
+                                              ),
+                                              child: Opacity(
+                                                opacity:
+                                                    hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                        ? 0.48
+                                                        : 1.0,
+                                                child: Container(
+                                                  width: double.infinity,
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 5,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: canRedeem
+                                                        ? GamerTheme.neonGreen
+                                                        : pillColor
+                                                            .withOpacity(0.13),
+                                                    borderRadius:
+                                                        BorderRadius.circular(8),
+                                                    border: Border.all(
+                                                      color: canRedeem
+                                                          ? GamerTheme.neonGreen
+                                                          : pillColor
+                                                              .withOpacity(
+                                                                  0.42),
+                                                    ),
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisAlignment:
+                                                        MainAxisAlignment
+                                                            .center,
+                                                    children: [
+                                                      Icon(
+                                                        hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                            ? Icons
+                                                                .check_circle_rounded
+                                                            : (canRedeem
+                                                                ? Icons
+                                                                    .redeem_rounded
+                                                                : Icons
+                                                                    .lock_clock_rounded),
+                                                        size: 11.5,
+                                                        color: canRedeem
+                                                            ? Colors.black
+                                                            : pillColor,
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Flexible(
+                                                        child: Text(
+                                                          isLoadingTeams
+                                                              ? 'Checking...'
+                                                              : (hasCurrentUserClaimedCurrentCycleInSelectedGame
+                                                                  ? 'Claimed'
+                                                                  : (!hasTeam &&
+                                                                          !canRedeem
+                                                                      ? 'Join #1 Team'
+                                                                      : (canRedeem
+                                                                          ? 'Claim Reward'
+                                                                          : (isRankOneInSelectedGame
+                                                                              ? 'Live #1 • Mon'
+                                                                              : 'Week End #1')))),
+                                                          maxLines: 1,
+                                                          softWrap: true,
+                                                          style: TextStyle(
+                                                            color: canRedeem
+                                                                ? Colors.black
+                                                                : pillColor,
+                                                            fontSize: 10.2,
+                                                            fontWeight:
+                                                                FontWeight.w900,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
+                              );
+                            },
                           ),
                         ),
                       ],
-                    ),
+                    ],
                   ),
                 ),
-              );
-            },
+              ],
+            ],
           ),
         ],
       ),
@@ -7066,6 +7110,18 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                 .isNotEmpty)
                             ? (tournClaimRow!['reward_label']).toString().trim()
                             : '$shareLbl • Tournament Victory';
+                    final String tournDeliveryProofUrl =
+                        (tournClaimRow?['proof_image_url'] ?? '')
+                            .toString()
+                            .trim();
+                    final String tournClaimCode =
+                        (tournClaimRow?['claim_code'] ?? '#RW')
+                            .toString()
+                            .trim();
+                    final String tournPlayerUid =
+                        (tournClaimRow?['player_uid'] ?? '')
+                            .toString()
+                            .trim();
                     return Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(12),
@@ -7187,6 +7243,14 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                 ),
                             ],
                           ),
+                          if (tournDeliveryProofUrl.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            _buildDeliveryProofThumbnail(
+                              imageUrl: tournDeliveryProofUrl,
+                              claimCode: tournClaimCode,
+                              playerUid: tournPlayerUid,
+                            ),
+                          ],
                         ],
                       ),
                     );
@@ -7231,248 +7295,318 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 ),
               ],
               const SizedBox(height: 14),
-              GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: rewardCards.length,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                  childAspectRatio: 1.65,
-                ),
-                itemBuilder: (context, index) {
-                  final card = rewardCards[index];
-                  final String game = card['game'] as String;
-                  final String title = card['title'] as String;
-                  final String subtitle = card['subtitle'] as String;
-                  final Color accent = card['accent'] as Color;
-                  final bool isTournament = card['isTournament'] as bool;
-                  final Map<String, dynamic> st =
-                      card['state'] as Map<String, dynamic>;
-                  final bool isClaimed = st['isClaimed'] == true;
-                  final bool isDelivered = st['isDelivered'] == true;
-                  final bool canClaim = st['canClaim'] == true;
-                  final String shareLabel =
-                      (st['shareLabel'] ?? '').toString().split('(').first.trim();
-                  final TeamModel? targetTeam = st['team'] as TeamModel?;
+              Column(
+                children: [
+                  for (int rowIndex = 0;
+                      rowIndex < rewardCards.length;
+                      rowIndex += 2) ...[
+                    if (rowIndex > 0) const SizedBox(height: 10),
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (int col = 0;
+                              col < 2 && (rowIndex + col) < rewardCards.length;
+                              col++) ...[
+                            if (col > 0) const SizedBox(width: 10),
+                            Expanded(
+                              child: Builder(
+                                builder: (context) {
+                                  final card = rewardCards[rowIndex + col];
+                                  final String game = card['game'] as String;
+                                  final String title = card['title'] as String;
+                                  final String subtitle =
+                                      card['subtitle'] as String;
+                                  final Color accent = card['accent'] as Color;
+                                  final bool isTournament =
+                                      card['isTournament'] as bool;
+                                  final Map<String, dynamic> st =
+                                      card['state'] as Map<String, dynamic>;
+                                  final bool isClaimed =
+                                      st['isClaimed'] == true;
+                                  final bool isDelivered =
+                                      st['isDelivered'] == true;
+                                  final bool canClaim = st['canClaim'] == true;
+                                  final String shareLabel =
+                                      (st['shareLabel'] ?? '')
+                                          .toString()
+                                          .split('(')
+                                          .first
+                                          .trim();
+                                  final TeamModel? targetTeam =
+                                      st['team'] as TeamModel?;
 
-                  final Color statusColor = (canClaim || isClaimed)
-                      ? greenColor
-                      : goldColor;
+                                  final Color statusColor =
+                                      (canClaim || isClaimed)
+                                          ? greenColor
+                                          : goldColor;
 
-                  void handleCardTap() {
-                    if (isLoadingTeams || isClaimed) return;
-                    setState(() => _selectedGameTab = game);
-                    if (isTournament) {
-                      if (canClaim && targetTeam != null) {
-                        CoinWalletScreen.openWinnerTeamMemberClaimDialog(
-                          context: context,
-                          activeTeam: targetTeam,
-                          userId: cleanUid,
-                          specificUnclaimedClaim:
-                              st['unclaimedClaim'] as Map<String, dynamic>?,
-                          isTournamentReward: true,
-                          tournamentWeekKey: (st['weekKey'] ?? '').toString(),
-                          onClaimSubmitted: () {
-                            if (mounted) setState(() {});
-                          },
-                        );
-                      } else {
-                        ScaffoldMessenger.of(context)
-                          ..hideCurrentSnackBar()
-                          ..showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                targetTeam == null
-                                    ? '🏆 Join or create a $game team and win an official tournament (+25 Pts) to unlock 1,500 PKR scale ${game == 'PUBG Mobile' ? 'UC' : 'Diamonds'}.'
-                                    : '🏆 Win an official $game tournament (+25 Leaderboard Pts • No Coins) to claim your $shareLabel share!',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 12.5,
-                                ),
-                              ),
-                              backgroundColor: const Color(0xFF0F172A),
-                              behavior: SnackBarBehavior.floating,
-                            ),
-                          );
-                      }
-                    } else {
-                      final String packTitle =
-                          (card['packTitle'] ?? '').toString();
-                      final int packCost = (card['packCost'] as int?) ?? 2200;
-                      _redeemPack(
-                        game,
-                        packTitle,
-                        packCost,
-                        wallet,
-                        activeTeams,
-                      );
-                    }
-                  }
+                                  void handleCardTap() {
+                                    if (isLoadingTeams || isClaimed) return;
+                                    setState(() => _selectedGameTab = game);
+                                    if (isTournament) {
+                                      if (canClaim && targetTeam != null) {
+                                        CoinWalletScreen
+                                            .openWinnerTeamMemberClaimDialog(
+                                          context: context,
+                                          activeTeam: targetTeam,
+                                          userId: cleanUid,
+                                          specificUnclaimedClaim:
+                                              st['unclaimedClaim']
+                                                  as Map<String, dynamic>?,
+                                          isTournamentReward: true,
+                                          tournamentWeekKey:
+                                              (st['weekKey'] ?? '').toString(),
+                                          onClaimSubmitted: () {
+                                            if (mounted) setState(() {});
+                                          },
+                                        );
+                                      } else {
+                                        ScaffoldMessenger.of(context)
+                                          ..hideCurrentSnackBar()
+                                          ..showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                targetTeam == null
+                                                    ? '🏆 Join or create a $game team and win an official tournament (+25 Pts) to unlock 1,500 PKR scale ${game == 'PUBG Mobile' ? 'UC' : 'Diamonds'}.'
+                                                    : '🏆 Win an official $game tournament (+25 Leaderboard Pts • No Coins) to claim your $shareLabel share!',
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 12.5,
+                                                ),
+                                              ),
+                                              backgroundColor:
+                                                  const Color(0xFF0F172A),
+                                              behavior:
+                                                  SnackBarBehavior.floating,
+                                            ),
+                                          );
+                                      }
+                                    } else {
+                                      final String packTitle =
+                                          (card['packTitle'] ?? '').toString();
+                                      final int packCost =
+                                          (card['packCost'] as int?) ?? 2200;
+                                      _redeemPack(
+                                        game,
+                                        packTitle,
+                                        packCost,
+                                        wallet,
+                                        activeTeams,
+                                      );
+                                    }
+                                  }
 
-                  return Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: isClaimed ? null : handleCardTap,
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: ThemeService.cardSecondary,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: (canClaim || isClaimed)
-                                ? GamerTheme.neonGreen.withOpacity(0.5)
-                                : accent.withOpacity(0.42),
-                            width: 1.15,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Row(
-                              children: [
-                                Container(
-                                  width: 38,
-                                  height: 38,
-                                  decoration: BoxDecoration(
-                                    color: accent.withOpacity(0.14),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: accent.withOpacity(0.55),
-                                      width: 1.15,
-                                    ),
-                                  ),
-                                  child: Center(
-                                    child: RewardCurrencyIcon.fromGameOrText(
-                                      game,
-                                      size: 20,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 9),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: ThemeService.textPrimary,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w900,
+                                  return Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      onTap: isClaimed ? null : handleCardTap,
+                                      borderRadius: BorderRadius.circular(14),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 10,
                                         ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        subtitle,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: ThemeService.textSecondary,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            IgnorePointer(
-                              ignoring: isClaimed,
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: ImageFiltered(
-                                  imageFilter: ImageFilter.blur(
-                                    sigmaX: isClaimed ? 1.5 : 0.0,
-                                    sigmaY: isClaimed ? 1.5 : 0.0,
-                                  ),
-                                  child: Opacity(
-                                    opacity: isClaimed ? 0.48 : 1.0,
-                                    child: Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: canClaim
-                                            ? GamerTheme.neonGreen
-                                            : statusColor.withOpacity(0.13),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: canClaim
-                                              ? GamerTheme.neonGreen
-                                              : statusColor.withOpacity(0.42),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        children: [
-                                          Icon(
-                                            isClaimed
-                                                ? (isDelivered
-                                                    ? Icons.verified_rounded
-                                                    : Icons.check_circle_rounded)
-                                                : (canClaim
-                                                    ? Icons.redeem_rounded
-                                                    : (isTournament
-                                                        ? Icons
-                                                            .emoji_events_rounded
-                                                        : Icons
-                                                            .lock_clock_rounded)),
-                                            size: 11.5,
-                                            color: canClaim
-                                                ? Colors.black
-                                                : statusColor,
+                                        decoration: BoxDecoration(
+                                          color: ThemeService.cardSecondary,
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          border: Border.all(
+                                            color: (canClaim || isClaimed)
+                                                ? GamerTheme.neonGreen
+                                                    .withOpacity(0.5)
+                                                : accent.withOpacity(0.42),
+                                            width: 1.15,
                                           ),
-                                          const SizedBox(width: 4),
-                                          Flexible(
-                                            child: Text(
-                                              isClaimed
-                                                  ? (isDelivered
-                                                      ? 'Delivered'
-                                                      : 'Claimed (4h)')
-                                                  : (canClaim
-                                                      ? 'Claim $shareLabel'
-                                                      : (isTournament
-                                                          ? 'Win (+25 Pts)'
-                                                          : 'Rank #1 Pool')),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: canClaim
-                                                    ? Colors.black
-                                                    : statusColor,
-                                                fontSize: 10.5,
-                                                fontWeight: FontWeight.w900,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Container(
+                                                  width: 32,
+                                                  height: 32,
+                                                  decoration: BoxDecoration(
+                                                    color: accent
+                                                        .withOpacity(0.14),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            9),
+                                                    border: Border.all(
+                                                      color: accent
+                                                          .withOpacity(0.55),
+                                                      width: 1.15,
+                                                    ),
+                                                  ),
+                                                  child: Center(
+                                                    child: RewardCurrencyIcon
+                                                        .fromGameOrText(
+                                                      game,
+                                                      size: 17,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        title,
+                                                        maxLines: 2,
+                                                        softWrap: true,
+                                                        style: TextStyle(
+                                                          color: ThemeService
+                                                              .textPrimary,
+                                                          fontSize: 12.2,
+                                                          fontWeight:
+                                                              FontWeight.w900,
+                                                          height: 1.2,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(height: 3),
+                                                      Text(
+                                                        subtitle,
+                                                        maxLines: 2,
+                                                        softWrap: true,
+                                                        style: TextStyle(
+                                                          color: ThemeService
+                                                              .textSecondary,
+                                                          fontSize: 9.8,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          height: 1.25,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 10),
+                                            IgnorePointer(
+                                              ignoring: isClaimed,
+                                              child: ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                child: ImageFiltered(
+                                                  imageFilter: ImageFilter.blur(
+                                                    sigmaX:
+                                                        isClaimed ? 1.5 : 0.0,
+                                                    sigmaY:
+                                                        isClaimed ? 1.5 : 0.0,
+                                                  ),
+                                                  child: Opacity(
+                                                    opacity:
+                                                        isClaimed ? 0.48 : 1.0,
+                                                    child: Container(
+                                                      width: double.infinity,
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 5,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: canClaim
+                                                            ? GamerTheme
+                                                                .neonGreen
+                                                            : statusColor
+                                                                .withOpacity(
+                                                                    0.13),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(8),
+                                                        border: Border.all(
+                                                          color: canClaim
+                                                              ? GamerTheme
+                                                                  .neonGreen
+                                                              : statusColor
+                                                                  .withOpacity(
+                                                                      0.42),
+                                                        ),
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisAlignment:
+                                                            MainAxisAlignment
+                                                                .center,
+                                                        children: [
+                                                          Icon(
+                                                            isClaimed
+                                                                ? (isDelivered
+                                                                    ? Icons
+                                                                        .verified_rounded
+                                                                    : Icons
+                                                                        .check_circle_rounded)
+                                                                : (canClaim
+                                                                    ? Icons
+                                                                        .redeem_rounded
+                                                                    : (isTournament
+                                                                        ? Icons
+                                                                            .emoji_events_rounded
+                                                                        : Icons
+                                                                            .lock_clock_rounded)),
+                                                            size: 11.5,
+                                                            color: canClaim
+                                                                ? Colors.black
+                                                                : statusColor,
+                                                          ),
+                                                          const SizedBox(
+                                                              width: 4),
+                                                          Flexible(
+                                                            child: Text(
+                                                              isClaimed
+                                                                  ? (isDelivered
+                                                                      ? 'Delivered'
+                                                                      : 'Claimed (4h)')
+                                                                  : (canClaim
+                                                                      ? 'Claim $shareLabel'
+                                                                      : (isTournament
+                                                                          ? 'Win (+25 Pts)'
+                                                                          : 'Rank #1 Pool')),
+                                                              maxLines: 1,
+                                                              softWrap: true,
+                                                              style: TextStyle(
+                                                                color: canClaim
+                                                                    ? Colors
+                                                                        .black
+                                                                    : statusColor,
+                                                                fontSize: 10.2,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w900,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
+                                  );
+                                },
                               ),
                             ),
                           ],
-                        ),
+                        ],
                       ),
                     ),
-                  );
-                },
+                  ],
+                ],
               ),
             ],
           ),

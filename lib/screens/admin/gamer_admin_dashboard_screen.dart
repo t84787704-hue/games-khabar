@@ -61,7 +61,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     'Games Management',
     'Rank Verification',
     'Blue Tick Requests',
-    'Redeem Requests / Reward Claims',
+    'Weekly Reward',
     'Top-Up Providers Logos',
     'Reward Claims History',
     'Posts Moderation',

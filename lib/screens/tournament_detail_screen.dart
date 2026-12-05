@@ -2810,129 +2810,266 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       ],
                                       if (isUserInWinningTeam) ...[
                                         const SizedBox(height: 12),
-                                        SizedBox(
-                                          width: double.infinity,
-                                          child: ElevatedButton.icon(
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor:
-                                                  const Color(0xFF00FF88),
-                                              foregroundColor: Colors.black,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                vertical: 12,
-                                              ),
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                              ),
-                                              elevation: 2,
-                                            ),
-                                            icon: const Icon(
-                                              Icons.redeem_rounded,
-                                              size: 18,
-                                              color: Colors.black,
-                                            ),
-                                            label: Text(
-                                              'Claim $ucDiamondsMemberShareLabel (1,500 Scale)',
-                                              style: const TextStyle(
-                                                fontWeight: FontWeight.w900,
-                                                fontSize: 12.5,
-                                              ),
-                                            ),
-                                            onPressed: () {
-                                              final String tId =
-                                                  effectiveTournamentId.trim();
-                                              final String resolvedTid =
-                                                  (_winnerTeamId ??
-                                                          _tournament?[
-                                                              'winner_team_id'] ??
-                                                          _tournament?[
-                                                              'proof_team_id'] ??
-                                                          _myTeamId ??
-                                                          '')
-                                                      .toString()
-                                                      .trim();
-                                              final TeamModel? cachedWinnerTeam =
-                                                  resolvedTid.isNotEmpty
-                                                      ? TeamService()
-                                                          .getCachedTeam(
-                                                              resolvedTid)
-                                                      : null;
-                                              final List<String>
-                                                  effectiveMembers =
-                                                  _winnerMemberIds.isNotEmpty
-                                                      ? _winnerMemberIds
-                                                      : (cachedWinnerTeam !=
-                                                                  null &&
-                                                              cachedWinnerTeam
-                                                                  .members
-                                                                  .isNotEmpty
-                                                          ? cachedWinnerTeam
-                                                              .members
-                                                          : [currentUid]);
-                                              final TeamModel activeWinnerTeam =
-                                                  cachedWinnerTeam != null
-                                                      ? cachedWinnerTeam
-                                                          .copyWith(
-                                                          wins: cachedWinnerTeam
-                                                                      .wins >
-                                                                  0
-                                                              ? cachedWinnerTeam
-                                                                  .wins
-                                                              : 1,
-                                                          points: cachedWinnerTeam
-                                                                      .points >=
-                                                                  25
-                                                              ? cachedWinnerTeam
-                                                                  .points
-                                                              : 25,
-                                                          members:
-                                                              effectiveMembers,
-                                                        )
-                                                      : TeamModel(
-                                                          id: resolvedTid
-                                                                  .isNotEmpty
-                                                              ? resolvedTid
-                                                              : 'winner_team',
-                                                          name: winnerDisplay,
-                                                          tag: _winnerTeamTag ??
-                                                              'WIN',
-                                                          leaderId:
-                                                              _winnerLeaderId ??
-                                                                  currentUid,
-                                                          leaderName:
-                                                              winnerDisplay,
-                                                          game: game
-                                                                  .toUpperCase()
-                                                                  .contains(
-                                                                      'PUBG')
-                                                              ? 'PUBG Mobile'
-                                                              : 'Free Fire',
-                                                          wins: 1,
-                                                          points: 25,
-                                                          createdAt:
-                                                              DateTime.now(),
-                                                          members:
-                                                              effectiveMembers,
+                                        StreamBuilder<List<Map<String, dynamic>>>(
+                                          stream: currentUid.isNotEmpty
+                                              ? SupabaseService.getRealtimeRewardClaims(
+                                                  userId: currentUid,
+                                                )
+                                              : const Stream.empty(),
+                                          initialData: SupabaseService.cachedRewardClaims,
+                                          builder: (context, claimSnap) {
+                                            final List<Map<String, dynamic>> mergedClaims = [
+                                              ...(claimSnap.data ?? const <Map<String, dynamic>>[]),
+                                              ...SupabaseService.cachedRewardClaims,
+                                            ];
+                                            final String tId = effectiveTournamentId.trim();
+                                            final String resolvedTid = (_winnerTeamId ??
+                                                    _tournament?['winner_team_id'] ??
+                                                    _tournament?['proof_team_id'] ??
+                                                    _myTeamId ??
+                                                    '')
+                                                .toString()
+                                                .trim();
+                                            final String viewerLower = currentUid.toLowerCase();
+                                            final String viewerUuidLower = currentUid.isNotEmpty
+                                                ? SupabaseService.toUuid(currentUid).toLowerCase()
+                                                : '';
+
+                                            Map<String, dynamic>? myTournClaim;
+                                            for (final c in mergedClaims) {
+                                              final String cUid = (c['user_id'] ?? '').toString().trim();
+                                              final String cLower = cUid.toLowerCase();
+                                              final String cUuidLower = cUid.isNotEmpty
+                                                  ? SupabaseService.toUuid(cUid).toLowerCase()
+                                                  : '';
+                                              final bool isMe = currentUid.isNotEmpty &&
+                                                  (cUid == currentUid ||
+                                                      cLower == viewerLower ||
+                                                      cUuidLower == viewerUuidLower);
+                                              if (!isMe) continue;
+                                              final String wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+                                              final String rl = (c['reward_label'] ?? '').toString().toLowerCase();
+                                              if (!wk.startsWith('tourn_') && !rl.contains('tournament')) {
+                                                continue;
+                                              }
+                                              if (tId.isNotEmpty && wk == 'tourn_${tId.toLowerCase()}') {
+                                                myTournClaim = c;
+                                                if (TeamService.isRedeemedOrSubmittedClaim(c)) break;
+                                              } else if (myTournClaim == null) {
+                                                final String cTeamId = (c['team_id'] ?? '').toString().trim();
+                                                if (resolvedTid.isEmpty || cTeamId.isEmpty || cTeamId == resolvedTid) {
+                                                  myTournClaim = c;
+                                                }
+                                              }
+                                            }
+
+                                            final bool hasClaimedTourn =
+                                                TeamService.isRedeemedOrSubmittedClaim(myTournClaim);
+                                            final String claimStatus =
+                                                (myTournClaim?['status'] ?? '').toString().trim().toLowerCase();
+                                            final bool isDeliveredTourn =
+                                                claimStatus == 'delivered' || claimStatus == 'completed';
+                                            final String deliveryProofUrl =
+                                                (myTournClaim?['proof_image_url'] ?? '').toString().trim();
+
+                                            return Column(
+                                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                                              children: [
+                                                if (!hasClaimedTourn)
+                                                  SizedBox(
+                                                    width: double.infinity,
+                                                    child: ElevatedButton.icon(
+                                                      style: ElevatedButton.styleFrom(
+                                                        backgroundColor: const Color(0xFF00FF88),
+                                                        foregroundColor: Colors.black,
+                                                        padding: const EdgeInsets.symmetric(
+                                                          vertical: 12,
+                                                        ),
+                                                        shape: RoundedRectangleBorder(
+                                                          borderRadius: BorderRadius.circular(10),
+                                                        ),
+                                                        elevation: 2,
+                                                      ),
+                                                      icon: const Icon(
+                                                        Icons.redeem_rounded,
+                                                        size: 18,
+                                                        color: Colors.black,
+                                                      ),
+                                                      label: Text(
+                                                        'Claim $ucDiamondsMemberShareLabel (1,500 Scale)',
+                                                        style: const TextStyle(
+                                                          fontWeight: FontWeight.w900,
+                                                          fontSize: 12.5,
+                                                        ),
+                                                      ),
+                                                      onPressed: () {
+                                                        final TeamModel? cachedWinnerTeam = resolvedTid.isNotEmpty
+                                                            ? TeamService().getCachedTeam(resolvedTid)
+                                                            : null;
+                                                        final List<String> effectiveMembers = _winnerMemberIds.isNotEmpty
+                                                            ? _winnerMemberIds
+                                                            : (cachedWinnerTeam != null &&
+                                                                    cachedWinnerTeam.members.isNotEmpty
+                                                                ? cachedWinnerTeam.members
+                                                                : [currentUid]);
+                                                        final TeamModel activeWinnerTeam = cachedWinnerTeam != null
+                                                            ? cachedWinnerTeam.copyWith(
+                                                                wins: cachedWinnerTeam.wins > 0
+                                                                    ? cachedWinnerTeam.wins
+                                                                    : 1,
+                                                                points: cachedWinnerTeam.points >= 25
+                                                                    ? cachedWinnerTeam.points
+                                                                    : 25,
+                                                                members: effectiveMembers,
+                                                              )
+                                                            : TeamModel(
+                                                                id: resolvedTid.isNotEmpty
+                                                                    ? resolvedTid
+                                                                    : 'winner_team',
+                                                                name: winnerDisplay,
+                                                                tag: _winnerTeamTag ?? 'WIN',
+                                                                leaderId: _winnerLeaderId ?? currentUid,
+                                                                leaderName: winnerDisplay,
+                                                                game: game.toUpperCase().contains('PUBG')
+                                                                    ? 'PUBG Mobile'
+                                                                    : 'Free Fire',
+                                                                wins: 1,
+                                                                points: 25,
+                                                                createdAt: DateTime.now(),
+                                                                members: effectiveMembers,
+                                                              );
+                                                        final String tournClaimKey = tId.isNotEmpty
+                                                            ? 'tourn_$tId'
+                                                            : 'tourn_${activeWinnerTeam.id}_w${activeWinnerTeam.wins > 0 ? activeWinnerTeam.wins : 1}';
+                                                        CoinWalletScreen.openWinnerTeamMemberClaimDialog(
+                                                          context: context,
+                                                          activeTeam: activeWinnerTeam,
+                                                          userId: currentUid,
+                                                          specificUnclaimedClaim: myTournClaim,
+                                                          isTournamentReward: true,
+                                                          tournamentWeekKey: tournClaimKey,
+                                                          onClaimSubmitted: () {
+                                                            if (mounted) setState(() {});
+                                                          },
                                                         );
-                                              final String tournClaimKey = tId
-                                                      .isNotEmpty
-                                                  ? 'tourn_$tId'
-                                                  : 'tourn_${activeWinnerTeam.id}_w${activeWinnerTeam.wins > 0 ? activeWinnerTeam.wins : 1}';
-                                              CoinWalletScreen
-                                                  .openWinnerTeamMemberClaimDialog(
-                                                context: context,
-                                                activeTeam: activeWinnerTeam,
-                                                userId: currentUid,
-                                                isTournamentReward: true,
-                                                tournamentWeekKey:
-                                                    tournClaimKey,
-                                                onClaimSubmitted: () {
-                                                  if (mounted) setState(() {});
-                                                },
-                                              );
-                                            },
-                                          ),
+                                                      },
+                                                    ),
+                                                  )
+                                                else
+                                                  Container(
+                                                    width: double.infinity,
+                                                    padding: const EdgeInsets.symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 10,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: const Color(0xFF00FF88).withOpacity(0.14),
+                                                      borderRadius: BorderRadius.circular(10),
+                                                      border: Border.all(
+                                                        color: const Color(0xFF00FF88).withOpacity(0.55),
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisAlignment: MainAxisAlignment.center,
+                                                      children: [
+                                                        Icon(
+                                                          isDeliveredTourn
+                                                              ? Icons.verified_rounded
+                                                              : Icons.check_circle_rounded,
+                                                          size: 17,
+                                                          color: const Color(0xFF00FF88),
+                                                        ),
+                                                        const SizedBox(width: 7),
+                                                        Flexible(
+                                                          child: Text(
+                                                            isDeliveredTourn
+                                                                ? 'Tournament Reward Delivered ✅'
+                                                                : 'Tournament Reward Claimed (Pending Delivery)',
+                                                            textAlign: TextAlign.center,
+                                                            style: const TextStyle(
+                                                              color: Color(0xFF00FF88),
+                                                              fontWeight: FontWeight.w900,
+                                                              fontSize: 12,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                if (deliveryProofUrl.isNotEmpty) ...[
+                                                  const SizedBox(height: 10),
+                                                  GestureDetector(
+                                                    onTap: () => _showFullScreenProof(
+                                                      context,
+                                                      deliveryProofUrl,
+                                                    ),
+                                                    child: Container(
+                                                      padding: const EdgeInsets.all(10),
+                                                      decoration: BoxDecoration(
+                                                        color: const Color(0xFF00FF88).withOpacity(0.10),
+                                                        borderRadius: BorderRadius.circular(12),
+                                                        border: Border.all(
+                                                          color: const Color(0xFF00FF88).withOpacity(0.45),
+                                                        ),
+                                                      ),
+                                                      child: Row(
+                                                        children: [
+                                                          ClipRRect(
+                                                            borderRadius: BorderRadius.circular(8),
+                                                            child: Image.network(
+                                                              deliveryProofUrl,
+                                                              width: 56,
+                                                              height: 56,
+                                                              fit: BoxFit.cover,
+                                                              errorBuilder: (_, __, ___) => Container(
+                                                                width: 56,
+                                                                height: 56,
+                                                                color: Colors.black26,
+                                                                child: const Icon(
+                                                                  Icons.verified_rounded,
+                                                                  color: Color(0xFF00FF88),
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          const SizedBox(width: 10),
+                                                          const Expanded(
+                                                            child: Column(
+                                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                                              children: [
+                                                                Text(
+                                                                  'Admin Delivery Proof Uploaded',
+                                                                  style: TextStyle(
+                                                                    color: Color(0xFF00FF88),
+                                                                    fontWeight: FontWeight.w900,
+                                                                    fontSize: 12,
+                                                                  ),
+                                                                ),
+                                                                SizedBox(height: 2),
+                                                                Text(
+                                                                  'Tap to view full-screen delivery proof screenshot',
+                                                                  style: TextStyle(
+                                                                    color: Colors.white70,
+                                                                    fontSize: 10.8,
+                                                                    fontWeight: FontWeight.w600,
+                                                                  ),
+                                                                ),
+                                                              ],
+                                                            ),
+                                                          ),
+                                                          const Icon(
+                                                            Icons.zoom_in_rounded,
+                                                            color: Color(0xFF00FF88),
+                                                            size: 18,
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            );
+                                          },
                                         ),
                                         const SizedBox(height: 8),
                                         SizedBox(

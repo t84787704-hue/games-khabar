@@ -275,12 +275,12 @@ class TeamService {
       if (shareAmountPkr >= 1500) return '660 UC (1,500 PKR Share)';
       if (shareAmountPkr >= 750) return '325 UC (750 PKR Share)';
       if (shareAmountPkr >= 500) return '180 UC (500 PKR Share)';
-      return '60 UC (375 PKR Share)';
+      return '165 UC (375 PKR Share)';
     } else {
       if (shareAmountPkr >= 1500) return '520 Diamonds (1,500 PKR Share)';
       if (shareAmountPkr >= 750) return '310 Diamonds (750 PKR Share)';
       if (shareAmountPkr >= 500) return '200 Diamonds (500 PKR Share)';
-      return '100 Diamonds (375 PKR Share)';
+      return '130 Diamonds (375 PKR Share)';
     }
   }
 

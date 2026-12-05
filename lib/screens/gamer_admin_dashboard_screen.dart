@@ -219,7 +219,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen>
                           const Tab(text: 'Posts Moderation'),
                           const Tab(text: 'Team Matches ⚔️'),
                           _buildReportsTabTitle(),
-                          const Tab(text: 'Reward Claims 🎁'),
+                          const Tab(text: 'Weekly Reward 🎁'),
                           const Tab(text: 'Coins'),
                           const Tab(text: 'Under Review 🔍'),
                           _buildHistoryTabTitle(),

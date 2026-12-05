@@ -68,6 +68,14 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     return rawStatus == 'unclaimed' && (rawUid.isEmpty || rawUid == 'UNCLAIMED');
   }
 
+  bool _isTournamentRewardClaim(Map<String, dynamic> claim) {
+    final String weekKey =
+        (claim['week_key'] ?? '').toString().trim().toLowerCase();
+    final String rewardLabel =
+        (claim['reward_label'] ?? '').toString().trim().toLowerCase();
+    return weekKey.startsWith('tourn_') || rewardLabel.contains('tournament');
+  }
+
   String _normalizeStatus(dynamic raw) {
     final s = (raw ?? 'pending').toString().trim().toLowerCase();
     if (s.isEmpty ||
@@ -744,7 +752,11 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
         final rawList = _lastValidClaims.isNotEmpty
             ? _lastValidClaims
             : (snapshot.data ?? const <Map<String, dynamic>>[]);
-        final list = rawList.where((c) => !_isUnclaimedPlaceholder(c)).toList();
+        // Strictly display ONLY weekly leaderboard reward claims in the Weekly Reward tab
+        final list = rawList
+            .where((c) =>
+                !_isUnclaimedPlaceholder(c) && !_isTournamentRewardClaim(c))
+            .toList();
 
         int newRequestCount = 0;
         int pendingCount = 0;
