@@ -3499,8 +3499,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     final String cleanUuidLower =
         SupabaseService.toUuid(cleanUid).toLowerCase();
 
-    return StreamBuilder<TeamModel?>(
-      stream: TeamService().getUserTeam(cleanUid),
+    return FutureBuilder<TeamModel?>(
+      future: TeamService().getUserTeam(cleanUid),
       builder: (context, teamSnap) {
         final TeamModel? rawTeam = teamSnap.data;
         final bool isVerifiedMember = rawTeam != null &&
@@ -3697,7 +3697,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
             }
 
             final int memberCount =
-                resolvedTeam.cappedMemberCount.clamp(1, 4);
+                resolvedTeam.memberCount.clamp(1, 4);
             final int equalPkrShare = TeamService.getEqualPkrShare(memberCount);
             final String shareLabel =
                 CoinWalletScreen.getConsistentRewardLabelForShare(
