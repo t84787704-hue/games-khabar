@@ -47,18 +47,10 @@ class DmGroupMember {
       role == 'leader' || role == 'creator' || role == 'team_member';
 
   String get roleBadgeLabel {
-    switch (role) {
-      case 'leader':
-        return 'TEAM LEADER';
-      case 'creator':
-        return 'ADMIN';
-      case 'team_member':
-        return 'ROSTER';
-      case 'friend':
-        return 'ALLY / FRIEND';
-      default:
-        return 'MEMBER';
+    if (role == 'leader' || role == 'creator') {
+      return 'Admin';
     }
+    return 'Member';
   }
 
   Map<String, dynamic> toMap() {
@@ -890,9 +882,7 @@ class DmGroupChatService {
     final group = DmGroupChat(
       id: groupId,
       name: displayTitle,
-      description: team.description.trim().isNotEmpty
-          ? team.description.trim()
-          : 'Official Team & Friends Group Chat for ${team.name}. Open to roster members and approved friends!',
+      description: team.description.trim(),
       avatarUrl: DirectMessageService.normalizeAvatarUrl(
         team.logo.isNotEmpty ? team.logo : (existing?.avatarUrl ?? 'preset:shield'),
       ),
@@ -904,8 +894,7 @@ class DmGroupChatService {
       members: mergedMembers.values.toList(),
       pendingRequests: pendingMap.values.toList(),
       leftUserIds: existing?.leftUserIds ?? const [],
-      lastMessage: existing?.lastMessage ??
-          'Team & friends squad chat • Send text, voice notes & photos',
+      lastMessage: existing?.lastMessage ?? 'Tap to open group chat',
       lastMessageType: existing?.lastMessageType ?? 'text',
       lastMessageSenderName: existing?.lastMessageSenderName ?? '',
       lastMessageTime: existing?.lastMessageTime ?? team.createdAt,
@@ -1141,9 +1130,7 @@ class DmGroupChatService {
     final newGroup = DmGroupChat(
       id: groupId,
       name: name.trim(),
-      description: description.trim().isNotEmpty
-          ? description.trim()
-          : 'Custom Gamer Group Chat • Share text, voice messages & photos',
+      description: description.trim(),
       avatarUrl: DirectMessageService.normalizeAvatarUrl(avatarUrl),
       gameTag: gameTag.trim().isNotEmpty ? gameTag.trim().toUpperCase() : 'SQUAD',
       isTeamGroup: false,

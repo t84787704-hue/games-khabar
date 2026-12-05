@@ -337,7 +337,7 @@ class _DmCreateGroupSheetState extends State<DmCreateGroupSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Create New Group Chat',
+                        'New Group',
                         style: TextStyle(
                           color: ThemeService.textPrimary,
                           fontSize: 18,
@@ -345,7 +345,7 @@ class _DmCreateGroupSheetState extends State<DmCreateGroupSheet> {
                         ),
                       ),
                       Text(
-                        'Add friends & share text, voice notes, and images',
+                        'Enter group name, optional description & select friends',
                         style: TextStyle(
                           color: ThemeService.textSecondary,
                           fontSize: 11.5,
@@ -492,37 +492,12 @@ class _DmCreateGroupSheetState extends State<DmCreateGroupSheet> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: _gameTags.map((tag) {
-                    final selected = _selectedGameTag == tag;
-                    return ChoiceChip(
-                      label: Text(
-                        tag,
-                        style: TextStyle(
-                          color: selected
-                              ? Colors.white
-                              : ThemeService.textSecondary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      selected: selected,
-                      selectedColor: neonBlue,
-                      backgroundColor: ThemeService.cardSecondary,
-                      onSelected: (_) =>
-                          setState(() => _selectedGameTag = tag),
-                    );
-                  }).toList(),
-                ),
                 const SizedBox(height: 14),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'INVITE / ADD FRIENDS (${_selectedFriendsByUuid.length} selected)',
+                      'SELECT FRIENDS (${_selectedFriendsByUuid.length} selected)',
                       style: TextStyle(
                         color: ThemeService.textSecondary,
                         fontSize: 11.5,
@@ -741,9 +716,7 @@ class _DmCreateGroupSheetState extends State<DmCreateGroupSheet> {
                         )
                       : const Icon(Icons.check_rounded, size: 20),
                   label: Text(
-                    _creating
-                        ? 'Creating Group...'
-                        : 'Create Group (${_selectedFriendsByUuid.length + 1} Members)',
+                    _creating ? 'Creating Group...' : 'Create Group',
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
                       fontSize: 14.5,
@@ -911,7 +884,7 @@ class _DmAddGroupMembersSheetState extends State<DmAddGroupMembersSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Add Friends to ${widget.group.name}',
+                        'Add Members',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -921,9 +894,7 @@ class _DmAddGroupMembersSheetState extends State<DmAddGroupMembersSheet> {
                         ),
                       ),
                       Text(
-                        widget.group.isTeamGroup
-                            ? 'Team groups support non-team friends beyond the 4-player match roster!'
-                            : 'Select friends or players to add to this group chat',
+                        'Select friends to add to ${widget.group.name}',
                         style: TextStyle(
                           color: ThemeService.textSecondary,
                           fontSize: 11.5,
@@ -1090,7 +1061,7 @@ class _DmAddGroupMembersSheetState extends State<DmAddGroupMembersSheet> {
                   label: Text(
                     _saving
                         ? 'Adding...'
-                        : 'Add Selected Friends (${_selectedByUuid.length})',
+                        : 'Add Members (${_selectedByUuid.length})',
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
                       fontSize: 14,
@@ -1315,12 +1286,8 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
       widget.currentUserAliases,
     );
 
-    final rosterCount =
-        _group.members.where((m) => m.isOfficialTeamRoster).length;
-    final extraFriendsCount = _group.members.length - rosterCount;
-
     return Container(
-      height: MediaQuery.of(context).size.height * 0.85,
+      height: MediaQuery.of(context).size.height * 0.82,
       decoration: BoxDecoration(
         color: ThemeService.card,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
@@ -1354,56 +1321,22 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              _group.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: ThemeService.textPrimary,
-                                fontSize: 17,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: (_group.isTeamGroup
-                                      ? const Color(0xFF10B981)
-                                      : neonBlue)
-                                  .withOpacity(0.18),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              _group.isTeamGroup
-                                  ? 'TEAM + FRIENDS'
-                                  : 'CUSTOM GROUP',
-                              style: TextStyle(
-                                color: _group.isTeamGroup
-                                    ? const Color(0xFF10B981)
-                                    : neonCyan,
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        _group.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        _group.isTeamGroup
-                            ? '${_group.memberCount} Members ($rosterCount Roster + $extraFriendsCount Friends) • ${_group.gameTag}'
-                            : '${_group.memberCount} Members • ${_group.gameTag}',
+                        '${_group.memberCount} members',
                         style: TextStyle(
                           color: ThemeService.textSecondary,
-                          fontSize: 12,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1430,216 +1363,49 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: ThemeService.border),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _group.description,
-                          style: TextStyle(
-                            color: ThemeService.textPrimary,
-                            fontSize: 12.5,
-                            height: 1.35,
-                          ),
-                        ),
-                        if (_group.isTeamGroup) ...[
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              const Icon(
-                                Icons.info_outline_rounded,
-                                size: 14,
-                                color: neonCyan,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  'Open beyond the 4-member match roster: non-team friends can join or be added by team members.',
-                                  style: TextStyle(
-                                    color: neonCyan.withOpacity(0.95),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ],
+                    child: Text(
+                      _group.description,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 12.5,
+                        height: 1.35,
+                      ),
                     ),
                   ),
 
-                // Action Row: Add Friends + View Team Profile (if team group)
-                Row(
-                  children: [
-                    if (isMember)
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: _openAddFriends,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: neonBlue,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: const Icon(
-                            Icons.person_add_alt_1_rounded,
-                            size: 18,
-                          ),
-                          label: const Text(
-                            'Add / Invite Friends',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
-                          ),
+                // Add Members Button
+                if (isMember)
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: _openAddFriends,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: neonBlue,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                    if (_group.isTeamGroup &&
-                        (_group.teamId ?? '').trim().isNotEmpty) ...[
-                      if (isMember) const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => TeamProfileScreen(
-                                  teamId: _group.teamId!.trim(),
-                                ),
-                              ),
-                            );
-                          },
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: neonCyan,
-                            side:
-                                BorderSide(color: neonCyan.withOpacity(0.45)),
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: const Icon(Icons.shield_outlined, size: 18),
-                          label: const Text(
-                            'Team Profile',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
-                          ),
+                      icon: const Icon(
+                        Icons.person_add_alt_1_rounded,
+                        size: 18,
+                      ),
+                      label: const Text(
+                        'Add Members',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
                         ),
                       ),
-                    ],
-                  ],
-                ),
+                    ),
+                  ),
 
                 const SizedBox(height: 16),
 
-                // Pending Join Requests Section
-                if (_group.pendingRequests.isNotEmpty) ...[
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.notification_important_rounded,
-                        color: Color(0xFFFFB300),
-                        size: 18,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'PENDING JOIN REQUESTS (${_group.pendingRequests.length})',
-                        style: const TextStyle(
-                          color: Color(0xFFFFB300),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  ..._group.pendingRequests.map((req) {
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFB300).withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: const Color(0xFFFFB300).withOpacity(0.45),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          ClipOval(
-                            child: DmGroupAvatarWidget(
-                              rawPhotoUrl: req.avatarUrl,
-                              name: req.displayName,
-                              size: 40,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  req.displayName,
-                                  style: TextStyle(
-                                    color: ThemeService.textPrimary,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                                Text(
-                                  req.message.isNotEmpty
-                                      ? req.message
-                                      : 'Requested to join group chat',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: ThemeService.textSecondary,
-                                    fontSize: 11.5,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (canApproveOrManage) ...[
-                            IconButton(
-                              tooltip: 'Approve Request',
-                              onPressed: _processingAction
-                                  ? null
-                                  : () => _approveRequest(req),
-                              icon: const Icon(
-                                Icons.check_circle_rounded,
-                                color: Color(0xFF00C853),
-                                size: 26,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: 'Decline Request',
-                              onPressed: _processingAction
-                                  ? null
-                                  : () => _rejectRequest(req),
-                              icon: const Icon(
-                                Icons.cancel_rounded,
-                                color: Color(0xFFFF4655),
-                                size: 26,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    );
-                  }),
-                  const SizedBox(height: 12),
-                ],
-
                 // Group Members List Header
                 Text(
-                  'GROUP MEMBERS (${_group.members.length})',
+                  'MEMBERS (${_group.members.length})',
                   style: TextStyle(
                     color: ThemeService.textSecondary,
                     fontSize: 11.5,
@@ -1657,16 +1423,13 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                       member.userId.toLowerCase() ==
                           widget.currentUserId.toLowerCase();
 
-                  final canRemoveThisMember = !isMe &&
-                      ((isLeaderOrCreator && member.role != 'leader') ||
-                          (canApproveOrManage && !member.isOfficialTeamRoster));
+                  final isAdmin =
+                      member.role == 'leader' || member.role == 'creator';
+                  final roleLabel = isAdmin ? 'Admin' : 'Member';
 
-                  final Color badgeColor = member.role == 'leader' ||
-                          member.role == 'creator'
-                      ? const Color(0xFFFFB300)
-                      : (member.isOfficialTeamRoster
-                          ? const Color(0xFF10B981)
-                          : neonCyan);
+                  final canRemoveThisMember = !isMe &&
+                      ((isLeaderOrCreator && !isAdmin) ||
+                          (canApproveOrManage && !isAdmin));
 
                   return Container(
                     margin: const EdgeInsets.only(bottom: 8),
@@ -1702,69 +1465,27 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                           size: 40,
                         ),
                       ),
-                      title: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              member.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: ThemeService.textPrimary,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: badgeColor.withOpacity(0.16),
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(
-                              member.roleBadgeLabel,
-                              style: TextStyle(
-                                color: badgeColor,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                          if (isMe) ...[
-                            const SizedBox(width: 5),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: neonGreen.withOpacity(0.18),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: const Text(
-                                'YOU',
-                                style: TextStyle(
-                                  color: neonGreen,
-                                  fontSize: 8.5,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+                      title: Text(
+                        isMe
+                            ? '${member.displayName} (You)'
+                            : member.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
                       ),
                       subtitle: Text(
-                        member.isOfficialTeamRoster
-                            ? 'Official Team Roster Member'
-                            : 'Group Member / Friend',
+                        roleLabel,
                         style: TextStyle(
-                          color: ThemeService.textSecondary,
-                          fontSize: 11.5,
+                          color: isAdmin
+                              ? neonCyan
+                              : ThemeService.textSecondary,
+                          fontSize: 12,
+                          fontWeight:
+                              isAdmin ? FontWeight.w700 : FontWeight.w500,
                         ),
                       ),
                       trailing: canRemoveThisMember
@@ -1798,7 +1519,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                     ),
                     icon: const Icon(Icons.exit_to_app_rounded, size: 19),
                     label: const Text(
-                      'Leave Group Chat',
+                      'Leave Group',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
                         fontSize: 13.5,

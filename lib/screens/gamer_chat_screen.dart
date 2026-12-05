@@ -2754,34 +2754,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              if (_isGroupChat) ...[
-                                const SizedBox(width: 5),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: (_activeGroupChat!.isTeamGroup
-                                            ? const Color(0xFF10B981)
-                                            : neonBlue)
-                                        .withOpacity(0.18),
-                                    borderRadius: BorderRadius.circular(5),
-                                  ),
-                                  child: Text(
-                                    _activeGroupChat!.isTeamGroup
-                                        ? 'TEAM + FRIENDS'
-                                        : 'GROUP',
-                                    style: TextStyle(
-                                      color: _activeGroupChat!.isTeamGroup
-                                          ? const Color(0xFF10B981)
-                                          : neonCyan,
-                                      fontSize: 8.5,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                ),
-                              ] else if (widget.otherUserVerified) ...[
+                              if (!_isGroupChat && widget.otherUserVerified) ...[
                                 const SizedBox(width: 4),
                                 const Icon(
                                   Icons.verified,
@@ -2794,7 +2767,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                           if (_isGroupChat) ...[
                             const SizedBox(height: 2),
                             Text(
-                              '${_activeGroupChat!.memberCount} members • ${_activeGroupChat!.gameTag} • Tap for info',
+                              '${_activeGroupChat!.memberCount} members • Tap for group info',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -2833,7 +2806,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 ? [
                     if (isGroupMember)
                       IconButton(
-                        tooltip: 'Add / Invite Friends',
+                        tooltip: 'Add Members',
                         icon: const Icon(
                           Icons.person_add_alt_1_rounded,
                           color: neonCyan,
@@ -2841,42 +2814,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                         ),
                         onPressed: _openAddGroupFriendsSheet,
                       ),
-                    Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        IconButton(
-                          tooltip: 'Group Members & Join Requests',
-                          icon: Icon(
-                            Icons.groups_rounded,
-                            color: ThemeService.textPrimary,
-                            size: 24,
-                          ),
-                          onPressed: _openGroupInfoSheet,
-                        ),
-                        if (_activeGroupChat!.pendingRequests.isNotEmpty)
-                          Positioned(
-                            right: 6,
-                            top: 8,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFFB300),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                '${_activeGroupChat!.pendingRequests.length}',
-                                style: const TextStyle(
-                                  color: Colors.black,
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
+                    IconButton(
+                      tooltip: 'Group Info',
+                      icon: Icon(
+                        Icons.info_outline_rounded,
+                        color: ThemeService.textPrimary,
+                        size: 22,
+                      ),
+                      onPressed: _openGroupInfoSheet,
                     ),
                     const SizedBox(width: 4),
                   ]
@@ -3072,9 +3017,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            grp.isTeamGroup
-                ? 'This is ${grp.name}\'s Team & Friends group chat. Non-team friends outside the 4-player match roster can request to join!'
-                : 'Send a join request to participate and share text, voice notes, and images in ${grp.name}.',
+            'Join ${grp.name} to send text, voice notes, and images.',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: ThemeService.textSecondary,
@@ -3226,9 +3169,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final title =
         _isGroupChat ? _activeGroupChat!.name : widget.otherUserName;
     final subtitle = _isGroupChat
-        ? (_activeGroupChat!.isTeamGroup
-            ? 'Team & Friends Group Chat (${_activeGroupChat!.memberCount} members) • Send text, voice messages & images!'
-            : 'Custom Group Chat (${_activeGroupChat!.memberCount} members) • Send text, voice messages & images!')
+        ? '${_activeGroupChat!.memberCount} members • Send text, voice messages & images'
         : 'say_hi_start_chat'.tr();
 
     return Center(
@@ -3292,7 +3233,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                     ),
                     icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
                     label: const Text(
-                      'Add / Invite Friends',
+                      'Add Members',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 12.5,
@@ -3883,11 +3824,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final hasReactions = reactionsMap.values.any((list) => list.isNotEmpty);
 
     Map<String, String>? groupSenderProfile;
-    DmGroupMember? groupSenderMember;
     if (_isGroupChat && !isMyMsg) {
       groupSenderProfile =
           _groupService.resolveSenderProfileSync(m, _activeGroupChat!);
-      groupSenderMember = _activeGroupChat!.findMember(m.senderId);
     }
 
     return Align(
@@ -3963,48 +3902,15 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                         right: hasImage ? 6 : 0,
                         bottom: 4,
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              groupSenderProfile['name'] ?? 'Gamer',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: neonCyan,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                          if (groupSenderMember != null) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: (groupSenderMember.isOfficialTeamRoster
-                                        ? const Color(0xFF10B981)
-                                        : neonBlue)
-                                    .withOpacity(0.18),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                groupSenderMember.roleBadgeLabel,
-                                style: TextStyle(
-                                  color: groupSenderMember.isOfficialTeamRoster
-                                      ? const Color(0xFF10B981)
-                                      : neonCyan,
-                                  fontSize: 8.5,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+                      child: Text(
+                        groupSenderProfile['name'] ?? 'Gamer',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: neonCyan,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ),
                   ],

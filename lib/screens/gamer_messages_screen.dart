@@ -38,7 +38,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   List<DmGroupChat> _allGroups = [];
   Set<String> _myAliases = {};
   String _effectiveMyId = '';
-  String _selectedTab = 'all'; // 'all', 'direct', 'groups'
+  String _selectedTab = 'groups'; // 'groups', 'direct'
   final Set<String> _requestingGroupIds = {};
   List<GamerUser> _searchedUsers = [];
   bool _loading = true;
@@ -455,19 +455,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     final myGroups = filteredGroups
         .where((g) => g.isUserMember(_effectiveMyId, _myAliases))
         .toList();
-    final discoverGroups = filteredGroups
-        .where((g) => !g.isUserMember(_effectiveMyId, _myAliases))
-        .toList();
 
-    final totalPendingGroupRequests = myGroups.fold<int>(
-      0,
-      (sum, g) => sum + g.pendingRequests.length,
-    );
-
-    final showGroupsSection =
-        _selectedTab == 'all' || _selectedTab == 'groups';
-    final showDirectSection =
-        _selectedTab == 'all' || _selectedTab == 'direct';
+    final showGroupsSection = _selectedTab == 'groups';
+    final showDirectSection = _selectedTab == 'direct';
 
     final existingConversationUserIds = filteredConversations
         .map((c) => c.otherUserId.toLowerCase())
@@ -480,11 +470,11 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                 !existingConversationUserIds.contains(u.uid.toLowerCase()))
             .toList();
 
-    final isCompletelyEmpty =
-        (!showGroupsSection || (myGroups.isEmpty && discoverGroups.isEmpty)) &&
-            (!showDirectSection ||
-                (filteredConversations.isEmpty && unmatchedUsers.isEmpty)) &&
-            !_searchingUsers;
+    final isCompletelyEmpty = showGroupsSection
+        ? myGroups.isEmpty
+        : (filteredConversations.isEmpty &&
+            unmatchedUsers.isEmpty &&
+            !_searchingUsers);
 
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
@@ -574,7 +564,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                       fontSize: 14,
                     ),
                     decoration: InputDecoration(
-                      hintText: 'Search DMs, groups, teams, or players...',
+                      hintText: showGroupsSection
+                          ? 'Search groups...'
+                          : 'Search direct messages or players...',
                       hintStyle: TextStyle(
                         color: ThemeService.textSecondary.withOpacity(0.6),
                         fontSize: 13,
@@ -605,24 +597,16 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                 ),
               ),
 
-              // Filter Tabs: All Chats | Direct (1-on-1) | Groups (Team & Custom)
+              // Filter Tabs: Groups | Direct
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
                 child: Row(
                   children: [
                     _buildFilterTabChip(
-                      id: 'all',
-                      label: 'All Chats',
-                      icon: Icons.forum_outlined,
-                      count: myGroups.length + filteredConversations.length,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildFilterTabChip(
                       id: 'groups',
                       label: 'Groups',
                       icon: Icons.groups_rounded,
                       count: myGroups.length,
-                      badgeCount: totalPendingGroupRequests,
                     ),
                     const SizedBox(width: 8),
                     _buildFilterTabChip(
@@ -656,64 +640,19 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                                 if (showGroupsSection) ...[
                                   _buildGroupsSectionHeader(
                                     myGroupCount: myGroups.length,
-                                    pendingRequestsCount:
-                                        totalPendingGroupRequests,
                                   ),
-                                  if (myGroups.isEmpty &&
-                                      _selectedTab == 'groups')
-                                    _buildNoJoinedGroupsPrompt(),
                                   ...myGroups.map(_buildGroupConversationCard),
-                                  if ((_selectedTab == 'groups' ||
-                                          _searchQuery.isNotEmpty ||
-                                          myGroups.isEmpty) &&
-                                      discoverGroups.isNotEmpty) ...[
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                        top: 10,
-                                        bottom: 8,
-                                        left: 4,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          const Icon(
-                                            Icons.explore_outlined,
-                                            color: neonCyan,
-                                            size: 15,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Text(
-                                              'TEAM & SQUAD GROUPS (JOIN AS FRIEND)',
-                                              style: TextStyle(
-                                                color:
-                                                    ThemeService.textSecondary,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w900,
-                                                letterSpacing: 0.7,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    ...discoverGroups
-                                        .take(_selectedTab == 'groups' ? 25 : 4)
-                                        .map(_buildDiscoverableGroupCard),
-                                  ],
                                 ],
                                 if (showDirectSection) ...[
-                                  if (showGroupsSection &&
-                                      (myGroups.isNotEmpty ||
-                                          discoverGroups.isNotEmpty) &&
-                                      filteredConversations.isNotEmpty)
+                                  if (filteredConversations.isNotEmpty)
                                     Padding(
                                       padding: const EdgeInsets.only(
-                                        top: 10,
+                                        top: 4,
                                         bottom: 8,
                                         left: 4,
                                       ),
                                       child: Text(
-                                        'DIRECT MESSAGES (1-ON-1)',
+                                        'DIRECT MESSAGES',
                                         style: TextStyle(
                                           color: ThemeService.textSecondary,
                                           fontSize: 11,
@@ -779,7 +718,6 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     required String label,
     required IconData icon,
     required int count,
-    int badgeCount = 0,
   }) {
     final isSelected = _selectedTab == id;
     return Expanded(
@@ -821,27 +759,6 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                   ),
                 ),
               ),
-              if (badgeCount > 0) ...[
-                const SizedBox(width: 4),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 1.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFB300),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    '$badgeCount',
-                    style: const TextStyle(
-                      color: Colors.black,
-                      fontSize: 9.5,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-              ],
             ],
           ),
         ),
@@ -851,7 +768,6 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
 
   Widget _buildGroupsSectionHeader({
     required int myGroupCount,
-    required int pendingRequestsCount,
   }) {
     return Padding(
       padding: const EdgeInsets.only(top: 4, bottom: 8, left: 4, right: 2),
@@ -860,46 +776,16 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
           const Icon(Icons.groups_rounded, color: neonCyan, size: 17),
           const SizedBox(width: 6),
           Expanded(
-            child: Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    'GROUP CHATS (TEAM & FRIENDS)',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: ThemeService.textSecondary,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.7,
-                    ),
-                  ),
-                ),
-                if (pendingRequestsCount > 0) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFB300).withOpacity(0.18),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: const Color(0xFFFFB300).withOpacity(0.6),
-                      ),
-                    ),
-                    child: Text(
-                      '$pendingRequestsCount Join Req',
-                      style: const TextStyle(
-                        color: Color(0xFFFFB300),
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
+            child: Text(
+              'GROUPS',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.7,
+              ),
             ),
           ),
           InkWell(
@@ -914,7 +800,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                       color: neonCyan, size: 14),
                   SizedBox(width: 4),
                   Text(
-                    'Create Group',
+                    'New Group',
                     style: TextStyle(
                       color: neonCyan,
                       fontSize: 11.5,
@@ -930,84 +816,14 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     );
   }
 
-  Widget _buildNoJoinedGroupsPrompt() {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: ThemeService.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: ThemeService.border),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: neonBlue.withOpacity(0.14),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(
-              Icons.group_add_rounded,
-              color: neonCyan,
-              size: 22,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Create a Custom Group or Join a Team Group',
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13.5,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Chat with your squad & non-team friends with text, voice notes, and images.',
-                  style: TextStyle(
-                    color: ThemeService.textSecondary,
-                    fontSize: 11.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          ElevatedButton(
-            onPressed: _openCreateGroupSheet,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: neonBlue,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            child: const Text(
-              'New Group',
-              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildGroupConversationCard(DmGroupChat g) {
     final isDark = ThemeService.isDarkMode;
-    final gameColor = _getGameBadgeColor(g.gameTag);
-    final pendingReqCount = g.pendingRequests.length;
     final previewPrefix = g.lastMessageSenderName.trim().isNotEmpty
         ? '${g.lastMessageSenderName.trim()}: '
         : '';
     final previewText = g.lastMessage.trim().isNotEmpty
         ? '$previewPrefix${g.lastMessage.trim()}'
-        : 'Tap to send text, voice messages & images';
+        : 'Tap to open group chat';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1015,11 +831,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
         color: ThemeService.card,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: pendingReqCount > 0
-              ? const Color(0xFFFFB300).withOpacity(0.6)
-              : (g.isTeamGroup
-                  ? const Color(0xFF10B981).withOpacity(0.45)
-                  : ThemeService.border),
+          color: ThemeService.border,
           width: 1.2,
         ),
         boxShadow: [
@@ -1041,340 +853,61 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
             padding: const EdgeInsets.all(12),
             child: Row(
               children: [
-                Stack(
-                  children: [
-                    Container(
-                      width: 50,
-                      height: 50,
-                      decoration: BoxDecoration(
-                        color: ThemeService.cardSecondary,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: g.isTeamGroup
-                              ? const Color(0xFF10B981).withOpacity(0.6)
-                              : neonCyan.withOpacity(0.5),
-                          width: 1.4,
-                        ),
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: DmGroupAvatarWidget(
-                          rawPhotoUrl: g.avatarUrl,
-                          name: g.name,
-                          size: 50,
-                          isTeamGroup: g.isTeamGroup,
-                        ),
-                      ),
+                Container(
+                  width: 50,
+                  height: 50,
+                  decoration: BoxDecoration(
+                    color: ThemeService.cardSecondary,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: ThemeService.border,
+                      width: 1.4,
                     ),
-                    Positioned(
-                      bottom: 0,
-                      right: 0,
-                      child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: g.isTeamGroup
-                              ? const Color(0xFF10B981)
-                              : neonBlue,
-                          shape: BoxShape.circle,
-                          border:
-                              Border.all(color: ThemeService.card, width: 1.5),
-                        ),
-                        child: Icon(
-                          g.isTeamGroup
-                              ? Icons.shield_rounded
-                              : Icons.groups_rounded,
-                          color: Colors.white,
-                          size: 10,
-                        ),
-                      ),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: DmGroupAvatarWidget(
+                      rawPhotoUrl: g.avatarUrl,
+                      name: g.name,
+                      size: 50,
+                      isTeamGroup: g.isTeamGroup,
                     ),
-                  ],
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              g.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: ThemeService.textPrimary,
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: (g.isTeamGroup
-                                      ? const Color(0xFF10B981)
-                                      : gameColor)
-                                  .withOpacity(0.18),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              g.isTeamGroup ? 'TEAM + FRIENDS' : g.gameTag,
-                              style: TextStyle(
-                                color: g.isTeamGroup
-                                    ? const Color(0xFF10B981)
-                                    : gameColor,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.4,
-                              ),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        g.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 4),
                       Text(
                         previewText,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: ThemeService.textSecondary,
-                          fontSize: 12.5,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.people_alt_outlined,
-                            size: 12,
-                            color: ThemeService.textSecondary,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '${g.memberCount} members',
-                            style: TextStyle(
-                              color: ThemeService.textSecondary,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (pendingReqCount > 0) ...[
-                            const SizedBox(width: 8),
-                            GestureDetector(
-                              onTap: () => _openGroupInfoSheet(g),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 1.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color:
-                                      const Color(0xFFFFB300).withOpacity(0.2),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  '$pendingReqCount join request${pendingReqCount > 1 ? 's' : ''}',
-                                  style: const TextStyle(
-                                    color: Color(0xFFFFB300),
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      _formatTime(g.lastMessageTime),
-                      style: TextStyle(
-                        color: ThemeService.textSecondary.withOpacity(0.75),
-                        fontSize: 11,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    InkWell(
-                      onTap: () => _openGroupInfoSheet(g),
-                      borderRadius: BorderRadius.circular(10),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: ThemeService.cardSecondary,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: ThemeService.border),
-                        ),
-                        child: const Icon(
-                          Icons.group_add_outlined,
-                          size: 15,
-                          color: neonCyan,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDiscoverableGroupCard(DmGroupChat g) {
-    final isDark = ThemeService.isDarkMode;
-    final hasRequested = g.hasPendingRequestFrom(_effectiveMyId, _myAliases);
-    final isRequesting = _requestingGroupIds.contains(g.id);
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: ThemeService.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: ThemeService.border, width: 1.1),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(isDark ? 0.2 : 0.03),
-            blurRadius: 5,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: () => _openGroupChat(g),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: DmGroupAvatarWidget(
-                    rawPhotoUrl: g.avatarUrl,
-                    name: g.name,
-                    size: 46,
-                    isTeamGroup: g.isTeamGroup,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              g.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: ThemeService.textPrimary,
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 1.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF10B981).withOpacity(0.16),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              g.isTeamGroup ? 'TEAM GROUP' : 'GROUP',
-                              style: const TextStyle(
-                                color: Color(0xFF10B981),
-                                fontSize: 8.5,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '${g.memberCount} members • Friends outside 4-player roster can request to join',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: ThemeService.textSecondary,
-                          fontSize: 11.5,
+                          fontSize: 13,
                         ),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(width: 8),
-                InkWell(
-                  onTap: (hasRequested || isRequesting)
-                      ? () => _openGroupChat(g)
-                      : () => _sendJoinRequestToGroup(g),
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: hasRequested
-                          ? ThemeService.cardSecondary
-                          : neonBlue.withOpacity(0.18),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: hasRequested
-                            ? ThemeService.border
-                            : neonCyan.withOpacity(0.55),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          hasRequested
-                              ? Icons.hourglass_top_rounded
-                              : Icons.group_add_rounded,
-                          color: hasRequested
-                              ? ThemeService.textSecondary
-                              : neonCyan,
-                          size: 14,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          hasRequested
-                              ? 'Requested'
-                              : (isRequesting ? '...' : 'Join Chat'),
-                          style: TextStyle(
-                            color: hasRequested
-                                ? ThemeService.textSecondary
-                                : neonCyan,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ),
+                Text(
+                  _formatTime(g.lastMessageTime),
+                  style: TextStyle(
+                    color: ThemeService.textSecondary.withOpacity(0.75),
+                    fontSize: 11,
                   ),
                 ),
               ],
@@ -1387,6 +920,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
 
   Widget _buildEmptyState() {
     final isSearching = _searchQuery.isNotEmpty;
+    final isGroupsTab = _selectedTab == 'groups';
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -1403,14 +937,20 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
               child: Icon(
                 isSearching
                     ? Icons.person_search_rounded
-                    : Icons.chat_bubble_outline_rounded,
+                    : (isGroupsTab
+                        ? Icons.groups_rounded
+                        : Icons.chat_bubble_outline_rounded),
                 size: 50,
                 color: neonCyan,
               ),
             ),
             const SizedBox(height: 18),
             Text(
-              isSearching ? 'No players or messages found' : 'no_messages_yet'.tr(),
+              isSearching
+                  ? (isGroupsTab
+                      ? 'No groups found'
+                      : 'No players or messages found')
+                  : (isGroupsTab ? 'No groups yet' : 'no_messages_yet'.tr()),
               style: TextStyle(
                 color: ThemeService.textPrimary,
                 fontSize: 18,
@@ -1420,58 +960,56 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
             const SizedBox(height: 6),
             Text(
               isSearching
-                  ? 'Try searching by username, display name, or user ID'
-                  : 'start_conversation_desc'.tr(),
+                  ? 'Try a different search query'
+                  : (isGroupsTab
+                      ? 'Create a group to chat with your friends using text, voice notes, and images.'
+                      : 'start_conversation_desc'.tr()),
               textAlign: TextAlign.center,
               style: TextStyle(color: ThemeService.textSecondary, fontSize: 13),
             ),
             const SizedBox(height: 18),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              alignment: WrapAlignment.center,
-              children: [
-                ElevatedButton.icon(
-                  onPressed: _openUserSearch,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: neonBlue,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 12,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    elevation: 0,
+            if (isGroupsTab)
+              ElevatedButton.icon(
+                onPressed: _openCreateGroupSheet,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: neonBlue,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 12,
                   ),
-                  icon: const Icon(Icons.edit_square, size: 18),
-                  label: Text(
-                    'new_message'.tr(),
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
                   ),
+                  elevation: 0,
                 ),
-                OutlinedButton.icon(
-                  onPressed: _openCreateGroupSheet,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: neonCyan,
-                    side: BorderSide(color: neonCyan.withOpacity(0.55)),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 12,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  icon: const Icon(Icons.group_add_rounded, size: 18),
-                  label: const Text(
-                    'Create Group',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
+                icon: const Icon(Icons.group_add_rounded, size: 18),
+                label: const Text(
+                  'New Group',
+                  style: TextStyle(fontWeight: FontWeight.bold),
                 ),
-              ],
-            ),
+              )
+            else
+              ElevatedButton.icon(
+                onPressed: _openUserSearch,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: neonBlue,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 12,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  elevation: 0,
+                ),
+                icon: const Icon(Icons.edit_square, size: 18),
+                label: Text(
+                  'new_message'.tr(),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
           ],
         ),
       ),
