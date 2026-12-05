@@ -63,6 +63,18 @@ jobs:
       - name: Install dependencies
         run: |
           flutter pub get
+          # Ensure third-party plugin buildscript blocks (e.g. flutter_webrtc) also use Google's Maven Central mirror first
+          find ~/.pub-cache/hosted/pub.dev -path "*/android/build.gradle" -type f -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' {} + 2>/dev/null || true
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/build.gradle', 'android/app/build.gradle', 'android/gradle.properties', 'pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Decode Keystore and create key.properties
         run: |
