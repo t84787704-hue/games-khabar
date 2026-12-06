@@ -1706,7 +1706,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         final String tournTitle =
             (_tournament?['title'] ?? 'Tournament Match').toString().trim();
         final String submitterIgn =
-            (GamerAuthService().currentUser?.username ?? teamName)
+            (GamerAuthService().currentGamer?.username ??
+                    GamerAuthService().currentUser?.userMetadata?['username'] ??
+                    teamName)
                 .toString()
                 .trim();
         final Map<String, dynamic> proofClaimPayload = {
