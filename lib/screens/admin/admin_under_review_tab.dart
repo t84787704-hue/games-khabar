@@ -35,6 +35,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   String _claimStatusFilter = 'all'; // 'all', 'new_proof', 'pending', 'delivered', 'rejected'
   final Set<String> _processingIds = {};
   final Set<String> _uploadingProofIds = {};
+  final Set<String> _deletedClaimKeys = {};
   final Map<String, String> _uploadedProofUrls = {};
   final Map<String, Uint8List> _uploadedProofBytes = {};
   late Stream<List<Map<String, dynamic>>> _claimsStream;
@@ -55,7 +56,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       final fresh = await SupabaseService.fetchRewardClaims(forceRefresh: true);
       if (mounted && (fresh.isNotEmpty || _lastValidClaims.isEmpty)) {
         setState(() {
-          _lastValidClaims = List<Map<String, dynamic>>.from(fresh);
+          _lastValidClaims = fresh
+              .where((c) => !_deletedClaimKeys.contains(_claimKey(c)))
+              .map((c) => Map<String, dynamic>.from(c))
+              .toList();
         });
       }
     } catch (_) {}
@@ -64,7 +68,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       final tRes = await SupabaseService.client
           .from('tournaments')
           .select()
-          .order('created_at', ascending: false);
+          .order('created_at', ascending: false)
+          .limit(80);
       final List<Map<String, dynamic>> tList = tRes is List
           ? tRes.map((e) => Map<String, dynamic>.from(e as Map)).toList()
           : <Map<String, dynamic>>[];
@@ -74,7 +79,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       try {
         final rRes = await SupabaseService.client
             .from('tournament_registrations')
-            .select('*, teams(id, name, tag, leader_id)');
+            .select('*, teams(id, name, tag, leader_id)')
+            .limit(100);
         if (rRes is List) {
           regList = rRes.map((e) => Map<String, dynamic>.from(e as Map)).toList();
         }
@@ -82,7 +88,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         try {
           final rRes = await SupabaseService.client
               .from('tournament_registrations')
-              .select();
+              .select()
+              .limit(100);
           if (rRes is List) {
             regList = rRes.map((e) => Map<String, dynamic>.from(e as Map)).toList();
           }
@@ -249,6 +256,304 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       nextList.insert(0, Map<String, dynamic>.from(updatedClaim));
     }
     _lastValidClaims = nextList;
+  }
+
+  /// Extracts (bucket, objectPath) pairs from a public Supabase Storage URL or relative path.
+  List<MapEntry<String, String>> _resolveStorageTargets(String rawUrl) {
+    final String clean = rawUrl.trim();
+    if (clean.isEmpty || clean == 'null' || clean.startsWith('data:')) {
+      return const [];
+    }
+    final List<MapEntry<String, String>> targets = [];
+    final RegExp publicMarker = RegExp(
+      r'/storage/v1/object/(?:public|sign|authenticated)/([^/?#]+)/([^?#]+)',
+      caseSensitive: false,
+    );
+    final Match? match = publicMarker.firstMatch(clean);
+    if (match != null) {
+      final String bucket = Uri.decodeComponent(match.group(1) ?? '').trim();
+      final String objPath = Uri.decodeComponent(match.group(2) ?? '').trim();
+      if (bucket.isNotEmpty && objPath.isNotEmpty) {
+        targets.add(MapEntry(bucket, objPath));
+      }
+      return targets;
+    }
+
+    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+      final String relPath =
+          clean.startsWith('/') ? clean.substring(1) : clean;
+      if (relPath.isNotEmpty) {
+        targets.add(MapEntry('reward-proofs', relPath));
+        targets.add(MapEntry('tournament-proofs', relPath));
+      }
+    }
+    return targets;
+  }
+
+  Future<void> _deleteProofFilesFromStorage(
+    Map<String, dynamic> claim,
+    String claimKey,
+  ) async {
+    final Set<String> candidateUrls = <String>{};
+    final String cachedUploaded = (_uploadedProofUrls[claimKey] ?? '').trim();
+    if (cachedUploaded.isNotEmpty) candidateUrls.add(cachedUploaded);
+
+    for (final field in const [
+      'proof_image_url',
+      'delivery_proof_url',
+      'proof_url',
+      'win_proof_url',
+      'image_url',
+      'screenshot_url',
+    ]) {
+      final String val = (claim[field] ?? '').toString().trim();
+      if (val.isNotEmpty && val != 'null') {
+        candidateUrls.add(val);
+      }
+    }
+
+    for (final url in candidateUrls) {
+      final targets = _resolveStorageTargets(url);
+      for (final target in targets) {
+        try {
+          await SupabaseService.client.storage
+              .from(target.key)
+              .remove([target.value]);
+        } catch (e) {
+          debugPrint(
+            '[AdminUnderReview] Storage cleanup note (${target.key}/${target.value}): $e',
+          );
+        }
+      }
+    }
+  }
+
+  Future<void> _confirmAndDeleteDeliveredClaim(
+    Map<String, dynamic> claim,
+  ) async {
+    final String key = _claimKey(claim);
+    if (key.isEmpty || _processingIds.contains(key)) return;
+
+    final String claimId = (claim['id'] ?? '').toString().trim();
+    final String claimCode = (claim['claim_code'] ?? '#RW').toString().trim();
+    final String playerUid = (claim['player_uid'] ?? '').toString().trim();
+    final String playerIgn = (claim['player_ign'] ?? '').toString().trim();
+    final String teamName =
+        (claim['team_name'] ?? 'Winning Team').toString().trim();
+    final String gameName =
+        _formatGameName((claim['game_name'] ?? '').toString());
+    final String userId = (claim['user_id'] ?? '').toString().trim();
+    final String weekKey = (claim['week_key'] ?? '').toString().trim();
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.4),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.delete_forever_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Delete Delivered Claim?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Are you sure you want to permanently delete this delivered reward claim and remove its delivery proof image from storage?',
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontSize: 12.8,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: ThemeService.cardSecondary,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: ThemeService.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Claim: $claimCode • $gameName',
+                    style: const TextStyle(
+                      color: Color(0xFFFFD700),
+                      fontWeight: FontWeight.w900,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'Team: $teamName',
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Player UID: $playerUid${playerIgn.isNotEmpty ? " ($playerIgn)" : ""}',
+                    style: const TextStyle(
+                      color: Color(0xFF00FF88),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 17),
+            label: const Text(
+              'Delete Permanently',
+              style: TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    if (mounted) {
+      setState(() => _processingIds.add(key));
+    }
+
+    try {
+      // 1. Clean up delivery proof image from Supabase Storage (best-effort, non-blocking)
+      await _deleteProofFilesFromStorage(claim, key);
+
+      // 2. Permanently delete row from public.reward_claims
+      bool deletedInDb = false;
+      if (claimId.isNotEmpty) {
+        try {
+          await SupabaseService.client
+              .from('reward_claims')
+              .delete()
+              .eq('id', claimId);
+          deletedInDb = true;
+        } catch (e) {
+          debugPrint('[AdminUnderReview] delete by id note: $e');
+        }
+      }
+      if (claimCode.isNotEmpty && claimCode != '#RW') {
+        try {
+          await SupabaseService.client
+              .from('reward_claims')
+              .delete()
+              .eq('claim_code', claimCode);
+          deletedInDb = true;
+        } catch (e) {
+          debugPrint('[AdminUnderReview] delete by claim_code note: $e');
+        }
+      }
+      if (!deletedInDb && userId.isNotEmpty && weekKey.isNotEmpty) {
+        try {
+          await SupabaseService.client
+              .from('reward_claims')
+              .delete()
+              .eq('user_id', userId)
+              .eq('week_key', weekKey);
+        } catch (e) {
+          debugPrint('[AdminUnderReview] delete by user_id+week_key note: $e');
+        }
+      }
+
+      // 3. Remove from local state and shared cache immediately so All/Pending/Delivered counts update
+      _deletedClaimKeys.add(key);
+      if (claimId.isNotEmpty) _deletedClaimKeys.add(claimId);
+      if (claimCode.isNotEmpty) _deletedClaimKeys.add(claimCode);
+
+      SupabaseService.cachedRewardClaims.removeWhere((c) {
+        final String cId = (c['id'] ?? '').toString().trim();
+        final String cCode = (c['claim_code'] ?? '').toString().trim();
+        return (claimId.isNotEmpty && cId == claimId) ||
+            (claimCode.isNotEmpty && cCode == claimCode) ||
+            _claimKey(c) == key;
+      });
+
+      if (mounted) {
+        setState(() {
+          _uploadedProofUrls.remove(key);
+          _uploadedProofBytes.remove(key);
+          _lastValidClaims.removeWhere((c) {
+            final String cId = (c['id'] ?? '').toString().trim();
+            final String cCode = (c['claim_code'] ?? '').toString().trim();
+            return (claimId.isNotEmpty && cId == claimId) ||
+                (claimCode.isNotEmpty && cCode == claimCode) ||
+                _claimKey(c) == key;
+          });
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '🗑️ Claim $claimCode & delivery proof permanently deleted.',
+            ),
+            backgroundColor: const Color(0xFF00FF88),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to delete claim: $e'),
+            backgroundColor: const Color(0xFFFF4655),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _processingIds.remove(key));
+      }
+    }
   }
 
   Future<void> _copyToClipboard(String text, String label) async {
@@ -1270,13 +1575,18 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   if (claimsSnapshot.hasData &&
                       (claimsSnapshot.data!.isNotEmpty ||
                           _lastValidClaims.isEmpty)) {
-                    _lastValidClaims =
-                        List<Map<String, dynamic>>.from(claimsSnapshot.data!);
+                    _lastValidClaims = claimsSnapshot.data!
+                        .where((c) => !_deletedClaimKeys.contains(_claimKey(c)))
+                        .map((c) => Map<String, dynamic>.from(c))
+                        .toList();
                   }
 
-                  final rawClaims = _lastValidClaims.isNotEmpty
-                      ? _lastValidClaims
-                      : (claimsSnapshot.data ?? const <Map<String, dynamic>>[]);
+                  final rawClaims = (_lastValidClaims.isNotEmpty
+                          ? _lastValidClaims
+                          : (claimsSnapshot.data ??
+                              const <Map<String, dynamic>>[]))
+                      .where((c) => !_deletedClaimKeys.contains(_claimKey(c)))
+                      .toList();
 
                   final streamTournaments = tournSnapshot.data ?? [];
                   final Map<String, Map<String, dynamic>> mergedTournamentsMap = {};
@@ -2303,6 +2613,42 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   ),
                 ),
               ),
+              if (isDelivered) ...[
+                const SizedBox(width: 8),
+                ElevatedButton.icon(
+                  onPressed: isProcessing
+                      ? null
+                      : () => _confirmAndDeleteDeliveredClaim(claim),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF4655),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 9,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                  ),
+                  icon: isProcessing
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.delete_forever_rounded, size: 16),
+                  label: const Text(
+                    'Delete',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              ],
               if (!isDelivered) ...[
                 const SizedBox(width: 8),
                 Expanded(

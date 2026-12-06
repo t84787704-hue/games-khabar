@@ -87,6 +87,9 @@ class _GamesScreenState extends State<GamesScreen> {
     ),
   ];
 
+  static Map<String, int>? _cachedTournamentCounts;
+  static DateTime? _lastTournamentCountsFetch;
+
   Map<String, int> _tournamentCounts = {};
   bool _isLoading = true;
   Timer? _refreshTimer;
@@ -95,6 +98,10 @@ class _GamesScreenState extends State<GamesScreen> {
   @override
   void initState() {
     super.initState();
+    if (_cachedTournamentCounts != null) {
+      _tournamentCounts = Map<String, int>.from(_cachedTournamentCounts!);
+      _isLoading = false;
+    }
     _subscribeTournaments();
   }
 
@@ -106,7 +113,11 @@ class _GamesScreenState extends State<GamesScreen> {
   }
 
   void _subscribeTournaments() {
-    _fetchAvailableTournaments();
+    if (_lastTournamentCountsFetch == null ||
+        DateTime.now().difference(_lastTournamentCountsFetch!).inSeconds > 90 ||
+        _cachedTournamentCounts == null) {
+      _fetchAvailableTournaments();
+    }
 
     try {
       _tournamentsSub?.cancel();
@@ -121,18 +132,24 @@ class _GamesScreenState extends State<GamesScreen> {
     } catch (e) {
       debugPrint('Realtime stream setup exception: $e');
     }
-
-    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      _fetchAvailableTournaments();
-    });
   }
 
   Future<void> _fetchAvailableTournaments() async {
     try {
-      final res = await SupabaseService.client
-          .from('tournaments')
-          .select();
+      dynamic res;
+      try {
+        res = await SupabaseService.client
+            .from('tournaments')
+            .select('id, status, game_name, game')
+            .limit(100);
+      } catch (_) {
+        res = await SupabaseService.client
+            .from('tournaments')
+            .select()
+            .limit(100);
+      }
 
+      _lastTournamentCountsFetch = DateTime.now();
       _processTournamentData(res);
     } catch (e) {
       debugPrint('Error loading tournament availability: $e');
@@ -159,6 +176,7 @@ class _GamesScreenState extends State<GamesScreen> {
       }
     }
 
+    _cachedTournamentCounts = Map<String, int>.from(counts);
     if (mounted) {
       setState(() {
         _tournamentCounts = counts;

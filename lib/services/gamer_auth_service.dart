@@ -213,38 +213,39 @@ class GamerAuthService {
     }
   }
 
+  static bool _hasUsersUidColumn = true;
+  static final Map<String, GamerUser> _userProfileCache = {};
+  static final Map<String, DateTime> _userProfileCacheTime = {};
+
   Future<(Map<String, dynamic>?, bool)> _fetchProfileRow(String authUserId) async {
     try {
       final res = await _supabase
           .from('users')
           .select()
-          .or('id.eq.$authUserId,uid.eq.$authUserId')
+          .eq('id', authUserId)
           .maybeSingle()
-          .timeout(const Duration(seconds: 6));
-      return (res, true);
-    } catch (_) {
+          .timeout(const Duration(seconds: 5));
+      if (res != null) return (res, true);
+    } catch (_) {}
+
+    if (_hasUsersUidColumn) {
       try {
         final res = await _supabase
             .from('users')
             .select()
-            .eq('id', authUserId)
+            .eq('uid', authUserId)
             .maybeSingle()
             .timeout(const Duration(seconds: 5));
         return (res, true);
-      } catch (_) {
-        try {
-          final res = await _supabase
-              .from('users')
-              .select()
-              .eq('uid', authUserId)
-              .maybeSingle()
-              .timeout(const Duration(seconds: 5));
-          return (res, true);
-        } catch (_) {
-          return (null, false);
+      } catch (e) {
+        final err = e.toString().toLowerCase();
+        if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+          _hasUsersUidColumn = false;
         }
+        return (null, false);
       }
     }
+    return (null, false);
   }
 
   /// Internal sync and load user profile from Supabase users table
@@ -869,6 +870,14 @@ class GamerAuthService {
   Future<GamerUser?> getUserProfile(String uid) async {
     if (uid.isEmpty) return null;
 
+    final cached = _userProfileCache[uid];
+    final cachedAt = _userProfileCacheTime[uid];
+    if (cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt).inSeconds < 60) {
+      return cached;
+    }
+
     GamerUser? resolvedUser;
     try {
       // 1. Pehle `id` se exact match karo
@@ -888,22 +897,24 @@ class GamerAuthService {
         }
       }
 
-      // 2. Agar `id` se nahi mila ya photoUrl empty hai, to `uid` se try karo
-      if (resolvedUser == null || resolvedUser.photoUrl.isEmpty) {
-        final rowsByUid = await _supabase
-            .from('users')
-            .select()
-            .eq('uid', uid)
-            .limit(5);
+      // 2. Agar `id` se nahi mila to `uid` se try karo (if column exists)
+      if (resolvedUser == null && _hasUsersUidColumn) {
+        try {
+          final rowsByUid = await _supabase
+              .from('users')
+              .select()
+              .eq('uid', uid)
+              .limit(5);
 
-        if (rowsByUid.isNotEmpty) {
-          final firstMap = Map<String, dynamic>.from(rowsByUid.first);
-          final actualId = (firstMap['id'] ?? uid).toString();
-          final byUidUser = GamerUser.fromMap(firstMap, actualId);
-          if (resolvedUser == null) {
-            resolvedUser = byUidUser;
-          } else if (resolvedUser.photoUrl.isEmpty && byUidUser.photoUrl.isNotEmpty) {
-            resolvedUser = resolvedUser.copyWith(photoUrl: byUidUser.photoUrl);
+          if (rowsByUid.isNotEmpty) {
+            final firstMap = Map<String, dynamic>.from(rowsByUid.first);
+            final actualId = (firstMap['id'] ?? uid).toString();
+            resolvedUser = GamerUser.fromMap(firstMap, actualId);
+          }
+        } catch (e) {
+          final err = e.toString().toLowerCase();
+          if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+            _hasUsersUidColumn = false;
           }
         }
       }
@@ -928,6 +939,11 @@ class GamerAuthService {
       }
     } catch (e) {
       debugPrint('[GamerAuthService] Supabase get user profile error: $e');
+    }
+
+    if (resolvedUser != null) {
+      _userProfileCache[uid] = resolvedUser;
+      _userProfileCacheTime[uid] = DateTime.now();
     }
     return resolvedUser;
   }

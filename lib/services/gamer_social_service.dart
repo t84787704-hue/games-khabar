@@ -905,6 +905,8 @@ class GamerSocialService {
     }
   }
 
+  static bool _postColumnsProbeFailed = false;
+
   /// Paginated fetch of feed posts (page size 15–20) with TTL cache for page 0.
   Future<List<GamerPost>> fetchFeedPostsPage({
     String? gameTag,
@@ -925,13 +927,25 @@ class GamerSocialService {
       final int start = page * pageSize;
       final int end = start + pageSize - 1;
       List<dynamic> data;
-      try {
-        var query = _supabase.from('posts').select(_postSelectColumns);
-        if (gameTag != null && gameTag != 'All') {
-          query = query.eq('game', gameTag);
+      if (!_postColumnsProbeFailed) {
+        try {
+          var query = _supabase.from('posts').select(_postSelectColumns);
+          if (gameTag != null && gameTag != 'All') {
+            query = query.eq('game', gameTag);
+          }
+          data = await query.order('created_at', ascending: false).range(start, end);
+        } catch (e) {
+          final err = e.toString().toLowerCase();
+          if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+            _postColumnsProbeFailed = true;
+          }
+          var query = _supabase.from('posts').select();
+          if (gameTag != null && gameTag != 'All') {
+            query = query.eq('game', gameTag);
+          }
+          data = await query.order('created_at', ascending: false).range(start, end);
         }
-        data = await query.order('created_at', ascending: false).range(start, end);
-      } catch (_) {
+      } else {
         var query = _supabase.from('posts').select();
         if (gameTag != null && gameTag != 'All') {
           query = query.eq('game', gameTag);

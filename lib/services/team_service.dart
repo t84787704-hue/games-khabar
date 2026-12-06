@@ -24,6 +24,15 @@ class TeamService {
     'PUBG Mobile',
   ];
 
+  static bool? _hasSquadMembersTable;
+  static bool get hasSquadMembersTable => _hasSquadMembersTable != false;
+  static void markSquadMembersTableMissing() {
+    _hasSquadMembersTable = false;
+  }
+
+  static bool _usersExtendedColsSupported = true;
+  static final Map<String, Map<String, String>> _publicHandlesCache = {};
+
   /// Per-user in-memory tracking of weekly/cycle reward claims so that once a specific user
   /// claims their reward, their claim button immediately blurs and disables for them without
   /// affecting other teammates who have not claimed yet.
@@ -817,25 +826,27 @@ class TeamService {
         debugPrint("[TeamService] getUserTeams team_members notice: $e");
       }
 
-      try {
-        List<dynamic> squadRows;
+      if (_hasSquadMembersTable != false) {
         try {
-          squadRows = await SupabaseService.client
+          final squadRows = await SupabaseService.client
               .from("squad_members")
               .select("team_id, squad_id, user_id")
               .or("user_id.eq.$userUuid,user_id.eq.$cleanUid");
-        } catch (_) {
-          squadRows = await SupabaseService.client
-              .from("squad_members")
-              .select()
-              .or("user_id.eq.$userUuid,user_id.eq.$cleanUid");
+          _hasSquadMembersTable = true;
+          for (final r in squadRows) {
+            final tid =
+                (r["team_id"] ?? r["squad_id"])?.toString().trim();
+            if (tid != null && tid.isNotEmpty) teamIds.add(tid);
+          }
+        } catch (e) {
+          final errStr = e.toString().toLowerCase();
+          if (errStr.contains('42p01') ||
+              errStr.contains('does not exist') ||
+              errStr.contains('pgrst205')) {
+            _hasSquadMembersTable = false;
+          }
         }
-        for (final r in squadRows) {
-          final tid =
-              (r["team_id"] ?? r["squad_id"])?.toString().trim();
-          if (tid != null && tid.isNotEmpty) teamIds.add(tid);
-        }
-      } catch (_) {}
+      }
 
       final res = await SupabaseService.client
           .from("teams")
@@ -1107,21 +1118,14 @@ class TeamService {
             }
           } catch (_) {}
         }),
-      if (currentUid.isNotEmpty)
+      if (currentUid.isNotEmpty && _hasSquadMembersTable != false)
         Future(() async {
           try {
-            List<dynamic> mySquadRows;
-            try {
-              mySquadRows = await SupabaseService.client
-                  .from("squad_members")
-                  .select("team_id, squad_id, user_id")
-                  .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
-            } catch (_) {
-              mySquadRows = await SupabaseService.client
-                  .from("squad_members")
-                  .select()
-                  .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
-            }
+            final mySquadRows = await SupabaseService.client
+                .from("squad_members")
+                .select("team_id, squad_id, user_id")
+                .or("user_id.eq.$currentUuid,user_id.eq.$currentUid");
+            _hasSquadMembersTable = true;
             for (final r in mySquadRows) {
               final tid =
                   (r["team_id"] ?? r["squad_id"] ?? "").toString().trim();
@@ -1132,7 +1136,14 @@ class TeamService {
                 myJoinedTeamKeys.add(SupabaseService.toUuid(tid).toLowerCase());
               }
             }
-          } catch (_) {}
+          } catch (e) {
+            final errStr = e.toString().toLowerCase();
+            if (errStr.contains('42p01') ||
+                errStr.contains('does not exist') ||
+                errStr.contains('pgrst205')) {
+              _hasSquadMembersTable = false;
+            }
+          }
         }),
       if (currentUid.isNotEmpty)
         Future(() async {
@@ -1242,21 +1253,14 @@ class TeamService {
             debugPrint("[TeamService] members fetch error: $e");
           }
         }),
-      if (lookupIdList.isNotEmpty)
+      if (lookupIdList.isNotEmpty && _hasSquadMembersTable != false)
         Future(() async {
           try {
-            List<dynamic> squadRows;
-            try {
-              squadRows = await SupabaseService.client
-                  .from("squad_members")
-                  .select("team_id, squad_id, user_id")
-                  .inFilter("team_id", lookupIdList);
-            } catch (_) {
-              squadRows = await SupabaseService.client
-                  .from("squad_members")
-                  .select()
-                  .inFilter("team_id", lookupIdList);
-            }
+            final squadRows = await SupabaseService.client
+                .from("squad_members")
+                .select("team_id, squad_id, user_id")
+                .inFilter("team_id", lookupIdList);
+            _hasSquadMembersTable = true;
             for (final m in squadRows) {
               final tid = (m["team_id"] ?? m["squad_id"] ?? "").toString().trim();
               final uid = (m["user_id"] ?? "").toString().trim();
@@ -1270,7 +1274,14 @@ class TeamService {
                 if (!list.contains(uid)) list.add(uid);
               }
             }
-          } catch (_) {}
+          } catch (e) {
+            final errStr = e.toString().toLowerCase();
+            if (errStr.contains('42p01') ||
+                errStr.contains('does not exist') ||
+                errStr.contains('pgrst205')) {
+              _hasSquadMembersTable = false;
+            }
+          }
         }),
       if (lookupIdList.isNotEmpty)
         Future(() async {
@@ -1304,13 +1315,24 @@ class TeamService {
                 .map((id) => isValidUuid(id) ? id : SupabaseService.toUuid(id))
                 .toSet()
                 .toList();
-            List<dynamic> userRows;
-            try {
-              userRows = await SupabaseService.client
-                  .from("users")
-                  .select("id, uid, username, gamer_id, game_id, display_name, avatar_url")
-                  .inFilter("id", validUuidLeaderIds);
-            } catch (_) {
+            List<dynamic> userRows = [];
+            if (_usersExtendedColsSupported) {
+              try {
+                userRows = await SupabaseService.client
+                    .from("users")
+                    .select("id, uid, username, gamer_id, game_id, display_name, avatar_url")
+                    .inFilter("id", validUuidLeaderIds);
+              } catch (e) {
+                final err = e.toString().toLowerCase();
+                if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+                  _usersExtendedColsSupported = false;
+                }
+                userRows = await SupabaseService.client
+                    .from("users")
+                    .select()
+                    .inFilter("id", validUuidLeaderIds);
+              }
+            } else {
               userRows = await SupabaseService.client
                   .from("users")
                   .select()
@@ -3069,24 +3091,56 @@ class TeamService {
     for (final uid in userIds) {
       final clean = uid.trim();
       if (clean.isEmpty) continue;
+      String candidateKey = clean.toLowerCase();
       try {
-        queryIds.add(SupabaseService.toUuid(clean));
+        final asUuid = SupabaseService.toUuid(clean);
+        if (_publicHandlesCache.containsKey(asUuid.toLowerCase())) {
+          result[asUuid.toLowerCase()] = _publicHandlesCache[asUuid.toLowerCase()]!;
+          result[candidateKey] = _publicHandlesCache[asUuid.toLowerCase()]!;
+          continue;
+        }
+        queryIds.add(asUuid);
       } catch (_) {
+        if (_publicHandlesCache.containsKey(candidateKey)) {
+          result[candidateKey] = _publicHandlesCache[candidateKey]!;
+          continue;
+        }
         queryIds.add(clean);
       }
     }
 
+    if (queryIds.isEmpty) return result;
+
     try {
-      final rows = await SupabaseService.client
-          .from('users')
-          .select('id, uid, username, gamer_id, game_id, display_name, avatar_url')
-          .inFilter('id', queryIds.toList());
+      List<dynamic> rows;
+      if (_usersExtendedColsSupported) {
+        try {
+          rows = await SupabaseService.client
+              .from('users')
+              .select('id, uid, username, gamer_id, game_id, display_name, avatar_url')
+              .inFilter('id', queryIds.toList());
+        } catch (e) {
+          final err = e.toString().toLowerCase();
+          if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+            _usersExtendedColsSupported = false;
+          }
+          rows = await SupabaseService.client
+              .from('users')
+              .select()
+              .inFilter('id', queryIds.toList());
+        }
+      } else {
+        rows = await SupabaseService.client
+            .from('users')
+            .select()
+            .inFilter('id', queryIds.toList());
+      }
       for (final r in rows) {
         final id = (r['id'] ?? '').toString().trim();
         final uid = (r['uid'] ?? '').toString().trim();
         final un = (r['username'] ?? '').toString().trim();
         final gid = (r['gamer_id'] ?? r['game_id'] ?? '').toString().trim();
-        final dn = (r['display_name'] ?? '').toString().trim();
+        final dn = (r['display_name'] ?? r['full_name'] ?? r['name'] ?? '').toString().trim();
         final av = (r['avatar_url'] ?? '').toString().trim();
 
         String rawHandle = 'Gamer';
@@ -3117,8 +3171,14 @@ class TeamService {
           'gamerId': gamerTag,
           'avatar': (av.toLowerCase() != 'null') ? av : '',
         };
-        if (id.isNotEmpty) result[id.toLowerCase()] = info;
-        if (uid.isNotEmpty) result[uid.toLowerCase()] = info;
+        if (id.isNotEmpty) {
+          result[id.toLowerCase()] = info;
+          _publicHandlesCache[id.toLowerCase()] = info;
+        }
+        if (uid.isNotEmpty) {
+          result[uid.toLowerCase()] = info;
+          _publicHandlesCache[uid.toLowerCase()] = info;
+        }
       }
     } catch (e) {
       debugPrint('[TeamService] _fetchPublicHandlesForUsers note: $e');

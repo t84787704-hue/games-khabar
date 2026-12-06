@@ -67,6 +67,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   final DmLockService _dmLockService = DmLockService();
 
   static final Map<String, GamerUser> _memoryProfileCache = {};
+  static final Map<String, DateTime> _memoryProfileCacheTime = {};
+  static final Map<String, Map<String, int>> _memoryStatsCache = {};
 
   bool _isBlockedByMe = false;
   bool _isBlockedByThem = false;
@@ -150,10 +152,6 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     GamerAuthService().currentGamerNotifier.addListener(_onGamerChanged);
     WalletRepository.instance.gCoinsBalance.addListener(_onWalletBalanceChanged);
     WalletRepository.instance.refreshForCurrentUser();
-
-    _refreshTimer = Timer.periodic(const Duration(seconds: 60), (_) {
-      _refreshSilently();
-    });
   }
 
   @override
@@ -263,14 +261,19 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   }
 
   void _cacheUserInMemory(GamerUser user) {
+    final now = DateTime.now();
     final cleanUid = user.uid.trim().toLowerCase();
     if (cleanUid.isNotEmpty) {
+      final uuidKey = GamerSocialService.stringToUuid(cleanUid);
       _memoryProfileCache[cleanUid] = user;
-      _memoryProfileCache[GamerSocialService.stringToUuid(cleanUid)] = user;
+      _memoryProfileCache[uuidKey] = user;
+      _memoryProfileCacheTime[cleanUid] = now;
+      _memoryProfileCacheTime[uuidKey] = now;
     }
     final cleanUname = user.username.trim().toLowerCase();
     if (cleanUname.isNotEmpty) {
       _memoryProfileCache[cleanUname] = user;
+      _memoryProfileCacheTime[cleanUname] = now;
     }
   }
 
@@ -279,6 +282,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     if (clean.isEmpty) return null;
     return _memoryProfileCache[clean] ??
         _memoryProfileCache[GamerSocialService.stringToUuid(clean)];
+  }
+
+  bool _isMemoryProfileCacheFresh(String rawId) {
+    final clean = rawId.trim().toLowerCase();
+    if (clean.isEmpty) return false;
+    final t = _memoryProfileCacheTime[clean] ??
+        _memoryProfileCacheTime[GamerSocialService.stringToUuid(clean)];
+    return t != null && DateTime.now().difference(t).inSeconds < 120;
   }
 
   Future<void> _refreshDmAccessState({
@@ -398,10 +409,28 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
     final memoryCached = _getCachedUserFromMemory(uid);
     if (_cachedUser == null && memoryCached != null && mounted) {
+      final cachedStats = _memoryStatsCache[uid.toLowerCase()] ??
+          _memoryStatsCache[memoryCached.uid.toLowerCase()];
       setState(() {
         _cachedUser = memoryCached;
+        if (cachedStats != null) {
+          _matchesPlayed = cachedStats['played'] ?? 0;
+          _matchesWon = cachedStats['won'] ?? 0;
+          _tournamentsJoined = cachedStats['tourneys'] ?? 0;
+        }
         _initialFetchDone = true;
       });
+      if (_isMemoryProfileCacheFresh(uid)) {
+        final effectiveTargetId = memoryCached.uid.trim().isNotEmpty
+            ? memoryCached.uid.trim()
+            : uid;
+        await _socialController.bindProfile(
+          targetUserId: effectiveTargetId,
+          initialUser: memoryCached,
+          currentUid: currentUid,
+        );
+        return;
+      }
     }
 
     final fetchedUser = await _fetchGamerFromSupabase(uid)
@@ -439,9 +468,25 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     }
   }
 
-  Future<void> _fetchMatchSummaryStats(String targetUserId) async {
+  Future<void> _fetchMatchSummaryStats(
+    String targetUserId, {
+    bool forceRefresh = false,
+  }) async {
     final cleanId = targetUserId.trim();
     if (cleanId.isEmpty) return;
+
+    final statsKey = cleanId.toLowerCase();
+    if (!forceRefresh && _memoryStatsCache.containsKey(statsKey)) {
+      final cached = _memoryStatsCache[statsKey]!;
+      if (mounted) {
+        setState(() {
+          _matchesPlayed = cached['played'] ?? 0;
+          _matchesWon = cached['won'] ?? 0;
+          _tournamentsJoined = cached['tourneys'] ?? 0;
+        });
+      }
+      return;
+    }
 
     int played = 0;
     int won = 0;
@@ -454,20 +499,19 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       try {
         final leaderTeams = await SupabaseService.client
             .from('teams')
-            .select('id, team_id, wins, losses, matches_played')
+            .select('id, wins, losses, draws')
             .eq('leader_id', cleanId)
             .limit(10);
         for (final row in (leaderTeams as List)) {
           if (row is! Map) continue;
           final tId = (row['id'] ?? '').toString();
-          final tCode = (row['team_id'] ?? '').toString();
           if (tId.isNotEmpty) teamIds.add(tId);
-          if (tCode.isNotEmpty) teamIds.add(tCode);
           final w = (row['wins'] as num?)?.toInt() ?? 0;
           final l = (row['losses'] as num?)?.toInt() ?? 0;
-          final mp = (row['matches_played'] as num?)?.toInt() ?? (w + l);
+          final d = (row['draws'] as num?)?.toInt() ?? 0;
+          final mp = w + l + d;
           won += w;
-          played += mp > (w + l) ? mp : (w + l);
+          played += mp;
         }
       } catch (_) {}
 
@@ -488,22 +532,20 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           }
         }
         if (extraTeamIds.isNotEmpty && played == 0 && won == 0) {
-          for (final tid in extraTeamIds) {
-            try {
-              final tRow = await SupabaseService.client
-                  .from('teams')
-                  .select('wins, losses, matches_played')
-                  .eq('id', tid)
-                  .maybeSingle();
-              if (tRow != null) {
-                final w = (tRow['wins'] as num?)?.toInt() ?? 0;
-                final l = (tRow['losses'] as num?)?.toInt() ?? 0;
-                final mp = (tRow['matches_played'] as num?)?.toInt() ?? (w + l);
-                won += w;
-                played += mp > (w + l) ? mp : (w + l);
-              }
-            } catch (_) {}
-          }
+          try {
+            final tRows = await SupabaseService.client
+                .from('teams')
+                .select('id, wins, losses, draws')
+                .inFilter('id', extraTeamIds);
+            for (final tRow in (tRows as List)) {
+              if (tRow is! Map) continue;
+              final w = (tRow['wins'] as num?)?.toInt() ?? 0;
+              final l = (tRow['losses'] as num?)?.toInt() ?? 0;
+              final d = (tRow['draws'] as num?)?.toInt() ?? 0;
+              won += w;
+              played += (w + l + d);
+            }
+          } catch (_) {}
         }
       } catch (_) {}
 
@@ -535,6 +577,12 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         played = won;
       }
     } catch (_) {}
+
+    _memoryStatsCache[statsKey] = {
+      'played': played,
+      'won': won,
+      'tourneys': tourneysJoined,
+    };
 
     if (!mounted) return;
     setState(() {
@@ -584,17 +632,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           row = await SupabaseService.client
               .from('users')
               .select()
-              .or('id.eq.$cleanId,uid.eq.$cleanId')
+              .eq('id', cleanId)
               .maybeSingle();
-        } catch (_) {
-          try {
-            row = await SupabaseService.client
-                .from('users')
-                .select()
-                .eq('id', cleanId)
-                .maybeSingle();
-          } catch (_) {}
-        }
+        } catch (_) {}
       }
 
       if (row == null) {
@@ -865,6 +905,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     };
     if (viewerKeys.intersection(ownerKeys).isNotEmpty) return true;
 
+    if (!TeamService.hasSquadMembersTable) return false;
+
     try {
       List<dynamic> rows = const [];
       try {
@@ -874,7 +916,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
             .or(
               'user_id.eq.$viewerUuid,user_id.eq.$ownerUuid,user_id.eq.$cleanViewer,user_id.eq.$cleanOwner',
             );
-      } catch (_) {
+      } catch (e) {
+        final err = e.toString().toLowerCase();
+        if (err.contains('42p01') ||
+            err.contains('pgrst205') ||
+            err.contains('does not exist')) {
+          TeamService.markSquadMembersTableMissing();
+          return false;
+        }
         rows = await SupabaseService.client
             .from('squad_members')
             .select()

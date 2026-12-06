@@ -1160,6 +1160,17 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
     super.initState();
     _group = _groupService.getCachedGroup(widget.initialGroup.id) ??
         widget.initialGroup;
+    _hydrateMemberProfiles();
+  }
+
+  Future<void> _hydrateMemberProfiles() async {
+    try {
+      final hydrated =
+          await _groupService.hydrateGroupMembersFromUsersTable(_group);
+      if (!mounted) return;
+      setState(() => _group = hydrated);
+      widget.onGroupUpdated?.call(hydrated);
+    } catch (_) {}
   }
 
   Future<void> _openAddFriends() async {
@@ -1216,13 +1227,18 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
   }
 
   Future<void> _removeMember(DmGroupMember member) async {
+    final resolvedMemberName = DmGroupMember.resolveMemberDisplayName(
+      displayName: member.displayName,
+      username: member.username,
+      fallback: 'Member',
+    );
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: ThemeService.card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
-          'Remove ${member.displayName}?',
+          'Remove $resolvedMemberName?',
           style: TextStyle(
             color: ThemeService.textPrimary,
             fontWeight: FontWeight.bold,
@@ -1230,7 +1246,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
           ),
         ),
         content: Text(
-          'Remove ${member.displayName} from ${_group.name}?',
+          'Remove $resolvedMemberName from ${_group.name}?',
           style: TextStyle(color: ThemeService.textSecondary, fontSize: 13),
         ),
         actions: [
@@ -1318,6 +1334,21 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
   }
 
   Future<void> _deleteGroup() async {
+    if (!_group.canUserDeleteGroup(
+      widget.currentUserId,
+      widget.currentUserAliases,
+    )) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Only the group creator or admin can delete this group.'),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+      return;
+    }
+
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1355,8 +1386,11 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
     );
     if (confirm != true) return;
 
-    await _groupService.deleteGroup(_group.id, widget.currentUserId);
-    if (!mounted) return;
+    final deleted = await _groupService.deleteGroup(
+      _group.id,
+      widget.currentUserId,
+    );
+    if (!mounted || !deleted) return;
     Navigator.pop(context);
     widget.onLeftGroup?.call();
   }
@@ -1367,11 +1401,11 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
       widget.currentUserId,
       widget.currentUserAliases,
     );
-    final canApproveOrManage = _group.isUserAdminOrCanApprove(
+    final isLeaderOrCreator = _group.isUserLeaderOrCreator(
       widget.currentUserId,
       widget.currentUserAliases,
     );
-    final isLeaderOrCreator = _group.isUserLeaderOrCreator(
+    final canDeleteGroup = _group.canUserDeleteGroup(
       widget.currentUserId,
       widget.currentUserAliases,
     );
@@ -1513,13 +1547,22 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                       member.userId.toLowerCase() ==
                           widget.currentUserId.toLowerCase();
 
-                  final isAdmin =
-                      member.role == 'leader' || member.role == 'creator';
+                  final isAdmin = member.role == 'leader' ||
+                      member.role == 'creator' ||
+                      member.role == 'admin' ||
+                      member.role == 'owner' ||
+                      _group.isUserLeaderOrCreator(member.userId);
                   final roleLabel = isAdmin ? 'Admin' : 'Member';
 
-                  final canRemoveThisMember = !isMe &&
-                      ((isLeaderOrCreator && !isAdmin) ||
-                          (canApproveOrManage && !isAdmin));
+                  final canRemoveThisMember =
+                      !isMe && !isAdmin && (isLeaderOrCreator || canDeleteGroup);
+
+                  final memberDisplayName =
+                      DmGroupMember.resolveMemberDisplayName(
+                    displayName: member.displayName,
+                    username: member.username,
+                    fallback: 'Gamer',
+                  );
 
                   return Container(
                     margin: const EdgeInsets.only(bottom: 8),
@@ -1551,14 +1594,14 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                       leading: ClipOval(
                         child: DmGroupAvatarWidget(
                           rawPhotoUrl: member.avatarUrl,
-                          name: member.displayName,
+                          name: memberDisplayName,
                           size: 40,
                         ),
                       ),
                       title: Text(
                         isMe
-                            ? '${member.displayName} (You)'
-                            : member.displayName,
+                            ? '$memberDisplayName (You)'
+                            : memberDisplayName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -1617,7 +1660,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                     ),
                   ),
                 ],
-                if (isLeaderOrCreator || canApproveOrManage) ...[
+                if (canDeleteGroup) ...[
                   const SizedBox(height: 10),
                   ElevatedButton.icon(
                     onPressed: _deleteGroup,

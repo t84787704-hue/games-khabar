@@ -33,6 +33,7 @@ class GamerAdminDashboardScreen extends StatefulWidget {
 
 class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
   int _currentIndex = 0;
+  final Set<int> _mountedTabIndices = {0};
 
   // Saare tabs ki list (Public Class Names ke sath)
   late final List<Widget> _adminTabs = [
@@ -129,17 +130,25 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
                   ),
                 ),
                 onTap: () {
-                  setState(() => _currentIndex = i);
+                  setState(() {
+                    _currentIndex = i;
+                    _mountedTabIndices.add(i);
+                  });
                   Navigator.pop(context); // Drawer close karein
                 },
               ),
           ],
         ),
       ),
-      // Yahan body mein saare tabs IndexedStack ke zariye connect hain
+      // Yahan body mein sirf visited tabs mount kiye jate hain taake 17 tabs ek sath database query na karein
       body: IndexedStack(
         index: _currentIndex,
-        children: _adminTabs,
+        children: [
+          for (int i = 0; i < _adminTabs.length; i++)
+            _mountedTabIndices.contains(i)
+                ? _adminTabs[i]
+                : const SizedBox.shrink(),
+        ],
       ),
     );
   }

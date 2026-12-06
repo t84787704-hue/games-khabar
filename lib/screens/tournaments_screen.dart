@@ -151,6 +151,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         nowUtc.isAtSameMomentAs(lockCutoffUtc);
   }
 
+  static final Map<String, String> _persistedStatusByTournamentId = {};
+  static bool _hasTeamsCaptainIdColumn = true;
+
   Future<void> _evaluateEntryLockAndMinTeamsRule(
       List<Map<String, dynamic>> tournaments) async {
     try {
@@ -179,11 +182,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
             final restoredStatus =
                 nowUtc.isAfter(matchTimeUtc) ? 'live' : 'upcoming';
             item['status'] = restoredStatus;
-            try {
-              await _supabase
-                  .from('tournaments')
-                  .update({'status': restoredStatus}).eq('id', tId);
-            } catch (_) {}
+            if (_persistedStatusByTournamentId[tId] != restoredStatus) {
+              _persistedStatusByTournamentId[tId] = restoredStatus;
+              try {
+                await _supabase
+                    .from('tournaments')
+                    .update({'status': restoredStatus}).eq('id', tId);
+              } catch (_) {}
+            }
           }
           continue;
         }
@@ -191,15 +197,21 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         if (currentTeams < 2 && roomId.isEmpty) {
           if (status != 'cancelled') {
             item['status'] = 'cancelled';
-            try {
-              await _supabase
-                  .from('tournaments')
-                  .update({'status': 'cancelled'}).eq('id', tId);
-            } catch (_) {}
+            if (_persistedStatusByTournamentId[tId] != 'cancelled') {
+              _persistedStatusByTournamentId[tId] = 'cancelled';
+              try {
+                await _supabase
+                    .from('tournaments')
+                    .update({'status': 'cancelled'}).eq('id', tId);
+              } catch (_) {}
+            }
           }
 
           final entryFeeCoins = _parseEntryFeeCoins(item['entry_fee']);
           if (entryFeeCoins > 0 && currentTeams > 0) {
+            final checkedKey = 'checked_refund_tourn_$tId';
+            if (_persistedStatusByTournamentId[checkedKey] == 'done') continue;
+            _persistedStatusByTournamentId[checkedKey] = 'done';
             try {
               final regs = await _supabase
                   .from('tournament_registrations')
@@ -313,7 +325,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
           _myTeamId = leaderTeamRes?['id']?.toString();
 
-          if (_myTeamId == null) {
+          if (_myTeamId == null && _hasTeamsCaptainIdColumn) {
             try {
               final capRes = await _supabase
                   .from('teams')
@@ -321,7 +333,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                   .eq('captain_id', user.id)
                   .maybeSingle();
               _myTeamId = capRes?['id']?.toString();
-            } catch (_) {}
+            } catch (e) {
+              final err = e.toString().toLowerCase();
+              if (err.contains('42703') ||
+                  err.contains('column') ||
+                  err.contains('does not exist')) {
+                _hasTeamsCaptainIdColumn = false;
+              }
+            }
           }
 
           if (_myTeamId == null) {

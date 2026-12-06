@@ -34,6 +34,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   final _authService = GamerAuthService();
   final TextEditingController _searchController = TextEditingController();
 
+  static List<ChatConversation>? _cachedConversations;
+  static List<DmGroupChat>? _cachedAllGroups;
+  static Set<String>? _cachedMyAliases;
+  static String? _cachedEffectiveMyId;
+  static DateTime? _lastConversationsLoadTime;
+
   List<ChatConversation> _conversations = [];
   List<DmGroupChat> _allGroups = [];
   Set<String> _myAliases = {};
@@ -57,9 +63,22 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     WidgetsBinding.instance.addObserver(this);
     DmGroupChatService.groupRevisionNotifier
         .addListener(_onGroupRegistryUpdated);
-    _dmService.updateUserPresence(force: true);
-    _loadConversations();
-    _presenceTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+    if (_cachedConversations != null || _cachedAllGroups != null) {
+      _conversations = List<ChatConversation>.from(
+        _cachedConversations ?? const [],
+      );
+      _allGroups = List<DmGroupChat>.from(_cachedAllGroups ?? const []);
+      _myAliases = Set<String>.from(_cachedMyAliases ?? const {});
+      _effectiveMyId = _cachedEffectiveMyId ?? '';
+      _loading = false;
+    }
+    _dmService.updateUserPresence();
+    final isFresh = _lastConversationsLoadTime != null &&
+        DateTime.now().difference(_lastConversationsLoadTime!).inSeconds < 45;
+    if (!isFresh) {
+      _loadConversations(forceRefresh: false);
+    }
+    _presenceTimer = Timer.periodic(const Duration(seconds: 90), (_) {
       _dmService.updateUserPresence();
     });
   }
@@ -70,13 +89,14 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       _allGroups = _allGroups
           .map((g) => _groupService.getCachedGroup(g.id) ?? g)
           .toList();
+      _cachedAllGroups = List<DmGroupChat>.from(_allGroups);
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _dmService.updateUserPresence(force: true);
+      _dmService.updateUserPresence();
     }
   }
 
@@ -91,8 +111,10 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     super.dispose();
   }
 
-  Future<void> _loadConversations() async {
-    setState(() => _loading = true);
+  Future<void> _loadConversations({bool forceRefresh = true}) async {
+    if (_conversations.isEmpty && _allGroups.isEmpty) {
+      setState(() => _loading = true);
+    }
     final myAuthUid = _authService.currentUid ?? '';
     final myGamerUid = _authService.currentGamer?.uid ?? '';
     final effectiveUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
@@ -101,7 +123,10 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     final results = await Future.wait<dynamic>([
       _dmService.resolveToTableId(effectiveUid),
       _dmService.getUserAliases(effectiveUid),
-      _groupService.fetchAllGroupsForUser(effectiveUid),
+      _groupService.fetchAllGroupsForUser(
+        effectiveUid,
+        forceRefresh: forceRefresh,
+      ),
     ]);
 
     final canonicalId = (results[0] as String).trim();
@@ -114,6 +139,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     }
 
     final list = await _dmService.getConversations(resolvedUid);
+    _cachedEffectiveMyId = resolvedUid;
+    _cachedMyAliases = Set<String>.from(aliases);
+    _cachedConversations = List<ChatConversation>.from(list);
+    _cachedAllGroups = List<DmGroupChat>.from(groups);
+    _lastConversationsLoadTime = DateTime.now();
+
     if (!mounted) return;
     setState(() {
       _effectiveMyId = resolvedUid;
@@ -823,6 +854,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   }
 
   Future<bool> _confirmAndDeleteGroup(DmGroupChat g) async {
+    if (!g.canUserDeleteGroup(_effectiveMyId, _myAliases)) {
+      return false;
+    }
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -860,7 +894,8 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     );
     if (confirm != true) return false;
 
-    await _groupService.deleteGroup(g.id, _effectiveMyId);
+    final deleted = await _groupService.deleteGroup(g.id, _effectiveMyId);
+    if (!deleted) return false;
     if (mounted) {
       setState(() {
         _allGroups.removeWhere((item) => item.id == g.id);
@@ -877,12 +912,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     final previewText = g.lastMessage.trim().isNotEmpty
         ? '$previewPrefix${g.lastMessage.trim()}'
         : 'Tap to open group chat';
-    final canDelete = g.isUserLeaderOrCreator(_effectiveMyId, _myAliases) ||
-        g.isUserAdminOrCanApprove(_effectiveMyId, _myAliases);
+    final canDelete = g.canUserDeleteGroup(_effectiveMyId, _myAliases);
 
     return Dismissible(
       key: ValueKey('dm_group_card_${g.id}'),
-      direction: DismissDirection.endToStart,
+      direction:
+          canDelete ? DismissDirection.endToStart : DismissDirection.none,
       confirmDismiss: (_) => _confirmAndDeleteGroup(g),
       background: Container(
         margin: const EdgeInsets.only(bottom: 10),

@@ -56,7 +56,7 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
     DirectMessageService().refreshUnreadCount();
     _unreadMessagesPollTimer?.cancel();
     _unreadMessagesPollTimer = Timer.periodic(
-      const Duration(seconds: 4),
+      const Duration(seconds: 45),
       (_) {
         if (mounted) {
           DirectMessageService().refreshUnreadCount();
@@ -166,16 +166,22 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
     });
   }
 
+  final Set<int> _visitedTabs = {0};
+
   @override
   Widget build(BuildContext context) {
+    _visitedTabs.add(_currentIndex);
     // 👇 یہاں سے TournamentsScreen ہٹا دیا گیا ہے
     final screens = <Widget>[
-      GamerFeedScreen(),
-      GamesScreen(),
-      TeamsScreen(),
-      GamerMessagesScreen(),
-      GamerProfileScreen(),
-      if (_isAdmin) GamerAdminDashboardScreen(),
+      _visitedTabs.contains(0) ? const GamerFeedScreen() : const SizedBox.shrink(),
+      _visitedTabs.contains(1) ? const GamesScreen() : const SizedBox.shrink(),
+      _visitedTabs.contains(2) ? const TeamsScreen() : const SizedBox.shrink(),
+      _visitedTabs.contains(3) ? const GamerMessagesScreen() : const SizedBox.shrink(),
+      _visitedTabs.contains(4) ? const GamerProfileScreen() : const SizedBox.shrink(),
+      if (_isAdmin)
+        _visitedTabs.contains(5)
+            ? const GamerAdminDashboardScreen()
+            : const SizedBox.shrink(),
     ];
 
     return ValueListenableBuilder<ThemeMode>(

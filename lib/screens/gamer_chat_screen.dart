@@ -563,10 +563,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       final prevOtherId = _effectiveOtherId;
 
       if (_isGroupChat) {
+        unawaited(
+          _groupService.ensureGroupVirtualUserRecord(_activeGroupChat!),
+        );
         final results = await Future.wait<dynamic>([
           _dmService.getUserAliases(sourceUid),
           _dmService.resolveToTableId(sourceUid),
-          _groupService.ensureGroupVirtualUserRecord(_activeGroupChat!),
         ]);
 
         final myAliases = results[0] as Set<String>;
@@ -583,7 +585,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             _effectiveOtherId = _activeGroupChat!.groupUuid;
             final idsChanged =
                 _effectiveMyId.toLowerCase() != prevMyId.toLowerCase();
-            if (idsChanged) {
+            if (idsChanged && _chatStream == null) {
               _chatStream = _groupService.getGroupMessagesStream(
                 group: _activeGroupChat!,
                 currentUserId: _effectiveMyId,
@@ -1310,9 +1312,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     }
 
     final serverIds = <String>{};
+    final serverGroupMsgIds = <String>{};
     for (final m in filteredServer) {
       if (m.id.isNotEmpty) {
         serverIds.add(m.id.toLowerCase());
+      }
+      if (m.groupMessageId != null && m.groupMessageId!.isNotEmpty) {
+        serverGroupMsgIds.add(m.groupMessageId!.toLowerCase());
       }
     }
 
@@ -1326,17 +1332,28 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         continue;
       }
 
-      if (opt.serverId != null &&
-          opt.serverId!.isNotEmpty &&
-          serverIds.contains(opt.serverId!.toLowerCase())) {
+      final optGroupMsgId = (opt.message.groupMessageId ?? '').toLowerCase();
+      final isConfirmedInServerList = (opt.serverId != null &&
+              opt.serverId!.isNotEmpty &&
+              (serverIds.contains(opt.serverId!.toLowerCase()) ||
+                  serverGroupMsgIds.contains(opt.serverId!.toLowerCase()))) ||
+          (optGroupMsgId.isNotEmpty &&
+              (serverGroupMsgIds.contains(optGroupMsgId) ||
+                  serverIds.contains(optGroupMsgId)));
+
+      if (isConfirmedInServerList) {
+        final effectiveServerKey = (opt.serverId != null &&
+                opt.serverId!.isNotEmpty)
+            ? opt.serverId!
+            : opt.message.groupMessageId!;
         if (opt.localAudioFile != null) {
-          _localAudioFilesByServerId[opt.serverId!] = opt.localAudioFile!;
+          _localAudioFilesByServerId[effectiveServerKey] = opt.localAudioFile!;
         }
         if (opt.localImageFile != null) {
-          _localImageFilesByServerId[opt.serverId!] = opt.localImageFile!;
+          _localImageFilesByServerId[effectiveServerKey] = opt.localImageFile!;
         }
         if (_activePlayingMessageKey == opt.tempId) {
-          _activePlayingMessageKey = opt.serverId;
+          _activePlayingMessageKey = effectiveServerKey;
         }
         _optimisticMessages.removeWhere((item) => item.tempId == opt.tempId);
         continue;
@@ -2012,6 +2029,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               audioUrl: resolvedAud,
               audioDurationSec: resolvedAudDur,
               createdAt: persisted.createdAt,
+              groupId: persisted.groupId ?? entry.message.groupId,
+              groupMessageId:
+                  persisted.groupMessageId ?? entry.message.groupMessageId,
             );
           } else {
             entry.message = entry.message.copyWith(
@@ -2021,10 +2041,15 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               imageUrl: resolvedImg,
               audioUrl: resolvedAud,
               audioDurationSec: resolvedAudDur,
+              groupId: persisted.groupId ?? entry.message.groupId,
+              groupMessageId:
+                  persisted.groupMessageId ?? entry.message.groupMessageId,
             );
           }
         });
-        _fetchOtherUserStatus();
+        if (!_isGroupChat) {
+          unawaited(_fetchOtherUserStatus());
+        }
       } else {
         final detailedError = (_dmService.lastSendErrorMessage ?? '').trim();
         final isLockedByDb =
@@ -2107,8 +2132,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final myGamerUid = _authService.currentGamer?.uid ?? '';
     final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
     final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
-    final targetOtherId =
-        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+    final targetOtherId = _isGroupChat
+        ? _activeGroupChat!.groupUuid
+        : (_effectiveOtherId.isNotEmpty
+            ? _effectiveOtherId
+            : widget.otherUserId);
 
     setState(() {
       entry.isSending = true;

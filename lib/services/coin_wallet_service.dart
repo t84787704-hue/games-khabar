@@ -61,49 +61,60 @@ class CoinWalletService extends ChangeNotifier {
     );
   }
 
+  static bool _hasTeamsStatusColumn = true;
+
   static Future<void> _checkTeamEligibility(String userId, int newCoins) async {
     if (userId.isEmpty) return;
     try {
       final nowStr = DateTime.now().toIso8601String();
 
-      final leaderTeams = await SupabaseService.client
-          .from('teams')
-          .select('id, name, status')
-          .or('leader_id.eq.$userId,leaderId.eq.$userId');
+      if (_hasTeamsStatusColumn) {
+        try {
+          final leaderTeams = await SupabaseService.client
+              .from('teams')
+              .select('id, name, status')
+              .eq('leader_id', userId);
 
-      if (leaderTeams != null && leaderTeams is List && leaderTeams.isNotEmpty) {
-        for (final team in leaderTeams) {
-          final teamId = team['id']?.toString() ?? '';
-          final teamName = team['name']?.toString() ?? 'wallet_team_default_name'.tr();
-          final currentStatus = (team['status'] ?? 'active').toString().toLowerCase();
+          if (leaderTeams is List && leaderTeams.isNotEmpty) {
+            for (final team in leaderTeams) {
+              final teamId = team['id']?.toString() ?? '';
+              if (teamId.isEmpty) continue;
+              final teamName = team['name']?.toString() ?? 'wallet_team_default_name'.tr();
+              final currentStatus = (team['status'] ?? 'active').toString().toLowerCase();
 
-          if (newCoins < 1000 && currentStatus != 'frozen') {
-            await SupabaseService.client.from('teams').update({
-              'status': 'frozen',
-              'frozen_reason': 'wallet_team_frozen_reason'.tr(args: [newCoins.toString()]),
-              'updated_at': nowStr,
-            }).or('id.eq.$teamId,team_id.eq.$teamId');
+              if (newCoins < 1000 && currentStatus != 'frozen') {
+                await SupabaseService.client.from('teams').update({
+                  'status': 'frozen',
+                  'frozen_reason': 'wallet_team_frozen_reason'.tr(args: [newCoins.toString()]),
+                  'updated_at': nowStr,
+                }).eq('id', teamId);
 
-            await _sendDetailedNotification(
-              userId: userId,
-              type: 'team_frozen',
-              title: 'wallet_team_frozen_title'.tr(),
-              message: 'wallet_team_frozen_notification'.tr(args: [newCoins.toString(), teamName]),
-            );
+                await _sendDetailedNotification(
+                  userId: userId,
+                  type: 'team_frozen',
+                  title: 'wallet_team_frozen_title'.tr(),
+                  message: 'wallet_team_frozen_notification'.tr(args: [newCoins.toString(), teamName]),
+                );
+              } else if (newCoins >= 1000 && currentStatus == 'frozen') {
+                await SupabaseService.client.from('teams').update({
+                  'status': 'active',
+                  'frozen_reason': null,
+                  'updated_at': nowStr,
+                }).eq('id', teamId);
+
+                await _sendDetailedNotification(
+                  userId: userId,
+                  type: 'team_reactivated',
+                  title: 'wallet_team_reactivated_title'.tr(),
+                  message: 'wallet_team_reactivated_notification'.tr(args: [newCoins.toString(), teamName]),
+                );
+              }
+            }
           }
-          else if (newCoins >= 1000 && currentStatus == 'frozen') {
-            await SupabaseService.client.from('teams').update({
-              'status': 'active',
-              'frozen_reason': null,
-              'updated_at': nowStr,
-            }).or('id.eq.$teamId,team_id.eq.$teamId');
-
-            await _sendDetailedNotification(
-              userId: userId,
-              type: 'team_reactivated',
-              title: 'wallet_team_reactivated_title'.tr(),
-              message: 'wallet_team_reactivated_notification'.tr(args: [newCoins.toString(), teamName]),
-            );
+        } catch (e) {
+          final err = e.toString().toLowerCase();
+          if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+            _hasTeamsStatusColumn = false;
           }
         }
       }
@@ -111,36 +122,21 @@ class CoinWalletService extends ChangeNotifier {
       if (newCoins < 500) {
         final memberRows = await SupabaseService.client
             .from('team_members')
-            .select('id, team_id, teams(name, leader_id, leaderId)')
-            .or('user_id.eq.$userId,userId.eq.$userId');
+            .select('id, team_id, teams(name, leader_id)')
+            .eq('user_id', userId);
 
-        if (memberRows != null && memberRows is List && memberRows.isNotEmpty) {
+        if (memberRows is List && memberRows.isNotEmpty) {
           for (final row in memberRows) {
             final rowId = row['id'];
-            final teamId = row['team_id']?.toString() ?? '';
             final teamMap = row['teams'] as Map<String, dynamic>?;
-            final leaderId = teamMap?['leader_id'] ?? teamMap?['leaderId'];
+            final leaderId = teamMap?['leader_id'];
             final teamName = teamMap?['name']?.toString() ?? 'wallet_team_default_name'.tr();
 
-            if (leaderId != userId) {
+            if (leaderId != userId && rowId != null) {
               await SupabaseService.client
                   .from('team_members')
                   .delete()
                   .eq('id', rowId);
-
-              try {
-                final tDoc = await SupabaseService.client
-                    .from('teams')
-                    .select('members_count')
-                    .or('id.eq.$teamId,team_id.eq.$teamId')
-                    .maybeSingle();
-                if (tDoc != null) {
-                  int count = (tDoc['members_count'] as num?)?.toInt() ?? 1;
-                  await SupabaseService.client.from('teams').update({
-                    'members_count': count > 1 ? count - 1 : 1,
-                  }).or('id.eq.$teamId,team_id.eq.$teamId');
-                }
-              } catch (_) {}
 
               await _sendDetailedNotification(
                 userId: userId,

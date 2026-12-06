@@ -208,19 +208,28 @@ class _TeamsScreenState extends State<TeamsScreen>
         }
       } catch (_) {}
 
-      try {
-        final squadRows = await SupabaseService.client
-            .from("squad_members")
-            .select("team_id, squad_id")
-            .or("user_id.eq.$userUuid,user_id.eq.$uid");
-        for (final r in squadRows) {
-          final tid = (r["team_id"] ?? r["squad_id"] ?? "").toString().trim();
-          if (tid.isNotEmpty) {
-            foundKeys.add(tid.toLowerCase());
-            foundKeys.add(SupabaseService.toUuid(tid).toLowerCase());
+      if (TeamService.hasSquadMembersTable) {
+        try {
+          final squadRows = await SupabaseService.client
+              .from("squad_members")
+              .select("team_id, squad_id")
+              .or("user_id.eq.$userUuid,user_id.eq.$uid");
+          for (final r in squadRows) {
+            final tid = (r["team_id"] ?? r["squad_id"] ?? "").toString().trim();
+            if (tid.isNotEmpty) {
+              foundKeys.add(tid.toLowerCase());
+              foundKeys.add(SupabaseService.toUuid(tid).toLowerCase());
+            }
+          }
+        } catch (e) {
+          final err = e.toString().toLowerCase();
+          if (err.contains('42p01') ||
+              err.contains('pgrst205') ||
+              err.contains('does not exist')) {
+            TeamService.markSquadMembersTableMissing();
           }
         }
-      } catch (_) {}
+      }
 
       if (mounted && foundKeys.isNotEmpty) {
         setState(() {

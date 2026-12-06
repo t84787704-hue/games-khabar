@@ -61,6 +61,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   String? _winnerTeamTag;
   List<String> _winnerMemberIds = [];
   String? _winnerLeaderId;
+  bool _hasAutoShownResultDialog = false;
   Timer? _clockTickTimer;
 
   bool _isFullTournamentRecord(Map<String, dynamic>? data) {
@@ -442,20 +443,20 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         for (final r in _registrations) {
           final rLeader = (r['leader_id'] ?? r['user_id'] ?? '').toString();
           final rTeam = (r['team_id'] ?? '').toString();
-          final bool isMyReg = (uid.isNotEmpty && rLeader == uid) ||
+          final bool isMyReg = (uid.isNotEmpty && _idsMatch(rLeader, uid)) ||
               (_myTeamId != null &&
                   _myTeamId!.isNotEmpty &&
-                  rTeam == _myTeamId);
+                  _idsMatch(rTeam, _myTeamId));
           if (isMyReg) {
             _isUserRegistered = true;
             if ((_myTeamId == null || _myTeamId!.isEmpty) && rTeam.isNotEmpty) {
               _myTeamId = rTeam;
             }
             final tMap = r['teams'] as Map?;
-            if ((_myTeamName == null || _myTeamName!.isEmpty) &&
-                tMap != null &&
-                tMap['name'] != null) {
-              _myTeamName = tMap['name'].toString();
+            final regTeamName =
+                (tMap?['name'] ?? r['team_name'] ?? '').toString().trim();
+            if (regTeamName.isNotEmpty) {
+              _myTeamName = regTeamName;
             }
           }
 
@@ -754,6 +755,36 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
       if (mounted) {
         setState(() => _isLoading = false);
+        final String resolvedWinnerName = (_winnerTeamName ??
+                _tournament?['winner_team_name']?.toString() ??
+                _tournament?['proof_team_name']?.toString() ??
+                '')
+            .trim();
+        if (isApproved &&
+            resolvedWinnerName.isNotEmpty &&
+            !_hasAutoShownResultDialog) {
+          _hasAutoShownResultDialog = true;
+          final bool isWinnerMember = _isCurrentUserInWinningTeam(true);
+          final bool isLoserMember =
+              !isWinnerMember && _isCurrentUserInLosingTeam(true);
+          final int resolvedPrize = int.tryParse(
+                (_tournament?['prize_pool'] ??
+                        _tournament?['prize'] ??
+                        1500)
+                    .toString(),
+              ) ??
+              1500;
+          final String losingName =
+              _resolveLosingTeamName(resolvedWinnerName);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (isWinnerMember) {
+              _showChampionsCeremonyDialog(resolvedWinnerName, resolvedPrize);
+            } else if (isLoserMember) {
+              _showYouLostResultDialog(losingName, resolvedWinnerName);
+            }
+          });
+        }
       }
     } catch (e) {
       debugPrint('[TournamentDetail] Error: $e');
@@ -997,6 +1028,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   }
 
   void _showChampionsCeremonyDialog(String teamName, int prize) {
+    if (!_isCurrentUserInWinningTeam(true)) {
+      _showYouLostResultDialog(_resolveLosingTeamName(teamName), teamName);
+      return;
+    }
     final isDark = ThemeService.isDarkMode;
     final String gameRaw =
         (_tournament?['game'] ?? _tournament?['game_name'] ?? 'Free Fire')
@@ -1102,6 +1137,183 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         ),
       ),
     );
+  }
+
+  void _showYouLostResultDialog(String losingTeamName, String winningTeamName) {
+    final String displayLosingTeam =
+        losingTeamName.trim().isNotEmpty ? losingTeamName.trim() : 'Your Team';
+    final String displayWinningTeam = winningTeamName.trim().isNotEmpty
+        ? winningTeamName.trim()
+        : 'Winning Team';
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.5),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFF4655).withOpacity(0.15),
+                shape: BoxShape.circle,
+                border: Border.all(color: const Color(0xFFFF4655), width: 2),
+              ),
+              child: const Text('💔', style: TextStyle(fontSize: 44)),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'YOU LOST',
+              style: TextStyle(
+                color: Color(0xFFFF4655),
+                fontWeight: FontWeight.w900,
+                fontSize: 19,
+                letterSpacing: 1.4,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Team: $displayLosingTeam',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontWeight: FontWeight.w900,
+                fontSize: 16,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFF4655).withOpacity(0.10),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: const Color(0xFFFF4655).withOpacity(0.45),
+                ),
+              ),
+              child: Column(
+                children: [
+                  Text(
+                    '$displayLosingTeam did not win this tournament match.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Color(0xFFFF4655),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Match Winner: $displayWinningTeam 🏆',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Better luck next time! Keep practicing with $displayLosingTeam and join the next tournament to fight for the championship.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontSize: 12,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF4655),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 11),
+                ),
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text(
+                  'Close',
+                  style: TextStyle(fontWeight: FontWeight.w900),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _resolveLosingTeamName(String winnerDisplay) {
+    final String winLower = winnerDisplay.trim().toLowerCase();
+    final String myName = (_myTeamName ?? '').trim();
+    if (myName.isNotEmpty && myName.toLowerCase() != winLower) {
+      return myName;
+    }
+
+    final String uid = currentUid.trim();
+    final String myTid = (_myTeamId ?? '').trim();
+    for (final r in _registrations) {
+      final String rLeader =
+          (r['leader_id'] ?? r['user_id'] ?? '').toString().trim();
+      final String rTid = (r['team_id'] ?? '').toString().trim();
+      final Map? tMap = r['teams'] as Map?;
+      final String rName =
+          (tMap?['name'] ?? r['team_name'] ?? '').toString().trim();
+      final bool isMine = (uid.isNotEmpty && _idsMatch(rLeader, uid)) ||
+          (myTid.isNotEmpty && _idsMatch(rTid, myTid));
+      if (isMine && rName.isNotEmpty && rName.toLowerCase() != winLower) {
+        return rName;
+      }
+    }
+
+    if (myTid.isNotEmpty) {
+      final cachedTeam = TeamService().getCachedTeam(myTid);
+      if (cachedTeam != null &&
+          cachedTeam.name.trim().isNotEmpty &&
+          cachedTeam.name.trim().toLowerCase() != winLower) {
+        return cachedTeam.name.trim();
+      }
+    }
+
+    final String gamerName =
+        (GamerAuthService().currentGamer?.username ?? '').trim();
+    if (gamerName.isNotEmpty) {
+      return '$gamerName\'s Team';
+    }
+    return 'Your Team';
+  }
+
+  bool _isCurrentUserInLosingTeam(bool isTournamentCompleted) {
+    if (!isTournamentCompleted) return false;
+    if (_isCurrentUserInWinningTeam(isTournamentCompleted)) return false;
+    final String uid = currentUid.trim();
+    if (uid.isEmpty) return false;
+    if (_isUserRegistered) return true;
+    if ((_myTeamId ?? '').trim().isNotEmpty ||
+        (_myTeamName ?? '').trim().isNotEmpty) {
+      return true;
+    }
+    for (final r in _registrations) {
+      final String rLeader =
+          (r['leader_id'] ?? r['user_id'] ?? '').toString().trim();
+      if (_idsMatch(rLeader, uid)) return true;
+    }
+    return false;
   }
 
   bool _isActiveProofStatus(String status, String url) {
@@ -1958,6 +2170,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         // Check if current user is part of winning team (strictly winning team's leader or active members)
         final bool isUserInWinningTeam =
             _isCurrentUserInWinningTeam(isTournamentCompleted);
+        final String losingTeamDisplay =
+            _resolveLosingTeamName(winnerDisplay);
 
         return Scaffold(
           backgroundColor: bg,
@@ -2697,14 +2911,18 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
                         // 3. Match Result & Win Proof (Strictly Gated when UPCOMING / Not Started)
                         if (isTournamentCompleted && hasValidWinner) ...[
-                          // Case 1: Approved & Winner Decided
+                          // Case 1: Approved & Winner Decided (Winning Team sees Champion Ceremony; Losing Teams see "You Lost" banner)
                           Container(
                             width: double.infinity,
                             padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
                               color: cardBg,
                               borderRadius: BorderRadius.circular(16),
-                              border: Border.all(color: borderCol),
+                              border: Border.all(
+                                color: isUserInWinningTeam
+                                    ? borderCol
+                                    : const Color(0xFFFF4655).withOpacity(0.45),
+                              ),
                               boxShadow: isDark
                                   ? null
                                   : [
@@ -2738,14 +2956,25 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         vertical: 3,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: accentGreen.withOpacity(0.16),
+                                        color: (isUserInWinningTeam
+                                                ? accentGreen
+                                                : const Color(0xFFFF4655))
+                                            .withOpacity(0.16),
                                         borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: accentGreen),
+                                        border: Border.all(
+                                          color: isUserInWinningTeam
+                                              ? accentGreen
+                                              : const Color(0xFFFF4655),
+                                        ),
                                       ),
                                       child: Text(
-                                        'PROOF APPROVED',
+                                        isUserInWinningTeam
+                                            ? 'PROOF APPROVED'
+                                            : 'MATCH ENDED',
                                         style: TextStyle(
-                                          color: accentGreen,
+                                          color: isUserInWinningTeam
+                                              ? accentGreen
+                                              : const Color(0xFFFF4655),
                                           fontWeight: FontWeight.bold,
                                           fontSize: 10,
                                         ),
@@ -2754,246 +2983,499 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                   ],
                                 ),
                                 const SizedBox(height: 12),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    color: cardSec,
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: const Color(0xFFFFD700)
-                                          .withOpacity(0.5),
+                                if (isUserInWinningTeam) ...[
+                                  // WINNING TEAM BANNER: Champion Ceremony
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: cardSec,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: const Color(0xFFFFD700)
+                                            .withOpacity(0.5),
+                                      ),
                                     ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          const Text(
-                                            '🏆 ',
-                                            style: TextStyle(fontSize: 18),
-                                          ),
-                                          Text(
-                                            'Tournament Completed',
-                                            style: TextStyle(
-                                              color: isDark
-                                                  ? const Color(0xFFFFD700)
-                                                  : const Color(0xFFB45309),
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 14,
-                                            ),
-                                          ),
-                                          const Spacer(),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 3,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color:
-                                                  accentGreen.withOpacity(0.2),
-                                              borderRadius:
-                                                  BorderRadius.circular(6),
-                                              border:
-                                                  Border.all(color: accentGreen),
-                                            ),
-                                            child: Text(
-                                              'WIN',
-                                              style: TextStyle(
-                                                color: accentGreen,
-                                                fontWeight: FontWeight.w900,
-                                                fontSize: 11,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Row(
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              'Champion: $winnerDisplay$tagDisplay',
-                                              style: TextStyle(
-                                                color: textPri,
-                                                fontWeight: FontWeight.w900,
-                                                fontSize: 14.5,
-                                              ),
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        '• +25 Points Added to Team Profile & Leaderboard • $ucDiamondsPoolLabel ($ucDiamondsMemberShareLabel / member)',
-                                        style: TextStyle(
-                                          color: accentGreen,
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: accentGreen.withOpacity(0.10),
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          border: Border.all(
-                                            color:
-                                                accentGreen.withOpacity(0.35),
-                                          ),
-                                        ),
-                                        child: Row(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
                                           children: [
-                                            Icon(
-                                              Icons.verified_rounded,
-                                              color: accentGreen,
-                                              size: 17,
+                                            const Text(
+                                              '🏆 ',
+                                              style: TextStyle(fontSize: 18),
                                             ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
+                                            Text(
+                                              'Tournament Completed',
+                                              style: TextStyle(
+                                                color: isDark
+                                                    ? const Color(0xFFFFD700)
+                                                    : const Color(0xFFB45309),
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                            const Spacer(),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 3,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: accentGreen
+                                                    .withOpacity(0.2),
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                                border: Border.all(
+                                                    color: accentGreen),
+                                              ),
                                               child: Text(
-                                                isUserInWinningTeam
-                                                    ? 'Proof Submitted by Team • Approved by Admin'
-                                                    : 'Winning Proof Submitted by Team ($winnerDisplay) • Approved',
+                                                'WIN',
                                                 style: TextStyle(
                                                   color: accentGreen,
-                                                  fontWeight: FontWeight.w800,
-                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 11,
                                                 ),
                                               ),
                                             ),
                                           ],
                                         ),
-                                      ),
-                                      if (proofUrl.isNotEmpty) ...[
-                                        const SizedBox(height: 12),
-                                        GestureDetector(
-                                          onTap: () => _openProofImagePreview(
-                                            proofUrl,
-                                            winnerDisplay,
-                                          ),
-                                          child: Stack(
-                                            alignment: Alignment.bottomRight,
-                                            children: [
-                                              ClipRRect(
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                                child: CachedNetworkImage(
-                                                  imageUrl: proofUrl,
-                                                  height: 130,
-                                                  width: double.infinity,
-                                                  fit: BoxFit.cover,
-                                                  memCacheWidth: 720,
-                                                  maxWidthDiskCache: 720,
-                                                  placeholder: (_, __) =>
-                                                      Container(
-                                                    height: 130,
-                                                    color: isDark
-                                                        ? Colors.black26
-                                                        : Colors.black12,
-                                                    child: Center(
-                                                      child:
-                                                          CircularProgressIndicator(
-                                                        color: accentGreen,
-                                                        strokeWidth: 2,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                  errorWidget: (_, __, ___) =>
-                                                      const SizedBox.shrink(),
+                                        const SizedBox(height: 8),
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                'Champion: $winnerDisplay$tagDisplay',
+                                                style: TextStyle(
+                                                  color: textPri,
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 14.5,
                                                 ),
+                                                overflow: TextOverflow.ellipsis,
                                               ),
-                                              Positioned(
-                                                right: 8,
-                                                bottom: 8,
-                                                child: Container(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                    horizontal: 8,
-                                                    vertical: 4,
-                                                  ),
-                                                  decoration: BoxDecoration(
-                                                    color: Colors.black
-                                                        .withOpacity(0.7),
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            6),
-                                                  ),
-                                                  child: const Row(
-                                                    mainAxisSize:
-                                                        MainAxisSize.min,
-                                                    children: [
-                                                      Icon(
-                                                        Icons.zoom_in_rounded,
-                                                        color: Colors.white,
-                                                        size: 14,
-                                                      ),
-                                                      SizedBox(width: 4),
-                                                      Text(
-                                                        'View Proof',
-                                                        style: TextStyle(
-                                                          color: Colors.white,
-                                                          fontSize: 10.5,
-                                                          fontWeight:
-                                                              FontWeight.bold,
-                                                        ),
-                                                      ),
-                                                    ],
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          '• +25 Points Added to Team Profile & Leaderboard • $ucDiamondsPoolLabel ($ucDiamondsMemberShareLabel / member)',
+                                          style: TextStyle(
+                                            color: accentGreen,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 8,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color:
+                                                accentGreen.withOpacity(0.10),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color:
+                                                  accentGreen.withOpacity(0.35),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.verified_rounded,
+                                                color: accentGreen,
+                                                size: 17,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  'Proof Submitted by Team • Approved by Admin',
+                                                  style: TextStyle(
+                                                    color: accentGreen,
+                                                    fontWeight: FontWeight.w800,
+                                                    fontSize: 12,
                                                   ),
                                                 ),
                                               ),
                                             ],
                                           ),
                                         ),
-                                      ],
-                                      const SizedBox(height: 12),
-                                      SizedBox(
-                                        width: double.infinity,
-                                        child: ElevatedButton.icon(
-                                          style: ElevatedButton.styleFrom(
-                                            backgroundColor:
-                                                const Color(0xFFFFD700),
-                                            foregroundColor: Colors.black,
-                                            padding:
-                                                const EdgeInsets.symmetric(
-                                              vertical: 11,
+                                        if (proofUrl.isNotEmpty) ...[
+                                          const SizedBox(height: 12),
+                                          GestureDetector(
+                                            onTap: () => _openProofImagePreview(
+                                              proofUrl,
+                                              winnerDisplay,
                                             ),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
+                                            child: Stack(
+                                              alignment: Alignment.bottomRight,
+                                              children: [
+                                                ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  child: CachedNetworkImage(
+                                                    imageUrl: proofUrl,
+                                                    height: 130,
+                                                    width: double.infinity,
+                                                    fit: BoxFit.cover,
+                                                    memCacheWidth: 720,
+                                                    maxWidthDiskCache: 720,
+                                                    placeholder: (_, __) =>
+                                                        Container(
+                                                      height: 130,
+                                                      color: isDark
+                                                          ? Colors.black26
+                                                          : Colors.black12,
+                                                      child: Center(
+                                                        child:
+                                                            CircularProgressIndicator(
+                                                          color: accentGreen,
+                                                          strokeWidth: 2,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    errorWidget: (_, __, ___) =>
+                                                        const SizedBox.shrink(),
+                                                  ),
+                                                ),
+                                                Positioned(
+                                                  right: 8,
+                                                  bottom: 8,
+                                                  child: Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 4,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.black
+                                                          .withOpacity(0.7),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              6),
+                                                    ),
+                                                    child: const Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons.zoom_in_rounded,
+                                                          color: Colors.white,
+                                                          size: 14,
+                                                        ),
+                                                        SizedBox(width: 4),
+                                                        Text(
+                                                          'View Proof',
+                                                          style: TextStyle(
+                                                            color: Colors.white,
+                                                            fontSize: 10.5,
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ),
-                                            elevation: 2,
                                           ),
-                                          icon: const Text(
-                                            '✨',
-                                            style: TextStyle(fontSize: 14),
-                                          ),
-                                          label: const Text(
-                                            'View Champions Ceremony 👑',
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.w900,
-                                              fontSize: 12.5,
+                                        ],
+                                        const SizedBox(height: 12),
+                                        SizedBox(
+                                          width: double.infinity,
+                                          child: ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor:
+                                                  const Color(0xFFFFD700),
+                                              foregroundColor: Colors.black,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 11,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                              ),
+                                              elevation: 2,
                                             ),
-                                          ),
-                                          onPressed: () =>
-                                              _showChampionsCeremonyDialog(
-                                            winnerDisplay,
-                                            prizePool,
+                                            icon: const Text(
+                                              '✨',
+                                              style: TextStyle(fontSize: 14),
+                                            ),
+                                            label: const Text(
+                                              'View Champions Ceremony 👑',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                            onPressed: () =>
+                                                _showChampionsCeremonyDialog(
+                                              winnerDisplay,
+                                              prizePool,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
-                                ),
+                                ] else ...[
+                                  // LOSING TEAM BANNER: Dedicated "You Lost" Banner (No Champion Ceremony or Winner Claim Prompt)
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: cardSec,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: const Color(0xFFFF4655)
+                                            .withOpacity(0.55),
+                                        width: 1.3,
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            const Text(
+                                              '💔 ',
+                                              style: TextStyle(fontSize: 18),
+                                            ),
+                                            const Expanded(
+                                              child: Text(
+                                                'You Lost • Tournament Completed',
+                                                style: TextStyle(
+                                                  color: Color(0xFFFF4655),
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 14,
+                                                ),
+                                              ),
+                                            ),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 3,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFFFF4655)
+                                                    .withOpacity(0.18),
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                                border: Border.all(
+                                                  color:
+                                                      const Color(0xFFFF4655),
+                                                ),
+                                              ),
+                                              child: const Text(
+                                                'YOU LOST',
+                                                style: TextStyle(
+                                                  color: Color(0xFFFF4655),
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 10.5,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          'Your Team: $losingTeamDisplay — Defeated',
+                                          style: TextStyle(
+                                            color: textPri,
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: 14.5,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'Match Winner: $winnerDisplay$tagDisplay 🏆',
+                                          style: TextStyle(
+                                            color: textSec,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 9,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFFF4655)
+                                                .withOpacity(0.10),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color: const Color(0xFFFF4655)
+                                                  .withOpacity(0.35),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              const Padding(
+                                                padding:
+                                                    EdgeInsets.only(top: 1),
+                                                child: Icon(
+                                                  Icons
+                                                      .sentiment_dissatisfied_rounded,
+                                                  color: Color(0xFFFF4655),
+                                                  size: 17,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  '$losingTeamDisplay lost this tournament match. Better luck next time! Keep practicing with your squad and join the next tournament to compete for victory.',
+                                                  style: TextStyle(
+                                                    color: isDark
+                                                        ? const Color(
+                                                            0xFFFF8A93)
+                                                        : const Color(
+                                                            0xFFB91C1C),
+                                                    fontWeight: FontWeight.w700,
+                                                    fontSize: 11.8,
+                                                    height: 1.35,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (proofUrl.isNotEmpty) ...[
+                                          const SizedBox(height: 12),
+                                          GestureDetector(
+                                            onTap: () => _openProofImagePreview(
+                                              proofUrl,
+                                              winnerDisplay,
+                                            ),
+                                            child: Stack(
+                                              alignment: Alignment.bottomRight,
+                                              children: [
+                                                ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  child: CachedNetworkImage(
+                                                    imageUrl: proofUrl,
+                                                    height: 130,
+                                                    width: double.infinity,
+                                                    fit: BoxFit.cover,
+                                                    memCacheWidth: 720,
+                                                    maxWidthDiskCache: 720,
+                                                    placeholder: (_, __) =>
+                                                        Container(
+                                                      height: 130,
+                                                      color: isDark
+                                                          ? Colors.black26
+                                                          : Colors.black12,
+                                                      child: const Center(
+                                                        child:
+                                                            CircularProgressIndicator(
+                                                          color:
+                                                              Color(0xFFFF4655),
+                                                          strokeWidth: 2,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    errorWidget: (_, __, ___) =>
+                                                        const SizedBox.shrink(),
+                                                  ),
+                                                ),
+                                                Positioned(
+                                                  right: 8,
+                                                  bottom: 8,
+                                                  child: Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 4,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.black
+                                                          .withOpacity(0.7),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              6),
+                                                    ),
+                                                    child: const Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons.zoom_in_rounded,
+                                                          color: Colors.white,
+                                                          size: 14,
+                                                        ),
+                                                        SizedBox(width: 4),
+                                                        Text(
+                                                          'View Verified Match Proof',
+                                                          style: TextStyle(
+                                                            color: Colors.white,
+                                                            fontSize: 10.5,
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                        const SizedBox(height: 12),
+                                        SizedBox(
+                                          width: double.infinity,
+                                          child: ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor:
+                                                  const Color(0xFFFF4655),
+                                              foregroundColor: Colors.white,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 11,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                              ),
+                                              elevation: 1,
+                                            ),
+                                            icon: const Text(
+                                              '💔',
+                                              style: TextStyle(fontSize: 14),
+                                            ),
+                                            label: Text(
+                                              'You Lost ($losingTeamDisplay) • View Result',
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                            onPressed: () =>
+                                                _showYouLostResultDialog(
+                                              losingTeamDisplay,
+                                              winnerDisplay,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),
@@ -3737,12 +4219,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       reg['team_id']?.toString() ?? '';
                                   final isWinner = isTournamentCompleted &&
                                       ((teamId.isNotEmpty &&
-                                              (teamId ==
+                                              (_idsMatch(
+                                                      teamId,
                                                       _tournament?[
                                                               'winner_team_id']
-                                                          ?.toString() ||
-                                                  teamId ==
-                                                      (_tournament?[
+                                                          ?.toString()) ||
+                                                  _idsMatch(
+                                                      teamId,
+                                                      _tournament?[
                                                               'proof_team_id']
                                                           ?.toString()))) ||
                                           (_winnerTeamName != null &&
@@ -3750,6 +4234,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                   _winnerTeamName!
                                                       .toLowerCase()
                                                       .trim()));
+                                  final isLostSquad = isTournamentCompleted &&
+                                      hasValidWinner &&
+                                      !isWinner;
 
                                   return Padding(
                                     padding: const EdgeInsets.only(bottom: 8),
@@ -3758,6 +4245,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       name: teamName,
                                       slotNumber: slotNum,
                                       isWinner: isWinner,
+                                      isLoser: isLostSquad,
                                       teamId: teamId,
                                       isDark: isDark,
                                     ),
@@ -3856,6 +4344,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     required String name,
     required dynamic slotNumber,
     bool isWinner = false,
+    bool isLoser = false,
     String? teamId,
     required bool isDark,
   }) {
@@ -3863,9 +4352,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         ? (isDark
             ? const Color(0xFFFFD700).withOpacity(0.12)
             : const Color(0xFFFFF9C4))
-        : ThemeService.cardSecondary;
-    final borderColor =
-        isWinner ? const Color(0xFFFFD700) : ThemeService.border;
+        : isLoser
+            ? const Color(0xFFFF4655).withOpacity(isDark ? 0.08 : 0.06)
+            : ThemeService.cardSecondary;
+    final borderColor = isWinner
+        ? const Color(0xFFFFD700)
+        : isLoser
+            ? const Color(0xFFFF4655).withOpacity(0.45)
+            : ThemeService.border;
     final nameColor = isWinner
         ? (isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309))
         : ThemeService.textPrimary;
@@ -3936,6 +4430,26 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                         'WINNER',
                         style: TextStyle(
                           color: Color(0xFFFFD700),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                  ] else if (isLoser) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF4655).withOpacity(0.18),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: const Text(
+                        'YOU LOST',
+                        style: TextStyle(
+                          color: Color(0xFFFF4655),
                           fontSize: 9.5,
                           fontWeight: FontWeight.w900,
                         ),

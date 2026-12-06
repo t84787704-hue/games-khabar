@@ -67,6 +67,13 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   Timer? _timeAgoRefreshTimer;
   Timer? _thirtyMinAutoFeedTimer;
 
+  static bool _suppressNextFeedRefresh = false;
+  static bool _postColumnsProbeFailed = false;
+  static bool _hasRepostsTable = true;
+  static Map<String, dynamic>? _cachedAnnouncement;
+  static DateTime? _lastAnnouncementFetch;
+  static bool _announcementColumnsProbeFailed = false;
+
   static final RegExp _uuidRegex = RegExp(
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   );
@@ -131,6 +138,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   void _onSocialFeedRefreshed() {
+    if (_suppressNextFeedRefresh) {
+      _suppressNextFeedRefresh = false;
+      return;
+    }
     if (mounted) _loadFeed(isPullToRefresh: true);
   }
 
@@ -215,23 +226,43 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   Future<void> _loadAnnouncement() async {
+    if (_cachedAnnouncement != null &&
+        _lastAnnouncementFetch != null &&
+        DateTime.now().difference(_lastAnnouncementFetch!).inSeconds < 180) {
+      if (mounted) setState(() => _announcement = _cachedAnnouncement);
+      return;
+    }
     try {
-      final res = await SupabaseService.client
-          .from('app_announcements')
-          .select('id, title, message, subtitle, action_url, is_active, updated_at')
-          .eq('id', 'home_banner')
-          .maybeSingle();
-      if (mounted) setState(() => _announcement = res);
-    } catch (e) {
-      try {
-        final res = await SupabaseService.client
+      Map<String, dynamic>? res;
+      if (!_announcementColumnsProbeFailed) {
+        try {
+          res = await SupabaseService.client
+              .from('app_announcements')
+              .select('id, title, message, subtitle, action_url, is_active, updated_at')
+              .eq('id', 'home_banner')
+              .maybeSingle();
+        } catch (e) {
+          final err = e.toString().toLowerCase();
+          if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+            _announcementColumnsProbeFailed = true;
+          }
+          res = await SupabaseService.client
+              .from('app_announcements')
+              .select()
+              .eq('id', 'home_banner')
+              .maybeSingle();
+        }
+      } else {
+        res = await SupabaseService.client
             .from('app_announcements')
             .select()
             .eq('id', 'home_banner')
             .maybeSingle();
-        if (mounted) setState(() => _announcement = res);
-      } catch (_) {}
-    }
+      }
+      _cachedAnnouncement = res;
+      _lastAnnouncementFetch = DateTime.now();
+      if (mounted) setState(() => _announcement = res);
+    } catch (_) {}
   }
 
   void _openImagePreview(BuildContext context, String imageUrl) {
@@ -461,19 +492,25 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       'category, type, created_at';
 
   Future<List<dynamic>> _queryPostsBatch(int start, int end) async {
-    try {
-      return await SupabaseService.client
-          .from('posts')
-          .select(_postSelectColumns)
-          .order('created_at', ascending: false)
-          .range(start, end);
-    } catch (_) {
-      return await SupabaseService.client
-          .from('posts')
-          .select()
-          .order('created_at', ascending: false)
-          .range(start, end);
+    if (!_postColumnsProbeFailed) {
+      try {
+        return await SupabaseService.client
+            .from('posts')
+            .select(_postSelectColumns)
+            .order('created_at', ascending: false)
+            .range(start, end);
+      } catch (e) {
+        final err = e.toString().toLowerCase();
+        if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+          _postColumnsProbeFailed = true;
+        }
+      }
     }
+    return await SupabaseService.client
+        .from('posts')
+        .select()
+        .order('created_at', ascending: false)
+        .range(start, end);
   }
 
   Future<void> _loadMoreDbPosts() async {
@@ -785,23 +822,29 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           debugPrint('Likes fetch warning (ignored): $e');
         }
 
-        try {
-          final repostsData = await SupabaseService.client
-              .from('reposts')
-              .select('post_id')
-              .eq('user_id', currentUserId)
-              .inFilter('post_id', communityPostIds);
+        if (_hasRepostsTable) {
+          try {
+            final repostsData = await SupabaseService.client
+                .from('reposts')
+                .select('post_id')
+                .eq('user_id', currentUserId)
+                .inFilter('post_id', communityPostIds);
 
-          repostedPostIds = (repostsData as List)
-              .map((e) => e['post_id']?.toString() ?? '')
-              .where((id) => id.isNotEmpty)
-              .toSet();
-        } catch (e) {
-          debugPrint('Reposts fetch warning (ignored): $e');
+            repostedPostIds = (repostsData as List)
+                .map((e) => e['post_id']?.toString() ?? '')
+                .where((id) => id.isNotEmpty)
+                .toSet();
+          } catch (e) {
+            final err = e.toString().toLowerCase();
+            if (err.contains('42p01') || err.contains('pgrst205') || err.contains('does not exist')) {
+              _hasRepostsTable = false;
+            }
+            debugPrint('Reposts fetch warning (ignored): $e');
+          }
         }
       }
 
-      if (communityPostIds.isNotEmpty) {
+      if (isPullToRefresh && communityPostIds.isNotEmpty) {
         final Map<String, int> actualLikesByPost = {};
         final Map<String, int> actualCommentsByPost = {};
         final Map<String, int> actualRepostsByPost = {};
@@ -812,7 +855,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               final allLikes = await SupabaseService.client
                   .from('likes')
                   .select('post_id')
-                  .inFilter('post_id', communityPostIds);
+                  .inFilter('post_id', communityPostIds)
+                  .limit(250);
               for (final r in (allLikes as List)) {
                 final pid = r['post_id']?.toString() ?? '';
                 if (pid.isNotEmpty) {
@@ -826,7 +870,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               final allComments = await SupabaseService.client
                   .from('comments')
                   .select('post_id')
-                  .inFilter('post_id', communityPostIds);
+                  .inFilter('post_id', communityPostIds)
+                  .limit(250);
               for (final r in (allComments as List)) {
                 final pid = r['post_id']?.toString() ?? '';
                 if (pid.isNotEmpty) {
@@ -835,20 +880,27 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               }
             } catch (_) {}
           }),
-          Future(() async {
-            try {
-              final allReposts = await SupabaseService.client
-                  .from('reposts')
-                  .select('post_id')
-                  .inFilter('post_id', communityPostIds);
-              for (final r in (allReposts as List)) {
-                final pid = r['post_id']?.toString() ?? '';
-                if (pid.isNotEmpty) {
-                  actualRepostsByPost[pid] = (actualRepostsByPost[pid] ?? 0) + 1;
+          if (_hasRepostsTable)
+            Future(() async {
+              try {
+                final allReposts = await SupabaseService.client
+                    .from('reposts')
+                    .select('post_id')
+                    .inFilter('post_id', communityPostIds)
+                    .limit(250);
+                for (final r in (allReposts as List)) {
+                  final pid = r['post_id']?.toString() ?? '';
+                  if (pid.isNotEmpty) {
+                    actualRepostsByPost[pid] = (actualRepostsByPost[pid] ?? 0) + 1;
+                  }
+                }
+              } catch (e) {
+                final err = e.toString().toLowerCase();
+                if (err.contains('42p01') || err.contains('pgrst205') || err.contains('does not exist')) {
+                  _hasRepostsTable = false;
                 }
               }
-            } catch (_) {}
-          }),
+            }),
         ]);
 
         for (final p in combinedFeed) {
@@ -1277,6 +1329,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     );
 
     try {
+      _suppressNextFeedRefresh = true;
       final newPostId = await GamerSocialService().createRepost(
         originalPostId: postId,
         originalAuthorId: postUserId,
@@ -1312,9 +1365,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           'original_content': originalContent,
           'original_image_url': cleanOrigImg,
         };
-        setState(() => posts.insert(0, newRepostItem));
+        setState(() {
+          posts.insert(0, newRepostItem);
+          _globalCachedFeed = List<Map<String, dynamic>>.from(posts);
+          _globalFeedCacheTime = DateTime.now();
+        });
       }
     } catch (e) {
+      _suppressNextFeedRefresh = false;
       debugPrint('[Feed] Instant repost error: $e');
     }
   }
@@ -1331,6 +1389,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           p['is_repost'] == true &&
           p['repost_of_id']?.toString() == postId &&
           p['user_id']?.toString() == currentUserId);
+      _globalCachedFeed = List<Map<String, dynamic>>.from(posts);
+      _globalFeedCacheTime = DateTime.now();
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1342,11 +1402,13 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     );
 
     try {
+      _suppressNextFeedRefresh = true;
       await GamerSocialService().undoRepost(
         originalPostId: postId,
         userId: currentUserId,
       );
     } catch (e) {
+      _suppressNextFeedRefresh = false;
       debugPrint('[Feed] Undo repost error: $e');
     }
   }
@@ -1452,6 +1514,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                 );
 
                                 try {
+                                  _suppressNextFeedRefresh = true;
                                   final String? cleanOrigImg =
                                       originalImage.isNotEmpty ? originalImage : null;
                                   final newPostId = await GamerSocialService().createRepost(
@@ -1489,9 +1552,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                       'original_content': originalContent,
                                       'original_image_url': cleanOrigImg,
                                     };
-                                    setState(() => posts.insert(0, newRepostItem));
+                                    setState(() {
+                                      posts.insert(0, newRepostItem);
+                                      _globalCachedFeed = List<Map<String, dynamic>>.from(posts);
+                                      _globalFeedCacheTime = DateTime.now();
+                                    });
                                   }
                                 } catch (e) {
+                                  _suppressNextFeedRefresh = false;
                                   debugPrint('[Feed] Quote repost error: $e');
                                 }
                               },

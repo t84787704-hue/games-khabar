@@ -2158,41 +2158,21 @@ class SupabaseService {
           );
         }
       } else {
-        final int effectiveLimit = limit > 100 ? 50 : limit;
-        final results = await Future.wait<dynamic>([
-          client
-              .from('reward_claims')
-              .select()
-              .eq('status', 'pending')
-              .order('created_at', ascending: false)
-              .limit(effectiveLimit)
-              .timeout(const Duration(seconds: 8))
-              .catchError((_) => <dynamic>[]),
-          client
-              .from('reward_claims')
-              .select()
-              .eq('status', 'unclaimed')
-              .order('created_at', ascending: false)
-              .limit(effectiveLimit)
-              .timeout(const Duration(seconds: 8))
-              .catchError((_) => <dynamic>[]),
-          client
-              .from('reward_claims')
-              .select()
-              .order('created_at', ascending: false)
-              .limit(effectiveLimit)
-              .timeout(const Duration(seconds: 8)),
-        ]);
+        final int effectiveLimit = limit > 100 ? 75 : (limit < 40 ? 50 : limit);
+        final res = await client
+            .from('reward_claims')
+            .select()
+            .order('created_at', ascending: false)
+            .limit(effectiveLimit)
+            .timeout(const Duration(seconds: 8));
 
-        for (final batch in results) {
-          if (batch is List) {
-            for (final raw in batch) {
-              if (raw is Map) {
-                upsertCachedRewardClaim(
-                  Map<String, dynamic>.from(raw),
-                  persistToPrefs: false,
-                );
-              }
+        if (res is List) {
+          for (final raw in res) {
+            if (raw is Map) {
+              upsertCachedRewardClaim(
+                Map<String, dynamic>.from(raw),
+                persistToPrefs: false,
+              );
             }
           }
         }
@@ -2561,13 +2541,17 @@ class SupabaseService {
   }
 
   static Stream<List<Map<String, dynamic>>> getRealtimeSingleRoom(String roomId) {
+    final cleanId = roomId.trim();
+    if (cleanId.isEmpty) {
+      return Stream.value(const <Map<String, dynamic>>[]);
+    }
     Stream<List<Map<String, dynamic>>> stream() async* {
       while (true) {
         try {
           final res = await client
               .from('rooms')
               .select()
-              .eq('id', roomId)
+              .eq('id', cleanId)
               .limit(1)
               .timeout(const Duration(seconds: 4));
           if (res is List && res.isNotEmpty) {
@@ -2576,7 +2560,7 @@ class SupabaseService {
         } catch (e) {
           debugPrint('getRealtimeSingleRoom error: $e');
         }
-        await Future.delayed(const Duration(seconds: 20));
+        await Future.delayed(const Duration(seconds: 30));
       }
     }
 
@@ -2584,13 +2568,17 @@ class SupabaseService {
   }
 
   static Stream<List<Map<String, dynamic>>> getRealtimeRoomMessages(String roomId) {
+    final cleanId = roomId.trim();
+    if (cleanId.isEmpty) {
+      return Stream.value(const <Map<String, dynamic>>[]);
+    }
     Stream<List<Map<String, dynamic>>> stream() async* {
       while (true) {
         try {
           final res = await client
               .from('messages')
               .select()
-              .eq('room_id', roomId)
+              .eq('room_id', cleanId)
               .order('created_at', ascending: true)
               .limit(50)
               .timeout(const Duration(seconds: 4));
@@ -2599,8 +2587,15 @@ class SupabaseService {
           }
         } catch (e) {
           debugPrint('getRealtimeRoomMessages error: $e');
+          final errStr = e.toString().toLowerCase();
+          if (errStr.contains('42p01') ||
+              errStr.contains('does not exist') ||
+              errStr.contains('pgrst205')) {
+            yield const <Map<String, dynamic>>[];
+            return;
+          }
         }
-        await Future.delayed(const Duration(seconds: 15));
+        await Future.delayed(const Duration(seconds: 30));
       }
     }
 
@@ -2651,7 +2646,7 @@ class SupabaseService {
       }
 
       unawaited(poll());
-      pollTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      pollTimer = Timer.periodic(const Duration(seconds: 90), (_) {
         unawaited(poll());
       });
     };
