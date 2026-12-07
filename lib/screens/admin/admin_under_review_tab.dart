@@ -41,6 +41,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   late Stream<List<Map<String, dynamic>>> _claimsStream;
   List<Map<String, dynamic>> _lastValidClaims = [];
   List<Map<String, dynamic>> _fetchedTournaments = [];
+  final Set<String> _selectedWinProofTournamentIds = <String>{};
+  final Set<String> _selectedClaimProofKeys = <String>{};
+  bool _isBatchDeletingWinProofs = false;
+  bool _isBatchDeletingClaimProofs = false;
 
   @override
   void initState() {
@@ -2063,6 +2067,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                           ),
                         ],
                       ),
+                      _buildTournamentWinProofBatchBar(pendingTournaments),
                       const SizedBox(height: 8),
                       if (pendingTournaments.isEmpty)
                         Container(
@@ -2171,6 +2176,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                           ],
                         ),
                       ),
+                      if (_claimStatusFilter != 'new_proof')
+                        _buildClaimProofBatchBar(filteredTournClaims),
                       const SizedBox(height: 10),
                       if (_claimStatusFilter == 'new_proof') ...[
                         if (pendingTournaments.isEmpty)
@@ -2255,6 +2262,653 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     );
   }
 
+  bool _hasClaimAnyProof(Map<String, dynamic> claim) {
+    final String key = _claimKey(claim);
+    final String proofUrl =
+        _uploadedProofUrls[key] ?? _extractProofImageUrl(claim);
+    final Uint8List? proofBytes = _uploadedProofBytes[key];
+    final Map<String, dynamic>? matchedTourn =
+        _findMatchingTournamentForClaim(claim);
+    final String userWinProofUrl = matchedTourn != null
+        ? _extractProofImageUrl(matchedTourn)
+        : '';
+    return proofUrl.isNotEmpty ||
+        proofBytes != null ||
+        userWinProofUrl.isNotEmpty;
+  }
+
+  Future<void> _confirmAndBatchDeleteWinProofs(
+    List<Map<String, dynamic>> targetTournaments, {
+    required String actionLabel,
+  }) async {
+    if (targetTournaments.isEmpty || _isBatchDeletingWinProofs) return;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.delete_sweep_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$actionLabel (${targetTournaments.length} Images)?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Permanently delete ${targetTournaments.length} tournament win proof image(s) from Supabase Storage in batch?',
+          style: TextStyle(
+            color: ThemeService.textSecondary,
+            fontSize: 12.8,
+            height: 1.35,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 16),
+            label: Text(
+              'Delete ${targetTournaments.length} Image(s)',
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _isBatchDeletingWinProofs = true);
+    try {
+      await SupabaseService.batchDeleteTournamentWinProofImagesOnly(
+        targetTournaments,
+      );
+      if (mounted) {
+        setState(() {
+          for (final t in targetTournaments) {
+            final String tid = (t['id'] ?? '').toString().trim();
+            _selectedWinProofTournamentIds.remove(tid);
+            for (int i = 0; i < _fetchedTournaments.length; i++) {
+              if ((_fetchedTournaments[i]['id'] ?? '').toString().trim() ==
+                  tid) {
+                _fetchedTournaments[i] = {
+                  ..._fetchedTournaments[i],
+                  'proof_url': null,
+                  'win_proof_url': null,
+                  'proof_image_url': null,
+                };
+              }
+            }
+          }
+          _lastValidClaims = List<Map<String, dynamic>>.from(
+            SupabaseService.cachedRewardClaims,
+          );
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '🗑️ Deleted ${targetTournaments.length} win proof image(s) from Supabase Storage.',
+            ),
+            backgroundColor: const Color(0xFF00FF88),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isBatchDeletingWinProofs = false);
+      }
+    }
+  }
+
+  Future<void> _confirmAndBatchDeleteClaimProofs(
+    List<Map<String, dynamic>> targetClaims, {
+    required String actionLabel,
+  }) async {
+    if (targetClaims.isEmpty || _isBatchDeletingClaimProofs) return;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.delete_sweep_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$actionLabel (${targetClaims.length} Images)?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Permanently delete ${targetClaims.length} proof image(s) from Supabase Storage in batch? Claim records will remain intact.',
+          style: TextStyle(
+            color: ThemeService.textSecondary,
+            fontSize: 12.8,
+            height: 1.35,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 16),
+            label: Text(
+              'Delete ${targetClaims.length} Image(s)',
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _isBatchDeletingClaimProofs = true);
+    try {
+      final Set<String> extraUrls = <String>{};
+      final List<Map<String, dynamic>> matchedTournaments = [];
+      for (final c in targetClaims) {
+        final String k = _claimKey(c);
+        final String u = _uploadedProofUrls[k] ?? '';
+        if (u.isNotEmpty) extraUrls.add(u);
+        final Map<String, dynamic>? matchedTourn =
+            _findMatchingTournamentForClaim(c);
+        if (matchedTourn != null) {
+          matchedTournaments.add(matchedTourn);
+        }
+      }
+      if (extraUrls.isNotEmpty) {
+        await SupabaseService.batchDeleteProofImagesFromStorage(extraUrls);
+      }
+      if (matchedTournaments.isNotEmpty) {
+        await SupabaseService.batchDeleteTournamentWinProofImagesOnly(
+          matchedTournaments,
+        );
+      }
+      await SupabaseService.batchDeleteClaimProofImagesOnly(targetClaims);
+
+      if (mounted) {
+        setState(() {
+          for (final c in targetClaims) {
+            final String k = _claimKey(c);
+            _selectedClaimProofKeys.remove(k);
+            _uploadedProofUrls.remove(k);
+            _uploadedProofBytes.remove(k);
+            _upsertLocalClaim({
+              ...c,
+              'proof_image_url': null,
+            });
+          }
+          for (final mt in matchedTournaments) {
+            final String tid = (mt['id'] ?? '').toString().trim();
+            for (int i = 0; i < _fetchedTournaments.length; i++) {
+              if ((_fetchedTournaments[i]['id'] ?? '').toString().trim() ==
+                  tid) {
+                _fetchedTournaments[i] = {
+                  ..._fetchedTournaments[i],
+                  'proof_url': null,
+                  'win_proof_url': null,
+                  'proof_image_url': null,
+                };
+              }
+            }
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '🗑️ Deleted ${targetClaims.length} proof image(s) from Supabase Storage.',
+            ),
+            backgroundColor: const Color(0xFF00FF88),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isBatchDeletingClaimProofs = false);
+      }
+    }
+  }
+
+  Widget _buildTournamentWinProofBatchBar(
+    List<Map<String, dynamic>> pendingTournaments,
+  ) {
+    final List<Map<String, dynamic>> itemsWithProof = pendingTournaments
+        .where((t) => _extractProofImageUrl(t).isNotEmpty)
+        .toList();
+    if (itemsWithProof.isEmpty) return const SizedBox.shrink();
+
+    final Set<String> proofIds = itemsWithProof
+        .map((t) => (t['id'] ?? '').toString().trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final List<Map<String, dynamic>> selectedItems = itemsWithProof
+        .where((t) => _selectedWinProofTournamentIds
+            .contains((t['id'] ?? '').toString().trim()))
+        .toList();
+    final bool allSelected =
+        proofIds.isNotEmpty && selectedItems.length == proofIds.length;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFF4655).withOpacity(0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: const Color(0xFFFF4655).withOpacity(0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.photo_library_outlined,
+                size: 15,
+                color: Color(0xFFFF4655),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Win Proof Images: ${itemsWithProof.length} available • ${selectedItems.length} selected',
+                  style: TextStyle(
+                    color: ThemeService.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+              if (_isBatchDeletingWinProofs)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFFFF4655),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF00FF88),
+                  side: const BorderSide(color: Color(0xFF00FF88)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingWinProofs
+                    ? null
+                    : () {
+                        setState(() {
+                          if (allSelected) {
+                            _selectedWinProofTournamentIds.removeAll(proofIds);
+                          } else {
+                            _selectedWinProofTournamentIds.addAll(proofIds);
+                          }
+                        });
+                      },
+                icon: Icon(
+                  allSelected
+                      ? Icons.deselect_rounded
+                      : Icons.select_all_rounded,
+                  size: 14,
+                ),
+                label: Text(
+                  allSelected
+                      ? 'Clear All'
+                      : 'Select All (${itemsWithProof.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF38BDF8),
+                  side: const BorderSide(color: Color(0xFF38BDF8)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingWinProofs
+                    ? null
+                    : () {
+                        setState(() {
+                          _selectedWinProofTournamentIds.removeAll(proofIds);
+                          for (final t in itemsWithProof.take(10)) {
+                            final String tid =
+                                (t['id'] ?? '').toString().trim();
+                            if (tid.isNotEmpty) {
+                              _selectedWinProofTournamentIds.add(tid);
+                            }
+                          }
+                        });
+                      },
+                icon: const Icon(Icons.filter_9_plus_rounded, size: 14),
+                label: Text(
+                  'Select 10 (${itemsWithProof.length < 10 ? itemsWithProof.length : 10})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              if (selectedItems.isNotEmpty)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF4655),
+                    foregroundColor: Colors.white,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _isBatchDeletingWinProofs
+                      ? null
+                      : () => _confirmAndBatchDeleteWinProofs(
+                            selectedItems,
+                            actionLabel: 'Delete Selected Win Proofs',
+                          ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                  label: Text(
+                    'Delete Selected (${selectedItems.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingWinProofs
+                    ? null
+                    : () => _confirmAndBatchDeleteWinProofs(
+                          itemsWithProof,
+                          actionLabel: 'Delete All Win Proofs',
+                        ),
+                icon: const Icon(Icons.delete_sweep_rounded, size: 14),
+                label: Text(
+                  'Delete All (${itemsWithProof.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildClaimProofBatchBar(List<Map<String, dynamic>> filteredClaims) {
+    final List<Map<String, dynamic>> itemsWithProof =
+        filteredClaims.where(_hasClaimAnyProof).toList();
+    if (itemsWithProof.isEmpty) return const SizedBox.shrink();
+
+    final Set<String> proofKeys = itemsWithProof.map(_claimKey).toSet();
+    final List<Map<String, dynamic>> selectedItems = itemsWithProof
+        .where((c) => _selectedClaimProofKeys.contains(_claimKey(c)))
+        .toList();
+    final bool allSelected =
+        proofKeys.isNotEmpty && selectedItems.length == proofKeys.length;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFF4655).withOpacity(0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: const Color(0xFFFF4655).withOpacity(0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.photo_library_outlined,
+                size: 15,
+                color: Color(0xFFFF4655),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Claim Proof Images: ${itemsWithProof.length} available • ${selectedItems.length} selected',
+                  style: TextStyle(
+                    color: ThemeService.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+              if (_isBatchDeletingClaimProofs)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFFFF4655),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF00FF88),
+                  side: const BorderSide(color: Color(0xFF00FF88)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingClaimProofs
+                    ? null
+                    : () {
+                        setState(() {
+                          if (allSelected) {
+                            _selectedClaimProofKeys.removeAll(proofKeys);
+                          } else {
+                            _selectedClaimProofKeys.addAll(proofKeys);
+                          }
+                        });
+                      },
+                icon: Icon(
+                  allSelected
+                      ? Icons.deselect_rounded
+                      : Icons.select_all_rounded,
+                  size: 14,
+                ),
+                label: Text(
+                  allSelected
+                      ? 'Clear All'
+                      : 'Select All (${itemsWithProof.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF38BDF8),
+                  side: const BorderSide(color: Color(0xFF38BDF8)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingClaimProofs
+                    ? null
+                    : () {
+                        setState(() {
+                          _selectedClaimProofKeys.removeAll(proofKeys);
+                          for (final c in itemsWithProof.take(10)) {
+                            _selectedClaimProofKeys.add(_claimKey(c));
+                          }
+                        });
+                      },
+                icon: const Icon(Icons.filter_9_plus_rounded, size: 14),
+                label: Text(
+                  'Select 10 (${itemsWithProof.length < 10 ? itemsWithProof.length : 10})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              if (selectedItems.isNotEmpty)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF4655),
+                    foregroundColor: Colors.white,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _isBatchDeletingClaimProofs
+                      ? null
+                      : () => _confirmAndBatchDeleteClaimProofs(
+                            selectedItems,
+                            actionLabel: 'Delete Selected Proof Images',
+                          ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                  label: Text(
+                    'Delete Selected (${selectedItems.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingClaimProofs
+                    ? null
+                    : () => _confirmAndBatchDeleteClaimProofs(
+                          itemsWithProof,
+                          actionLabel: 'Delete All Proof Images',
+                        ),
+                icon: const Icon(Icons.delete_sweep_rounded, size: 14),
+                label: Text(
+                  'Delete All (${itemsWithProof.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStatusFilterChip(String label, String key, Color color) {
     final bool isSelected = _claimStatusFilter == key;
     return ChoiceChip(
@@ -2305,6 +2959,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             .trim();
     final String proofUrl = _extractProofImageUrl(t);
     final bool isBusy = _processingIds.contains('tourn_$id');
+    final bool hasProof = proofUrl.isNotEmpty && id.isNotEmpty;
+    final bool isProofSelected =
+        hasProof && _selectedWinProofTournamentIds.contains(id);
 
     final DateTime? submittedAt = DateTime.tryParse(
       (t['submitted_at'] ?? t['updated_at'] ?? t['created_at'] ?? '').toString(),
@@ -2320,8 +2977,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         color: ThemeService.card,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: const Color(0xFFFF8A00).withOpacity(0.5),
-          width: 1.2,
+          color: isProofSelected
+              ? const Color(0xFFFF4655)
+              : const Color(0xFFFF8A00).withOpacity(0.5),
+          width: isProofSelected ? 1.8 : 1.2,
         ),
       ),
       child: Column(
@@ -2330,6 +2989,31 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (hasProof) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, right: 8),
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: Checkbox(
+                      value: isProofSelected,
+                      activeColor: const Color(0xFFFF4655),
+                      checkColor: Colors.white,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                      onChanged: (val) {
+                        setState(() {
+                          if (val == true) {
+                            _selectedWinProofTournamentIds.add(id);
+                          } else {
+                            _selectedWinProofTournamentIds.remove(id);
+                          }
+                        });
+                      },
+                    ),
+                  ),
+                ),
+              ],
               Container(
                 padding: const EdgeInsets.all(9),
                 decoration: BoxDecoration(
@@ -2644,6 +3328,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     final bool isRejected = status == 'rejected';
     final bool isProcessing = _processingIds.contains(key);
     final bool isUploadingProof = _uploadingProofIds.contains(key);
+    final bool hasProof =
+        proofUrl.isNotEmpty || proofBytes != null || userWinProofUrl.isNotEmpty;
+    final bool isProofSelected =
+        hasProof && _selectedClaimProofKeys.contains(key);
 
     final Color statusColor = isDelivered
         ? const Color(0xFF00FF88)
@@ -2655,13 +3343,41 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       decoration: BoxDecoration(
         color: ThemeService.card,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: statusColor.withOpacity(0.5), width: 1.2),
+        border: Border.all(
+          color: isProofSelected
+              ? const Color(0xFFFF4655)
+              : statusColor.withOpacity(0.5),
+          width: isProofSelected ? 1.8 : 1.2,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
+              if (hasProof) ...[
+                SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: Checkbox(
+                    value: isProofSelected,
+                    activeColor: const Color(0xFFFF4655),
+                    checkColor: Colors.white,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                    onChanged: (val) {
+                      setState(() {
+                        if (val == true) {
+                          _selectedClaimProofKeys.add(key);
+                        } else {
+                          _selectedClaimProofKeys.remove(key);
+                        }
+                      });
+                    },
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               InkWell(
                 onTap: () => _copyToClipboard(claimCode, 'Claim Code'),
                 borderRadius: BorderRadius.circular(8),

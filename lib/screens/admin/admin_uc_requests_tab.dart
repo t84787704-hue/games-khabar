@@ -37,6 +37,8 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
   late Stream<List<Map<String, dynamic>>> _claimsStream;
   List<Map<String, dynamic>> _lastValidClaims = [];
   bool _isRefreshing = false;
+  final Set<String> _selectedProofKeys = <String>{};
+  bool _isBatchDeletingProofs = false;
 
   @override
   void initState() {
@@ -923,6 +925,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                       ),
                     ),
                   ),
+                  _buildProofBatchActionBar(filtered),
                 ],
               ),
             ),
@@ -1067,6 +1070,312 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     );
   }
 
+  bool _hasProofImage(Map<String, dynamic> claim) {
+    final String key = _claimKey(claim);
+    final String proofUrl =
+        _uploadedProofUrls[key] ?? (claim['proof_image_url'] ?? '').toString().trim();
+    final Uint8List? proofBytes = _uploadedProofBytes[key];
+    return proofUrl.isNotEmpty || proofBytes != null;
+  }
+
+  Future<void> _confirmAndBatchDeleteProofImages(
+    List<Map<String, dynamic>> targetClaims, {
+    required String actionLabel,
+  }) async {
+    if (targetClaims.isEmpty || _isBatchDeletingProofs) return;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.delete_sweep_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$actionLabel (${targetClaims.length} Images)?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Permanently delete ${targetClaims.length} proof image(s) from Supabase Storage in batch? Claim records will remain intact.',
+          style: TextStyle(
+            color: ThemeService.textSecondary,
+            fontSize: 12.8,
+            height: 1.35,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 16),
+            label: Text(
+              'Delete ${targetClaims.length} Image(s)',
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _isBatchDeletingProofs = true);
+    try {
+      final Set<String> extraUrls = <String>{};
+      for (final c in targetClaims) {
+        final String k = _claimKey(c);
+        final String u = _uploadedProofUrls[k] ?? '';
+        if (u.isNotEmpty) extraUrls.add(u);
+      }
+      if (extraUrls.isNotEmpty) {
+        await SupabaseService.batchDeleteProofImagesFromStorage(extraUrls);
+      }
+      await SupabaseService.batchDeleteClaimProofImagesOnly(targetClaims);
+
+      if (mounted) {
+        setState(() {
+          for (final c in targetClaims) {
+            final String k = _claimKey(c);
+            _selectedProofKeys.remove(k);
+            _uploadedProofUrls.remove(k);
+            _uploadedProofBytes.remove(k);
+            _upsertLocalClaim({
+              ...c,
+              'proof_image_url': null,
+            });
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '🗑️ Deleted ${targetClaims.length} proof image(s) from Supabase Storage.',
+            ),
+            backgroundColor: const Color(0xFF00FF88),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isBatchDeletingProofs = false);
+      }
+    }
+  }
+
+  Widget _buildProofBatchActionBar(List<Map<String, dynamic>> filtered) {
+    final List<Map<String, dynamic>> itemsWithProof =
+        filtered.where(_hasProofImage).toList();
+    if (itemsWithProof.isEmpty) return const SizedBox.shrink();
+
+    final Set<String> proofKeys = itemsWithProof.map(_claimKey).toSet();
+    final List<Map<String, dynamic>> selectedItems = itemsWithProof
+        .where((c) => _selectedProofKeys.contains(_claimKey(c)))
+        .toList();
+    final bool allSelected =
+        proofKeys.isNotEmpty && selectedItems.length == proofKeys.length;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFF4655).withOpacity(0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: const Color(0xFFFF4655).withOpacity(0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.photo_library_outlined,
+                size: 15,
+                color: Color(0xFFFF4655),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Proof Images: ${itemsWithProof.length} available • ${selectedItems.length} selected',
+                  style: TextStyle(
+                    color: ThemeService.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+              if (_isBatchDeletingProofs)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFFFF4655),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF00FF88),
+                  side: const BorderSide(color: Color(0xFF00FF88)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingProofs
+                    ? null
+                    : () {
+                        setState(() {
+                          if (allSelected) {
+                            _selectedProofKeys.removeAll(proofKeys);
+                          } else {
+                            _selectedProofKeys.addAll(proofKeys);
+                          }
+                        });
+                      },
+                icon: Icon(
+                  allSelected
+                      ? Icons.deselect_rounded
+                      : Icons.select_all_rounded,
+                  size: 14,
+                ),
+                label: Text(
+                  allSelected
+                      ? 'Clear All'
+                      : 'Select All (${itemsWithProof.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF38BDF8),
+                  side: const BorderSide(color: Color(0xFF38BDF8)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingProofs
+                    ? null
+                    : () {
+                        setState(() {
+                          _selectedProofKeys.removeAll(proofKeys);
+                          for (final c in itemsWithProof.take(10)) {
+                            _selectedProofKeys.add(_claimKey(c));
+                          }
+                        });
+                      },
+                icon: const Icon(Icons.filter_9_plus_rounded, size: 14),
+                label: Text(
+                  'Select 10 (${itemsWithProof.length < 10 ? itemsWithProof.length : 10})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              if (selectedItems.isNotEmpty)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF4655),
+                    foregroundColor: Colors.white,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _isBatchDeletingProofs
+                      ? null
+                      : () => _confirmAndBatchDeleteProofImages(
+                            selectedItems,
+                            actionLabel: 'Delete Selected Proof Images',
+                          ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                  label: Text(
+                    'Delete Selected (${selectedItems.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeletingProofs
+                    ? null
+                    : () => _confirmAndBatchDeleteProofImages(
+                          itemsWithProof,
+                          actionLabel: 'Delete All Proof Images',
+                        ),
+                icon: const Icon(Icons.delete_sweep_rounded, size: 14),
+                label: Text(
+                  'Delete All (${itemsWithProof.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildClaimCard(Map<String, dynamic> claim) {
     final String key = _claimKey(claim);
     final String claimCode = (claim['claim_code'] ?? '#RW').toString();
@@ -1083,6 +1392,8 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     final String proofUrl =
         _uploadedProofUrls[key] ?? (claim['proof_image_url'] ?? '').toString().trim();
     final Uint8List? proofBytes = _uploadedProofBytes[key];
+    final bool hasProof = proofUrl.isNotEmpty || proofBytes != null;
+    final bool isProofSelected = hasProof && _selectedProofKeys.contains(key);
 
     final DateTime? createdAt = DateTime.tryParse((claim['created_at'] ?? '').toString());
     final DateTime? deliveredAt = DateTime.tryParse((claim['delivered_at'] ?? '').toString());
@@ -1104,7 +1415,12 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
       decoration: BoxDecoration(
         color: ThemeService.card,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: statusColor.withOpacity(0.45), width: 1.2),
+        border: Border.all(
+          color: isProofSelected
+              ? const Color(0xFFFF4655)
+              : statusColor.withOpacity(0.45),
+          width: isProofSelected ? 1.8 : 1.2,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1119,6 +1435,29 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (hasProof) ...[
+                    SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: Checkbox(
+                        value: isProofSelected,
+                        activeColor: const Color(0xFFFF4655),
+                        checkColor: Colors.white,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                        onChanged: (val) {
+                          setState(() {
+                            if (val == true) {
+                              _selectedProofKeys.add(key);
+                            } else {
+                              _selectedProofKeys.remove(key);
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                     decoration: BoxDecoration(
