@@ -21,7 +21,6 @@ import '../services/gamer_auth_service.dart';
 import '../services/gamer_social_service.dart';
 import '../services/supabase_service.dart';
 import '../services/language_service.dart';
-import '../services/coin_service.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/wallet_repository.dart';
 import '../services/direct_message_service.dart';
@@ -2424,14 +2423,16 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                       iconTheme: IconThemeData(color: ThemeService.textPrimary),
                       actions: [
                         if (isMe) ...[
-                          StreamBuilder<int>(
-                            stream: CoinService().watchUserCoins(
-                              user.uid,
-                              fallbackCoins: user.coins,
-                            ),
-                            initialData: user.coins,
-                            builder: (context, coinSnap) {
-                              final liveGCoins = coinSnap.data ?? user.coins;
+                          ValueListenableBuilder<int>(
+                            valueListenable:
+                                WalletRepository.instance.gCoinsBalance,
+                            builder: (context, repoCoins, _) {
+                              final int liveGCoins = repoCoins > 0
+                                  ? repoCoins
+                                  : (CoinWalletService()
+                                          .currentWallet
+                                          ?.gCoins ??
+                                      user.coins);
                               return Center(
                                 child: Padding(
                                   padding: const EdgeInsets.only(right: 4),
