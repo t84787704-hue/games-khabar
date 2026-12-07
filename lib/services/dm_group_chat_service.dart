@@ -2872,13 +2872,13 @@ class DmGroupChatService {
           myAliases.add(myCanonical);
           myAliases.add(myCanonical.toLowerCase());
         }
-        final prevCount = myUuids.length;
+        final prevCount = filterUuids.length;
         for (final a in myAliases) {
           if (TeamService.isValidUuid(a)) {
-            myUuids.add(a.toLowerCase());
+            filterUuids.add(a.toLowerCase());
           }
         }
-        if (myUuids.length != prevCount) {
+        if (filterUuids.length != prevCount) {
           orFilter = buildOrFilter();
           await initialFetchFuture;
           await fetchAndEmit();

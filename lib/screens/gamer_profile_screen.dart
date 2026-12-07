@@ -21,6 +21,7 @@ import '../services/gamer_auth_service.dart';
 import '../services/gamer_social_service.dart';
 import '../services/supabase_service.dart';
 import '../services/language_service.dart';
+import '../services/coin_service.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/wallet_repository.dart';
 import '../services/direct_message_service.dart';

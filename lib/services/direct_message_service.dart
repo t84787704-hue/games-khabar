@@ -2210,7 +2210,7 @@ class DirectMessageService {
               (errStr.contains('42p01') ||
                   errStr.contains('pgrst205') ||
                   errStr.contains('does not exist'))) {
-            _dmHasLegacyMessagesTable = false;
+            _hasLegacyMessagesTable = false;
           }
           final isSchemaOrConstraintError = isFkError ||
               errStr.contains('pgrst204') ||
@@ -2352,7 +2352,7 @@ class DirectMessageService {
 
       if (!inserted &&
           !abortedByForeignKey &&
-          _dmHasLegacyMessagesTable != false) {
+          _hasLegacyMessagesTable != false) {
         final messagesTablePayloads = <MapEntry<String, Map<String, dynamic>>>[
           MapEntry('messages_base', basePayload),
           if (effectiveType == 'audio')
@@ -2372,7 +2372,7 @@ class DirectMessageService {
           if (inserted ||
               blockedByDatabaseDmLock ||
               abortedByForeignKey ||
-              _dmHasLegacyMessagesTable == false) {
+              _hasLegacyMessagesTable == false) {
             break;
           }
           inserted = await tryInsertIntoTable(
@@ -2381,7 +2381,7 @@ class DirectMessageService {
             attempt.key,
           );
           if (inserted) {
-            _dmHasLegacyMessagesTable = true;
+            _hasLegacyMessagesTable = true;
           }
         }
       }
@@ -2404,7 +2404,7 @@ class DirectMessageService {
       if (insertedRow == null) {
         final tablesToCheck = <String>[
           'direct_messages',
-          if (_dmHasLegacyMessagesTable == true) 'messages',
+          if (_hasLegacyMessagesTable == true) 'messages',
         ];
         for (final tableName in tablesToCheck) {
           try {
