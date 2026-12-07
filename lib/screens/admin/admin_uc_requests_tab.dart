@@ -702,6 +702,8 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
               'player_uid': playerUid,
               if (baseWeekKey.isNotEmpty) 'week_key': baseWeekKey,
               if (rawGameName.isNotEmpty) 'game_name': rawGameName,
+              if (finalProofUrl.isNotEmpty) 'proof_image_url': finalProofUrl,
+              if (finalProofUrl.isNotEmpty) 'delivery_proof_url': finalProofUrl,
             },
           );
         } catch (_) {}
@@ -1353,24 +1355,139 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                           ),
                         ],
                       ),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: isUploadingProof
-                            ? null
-                            : () => _pickAndUploadProofScreenshot(claim),
-                        icon: const Icon(Icons.edit_rounded, size: 13, color: Color(0xFF38BDF8)),
-                        label: const Text(
-                          'Replace',
-                          style: TextStyle(
-                            color: Color(0xFF38BDF8),
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: isUploadingProof
+                                ? null
+                                : () => _pickAndUploadProofScreenshot(claim),
+                            icon: const Icon(Icons.edit_rounded, size: 13, color: Color(0xFF38BDF8)),
+                            label: const Text(
+                              'Replace',
+                              style: TextStyle(
+                                color: Color(0xFF38BDF8),
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: (isProcessing || isUploadingProof)
+                                ? null
+                                : () async {
+                                    final confirmed = await showDialog<bool>(
+                                      context: context,
+                                      builder: (ctx) => AlertDialog(
+                                        backgroundColor: ThemeService.card,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(16),
+                                          side: const BorderSide(
+                                            color: Color(0xFFFF4655),
+                                            width: 1.3,
+                                          ),
+                                        ),
+                                        title: Text(
+                                          'Delete Proof Image?',
+                                          style: TextStyle(
+                                            color: ThemeService.textPrimary,
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: 15.5,
+                                          ),
+                                        ),
+                                        content: Text(
+                                          'Permanently delete the proof image for claim $claimCode from Supabase Storage? The claim record will remain.',
+                                          style: TextStyle(
+                                            color: ThemeService.textSecondary,
+                                            fontSize: 12.8,
+                                          ),
+                                        ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () =>
+                                                Navigator.pop(ctx, false),
+                                            child: const Text('Cancel'),
+                                          ),
+                                          ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor:
+                                                  const Color(0xFFFF4655),
+                                              foregroundColor: Colors.white,
+                                            ),
+                                            onPressed: () =>
+                                                Navigator.pop(ctx, true),
+                                            icon: const Icon(
+                                              Icons.delete_outline_rounded,
+                                              size: 16,
+                                            ),
+                                            label: const Text(
+                                              'Delete Image',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    if (confirmed == true) {
+                                      if (proofUrl.isNotEmpty) {
+                                        await SupabaseService
+                                            .deleteProofImageFromStorage(
+                                          proofUrl,
+                                        );
+                                      }
+                                      await SupabaseService
+                                          .deleteClaimProofImageOnly(claim);
+                                      if (mounted) {
+                                        setState(() {
+                                          _uploadedProofUrls.remove(key);
+                                          _uploadedProofBytes.remove(key);
+                                          _upsertLocalClaim({
+                                            ...claim,
+                                            'proof_image_url': null,
+                                          });
+                                        });
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              '🗑️ Proof image for $claimCode removed from storage.',
+                                            ),
+                                            backgroundColor:
+                                                const Color(0xFF00FF88),
+                                            behavior: SnackBarBehavior.floating,
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 13,
+                              color: Color(0xFFFF4655),
+                            ),
+                            label: const Text(
+                              'Delete Image',
+                              style: TextStyle(
+                                color: Color(0xFFFF4655),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

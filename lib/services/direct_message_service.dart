@@ -2094,7 +2094,8 @@ class DirectMessageService {
         return null;
       }
 
-      if (senderUuid.toLowerCase() == receiverUuid.toLowerCase()) {
+      if (!isGroupMessageInsert &&
+          senderUuid.toLowerCase() == receiverUuid.toLowerCase()) {
         lastSendErrorMessage = 'You cannot send a message to yourself.';
         debugPrint('[DMS] Cannot send message to self');
         return null;
@@ -2160,7 +2161,6 @@ class DirectMessageService {
 
       final extendedPayload = <String, dynamic>{
         ...basePayload,
-        'type': effectiveType,
         if (cleanImageUrl.isNotEmpty) 'image_url': cleanImageUrl,
         if (cleanAudioUrl.isNotEmpty) 'audio_url': cleanAudioUrl,
         if (audioDurationSec != null) 'audio_duration_sec': audioDurationSec,
@@ -2173,6 +2173,7 @@ class DirectMessageService {
       String? lastInsertStage;
 
       bool blockedByDatabaseDmLock = false;
+      bool abortedByForeignKey = false;
 
       Future<bool> tryInsertIntoTable(
         String tableName,
@@ -2200,13 +2201,29 @@ class DirectMessageService {
             return false;
           }
           final errStr = selectErr.toString().toLowerCase();
-          final isSchemaOrConstraintError = errStr.contains('pgrst204') ||
+          final isFkError =
+              errStr.contains('23503') || errStr.contains('foreign key');
+          if (isFkError) {
+            abortedByForeignKey = true;
+          }
+          if (tableName == 'messages' &&
+              (errStr.contains('42p01') ||
+                  errStr.contains('pgrst205') ||
+                  errStr.contains('does not exist'))) {
+            _dmHasLegacyMessagesTable = false;
+          }
+          final isSchemaOrConstraintError = isFkError ||
+              errStr.contains('pgrst204') ||
+              errStr.contains('pgrst205') ||
               errStr.contains('42703') ||
               errStr.contains('42p01') ||
+              errStr.contains('42501') ||
+              errStr.contains('22p02') ||
               errStr.contains('23514') ||
               errStr.contains('23502') ||
               errStr.contains('column') ||
               errStr.contains('check constraint') ||
+              errStr.contains('row-level security') ||
               errStr.contains('relation');
 
           if (!isSchemaOrConstraintError) {
@@ -2239,67 +2256,51 @@ class DirectMessageService {
 
       final candidateAttempts = <MapEntry<String, Map<String, dynamic>>>[];
 
-      if (extendedPayload.length > basePayload.length) {
-        candidateAttempts.add(MapEntry('extended', extendedPayload));
-      }
-
-      if (cleanAudioUrl.isNotEmpty) {
-        candidateAttempts.add(
-          MapEntry('audio_full', {
-            ...basePayload,
-            'type': 'audio',
-            'audio_url': cleanAudioUrl,
-            if (audioDurationSec != null)
-              'audio_duration_sec': audioDurationSec,
-          }),
-        );
-        candidateAttempts.add(
-          MapEntry('audio_no_type_col', {
-            ...basePayload,
-            'audio_url': cleanAudioUrl,
-            if (audioDurationSec != null)
-              'audio_duration_sec': audioDurationSec,
-          }),
-        );
-        candidateAttempts.add(
-          MapEntry('audio_type_only_col', {
-            'sender_id': senderUuid,
-            'receiver_id': receiverUuid,
-            'message': encodedMessageText,
-            'type': 'audio',
-            'audio_url': cleanAudioUrl,
-            if (audioDurationSec != null)
-              'audio_duration_sec': audioDurationSec,
-            'is_read': false,
-            'created_at': nowUtcIso,
-          }),
-        );
-        candidateAttempts.add(
-          MapEntry('audio_with_text_message_type_and_cols', {
-            ...basePayload,
-            'message_type': 'text',
-            'audio_url': cleanAudioUrl,
-            if (audioDurationSec != null)
-              'audio_duration_sec': audioDurationSec,
-          }),
-        );
-      }
-
-      if (cleanImageUrl.isNotEmpty) {
-        candidateAttempts.add(
-          MapEntry('image_col', {...basePayload, 'image_url': cleanImageUrl}),
-        );
-      }
-
-      candidateAttempts.add(MapEntry('base', basePayload));
-
-      if (effectiveType == 'audio') {
-        candidateAttempts.add(
-          MapEntry('base_text_fallback_for_audio', {
-            ...basePayload,
-            'message_type': 'text',
-          }),
-        );
+      // Primary fast path: `base` has the exact standard columns of `public.direct_messages`
+      // and embeds all metadata (groupId, groupMessageId, reply fields, media URLs) inside `message`,
+      // so text/group messages succeed on the very first request without PGRST204 errors.
+      if (cleanAudioUrl.isEmpty && cleanImageUrl.isEmpty) {
+        candidateAttempts.add(MapEntry('base', basePayload));
+        if (extendedPayload.length > basePayload.length) {
+          candidateAttempts.add(MapEntry('extended', extendedPayload));
+        }
+      } else {
+        if (extendedPayload.length > basePayload.length) {
+          candidateAttempts.add(MapEntry('extended', extendedPayload));
+        }
+        if (cleanAudioUrl.isNotEmpty) {
+          candidateAttempts.add(
+            MapEntry('audio_no_type_col', {
+              ...basePayload,
+              'audio_url': cleanAudioUrl,
+              if (audioDurationSec != null)
+                'audio_duration_sec': audioDurationSec,
+            }),
+          );
+          candidateAttempts.add(
+            MapEntry('audio_with_text_message_type_and_cols', {
+              ...basePayload,
+              'message_type': 'text',
+              'audio_url': cleanAudioUrl,
+              if (audioDurationSec != null)
+                'audio_duration_sec': audioDurationSec,
+            }),
+          );
+        }
+        if (cleanImageUrl.isNotEmpty) {
+          candidateAttempts.add(
+            MapEntry('image_col', {...basePayload, 'image_url': cleanImageUrl}),
+          );
+        }
+        candidateAttempts.add(MapEntry('base', basePayload));
+        if (effectiveType == 'audio') {
+          candidateAttempts.add(
+            MapEntry('base_text_fallback_for_audio', {
+              ...basePayload,
+              'message_type': 'text',
+            }),
+          );
+        }
       }
 
       candidateAttempts.add(
@@ -2313,7 +2314,7 @@ class DirectMessageService {
       );
 
       for (final attempt in candidateAttempts) {
-        if (inserted || blockedByDatabaseDmLock) break;
+        if (inserted || blockedByDatabaseDmLock || abortedByForeignKey) break;
         inserted = await tryInsertIntoTable(
           'direct_messages',
           attempt.value,
@@ -2326,13 +2327,8 @@ class DirectMessageService {
         return null;
       }
 
-      if (!inserted &&
-          lastInsertError != null &&
-          (lastInsertError.toString().toLowerCase().contains('23503') ||
-              lastInsertError
-                  .toString()
-                  .toLowerCase()
-                  .contains('foreign key'))) {
+      if (!inserted && abortedByForeignKey && !isGroupMessageInsert) {
+        abortedByForeignKey = false;
         await _syncProfileRowToUsersTable({
           'id': receiverUuid,
           'uid': receiverUuid,
@@ -2340,7 +2336,7 @@ class DirectMessageService {
           if (receiverPhotoUrl != null) 'avatar_url': receiverPhotoUrl,
         });
         for (final attempt in candidateAttempts) {
-          if (inserted || blockedByDatabaseDmLock) break;
+          if (inserted || blockedByDatabaseDmLock || abortedByForeignKey) break;
           inserted = await tryInsertIntoTable(
             'direct_messages',
             attempt.value,
@@ -2354,44 +2350,10 @@ class DirectMessageService {
         return null;
       }
 
-      if (!inserted) {
+      if (!inserted &&
+          !abortedByForeignKey &&
+          _dmHasLegacyMessagesTable != false) {
         final messagesTablePayloads = <MapEntry<String, Map<String, dynamic>>>[
-          if (cleanAudioUrl.isNotEmpty) ...[
-            MapEntry('messages_audio_full', {
-              'sender_id': senderUuid,
-              'receiver_id': receiverUuid,
-              'message': encodedMessageText,
-              'type': 'audio',
-              'message_type': 'audio',
-              'audio_url': cleanAudioUrl,
-              if (audioDurationSec != null)
-                'audio_duration_sec': audioDurationSec,
-              'is_read': false,
-              'created_at': nowUtcIso,
-            }),
-            MapEntry('messages_audio_type', {
-              'sender_id': senderUuid,
-              'receiver_id': receiverUuid,
-              'message': encodedMessageText,
-              'type': 'audio',
-              'audio_url': cleanAudioUrl,
-              if (audioDurationSec != null)
-                'audio_duration_sec': audioDurationSec,
-              'is_read': false,
-              'created_at': nowUtcIso,
-            }),
-            MapEntry('messages_audio_content_col', {
-              'sender_id': senderUuid,
-              'receiver_id': receiverUuid,
-              'content': encodedMessageText,
-              'type': 'audio',
-              'audio_url': cleanAudioUrl,
-              if (audioDurationSec != null)
-                'audio_duration_sec': audioDurationSec,
-              'is_read': false,
-              'created_at': nowUtcIso,
-            }),
-          ],
           MapEntry('messages_base', basePayload),
           if (effectiveType == 'audio')
             MapEntry('messages_text_type_fallback', {
@@ -2404,21 +2366,23 @@ class DirectMessageService {
             'message': encodedMessageText,
             'created_at': nowUtcIso,
           }),
-          MapEntry('messages_content_minimal', {
-            'sender_id': senderUuid,
-            'receiver_id': receiverUuid,
-            'content': encodedMessageText,
-            'created_at': nowUtcIso,
-          }),
         ];
 
         for (final attempt in messagesTablePayloads) {
-          if (inserted || blockedByDatabaseDmLock) break;
+          if (inserted ||
+              blockedByDatabaseDmLock ||
+              abortedByForeignKey ||
+              _dmHasLegacyMessagesTable == false) {
+            break;
+          }
           inserted = await tryInsertIntoTable(
             'messages',
             attempt.value,
             attempt.key,
           );
+          if (inserted) {
+            _dmHasLegacyMessagesTable = true;
+          }
         }
       }
 
@@ -2432,13 +2396,17 @@ class DirectMessageService {
             lastInsertError ?? Exception('All insert attempts failed.');
         lastSendErrorMessage = _describeSupabaseInsertError(
           errToReport,
-          stage: lastInsertStage ?? 'public.messages / public.direct_messages',
+          stage: lastInsertStage ?? 'public.direct_messages',
         );
         return null;
       }
 
       if (insertedRow == null) {
-        for (final tableName in ['direct_messages', 'messages']) {
+        final tablesToCheck = <String>[
+          'direct_messages',
+          if (_dmHasLegacyMessagesTable == true) 'messages',
+        ];
+        for (final tableName in tablesToCheck) {
           try {
             final fetched = await _client
                 .from(tableName)

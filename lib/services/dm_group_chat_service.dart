@@ -322,46 +322,47 @@ class DmGroupChat {
     return leftUserIds.any((id) => _matchesUserId(id, userId, aliases));
   }
 
-  bool isUserAdminOrCanApprove(String userId, [Set<String>? aliases]) {
-    if (userId.trim().isEmpty) return false;
-    if (_matchesUserId(creatorId, userId, aliases)) return true;
-    for (final m in members) {
-      if (_matchesUserId(m.userId, userId, aliases)) {
-        // In team groups and custom groups, existing members can approve/add friends
-        return true;
-      }
-    }
-    return false;
-  }
-
-  bool isUserLeaderOrCreator(String userId, [Set<String>? aliases]) {
-    if (userId.trim().isEmpty) return false;
-    if (_matchesUserId(creatorId, userId, aliases)) return true;
-    for (final m in members) {
-      if (_matchesUserId(m.userId, userId, aliases) &&
-          (m.role == 'leader' ||
-              m.role == 'creator' ||
-              m.role == 'admin' ||
-              m.role == 'owner')) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /// Checks whether the user is the group creator (`creator_id`/`created_by`/`owner_id`/`admin_id`),
-  /// holds an admin/leader role in the group, or is an app admin. Regular `Member`s return false.
-  bool canUserDeleteGroup(String userId, [Set<String>? aliases]) {
+  /// Strictly determines whether [userId] (or any of [aliases]) is the group's
+  /// creator (`creator_id` / `created_by`) or holds an `'admin'` / `'creator'` / `'leader'` / `'owner'`
+  /// role inside this group's `members` list.
+  /// Never relies on the global app admin flag (`isAdminUser`), and never returns true for `'member'` / `'friend'` roles.
+  bool isGroupAdminOrCreator(String userId, [Set<String>? aliases]) {
     final String effectiveUid = userId.trim().isNotEmpty
         ? userId.trim()
         : (GamerAuthService().currentGamer?.uid ??
             SupabaseService.client.auth.currentUser?.id ??
             '');
-    if (isAdminUser(docIsAdmin: GamerAuthService().currentGamer?.isAdmin)) {
+    if (effectiveUid.isEmpty) return false;
+
+    if (creatorId.trim().isNotEmpty &&
+        _matchesUserId(creatorId, effectiveUid, aliases)) {
       return true;
     }
-    if (effectiveUid.isEmpty) return false;
-    return isUserLeaderOrCreator(effectiveUid, aliases);
+
+    for (final m in members) {
+      if (_matchesUserId(m.userId, effectiveUid, aliases)) {
+        final r = m.role.trim().toLowerCase();
+        if (r == 'admin' || r == 'creator' || r == 'leader' || r == 'owner') {
+          return true;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  bool isUserAdminOrCanApprove(String userId, [Set<String>? aliases]) {
+    return isGroupAdminOrCreator(userId, aliases);
+  }
+
+  bool isUserLeaderOrCreator(String userId, [Set<String>? aliases]) {
+    return isGroupAdminOrCreator(userId, aliases);
+  }
+
+  /// Checks whether the user is strictly the group creator (`creator_id`/`created_by`)
+  /// or holds a group admin/creator role in this group. Regular `Member`s return false.
+  bool canUserDeleteGroup(String userId, [Set<String>? aliases]) {
+    return isGroupAdminOrCreator(userId, aliases);
   }
 
   bool hasPendingRequestFrom(String userId, [Set<String>? aliases]) {
@@ -552,12 +553,20 @@ class DmGroupChatService {
       _activeGroupStreamControllers = {};
   static final Map<String, Map<String, String>> _senderProfileCache = {};
   static final Set<String> _ensuredGroupVirtualUsers = {};
+  static bool? _canUpsertVirtualGroupUsers;
   static final Set<String> _deletedGroupIds = {};
 
   static final ValueNotifier<int> groupRevisionNotifier = ValueNotifier<int>(0);
 
   void _notifyGroupChanged() {
     groupRevisionNotifier.value = groupRevisionNotifier.value + 1;
+  }
+
+  static bool _isTemporaryMessageId(String id) {
+    final clean = id.trim().toLowerCase();
+    return clean.isEmpty ||
+        clean.startsWith('temp_') ||
+        clean.startsWith('gmsg_');
   }
 
   static String _groupMsgDedupeKey(ChatMessage msg) {
@@ -578,6 +587,67 @@ class DmGroupChatService {
         ctrl.add(list);
       }
     }
+  }
+
+  /// Synchronously inserts an optimistic message into the in-memory group cache
+  /// and active stream at 0ms so the message appears instantaneously before any network I/O.
+  ChatMessage addOptimisticGroupMessage({
+    required DmGroupChat group,
+    required ChatMessage optimisticMessage,
+  }) {
+    final currentGamer = GamerAuthService().currentGamer;
+    final myMember = group.findMember(optimisticMessage.senderId);
+    final resolvedSenderName =
+        (optimisticMessage.senderName ?? '').trim().isNotEmpty
+            ? optimisticMessage.senderName!.trim()
+            : ((currentGamer != null &&
+                    currentGamer.displayName.trim().isNotEmpty)
+                ? currentGamer.displayName.trim()
+                : (myMember?.displayName.isNotEmpty == true
+                    ? myMember!.displayName
+                    : (currentGamer?.username ?? 'Gamer')));
+    final resolvedSenderAvatar = DirectMessageService.normalizeAvatarUrl(
+      (optimisticMessage.senderAvatar ?? '').trim().isNotEmpty
+          ? optimisticMessage.senderAvatar
+          : ((currentGamer?.photoUrl.trim().isNotEmpty == true)
+              ? currentGamer!.photoUrl
+              : myMember?.avatarUrl),
+    );
+    final clientMsgId =
+        (optimisticMessage.groupMessageId ?? '').trim().isNotEmpty
+            ? optimisticMessage.groupMessageId!.trim()
+            : 'gmsg_${optimisticMessage.createdAt.microsecondsSinceEpoch}';
+
+    final enriched = optimisticMessage.copyWith(
+      groupId: group.id,
+      groupMessageId: clientMsgId,
+      senderName: resolvedSenderName,
+      senderAvatar: resolvedSenderAvatar,
+    );
+
+    final preview = enriched.hasAudio || enriched.messageType == 'audio'
+        ? '🎤 Voice message'
+        : ((enriched.hasImage || enriched.messageType == 'image') &&
+                enriched.message.trim().isEmpty
+            ? '📷 Photo'
+            : enriched.message);
+
+    final currentGroup = _groupsCache[group.id] ?? group;
+    _groupsCache[group.id] = currentGroup.copyWith(
+      lastMessage: preview,
+      lastMessageType: enriched.messageType,
+      lastMessageSenderName: resolvedSenderName,
+      lastMessageTime: enriched.createdAt,
+    );
+    _notifyGroupChanged();
+
+    _upsertGroupMessageInCache(
+      group.id,
+      enriched,
+      emitToStream: true,
+      persistToPrefs: false,
+    );
+    return enriched;
   }
 
   List<ChatMessage> _upsertGroupMessageInCache(
@@ -605,10 +675,25 @@ class DmGroupChatService {
     final incomingKey = _groupMsgDedupeKey(normalized);
     String? matchedKey = byKey.containsKey(incomingKey) ? incomingKey : null;
 
+    if (matchedKey == null &&
+        normalized.groupMessageId != null &&
+        normalized.groupMessageId!.trim().isNotEmpty) {
+      final normGmsgLower = normalized.groupMessageId!.trim().toLowerCase();
+      for (final entry in byKey.entries) {
+        if ((entry.value.groupMessageId ?? '').trim().toLowerCase() ==
+                normGmsgLower ||
+            entry.value.id.trim().toLowerCase() == normGmsgLower) {
+          matchedKey = entry.key;
+          break;
+        }
+      }
+    }
+
     if (matchedKey == null && normalized.id.isNotEmpty) {
       final normIdLower = normalized.id.toLowerCase();
       for (final entry in byKey.entries) {
-        if (entry.value.id.toLowerCase() == normIdLower) {
+        if (entry.value.id.toLowerCase() == normIdLower ||
+            (entry.value.groupMessageId ?? '').toLowerCase() == normIdLower) {
           matchedKey = entry.key;
           break;
         }
@@ -619,10 +704,11 @@ class DmGroupChatService {
       byKey[incomingKey] = normalized;
     } else {
       final prev = byKey[matchedKey]!;
+      final bestId = !_isTemporaryMessageId(normalized.id)
+          ? normalized.id
+          : (!_isTemporaryMessageId(prev.id) ? prev.id : normalized.id);
       final merged = prev.copyWith(
-        id: (normalized.id.isNotEmpty && !normalized.id.startsWith('gmsg_'))
-            ? normalized.id
-            : prev.id,
+        id: bestId,
         groupMessageId: (normalized.groupMessageId != null &&
                 normalized.groupMessageId!.isNotEmpty)
             ? normalized.groupMessageId
@@ -819,13 +905,16 @@ class DmGroupChatService {
             fallback: prev.displayName,
           );
         }
+        final prevRoleLower = prev.role.trim().toLowerCase();
+        final prevIsAdminRole = prevRoleLower == 'leader' ||
+            prevRoleLower == 'creator' ||
+            prevRoleLower == 'admin' ||
+            prevRoleLower == 'owner';
         memberByUuid[uKey] = prev.copyWith(
           displayName: bestDisplayName,
           username: mergedUsername,
           avatarUrl: m.avatarUrl.isNotEmpty ? m.avatarUrl : prev.avatarUrl,
-          role: prev.role == 'leader' || prev.role == 'creator'
-              ? prev.role
-              : m.role,
+          role: prevIsAdminRole ? prev.role : m.role,
           isOfficialTeamRoster:
               prev.isOfficialTeamRoster || m.isOfficialTeamRoster,
         );
@@ -850,6 +939,9 @@ class DmGroupChatService {
         incoming.lastMessageTime.isAfter(base.lastMessageTime);
     final newer = isIncomingNewer ? incoming : base;
     final older = isIncomingNewer ? base : incoming;
+    final preservedCreatorId = base.creatorId.trim().isNotEmpty
+        ? base.creatorId.trim()
+        : incoming.creatorId.trim();
 
     return incoming.copyWith(
       name: incoming.name.isNotEmpty ? incoming.name : base.name,
@@ -859,6 +951,7 @@ class DmGroupChatService {
       avatarUrl:
           incoming.avatarUrl.isNotEmpty ? incoming.avatarUrl : base.avatarUrl,
       gameTag: incoming.gameTag.isNotEmpty ? incoming.gameTag : base.gameTag,
+      creatorId: preservedCreatorId,
       members: memberByUuid.values.toList(),
       pendingRequests: pendingByUuid.values.toList(),
       leftUserIds: leftUuidSet.toList(),
@@ -875,12 +968,16 @@ class DmGroupChatService {
     );
   }
 
-  /// Ensures the group's virtual user row exists in `public.users` so foreign key
-  /// constraints on `direct_messages.receiver_id` are always satisfied.
+  /// Ensures the group's virtual user row exists in `public.users` when permitted by schema/RLS.
+  /// If `public.users` enforces a foreign key to `auth.users` or RLS blocks virtual user rows,
+  /// this caches `_canUpsertVirtualGroupUsers = false` so no repeated failing queries are fired.
   Future<void> ensureGroupVirtualUserRecord(
     DmGroupChat group, {
     bool forceSync = false,
   }) async {
+    if (_canUpsertVirtualGroupUsers == false) {
+      return;
+    }
     final gUuid = group.groupUuid;
     if (!forceSync && _ensuredGroupVirtualUsers.contains(gUuid)) {
       _dmService.markUserRecordEnsured(gUuid);
@@ -910,7 +1007,16 @@ class DmGroupChatService {
       try {
         await _client.from('users').upsert(payloadWithBio, onConflict: 'id');
         upserted = true;
-      } catch (_) {}
+      } catch (err) {
+        final errLower = err.toString().toLowerCase();
+        if (errLower.contains('23503') ||
+            errLower.contains('foreign key') ||
+            errLower.contains('42501') ||
+            errLower.contains('row-level security')) {
+          _canUpsertVirtualGroupUsers = false;
+          return;
+        }
+      }
 
       if (!upserted) {
         final minimalPayload = <String, dynamic>{
@@ -927,17 +1033,31 @@ class DmGroupChatService {
         };
         try {
           await _client.from('users').upsert(minimalPayload, onConflict: 'id');
-        } catch (_) {}
+          upserted = true;
+        } catch (err) {
+          final errLower = err.toString().toLowerCase();
+          if (errLower.contains('23503') ||
+              errLower.contains('foreign key') ||
+              errLower.contains('42501') ||
+              errLower.contains('row-level security')) {
+            _canUpsertVirtualGroupUsers = false;
+            return;
+          }
+        }
       }
-      _ensuredGroupVirtualUsers.add(gUuid);
-      _dmService.markUserRecordEnsured(gUuid);
+
+      if (upserted) {
+        _canUpsertVirtualGroupUsers = true;
+        _ensuredGroupVirtualUsers.add(gUuid);
+        _dmService.markUserRecordEnsured(gUuid);
+      }
     } catch (e) {
       debugPrint('[DmGroupChatService] ensureGroupVirtualUserRecord note: $e');
     }
   }
 
-  /// Broadcasts a group state sync packet via `direct_messages` to the group's virtual UUID
-  /// and to specified target user IDs so member lists & join requests stay synced across devices.
+  /// Broadcasts a group state sync packet via `direct_messages` to group members
+  /// so member lists & join requests stay synced across devices.
   Future<void> _broadcastGroupSyncPacket({
     required DmGroupChat group,
     required String senderId,
@@ -945,7 +1065,9 @@ class DmGroupChatService {
     String? systemAnnouncementText,
   }) async {
     try {
-      await ensureGroupVirtualUserRecord(group, forceSync: true);
+      if (_canUpsertVirtualGroupUsers != false) {
+        unawaited(ensureGroupVirtualUserRecord(group));
+      }
       final syncMap = group.toMap();
       final textToSend = (systemAnnouncementText != null &&
               systemAnnouncementText.trim().isNotEmpty)
@@ -962,35 +1084,22 @@ class DmGroupChatService {
           ? currentGamer.displayName.trim()
           : (currentGamer?.username ?? 'Gamer');
 
-      // 1. Primary insert to groupUuid
-      await _dmService.sendMessageReturningRecord(
-        senderId: senderId,
-        receiverId: group.groupUuid,
-        message: textToSend,
-        messageType: 'text',
-        receiverDisplayName: group.name,
-        receiverPhotoUrl: group.avatarUrl,
-        groupId: group.id,
-        groupMessageId: groupMsgId,
-        senderName: sName,
-        senderAvatar: currentGamer?.photoUrl,
-        groupSyncPayload: syncMap,
-        isSystemMessage: isSystemMsg,
-        suppressPushNotification: !isSystemMsg,
-      );
-
-      // 2. Fan out to extra target users (e.g. newly added friends, team leader for join requests)
       final myAliases = await _dmService.getUserAliases(senderId);
       final targets = <String>{
+        if (_ensuredGroupVirtualUsers.contains(group.groupUuid))
+          group.groupUuid,
         ...extraTargetUserIds,
         ...group.members.map((m) => m.userId),
       };
+
+      bool sentAny = false;
       for (final targetId in targets) {
         final cleanTarget = targetId.trim();
         if (cleanTarget.isEmpty) continue;
         if (myAliases.any((a) => a.toLowerCase() == cleanTarget.toLowerCase())) {
           continue;
         }
+        sentAny = true;
         unawaited(
           _dmService.sendMessageReturningRecord(
             senderId: senderId,
@@ -1004,6 +1113,24 @@ class DmGroupChatService {
             groupSyncPayload: syncMap,
             isSystemMessage: isSystemMsg,
             suppressPushNotification: !isSystemMsg,
+          ),
+        );
+      }
+
+      if (!sentAny && senderId.trim().isNotEmpty) {
+        unawaited(
+          _dmService.sendMessageReturningRecord(
+            senderId: senderId,
+            receiverId: senderId,
+            message: textToSend,
+            messageType: 'text',
+            groupId: group.id,
+            groupMessageId: groupMsgId,
+            senderName: sName,
+            senderAvatar: currentGamer?.photoUrl,
+            groupSyncPayload: syncMap,
+            isSystemMessage: isSystemMsg,
+            suppressPushNotification: true,
           ),
         );
       }
@@ -1634,6 +1761,26 @@ class DmGroupChatService {
   /// Adds friends/users directly into a group (works for BOTH user-created custom groups
   /// AND team-based groups, allowing more than 4 members so friends outside the main
   /// 4-player match roster can participate!).
+  Future<Set<String>> _resolveActorAliases(String rawUid) async {
+    final myAuthUid = _client.auth.currentUser?.id ?? '';
+    final myGamerUid = GamerAuthService().currentGamer?.uid ?? '';
+    final effectiveUid = rawUid.trim().isNotEmpty
+        ? rawUid.trim()
+        : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
+    final Set<String> aliases = <String>{
+      if (effectiveUid.isNotEmpty) effectiveUid,
+      if (myAuthUid.isNotEmpty) myAuthUid,
+      if (myGamerUid.isNotEmpty) myGamerUid,
+    };
+    try {
+      if (effectiveUid.isNotEmpty) {
+        final resolved = await _dmService.getUserAliases(effectiveUid);
+        aliases.addAll(resolved);
+      }
+    } catch (_) {}
+    return aliases;
+  }
+
   Future<DmGroupChat?> addMembersToGroup({
     required String groupId,
     required List<GamerUser> usersToAdd,
@@ -1641,6 +1788,14 @@ class DmGroupChatService {
   }) async {
     final existing = _groupsCache[groupId];
     if (existing == null || usersToAdd.isEmpty) return existing;
+
+    final actorAliases = await _resolveActorAliases(addedByUserId);
+    if (!existing.isGroupAdminOrCreator(addedByUserId, actorAliases)) {
+      debugPrint(
+        '[DmGroupChatService] addMembersToGroup blocked: user $addedByUserId is not group creator/admin of $groupId',
+      );
+      return existing;
+    }
 
     final now = DateTime.now();
     final updatedMembers = List<DmGroupMember>.from(existing.members);
@@ -1798,6 +1953,14 @@ class DmGroupChatService {
     final existing = _groupsCache[groupId];
     if (existing == null) return null;
 
+    final approverAliases = await _resolveActorAliases(approverId);
+    if (!existing.isGroupAdminOrCreator(approverId, approverAliases)) {
+      debugPrint(
+        '[DmGroupChatService] approveJoinRequest blocked: user $approverId is not group creator/admin of $groupId',
+      );
+      return null;
+    }
+
     final reqKey = SupabaseService.toUuid(requesterId).toLowerCase();
     DmGroupJoinRequest? matchedReq;
     final remainingPending = <DmGroupJoinRequest>[];
@@ -1870,6 +2033,14 @@ class DmGroupChatService {
     final existing = _groupsCache[groupId];
     if (existing == null) return null;
 
+    final actorAliases = await _resolveActorAliases(actorId);
+    if (!existing.isGroupAdminOrCreator(actorId, actorAliases)) {
+      debugPrint(
+        '[DmGroupChatService] rejectJoinRequest blocked: user $actorId is not group creator/admin of $groupId',
+      );
+      return null;
+    }
+
     final reqKey = SupabaseService.toUuid(requesterId).toLowerCase();
     final remainingPending = existing.pendingRequests
         .where((r) => SupabaseService.toUuid(r.userId).toLowerCase() != reqKey)
@@ -1899,6 +2070,16 @@ class DmGroupChatService {
   }) async {
     final existing = _groupsCache[groupId];
     if (existing == null) return null;
+
+    if (!isLeavingSelf) {
+      final actorAliases = await _resolveActorAliases(actorUserId);
+      if (!existing.isGroupAdminOrCreator(actorUserId, actorAliases)) {
+        debugPrint(
+          '[DmGroupChatService] removeOrLeaveMember blocked: user $actorUserId is not group creator/admin of $groupId',
+        );
+        return null;
+      }
+    }
 
     final targetKey = SupabaseService.toUuid(targetUserId).toLowerCase();
     DmGroupMember? removedMember;
@@ -1945,7 +2126,7 @@ class DmGroupChatService {
     return updatedGroup;
   }
 
-  /// Permanently deletes a group (strictly restricted to group creator/admin or app admin),
+  /// Permanently deletes a group (strictly restricted to group creator/admin),
   /// removing it from local cache, SharedPreferences, `public.users`, and `public.direct_messages`.
   Future<bool> deleteGroup(String groupId, String currentUserId) async {
     final cleanId = groupId.trim();
@@ -1957,23 +2138,13 @@ class DmGroupChatService {
         ? currentUserId.trim()
         : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
 
-    final Set<String> myAliases = <String>{
-      if (effectiveUid.isNotEmpty) effectiveUid,
-      if (myAuthUid.isNotEmpty) myAuthUid,
-      if (myGamerUid.isNotEmpty) myGamerUid,
-    };
-    try {
-      if (effectiveUid.isNotEmpty) {
-        final resolvedAliases = await _dmService.getUserAliases(effectiveUid);
-        myAliases.addAll(resolvedAliases);
-      }
-    } catch (_) {}
+    final Set<String> myAliases = await _resolveActorAliases(effectiveUid);
 
     final existing = _groupsCache[cleanId];
-    if (existing != null &&
-        !existing.canUserDeleteGroup(effectiveUid, myAliases)) {
+    if (existing == null ||
+        !existing.isGroupAdminOrCreator(effectiveUid, myAliases)) {
       debugPrint(
-        '[DmGroupChatService] deleteGroup blocked: user $effectiveUid is not creator/admin of group $cleanId',
+        '[DmGroupChatService] deleteGroup unauthorized/blocked: user $effectiveUid is not creator/admin of group $cleanId',
       );
       return false;
     }
@@ -2213,14 +2384,8 @@ class DmGroupChatService {
     String? replyToSenderName,
     String? replyToImageUrl,
     DateTime? clientCreatedAt,
+    String? clientMessageId,
   }) async {
-    // Run virtual user check in parallel / non-blocking if already ensured
-    if (!_ensuredGroupVirtualUsers.contains(group.groupUuid)) {
-      unawaited(ensureGroupVirtualUserRecord(group));
-    } else {
-      _dmService.markUserRecordEnsured(group.groupUuid);
-    }
-
     final currentGamer = GamerAuthService().currentGamer;
     final myMember = group.findMember(senderId);
     final senderName = (currentGamer != null &&
@@ -2236,9 +2401,12 @@ class DmGroupChatService {
     );
 
     final now = clientCreatedAt ?? DateTime.now();
-    final shortSender = senderId.length >= 6 ? senderId.substring(0, 6) : senderId;
+    final shortSender =
+        senderId.length >= 6 ? senderId.substring(0, 6) : senderId;
     final uniqueGroupMsgId =
-        'gmsg_${now.microsecondsSinceEpoch}_$shortSender';
+        (clientMessageId != null && clientMessageId.trim().isNotEmpty)
+            ? clientMessageId.trim()
+            : 'gmsg_${now.microsecondsSinceEpoch}_$shortSender';
 
     // Update the group's last_message / lastMessageTime preview immediately & non-blocking
     final immediatePreview = (audioUrl != null && audioUrl.isNotEmpty) ||
@@ -2263,10 +2431,44 @@ class DmGroupChatService {
     unawaited(_saveGroupsRegistryToPrefs());
     _notifyGroupChanged();
 
-    // 1. Primary insert to group's virtual user UUID in `public.direct_messages` / `public.messages`
+    // Resolve valid member receiver UUIDs synchronously from group.members first
+    // so we never trigger failing foreign-key queries on synthetic groupUuid rows.
+    final authUid = _client.auth.currentUser?.id?.trim() ?? '';
+    final gamerUid = currentGamer?.uid.trim() ?? '';
+    final senderAliasesLower = <String>{
+      senderId.trim().toLowerCase(),
+      SupabaseService.toUuid(senderId).toLowerCase(),
+      if (authUid.isNotEmpty) authUid.toLowerCase(),
+      if (authUid.isNotEmpty) SupabaseService.toUuid(authUid).toLowerCase(),
+      if (gamerUid.isNotEmpty) gamerUid.toLowerCase(),
+      if (gamerUid.isNotEmpty) SupabaseService.toUuid(gamerUid).toLowerCase(),
+    };
+
+    final otherMemberIds = <String>[];
+    final seenOtherUuids = <String>{};
+    for (final m in currentGroup.members) {
+      final rawId = m.userId.trim();
+      if (rawId.isEmpty) continue;
+      final asUuid = SupabaseService.toUuid(rawId).toLowerCase();
+      if (senderAliasesLower.contains(rawId.toLowerCase()) ||
+          senderAliasesLower.contains(asUuid)) {
+        continue;
+      }
+      if (seenOtherUuids.add(asUuid)) {
+        otherMemberIds.add(rawId);
+      }
+    }
+
+    final primaryReceiverId = otherMemberIds.isNotEmpty
+        ? otherMemberIds.first
+        : (_ensuredGroupVirtualUsers.contains(group.groupUuid)
+            ? group.groupUuid
+            : (authUid.isNotEmpty ? authUid : senderId));
+
+    // 1. Single fast primary insert using a guaranteed-valid user UUID in `public.direct_messages`
     ChatMessage? persisted = await _dmService.sendMessageReturningRecord(
       senderId: senderId,
-      receiverId: group.groupUuid,
+      receiverId: primaryReceiverId,
       message: message,
       messageType: messageType,
       type: type,
@@ -2286,16 +2488,18 @@ class DmGroupChatService {
       groupMessageId: uniqueGroupMsgId,
       senderName: senderName,
       senderAvatar: senderAvatar,
-      suppressPushNotification: true,
+      suppressPushNotification:
+          primaryReceiverId.toLowerCase() == group.groupUuid.toLowerCase() ||
+              senderAliasesLower.contains(primaryReceiverId.toLowerCase()),
     );
 
-    // 2. If primary insert failed (e.g. FK constraint before virtual user row finished upserting),
-    // ensure virtual user row and fallback to first other member if needed.
-    if (persisted == null) {
-      await ensureGroupVirtualUserRecord(group, forceSync: true);
+    // 2. Fallback: if primary member receiver had a stale user row, fall back to sender's own auth UUID
+    if (persisted == null &&
+        !senderAliasesLower.contains(primaryReceiverId.toLowerCase())) {
+      final fallbackSelfId = authUid.isNotEmpty ? authUid : senderId;
       persisted = await _dmService.sendMessageReturningRecord(
         senderId: senderId,
-        receiverId: group.groupUuid,
+        receiverId: fallbackSelfId,
         message: message,
         messageType: messageType,
         type: type,
@@ -2308,8 +2512,6 @@ class DmGroupChatService {
         replyToSenderId: replyToSenderId,
         replyToSenderName: replyToSenderName,
         replyToImageUrl: replyToImageUrl,
-        receiverDisplayName: group.name,
-        receiverPhotoUrl: group.avatarUrl,
         clientCreatedAt: now,
         groupId: group.id,
         groupMessageId: uniqueGroupMsgId,
@@ -2317,42 +2519,6 @@ class DmGroupChatService {
         senderAvatar: senderAvatar,
         suppressPushNotification: true,
       );
-    }
-
-    if (persisted == null) {
-      final myAliases = await _dmService.getUserAliases(senderId);
-      myAliases.add(senderId);
-      myAliases.add(senderId.toLowerCase());
-      final otherMemberIds = group.members
-          .map((m) => m.userId.trim())
-          .where((id) =>
-              id.isNotEmpty &&
-              !myAliases.any((a) => a.toLowerCase() == id.toLowerCase()))
-          .toSet()
-          .toList();
-      if (otherMemberIds.isNotEmpty) {
-        persisted = await _dmService.sendMessageReturningRecord(
-          senderId: senderId,
-          receiverId: otherMemberIds.first,
-          message: message,
-          messageType: messageType,
-          type: type,
-          imageUrl: imageUrl,
-          audioUrl: audioUrl,
-          audioDurationSec: audioDurationSec,
-          audioFile: audioFile,
-          replyToId: replyToId,
-          replyToText: replyToText,
-          replyToSenderId: replyToSenderId,
-          replyToSenderName: replyToSenderName,
-          replyToImageUrl: replyToImageUrl,
-          clientCreatedAt: now,
-          groupId: group.id,
-          groupMessageId: uniqueGroupMsgId,
-          senderName: senderName,
-          senderAvatar: senderAvatar,
-        );
-      }
     }
 
     if (persisted == null) {
@@ -2372,12 +2538,14 @@ class DmGroupChatService {
       groupMessageId: uniqueGroupMsgId,
       senderName: senderName,
       senderAvatar: senderAvatar,
-      imageUrl: resolvedImageUrl.isNotEmpty ? resolvedImageUrl : persisted.imageUrl,
-      audioUrl: resolvedAudioUrl.isNotEmpty ? resolvedAudioUrl : persisted.audioUrl,
+      imageUrl:
+          resolvedImageUrl.isNotEmpty ? resolvedImageUrl : persisted.imageUrl,
+      audioUrl:
+          resolvedAudioUrl.isNotEmpty ? resolvedAudioUrl : persisted.audioUrl,
       audioDurationSec: audioDurationSec ?? persisted.audioDurationSec,
     );
 
-    // 3. Immediately append/reconcile the confirmed row in cache and emit to active stream
+    // 3. Immediately reconcile the confirmed row in cache (swapping tempId -> DB id) and emit to active stream
     _upsertGroupMessageInCache(
       group.id,
       finalMessage,
@@ -2385,52 +2553,54 @@ class DmGroupChatService {
       persistToPrefs: true,
     );
 
-    // 4. Fan out to other group members asynchronously in the background without blocking return
-    unawaited(() async {
-      try {
-        final myAliases = await _dmService.getUserAliases(senderId);
-        myAliases.add(senderId);
-        myAliases.add(senderId.toLowerCase());
-
-        final otherMemberIds = group.members
-            .map((m) => m.userId.trim())
-            .where((id) =>
-                id.isNotEmpty &&
-                !myAliases.any((a) => a.toLowerCase() == id.toLowerCase()))
-            .toSet()
-            .toList();
-
-        for (final memberId in otherMemberIds) {
-          if (persisted != null &&
-              persisted.receiverId.toLowerCase() ==
-                  SupabaseService.toUuid(memberId).toLowerCase()) {
-            continue;
-          }
-          unawaited(
-            _dmService.sendMessageReturningRecord(
-              senderId: senderId,
-              receiverId: memberId,
-              message: message,
-              messageType: messageType,
-              type: type,
-              imageUrl: resolvedImageUrl.isNotEmpty ? resolvedImageUrl : imageUrl,
-              audioUrl: resolvedAudioUrl.isNotEmpty ? resolvedAudioUrl : audioUrl,
-              audioDurationSec: audioDurationSec,
-              replyToId: replyToId,
-              replyToText: replyToText,
-              replyToSenderId: replyToSenderId,
-              replyToSenderName: replyToSenderName,
-              replyToImageUrl: replyToImageUrl,
-              clientCreatedAt: now,
-              groupId: group.id,
-              groupMessageId: uniqueGroupMsgId,
-              senderName: senderName,
-              senderAvatar: senderAvatar,
+    // 4. Fan out to any remaining group members asynchronously in the background without blocking return
+    if (otherMemberIds.length > 1 ||
+        _ensuredGroupVirtualUsers.contains(group.groupUuid)) {
+      unawaited(() async {
+        try {
+          final primaryRecUuid =
+              SupabaseService.toUuid(primaryReceiverId).toLowerCase();
+          final fanoutTargets = <String>[
+            if (_ensuredGroupVirtualUsers.contains(group.groupUuid) &&
+                group.groupUuid.toLowerCase() != primaryRecUuid)
+              group.groupUuid,
+            ...otherMemberIds.where(
+              (mId) =>
+                  SupabaseService.toUuid(mId).toLowerCase() != primaryRecUuid,
             ),
-          );
-        }
-      } catch (_) {}
-    }());
+          ];
+
+          for (final memberId in fanoutTargets) {
+            unawaited(
+              _dmService.sendMessageReturningRecord(
+                senderId: senderId,
+                receiverId: memberId,
+                message: message,
+                messageType: messageType,
+                type: type,
+                imageUrl:
+                    resolvedImageUrl.isNotEmpty ? resolvedImageUrl : imageUrl,
+                audioUrl:
+                    resolvedAudioUrl.isNotEmpty ? resolvedAudioUrl : audioUrl,
+                audioDurationSec: audioDurationSec,
+                replyToId: replyToId,
+                replyToText: replyToText,
+                replyToSenderId: replyToSenderId,
+                replyToSenderName: replyToSenderName,
+                replyToImageUrl: replyToImageUrl,
+                clientCreatedAt: now,
+                groupId: group.id,
+                groupMessageId: uniqueGroupMsgId,
+                senderName: senderName,
+                senderAvatar: senderAvatar,
+                suppressPushNotification:
+                    memberId.toLowerCase() == group.groupUuid.toLowerCase(),
+              ),
+            );
+          }
+        } catch (_) {}
+      }());
+    }
 
     return finalMessage;
   }
@@ -2460,20 +2630,25 @@ class DmGroupChatService {
       }
     }
 
-    unawaited(ensureGroupVirtualUserRecord(group));
+    if (_canUpsertVirtualGroupUsers != false) {
+      unawaited(ensureGroupVirtualUserRecord(group));
+    }
 
     final gUuid = group.groupUuid.toLowerCase();
-    final myUuids = <String>{};
+    final filterUuids = <String>{gUuid};
     if (currentUserId.trim().isNotEmpty) {
-      myUuids.add(SupabaseService.toUuid(currentUserId).toLowerCase());
+      filterUuids.add(SupabaseService.toUuid(currentUserId).toLowerCase());
+    }
+    final activeGroup = _groupsCache[group.id] ?? group;
+    for (final m in activeGroup.members.take(10)) {
+      if (m.userId.trim().isNotEmpty) {
+        filterUuids.add(SupabaseService.toUuid(m.userId).toLowerCase());
+      }
     }
 
     String buildOrFilter() {
-      final parts = <String>[
-        'receiver_id.eq.$gUuid',
-        'sender_id.eq.$gUuid',
-      ];
-      for (final u in myUuids) {
+      final parts = <String>[];
+      for (final u in filterUuids) {
         parts.add('receiver_id.eq.$u');
         parts.add('sender_id.eq.$u');
       }
@@ -2593,10 +2768,13 @@ class DmGroupChatService {
           if (existing == null) {
             byDedupeKey[key] = normalizedMsg;
           } else {
+            final bestId = !_isTemporaryMessageId(existing.id)
+                ? existing.id
+                : (!_isTemporaryMessageId(normalizedMsg.id)
+                    ? normalizedMsg.id
+                    : existing.id);
             byDedupeKey[key] = existing.copyWith(
-              id: existing.id.isNotEmpty && !existing.id.startsWith('gmsg_')
-                  ? existing.id
-                  : normalizedMsg.id,
+              id: bestId,
               imageUrl: existing.resolvedImageUrl.isNotEmpty
                   ? existing.resolvedImageUrl
                   : normalizedMsg.resolvedImageUrl,

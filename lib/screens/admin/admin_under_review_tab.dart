@@ -154,29 +154,280 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   }
 
   String _extractProofImageUrl(Map<String, dynamic>? row) {
-    if (row == null) return '';
-    for (final key in const [
-      'proof_url',
-      'win_proof_url',
-      'proof_image_url',
-      'image_url',
-      'screenshot_url',
-    ]) {
-      final raw = (row[key] ?? '').toString().trim();
-      if (raw.isNotEmpty && raw != 'null') {
-        if (raw.startsWith('http://') || raw.startsWith('https://')) {
-          return raw;
-        }
-        try {
-          return SupabaseService.client.storage
-              .from('reward-proofs')
-              .getPublicUrl(raw);
-        } catch (_) {
-          return raw;
+    return SupabaseService.extractProofImageUrlFromRow(row);
+  }
+
+  Map<String, dynamic>? _findMatchingTournamentForClaim(
+    Map<String, dynamic> claim,
+  ) {
+    final String rawWk = (claim['week_key'] ?? '').toString().trim();
+    final String baseWk = TeamService.normalizeBaseTournamentWeekKey(rawWk);
+    String tid = baseWk
+        .replaceFirst(RegExp(r'^tourn_', caseSensitive: false), '')
+        .split('_w')
+        .first
+        .trim();
+    final String claimTeamId = (claim['team_id'] ?? '').toString().trim();
+    final String claimTeamName =
+        (claim['team_name'] ?? '').toString().split('[').first.trim().toLowerCase();
+
+    final List<Map<String, dynamic>> allTourns = [
+      ..._fetchedTournaments,
+      ...SupabaseService.cachedTournaments,
+    ];
+    for (final t in allTourns) {
+      final String tId = (t['id'] ?? '').toString().trim();
+      if (tid.isNotEmpty && tId.toLowerCase() == tid.toLowerCase()) {
+        final String u = _extractProofImageUrl(t);
+        if (u.isNotEmpty) return t;
+      }
+    }
+    if (tid.isNotEmpty) {
+      final String targetProofWk = 'tourn_proof_$tid'.toLowerCase();
+      for (final c in _lastValidClaims) {
+        if ((c['week_key'] ?? '').toString().trim().toLowerCase() ==
+            targetProofWk) {
+          final String u = _extractProofImageUrl(c);
+          if (u.isNotEmpty) {
+            return {
+              'id': tid,
+              'title': c['reward_label'] ?? 'Tournament',
+              'proof_url': u,
+              'proof_team_id': c['team_id'],
+              'proof_team_name': c['team_name'],
+            };
+          }
         }
       }
     }
-    return '';
+    for (final t in allTourns) {
+      final String u = _extractProofImageUrl(t);
+      if (u.isEmpty) continue;
+      final String winTeamId =
+          (t['winner_team_id'] ?? t['proof_team_id'] ?? '').toString().trim();
+      final String winTeamName =
+          (t['winner_team_name'] ?? t['proof_team_name'] ?? '')
+              .toString()
+              .split('[')
+              .first
+              .trim()
+              .toLowerCase();
+      if ((claimTeamId.isNotEmpty &&
+              winTeamId.isNotEmpty &&
+              claimTeamId.toLowerCase() == winTeamId.toLowerCase()) ||
+          (claimTeamName.isNotEmpty &&
+              winTeamName.isNotEmpty &&
+              claimTeamName == winTeamName)) {
+        return t;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _confirmAndDeleteWinProofImageOnly(
+    Map<String, dynamic> tournament,
+  ) async {
+    final String tid = (tournament['id'] ?? '').toString().trim();
+    final String title =
+        (tournament['title'] ?? 'Tournament').toString().trim();
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.hide_image_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Delete Proof Image?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Remove the uploaded proof image for "$title" from Supabase Storage? This frees up storage space immediately.',
+          style: TextStyle(
+            color: ThemeService.textSecondary,
+            fontSize: 12.8,
+            height: 1.35,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_outline_rounded, size: 16),
+            label: const Text(
+              'Delete Image',
+              style: TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    await SupabaseService.deleteTournamentWinProofImageOnly(tournament);
+    if (mounted) {
+      setState(() {
+        for (int i = 0; i < _fetchedTournaments.length; i++) {
+          if ((_fetchedTournaments[i]['id'] ?? '').toString().trim() == tid) {
+            _fetchedTournaments[i] = {
+              ..._fetchedTournaments[i],
+              'proof_url': null,
+              'win_proof_url': null,
+              'proof_image_url': null,
+            };
+          }
+        }
+        final String targetProofWk = 'tourn_proof_$tid'.toLowerCase();
+        for (int i = 0; i < _lastValidClaims.length; i++) {
+          if ((_lastValidClaims[i]['week_key'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase() ==
+              targetProofWk) {
+            _lastValidClaims[i] = {
+              ..._lastValidClaims[i],
+              'proof_image_url': null,
+              'proof_url': null,
+              'admin_note': null,
+            };
+          }
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('🗑️ Proof image deleted from Supabase Storage.'),
+          backgroundColor: Color(0xFF00FF88),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmAndDeleteClaimProofImageOnly(
+    Map<String, dynamic> claim,
+  ) async {
+    final String key = _claimKey(claim);
+    final String claimCode = (claim['claim_code'] ?? '#RW').toString().trim();
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.hide_image_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Delete Proof Image?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Permanently delete the proof image for claim $claimCode from Supabase Storage? The claim record itself will be kept.',
+          style: TextStyle(
+            color: ThemeService.textSecondary,
+            fontSize: 12.8,
+            height: 1.35,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_outline_rounded, size: 16),
+            label: const Text(
+              'Delete Image',
+              style: TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final String cachedUrl = (_uploadedProofUrls[key] ?? '').trim();
+    if (cachedUrl.isNotEmpty) {
+      await SupabaseService.deleteProofImageFromStorage(cachedUrl);
+    }
+    await SupabaseService.deleteClaimProofImageOnly(claim);
+    if (mounted) {
+      setState(() {
+        _uploadedProofUrls.remove(key);
+        _uploadedProofBytes.remove(key);
+        _upsertLocalClaim({
+          ...claim,
+          'proof_image_url': null,
+          'delivery_proof_url': null,
+          'proof_url': null,
+        });
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '🗑️ Proof image for $claimCode removed from Supabase Storage.',
+          ),
+          backgroundColor: const Color(0xFF00FF88),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   bool _isWinProofSubmissionRecord(Map<String, dynamic> claim) {
@@ -2202,6 +2453,45 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   ),
                   Positioned(
                     right: 8,
+                    top: 8,
+                    child: InkWell(
+                      onTap: isBusy
+                          ? null
+                          : () => _confirmAndDeleteWinProofImageOnly(t),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFF4655).withOpacity(0.92),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.delete_outline_rounded,
+                              color: Colors.white,
+                              size: 13,
+                            ),
+                            SizedBox(width: 4),
+                            Text(
+                              'Delete Image',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 8,
                     bottom: 8,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
@@ -2342,8 +2632,13 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     final String status = _normalizeClaimStatus(claim['status']);
     final String adminNote = (claim['admin_note'] ?? '').toString();
     final String proofUrl = _uploadedProofUrls[key] ??
-        (claim['proof_image_url'] ?? '').toString().trim();
+        _extractProofImageUrl(claim);
     final Uint8List? proofBytes = _uploadedProofBytes[key];
+    final Map<String, dynamic>? matchedTourn =
+        _findMatchingTournamentForClaim(claim);
+    final String userWinProofUrl = matchedTourn != null
+        ? _extractProofImageUrl(matchedTourn)
+        : '';
 
     final bool isDelivered = status == 'delivered';
     final bool isRejected = status == 'rejected';
@@ -2496,8 +2791,182 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
               ],
             ),
           ),
+          if (userWinProofUrl.isNotEmpty && userWinProofUrl != proofUrl) ...[
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Row(
+                  children: [
+                    Icon(
+                      Icons.emoji_events_rounded,
+                      color: Color(0xFFFFD700),
+                      size: 15,
+                    ),
+                    SizedBox(width: 5),
+                    Text(
+                      'User Tournament Win Proof Screenshot:',
+                      style: TextStyle(
+                        color: Color(0xFFFFD700),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: isProcessing || matchedTourn == null
+                      ? null
+                      : () => _confirmAndDeleteWinProofImageOnly(matchedTourn),
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    size: 14,
+                    color: Color(0xFFFF4655),
+                  ),
+                  label: const Text(
+                    'Delete Image',
+                    style: TextStyle(
+                      color: Color(0xFFFF4655),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            GestureDetector(
+              onTap: () => _showFullScreenImageDialog(
+                imageUrl: userWinProofUrl,
+                title: 'User Win Proof • $teamName',
+                subtitle: 'Claim: $claimCode • Player UID: $playerUid',
+              ),
+              child: Container(
+                width: double.infinity,
+                height: 120,
+                decoration: BoxDecoration(
+                  color: ThemeService.cardSecondary,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFFFFD700).withOpacity(0.5),
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CachedNetworkImage(
+                        imageUrl: userWinProofUrl,
+                        fit: BoxFit.cover,
+                        errorWidget: (_, __, ___) => Center(
+                          child: Text(
+                            'Win Proof Screenshot Attached ✓',
+                            style: TextStyle(
+                              color: ThemeService.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        right: 8,
+                        bottom: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.zoom_out_map_rounded,
+                                color: Color(0xFFFFD700),
+                                size: 12,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Tap to View Win Proof',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
           if (proofUrl.isNotEmpty || proofBytes != null) ...[
             const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Row(
+                  children: [
+                    Icon(
+                      Icons.verified_rounded,
+                      color: Color(0xFF00FF88),
+                      size: 15,
+                    ),
+                    SizedBox(width: 5),
+                    Text(
+                      'Admin Delivery Proof Screenshot:',
+                      style: TextStyle(
+                        color: Color(0xFF00FF88),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: isProcessing
+                      ? null
+                      : () => _confirmAndDeleteClaimProofImageOnly(claim),
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    size: 14,
+                    color: Color(0xFFFF4655),
+                  ),
+                  label: const Text(
+                    'Delete Image',
+                    style: TextStyle(
+                      color: Color(0xFFFF4655),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
             GestureDetector(
               onTap: () => _showFullScreenImageDialog(
                 imageUrl: proofUrl,

@@ -2151,6 +2151,7 @@ class SupabaseService {
           for (final item in rawList) {
             upsertCachedRewardClaim(item, persistToPrefs: false);
           }
+          unawaited(cleanupExpiredProofImages24h(rawList));
           unawaited(_savePersistentTournClaims());
           _markCacheFresh(cacheKey);
           return _deduplicateRewardClaims(
@@ -2167,14 +2168,18 @@ class SupabaseService {
             .timeout(const Duration(seconds: 8));
 
         if (res is List) {
+          final List<Map<String, dynamic>> rawList = [];
           for (final raw in res) {
             if (raw is Map) {
+              final mapItem = Map<String, dynamic>.from(raw);
+              rawList.add(mapItem);
               upsertCachedRewardClaim(
-                Map<String, dynamic>.from(raw),
+                mapItem,
                 persistToPrefs: false,
               );
             }
           }
+          unawaited(cleanupExpiredProofImages24h(rawList));
         }
 
         unawaited(_savePersistentTournClaims());
@@ -2657,5 +2662,360 @@ class SupabaseService {
     };
 
     return controller.stream;
+  }
+
+  // ============================================================
+  // PROOF IMAGE RESOLUTION, STORAGE CLEANUP & 24-HOUR EXPIRATION
+  // ============================================================
+
+  static final Set<String> _cleanedExpiredProofKeys = <String>{};
+
+  static String resolveProofImagePublicUrl(dynamic rawValue) {
+    final String raw = (rawValue ?? '').toString().trim();
+    if (raw.isEmpty || raw.toLowerCase() == 'null') return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      return raw;
+    }
+    String cleanPath = raw;
+    while (cleanPath.startsWith('/')) {
+      cleanPath = cleanPath.substring(1);
+    }
+    if (cleanPath.startsWith('reward-proofs/')) {
+      return client.storage
+          .from('reward-proofs')
+          .getPublicUrl(cleanPath.substring('reward-proofs/'.length));
+    }
+    if (cleanPath.startsWith('screenshots/')) {
+      return client.storage
+          .from(bucketMatchProofs)
+          .getPublicUrl(cleanPath.substring('screenshots/'.length));
+    }
+    if (cleanPath.startsWith('posts/')) {
+      return client.storage
+          .from(bucketPosts)
+          .getPublicUrl(cleanPath.substring('posts/'.length));
+    }
+    if (cleanPath.startsWith('win_proofs/') ||
+        cleanPath.startsWith('delivery_proofs/') ||
+        cleanPath.startsWith('claim_')) {
+      return client.storage.from('reward-proofs').getPublicUrl(cleanPath);
+    }
+    return client.storage.from('reward-proofs').getPublicUrl(cleanPath);
+  }
+
+  static String extractProofImageUrlFromRow(Map<String, dynamic>? row) {
+    if (row == null) return '';
+    for (final key in const [
+      'proof_image_url',
+      'delivery_proof_url',
+      'proof_url',
+      'win_proof_url',
+      'image_url',
+      'screenshot_url',
+    ]) {
+      final resolved = resolveProofImagePublicUrl(row[key]);
+      if (resolved.isNotEmpty) return resolved;
+    }
+    final String note = (row['admin_note'] ?? '').toString().trim();
+    if (note.contains('http://') || note.contains('https://')) {
+      final match = RegExp(r'https?://[^\s\)\]]+').firstMatch(note);
+      if (match != null) {
+        final candidate = (match.group(0) ?? '').trim();
+        if (candidate.contains('/storage/v1/object/') ||
+            candidate.toLowerCase().endsWith('.jpg') ||
+            candidate.toLowerCase().endsWith('.jpeg') ||
+            candidate.toLowerCase().endsWith('.png') ||
+            candidate.toLowerCase().endsWith('.webp')) {
+          return candidate;
+        }
+      }
+    }
+    return '';
+  }
+
+  /// Checks whether a proof image on a reward claim or history item is older than 24 hours (1 day).
+  static bool isProofImageExpired24h(
+    Map<String, dynamic>? row, {
+    DateTime? fallbackTimestamp,
+  }) {
+    if (row == null && fallbackTimestamp == null) return false;
+    DateTime? refTime;
+    if (row != null) {
+      for (final key in const [
+        'delivered_at',
+        'approved_at',
+        'updated_at',
+        'redeemed_at',
+        'submitted_at',
+        'created_at',
+      ]) {
+        final raw = (row[key] ?? '').toString().trim();
+        if (raw.isNotEmpty && raw.toLowerCase() != 'null') {
+          final parsed = DateTime.tryParse(raw)?.toUtc();
+          if (parsed != null) {
+            refTime = parsed;
+            break;
+          }
+        }
+      }
+    }
+    refTime ??= fallbackTimestamp?.toUtc();
+    if (refTime == null) return false;
+    return DateTime.now().toUtc().difference(refTime).inHours >= 24;
+  }
+
+  static List<MapEntry<String, String>> resolveStorageTargetsForUrl(
+    String rawUrl,
+  ) {
+    final clean = rawUrl.trim();
+    if (clean.isEmpty || clean.toLowerCase() == 'null') return const [];
+
+    final List<MapEntry<String, String>> targets = [];
+    void addTarget(String bucket, String path) {
+      final b = bucket.trim();
+      String p = path.trim();
+      while (p.startsWith('/')) {
+        p = p.substring(1);
+      }
+      if (b.isEmpty || p.isEmpty) return;
+      if (!targets.any((e) => e.key == b && e.value == p)) {
+        targets.add(MapEntry(b, p));
+      }
+    }
+
+    final uri = Uri.tryParse(clean);
+    if (uri != null &&
+        (clean.startsWith('http://') || clean.startsWith('https://'))) {
+      final segments = uri.pathSegments;
+      final objIdx = segments.indexOf('object');
+      if (objIdx != -1) {
+        int bucketIdx = objIdx + 1;
+        if (bucketIdx < segments.length &&
+            (segments[bucketIdx] == 'public' ||
+                segments[bucketIdx] == 'authenticated' ||
+                segments[bucketIdx] == 'sign')) {
+          bucketIdx++;
+        }
+        if (bucketIdx < segments.length && bucketIdx + 1 <= segments.length) {
+          final bucket = segments[bucketIdx];
+          final objectPath = Uri.decodeComponent(
+            segments.sublist(bucketIdx + 1).join('/'),
+          );
+          addTarget(bucket, objectPath);
+        }
+      }
+      if (segments.isNotEmpty) {
+        final fileName = Uri.decodeComponent(segments.last);
+        if (fileName.isNotEmpty && fileName.contains('.')) {
+          addTarget('reward-proofs', 'delivery_proofs/$fileName');
+          addTarget('reward-proofs', 'win_proofs/$fileName');
+          addTarget('reward-proofs', fileName);
+          addTarget(bucketMatchProofs, fileName);
+          addTarget(bucketPosts, fileName);
+        }
+      }
+    } else {
+      addTarget('reward-proofs', clean);
+      if (!clean.contains('/')) {
+        addTarget('reward-proofs', 'delivery_proofs/$clean');
+        addTarget('reward-proofs', 'win_proofs/$clean');
+      }
+      addTarget(bucketMatchProofs, clean);
+      addTarget(bucketPosts, clean);
+    }
+
+    return targets;
+  }
+
+  /// Removes a proof image file from Supabase Storage gracefully.
+  static Future<void> deleteProofImageFromStorage(String rawUrl) async {
+    final targets = resolveStorageTargetsForUrl(rawUrl);
+    for (final target in targets) {
+      try {
+        await client.storage.from(target.key).remove([target.value]);
+      } catch (_) {}
+    }
+  }
+
+  /// Removes only the proof image from Supabase Storage and clears the image fields on a reward claim
+  /// without deleting the claim record itself.
+  static Future<void> deleteClaimProofImageOnly(
+    Map<String, dynamic> claim,
+  ) async {
+    final Set<String> candidateUrls = <String>{};
+    for (final k in const [
+      'proof_image_url',
+      'delivery_proof_url',
+      'proof_url',
+      'win_proof_url',
+      'image_url',
+      'screenshot_url',
+    ]) {
+      final v = (claim[k] ?? '').toString().trim();
+      if (v.isNotEmpty && v.toLowerCase() != 'null') {
+        candidateUrls.add(v);
+      }
+    }
+    final extracted = extractProofImageUrlFromRow(claim);
+    if (extracted.isNotEmpty) {
+      candidateUrls.add(extracted);
+    }
+
+    for (final url in candidateUrls) {
+      await deleteProofImageFromStorage(url);
+    }
+
+    final String claimId = (claim['id'] ?? '').toString().trim();
+    final String claimCode = (claim['claim_code'] ?? '').toString().trim();
+    final String weekKey = (claim['week_key'] ?? '').toString().trim();
+
+    if (claimId.isNotEmpty) {
+      try {
+        await client
+            .from('reward_claims')
+            .update({'proof_image_url': null})
+            .eq('id', claimId);
+      } catch (_) {}
+    }
+    if (claimCode.isNotEmpty) {
+      try {
+        await client
+            .from('reward_claims')
+            .update({'proof_image_url': null})
+            .eq('claim_code', claimCode);
+      } catch (_) {}
+    }
+    if (weekKey.toLowerCase().startsWith('tourn_proof_')) {
+      try {
+        await client
+            .from('reward_claims')
+            .update({'proof_image_url': null})
+            .eq('week_key', weekKey);
+      } catch (_) {}
+      final String tid = weekKey.substring('tourn_proof_'.length).trim();
+      if (tid.isNotEmpty) {
+        try {
+          await client
+              .from('tournaments')
+              .update({'proof_url': null})
+              .eq('id', tid);
+        } catch (_) {}
+      }
+    }
+
+    // Update local cache
+    final updatedClaim = Map<String, dynamic>.from(claim);
+    updatedClaim['proof_image_url'] = null;
+    updatedClaim['delivery_proof_url'] = null;
+    updatedClaim['proof_url'] = null;
+    upsertCachedRewardClaim(updatedClaim);
+  }
+
+  /// Removes only the user's tournament win proof image from Supabase Storage and clears `proof_url`
+  /// on `tournaments`, `tournament_registrations`, and `reward_claims` ('tourn_proof_<tid>').
+  static Future<void> deleteTournamentWinProofImageOnly(
+    Map<String, dynamic> tournament,
+  ) async {
+    final String tournamentId = (tournament['id'] ?? '').toString().trim();
+    final String teamId =
+        (tournament['proof_team_id'] ?? tournament['winner_team_id'] ?? '')
+            .toString()
+            .trim();
+    final Set<String> candidateUrls = <String>{};
+    final directUrl = extractProofImageUrlFromRow(tournament);
+    if (directUrl.isNotEmpty) {
+      candidateUrls.add(directUrl);
+    }
+
+    if (tournamentId.isNotEmpty) {
+      final proofWk = 'tourn_proof_$tournamentId'.toLowerCase();
+      for (final c in _cachedRewardClaims) {
+        if ((c['week_key'] ?? '').toString().trim().toLowerCase() == proofWk) {
+          final cUrl = extractProofImageUrlFromRow(c);
+          if (cUrl.isNotEmpty) candidateUrls.add(cUrl);
+        }
+      }
+    }
+
+    for (final url in candidateUrls) {
+      await deleteProofImageFromStorage(url);
+    }
+
+    if (tournamentId.isNotEmpty) {
+      try {
+        await client
+            .from('tournaments')
+            .update({'proof_url': null})
+            .eq('id', tournamentId);
+      } catch (_) {}
+      try {
+        var regQuery = client
+            .from('tournament_registrations')
+            .update({'proof_url': null})
+            .eq('tournament_id', tournamentId);
+        if (teamId.isNotEmpty) {
+          regQuery = regQuery.eq('team_id', teamId);
+        }
+        await regQuery;
+      } catch (_) {}
+      try {
+        await client
+            .from('reward_claims')
+            .update({'proof_image_url': null})
+            .eq('week_key', 'tourn_proof_$tournamentId');
+      } catch (_) {}
+    }
+
+    // Update cached tournaments & cached reward claims
+    for (int i = 0; i < _cachedTournaments.length; i++) {
+      if ((_cachedTournaments[i]['id'] ?? '').toString().trim() ==
+          tournamentId) {
+        _cachedTournaments[i] = {
+          ..._cachedTournaments[i],
+          'proof_url': null,
+          'win_proof_url': null,
+          'proof_image_url': null,
+        };
+      }
+    }
+    final String targetWk = 'tourn_proof_$tournamentId'.toLowerCase();
+    for (int i = 0; i < _cachedRewardClaims.length; i++) {
+      if ((_cachedRewardClaims[i]['week_key'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase() ==
+          targetWk) {
+        _cachedRewardClaims[i] = {
+          ..._cachedRewardClaims[i],
+          'proof_image_url': null,
+          'proof_url': null,
+        };
+      }
+    }
+    unawaited(_savePersistentTournClaims());
+    if (!_rewardClaimsUpdateController.isClosed) {
+      _rewardClaimsUpdateController.add(_cachedRewardClaims);
+    }
+  }
+
+  /// Automatically removes proof images older than 24 hours (1 day) from Supabase Storage
+  /// and clears their URL in `reward_claims` so user history and Supabase storage stay lightweight.
+  static Future<void> cleanupExpiredProofImages24h(
+    List<Map<String, dynamic>> claims,
+  ) async {
+    for (final claim in claims) {
+      final String proofUrl = extractProofImageUrlFromRow(claim);
+      if (proofUrl.isEmpty) continue;
+      if (!isProofImageExpired24h(claim)) continue;
+
+      final String claimId = (claim['id'] ?? '').toString().trim();
+      final String claimCode = (claim['claim_code'] ?? '').toString().trim();
+      final String dedupKey =
+          claimId.isNotEmpty ? 'id:$claimId' : 'code:$claimCode|$proofUrl';
+      if (_cleanedExpiredProofKeys.contains(dedupKey)) continue;
+      _cleanedExpiredProofKeys.add(dedupKey);
+
+      unawaited(deleteClaimProofImageOnly(claim));
+    }
   }
 }

@@ -1532,24 +1532,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   }
 
   String _extractProofImageUrl(Map<String, dynamic>? row) {
-    if (row == null) return '';
-    for (final key in const [
-      'proof_url',
-      'win_proof_url',
-      'proof_image_url',
-      'image_url',
-    ]) {
-      final raw = (row[key] ?? '').toString().trim();
-      if (raw.isNotEmpty && raw.toLowerCase() != 'null') {
-        if (raw.startsWith('http://') || raw.startsWith('https://')) {
-          return raw;
-        }
-        return SupabaseService.client.storage
-            .from('reward-proofs')
-            .getPublicUrl(raw);
-      }
-    }
-    return '';
+    return SupabaseService.extractProofImageUrlFromRow(row);
   }
 
   Future<Map<String, dynamic>?> _fetchWinProofFromRewardClaims(
@@ -1909,8 +1892,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       try {
         final String cleanShortTid =
             tId.replaceAll(RegExp(r'[^0-9A-Za-z]'), '').toUpperCase();
+        final String shortTs = timestamp.toString();
         final String proofClaimCode =
-            '#PRF-${cleanShortTid.length >= 6 ? cleanShortTid.substring(0, 6) : cleanShortTid.padRight(6, '0')}';
+            '#PRF-${cleanShortTid.length >= 4 ? cleanShortTid.substring(0, 4) : cleanShortTid.padRight(4, '0')}-${shortTs.length >= 4 ? shortTs.substring(shortTs.length - 4) : shortTs}';
         final String tournGame = TeamService.normalizeGameKey(
           (_tournament?['game'] ?? _tournament?['game_name'] ?? 'Free Fire')
               .toString(),
@@ -1928,7 +1912,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           'user_id': currentUid.isNotEmpty
               ? currentUid
               : (teamId.isNotEmpty ? teamId : 'winner_team'),
-          'team_id': teamId,
+          if (teamId.isNotEmpty) 'team_id': teamId,
           'team_name': teamName,
           'week_key': 'tourn_proof_$tId',
           'game_name': tournGame,
@@ -1938,6 +1922,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           'share_amount_pkr': 0,
           'status': 'unclaimed',
           'proof_image_url': uploadedUrl,
+          'admin_note': 'WIN_PROOF|$uploadedUrl',
           'created_at': nowIso,
         };
         List<dynamic> savedProofRows = const [];
@@ -1947,14 +1932,33 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               .update(proofClaimPayload)
               .eq('week_key', 'tourn_proof_$tId')
               .select();
-        } catch (_) {}
+        } catch (_) {
+          try {
+            final fallbackUpdate = Map<String, dynamic>.from(proofClaimPayload)
+              ..remove('team_id');
+            savedProofRows = await SupabaseService.client
+                .from('reward_claims')
+                .update(fallbackUpdate)
+                .eq('week_key', 'tourn_proof_$tId')
+                .select();
+          } catch (_) {}
+        }
         if (savedProofRows.isEmpty) {
           try {
             savedProofRows = await SupabaseService.client
                 .from('reward_claims')
                 .insert(proofClaimPayload)
                 .select();
-          } catch (_) {}
+          } catch (_) {
+            try {
+              final fallbackInsert = Map<String, dynamic>.from(proofClaimPayload)
+                ..remove('team_id');
+              savedProofRows = await SupabaseService.client
+                  .from('reward_claims')
+                  .insert(fallbackInsert)
+                  .select();
+            } catch (_) {}
+          }
         }
         if (savedProofRows.isNotEmpty) {
           SupabaseService.upsertCachedRewardClaim(

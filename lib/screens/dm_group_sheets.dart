@@ -879,10 +879,14 @@ class _DmAddGroupMembersSheetState extends State<DmAddGroupMembersSheet> {
 
   Future<void> _confirmAdd() async {
     if (_selectedByUuid.isEmpty) return;
-    setState(() => _saving = true);
     final myUid = GamerAuthService().currentGamer?.uid ??
         GamerAuthService().currentUid ??
         '';
+    if (!widget.group.isGroupAdminOrCreator(myUid)) {
+      if (mounted) Navigator.pop(context);
+      return;
+    }
+    setState(() => _saving = true);
     final updated = await _groupService.addMembersToGroup(
       groupId: widget.group.id,
       usersToAdd: _selectedByUuid.values.toList(),
@@ -1173,7 +1177,13 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
     } catch (_) {}
   }
 
+  bool get _isGroupAdminOrCreator => _group.isGroupAdminOrCreator(
+        widget.currentUserId,
+        widget.currentUserAliases,
+      );
+
   Future<void> _openAddFriends() async {
+    if (!_isGroupAdminOrCreator) return;
     final updated = await showModalBottomSheet<DmGroupChat>(
       context: context,
       isScrollControlled: true,
@@ -1187,6 +1197,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
   }
 
   Future<void> _approveRequest(DmGroupJoinRequest req) async {
+    if (!_isGroupAdminOrCreator) return;
     setState(() => _processingAction = true);
     final updated = await _groupService.approveJoinRequest(
       groupId: _group.id,
@@ -1210,6 +1221,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
   }
 
   Future<void> _rejectRequest(DmGroupJoinRequest req) async {
+    if (!_isGroupAdminOrCreator) return;
     setState(() => _processingAction = true);
     final updated = await _groupService.rejectJoinRequest(
       groupId: _group.id,
@@ -1227,6 +1239,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
   }
 
   Future<void> _removeMember(DmGroupMember member) async {
+    if (!_isGroupAdminOrCreator) return;
     final resolvedMemberName = DmGroupMember.resolveMemberDisplayName(
       displayName: member.displayName,
       username: member.username,
@@ -1334,10 +1347,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
   }
 
   Future<void> _deleteGroup() async {
-    if (!_group.canUserDeleteGroup(
-      widget.currentUserId,
-      widget.currentUserAliases,
-    )) {
+    if (!_isGroupAdminOrCreator) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1401,14 +1411,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
       widget.currentUserId,
       widget.currentUserAliases,
     );
-    final isLeaderOrCreator = _group.isUserLeaderOrCreator(
-      widget.currentUserId,
-      widget.currentUserAliases,
-    );
-    final canDeleteGroup = _group.canUserDeleteGroup(
-      widget.currentUserId,
-      widget.currentUserAliases,
-    );
+    final isGroupAdminOrCreator = _isGroupAdminOrCreator;
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.82,
@@ -1497,8 +1500,8 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                     ),
                   ),
 
-                // Add Members Button
-                if (isMember)
+                // Add Members Button (Strictly visible only to Group Creator / Group Admin)
+                if (isGroupAdminOrCreator) ...[
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
@@ -1524,8 +1527,9 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                       ),
                     ),
                   ),
-
-                const SizedBox(height: 16),
+                  const SizedBox(height: 16),
+                ] else
+                  const SizedBox(height: 6),
 
                 // Group Members List Header
                 Text(
@@ -1551,11 +1555,11 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                       member.role == 'creator' ||
                       member.role == 'admin' ||
                       member.role == 'owner' ||
-                      _group.isUserLeaderOrCreator(member.userId);
+                      _group.isGroupAdminOrCreator(member.userId);
                   final roleLabel = isAdmin ? 'Admin' : 'Member';
 
                   final canRemoveThisMember =
-                      !isMe && !isAdmin && (isLeaderOrCreator || canDeleteGroup);
+                      isGroupAdminOrCreator && !isMe && !isAdmin;
 
                   final memberDisplayName =
                       DmGroupMember.resolveMemberDisplayName(
@@ -1660,7 +1664,7 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                     ),
                   ),
                 ],
-                if (canDeleteGroup) ...[
+                if (isGroupAdminOrCreator) ...[
                   const SizedBox(height: 10),
                   ElevatedButton.icon(
                     onPressed: _deleteGroup,

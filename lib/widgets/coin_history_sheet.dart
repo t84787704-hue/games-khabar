@@ -725,7 +725,14 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
     final String rewardLabel = (claim['reward_label'] ?? '').toString();
     final String status = (claim['status'] ?? 'pending').toString().toLowerCase();
     final String adminNote = (claim['admin_note'] ?? '').toString();
-    final String proofImageUrl = (claim['proof_image_url'] ?? '').toString().trim();
+    final bool isProofExpired = SupabaseService.isProofImageExpired24h(claim);
+    if (isProofExpired &&
+        SupabaseService.extractProofImageUrlFromRow(claim).isNotEmpty) {
+      SupabaseService.cleanupExpiredProofImages24h([claim]);
+    }
+    final String proofImageUrl = isProofExpired
+        ? ''
+        : SupabaseService.extractProofImageUrlFromRow(claim);
 
     final bool isDelivered = status == 'delivered';
     final bool isRejected = status == 'rejected';

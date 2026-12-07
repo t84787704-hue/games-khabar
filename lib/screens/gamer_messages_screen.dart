@@ -854,7 +854,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   }
 
   Future<bool> _confirmAndDeleteGroup(DmGroupChat g) async {
-    if (!g.canUserDeleteGroup(_effectiveMyId, _myAliases)) {
+    final bool isGroupAdminOrCreator =
+        g.isGroupAdminOrCreator(_effectiveMyId, _myAliases);
+    if (!isGroupAdminOrCreator) {
       return false;
     }
     final confirm = await showDialog<bool>(
@@ -912,12 +914,14 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     final previewText = g.lastMessage.trim().isNotEmpty
         ? '$previewPrefix${g.lastMessage.trim()}'
         : 'Tap to open group chat';
-    final canDelete = g.canUserDeleteGroup(_effectiveMyId, _myAliases);
+    final isGroupAdminOrCreator =
+        g.isGroupAdminOrCreator(_effectiveMyId, _myAliases);
 
     return Dismissible(
       key: ValueKey('dm_group_card_${g.id}'),
-      direction:
-          canDelete ? DismissDirection.endToStart : DismissDirection.none,
+      direction: isGroupAdminOrCreator
+          ? DismissDirection.endToStart
+          : DismissDirection.none,
       confirmDismiss: (_) => _confirmAndDeleteGroup(g),
       background: Container(
         margin: const EdgeInsets.only(bottom: 10),
@@ -1031,7 +1035,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           fontSize: 11,
                         ),
                       ),
-                      if (canDelete) ...[
+                      if (isGroupAdminOrCreator) ...[
                         const SizedBox(height: 4),
                         InkWell(
                           onTap: () => _confirmAndDeleteGroup(g),

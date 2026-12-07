@@ -5,6 +5,7 @@
 // ===============================================================================
 
 import 'package:flutter/material.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:easy_localization/easy_localization.dart';
 import '../constants/gamer_theme.dart';
 import '../models/notification_model.dart';
@@ -89,11 +90,25 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   bool _isRewardSentNotification(InAppNotification notif) {
     final lowerType = notif.type.trim().toLowerCase();
     final lowerTitle = notif.title.trim().toLowerCase();
-    final body = notif.body;
+    final lowerBody = notif.body.toLowerCase();
+    final data = notif.data ?? {};
+    final hasDeliveryProofInData = (data['proof_image_url'] ??
+                data['delivery_proof_url'] ??
+                data['proof_url'] ??
+                '')
+            .toString()
+            .trim()
+            .isNotEmpty &&
+        (lowerType.contains('reward') || lowerType.contains('claim'));
     return lowerType == 'reward_claim_delivered' ||
+        lowerType == 'reward_delivered' ||
         lowerTitle.startsWith('reward sent') ||
-        body.toLowerCase().contains('reward sent') ||
-        body.contains('آپ کا ریوارڈ بھیج دیا گیا ہے');
+        lowerTitle.contains('reward delivered') ||
+        lowerBody.contains('reward sent') ||
+        lowerBody.contains('reward has been sent') ||
+        lowerBody.contains('reward delivered') ||
+        notif.body.contains('آپ کا ریوارڈ بھیج دیا گیا ہے') ||
+        hasDeliveryProofInData;
   }
 
   String _extractRewardClaimCode(InAppNotification notif) {
@@ -119,127 +134,363 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     return '';
   }
 
+  String _resolveRewardDeliveryProofUrl(
+    InAppNotification notif, {
+    List<Map<String, dynamic>>? extraClaims,
+  }) {
+    // Check 24-hour (1-day) expiration on notification timestamp
+    if (DateTime.now().toUtc().difference(notif.createdAt.toUtc()) >=
+        const Duration(hours: 24)) {
+      return '';
+    }
+
+    final data = notif.data ?? {};
+    final String fromData = SupabaseService.extractProofImageUrlFromRow(data);
+    if (fromData.isNotEmpty) return fromData;
+
+    final String claimId =
+        (data['claim_id'] ?? data['claimId'] ?? '').toString().trim();
+    final String claimCode = _extractRewardClaimCode(notif).trim();
+    final String gameUid = _extractRewardGameUid(notif).trim();
+
+    final List<Map<String, dynamic>> pool = [
+      ...?extraClaims,
+      ...?SupabaseService.cachedRewardClaims,
+    ];
+
+    for (final row in pool) {
+      if (SupabaseService.isProofImageExpired24h(row)) continue;
+      final String rowId = (row['id'] ?? '').toString().trim();
+      final String rowCode = (row['claim_code'] ?? '').toString().trim();
+      final String rowUid = (row['player_uid'] ?? '').toString().trim();
+      final String rowUserId = (row['user_id'] ?? '').toString().trim();
+      final String rowStatus =
+          (row['status'] ?? '').toString().trim().toLowerCase();
+
+      final bool matchedById = claimId.isNotEmpty && rowId == claimId;
+      final bool matchedByCode =
+          claimCode.isNotEmpty && rowCode.toLowerCase() == claimCode.toLowerCase();
+      final bool matchedByUserAndUid = rowUserId == _currentUid &&
+          rowStatus == 'delivered' &&
+          (gameUid.isEmpty || rowUid == gameUid);
+
+      if (matchedById || matchedByCode || matchedByUserAndUid) {
+        final String url = SupabaseService.extractProofImageUrlFromRow(row);
+        if (url.isNotEmpty) return url;
+      }
+    }
+    return '';
+  }
+
+  void _openFullScreenDeliveryProof(String imageUrl, String claimCode) {
+    if (imageUrl.isEmpty) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: Stack(
+          alignment: Alignment.topRight,
+          children: [
+             ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 4.0,
+                child: CachedNetworkImage(
+                  imageUrl: imageUrl,
+                  fit: BoxFit.contain,
+                  placeholder: (_, __) => const SizedBox(
+                    height: 280,
+                    child: Center(
+                      child: CircularProgressIndicator(color: Color(0xFF00FF88)),
+                    ),
+                  ),
+                  errorWidget: (_, __, ___) => const SizedBox(
+                    height: 240,
+                    child: Center(
+                      child: Icon(
+                        Icons.broken_image_rounded,
+                        color: Colors.white54,
+                        size: 48,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: CircleAvatar(
+                backgroundColor: Colors.black87,
+                child: IconButton(
+                  icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showRewardSentPopupDialog(InAppNotification notif) {
     final bool isDark = ThemeService.isDarkMode;
     final String claimCode = _extractRewardClaimCode(notif);
     final String gameUid = _extractRewardGameUid(notif);
     final Color accentGreen = isDark ? GamerTheme.neonGreen : const Color(0xFF059669);
+    final bool isExpired24h =
+        DateTime.now().toUtc().difference(notif.createdAt.toUtc()) >=
+            const Duration(hours: 24);
+    String resolvedProofUrl = _resolveRewardDeliveryProofUrl(notif);
+    bool triedLookup = resolvedProofUrl.isNotEmpty || isExpired24h;
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ThemeService.card,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(
-            color: accentGreen.withOpacity(0.6),
-            width: 1.3,
-          ),
-        ),
-        titlePadding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
-        contentPadding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
-        actionsPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: accentGreen.withOpacity(0.15),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.verified_rounded,
-                color: accentGreen,
-                size: 20,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          if (!triedLookup) {
+            triedLookup = true;
+            SupabaseService.fetchRewardClaims(userId: _currentUid, limit: 20).then((claims) {
+              if (!ctx.mounted) return;
+              final found = _resolveRewardDeliveryProofUrl(
+                notif,
+                extraClaims: claims,
+              );
+              if (found.isNotEmpty && found != resolvedProofUrl) {
+                setModalState(() {
+                  resolvedProofUrl = found;
+                });
+              }
+            }).catchError((_) {});
+          }
+
+          return AlertDialog(
+            backgroundColor: ThemeService.card,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: accentGreen.withOpacity(0.6),
+                width: 1.3,
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Reward Sent! 🎁',
-                style: TextStyle(
-                  color: ThemeService.textPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w900,
+            titlePadding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
+            contentPadding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
+            actionsPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: accentGreen.withOpacity(0.15),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.verified_rounded,
+                    color: accentGreen,
+                    size: 20,
+                  ),
                 ),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Your reward has been sent by Gamers ID. Please check your game account.',
-              style: TextStyle(
-                color: ThemeService.textPrimary,
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
-                height: 1.4,
-              ),
-            ),
-            if (claimCode.isNotEmpty || gameUid.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: ThemeService.cardSecondary,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: ThemeService.border),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Reward Sent! 🎁',
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (claimCode.isNotEmpty)
-                      Text(
-                        'Claim ID: $claimCode',
-                        style: TextStyle(
-                          color: isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309),
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                        ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Check your game account! Your reward has been sent from Gamers ID / Admin.',
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.4,
+                    ),
+                  ),
+                  if (claimCode.isNotEmpty || gameUid.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: ThemeService.cardSecondary,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: ThemeService.border),
                       ),
-                    if (claimCode.isNotEmpty && gameUid.isNotEmpty)
-                      const SizedBox(height: 4),
-                    if (gameUid.isNotEmpty)
-                      Text(
-                        'Game UID: $gameUid',
-                        style: TextStyle(
-                          color: accentGreen,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (claimCode.isNotEmpty)
+                            Text(
+                              'Claim ID: $claimCode',
+                              style: TextStyle(
+                                color: isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          if (claimCode.isNotEmpty && gameUid.isNotEmpty)
+                            const SizedBox(height: 4),
+                          if (gameUid.isNotEmpty)
+                            Text(
+                              'Game UID: $gameUid',
+                              style: TextStyle(
+                                color: accentGreen,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                        ],
                       ),
+                    ),
                   ],
+                  if (resolvedProofUrl.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.verified_user_rounded,
+                          color: accentGreen,
+                          size: 15,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Reward Delivery Proof Screenshot',
+                            style: TextStyle(
+                              color: accentGreen,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    GestureDetector(
+                      onTap: () => _openFullScreenDeliveryProof(
+                        resolvedProofUrl,
+                        claimCode,
+                      ),
+                      child: Container(
+                        width: double.infinity,
+                        constraints: const BoxConstraints(maxHeight: 220),
+                        decoration: BoxDecoration(
+                          color: Colors.black26,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: accentGreen.withOpacity(0.5),
+                            width: 1.2,
+                          ),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(11),
+                          child: Stack(
+                            alignment: Alignment.bottomRight,
+                            children: [
+                              CachedNetworkImage(
+                                imageUrl: resolvedProofUrl,
+                                width: double.infinity,
+                                height: 200,
+                                fit: BoxFit.cover,
+                                placeholder: (_, __) => const SizedBox(
+                                  height: 160,
+                                  child: Center(
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Color(0xFF00FF88),
+                                    ),
+                                  ),
+                                ),
+                                errorWidget: (_, __, ___) => SizedBox(
+                                  height: 120,
+                                  child: Center(
+                                    child: Text(
+                                      'Proof image unavailable',
+                                      style: TextStyle(
+                                        color: ThemeService.textSecondary,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                margin: const EdgeInsets.all(8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black87,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.zoom_in_rounded,
+                                      color: Color(0xFF00FF88),
+                                      size: 14,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Tap to View Proof',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: GamerTheme.neonGreen,
+                  foregroundColor: Colors.black,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text(
+                  'OK',
+                  style: TextStyle(
+                    color: Colors.black,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ],
-          ],
-        ),
-        actions: [
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: GamerTheme.neonGreen,
-              foregroundColor: Colors.black,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text(
-              'OK',
-              style: TextStyle(
-                color: Colors.black,
-                fontWeight: FontWeight.w900,
-                fontSize: 13,
-              ),
-            ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

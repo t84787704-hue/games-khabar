@@ -277,8 +277,19 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     }
   }
 
+  bool _isUserAdminOrCreatorOfCurrentGroup([String? candidateUid]) {
+    if (!_isGroupChat || _activeGroupChat == null) return false;
+    final myAuthUid = _authService.currentUid ?? '';
+    final myGamerUid = _authService.currentGamer?.uid ?? '';
+    final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
+    final myUid = (candidateUid != null && candidateUid.trim().isNotEmpty)
+        ? candidateUid.trim()
+        : (_effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid);
+    return _activeGroupChat!.isGroupAdminOrCreator(myUid, _myAliases);
+  }
+
   Future<void> _openAddGroupFriendsSheet() async {
-    if (!_isGroupChat) return;
+    if (!_isGroupChat || !_isUserAdminOrCreatorOfCurrentGroup()) return;
     final updated = await showModalBottomSheet<DmGroupChat>(
       context: context,
       isScrollControlled: true,
@@ -1204,8 +1215,22 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               : null;
 
       final nowLocal = DateTime.now();
-      final tempId =
-          'temp_aud_${nowLocal.microsecondsSinceEpoch}_${++_tempIdCounter}';
+      final seq = ++_tempIdCounter;
+      final tempId = 'temp_aud_${nowLocal.microsecondsSinceEpoch}_$seq';
+      final clientMsgId = 'gmsg_${nowLocal.microsecondsSinceEpoch}_$seq';
+      final currentGamer = _authService.currentGamer;
+      final myMember = _activeGroupChat?.findMember(myUid);
+      final senderName = (currentGamer != null &&
+              currentGamer.displayName.trim().isNotEmpty)
+          ? currentGamer.displayName.trim()
+          : (myMember?.displayName.isNotEmpty == true
+              ? myMember!.displayName
+              : (currentGamer?.username ?? 'Gamer'));
+      final senderAvatar = DirectMessageService.normalizeAvatarUrl(
+        (currentGamer?.photoUrl.trim().isNotEmpty == true)
+            ? currentGamer!.photoUrl
+            : myMember?.avatarUrl,
+      );
       final optimisticMsg = ChatMessage(
         id: tempId,
         senderId: myUid,
@@ -1221,6 +1246,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         replyToSenderName: replyToSenderName,
         replyToImageUrl: replyToImageUrl,
         groupId: _activeGroupChat?.id,
+        groupMessageId: _isGroupChat ? clientMsgId : null,
+        senderName: _isGroupChat ? senderName : null,
+        senderAvatar: _isGroupChat ? senderAvatar : null,
       );
 
       final entry = _OptimisticMessage(
@@ -1237,9 +1265,15 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         _replyingToMessage = null;
         _optimisticMessages.add(entry);
       });
+      if (_isGroupChat && _activeGroupChat != null) {
+        _groupService.addOptimisticGroupMessage(
+          group: _activeGroupChat!,
+          optimisticMessage: optimisticMsg,
+        );
+      }
       _scrollToBottom();
 
-      await _persistOptimisticMessage(entry, myUid, targetOtherId);
+      unawaited(_persistOptimisticMessage(entry, myUid, targetOtherId));
     } finally {
       _isStoppingOrStartingVoice = false;
     }
@@ -1311,19 +1345,27 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       return filteredServer;
     }
 
-    final serverIds = <String>{};
-    final serverGroupMsgIds = <String>{};
+    final confirmedServerIds = <String>{};
+    final confirmedServerGroupMsgIds = <String>{};
     for (final m in filteredServer) {
-      if (m.id.isNotEmpty) {
-        serverIds.add(m.id.toLowerCase());
-      }
-      if (m.groupMessageId != null && m.groupMessageId!.isNotEmpty) {
-        serverGroupMsgIds.add(m.groupMessageId!.toLowerCase());
+      final idClean = m.id.trim().toLowerCase();
+      final isConfirmedDbId = idClean.isNotEmpty &&
+          !idClean.startsWith('temp_') &&
+          !idClean.startsWith('gmsg_');
+      if (isConfirmedDbId) {
+        confirmedServerIds.add(idClean);
+        if (m.groupMessageId != null && m.groupMessageId!.trim().isNotEmpty) {
+          confirmedServerGroupMsgIds.add(
+            m.groupMessageId!.trim().toLowerCase(),
+          );
+        }
       }
     }
 
     final matchedServerIndices = <int>{};
     final remainingOptimistic = <ChatMessage>[];
+    final activeOptTempIds = <String>{};
+    final activeOptGroupMsgIds = <String>{};
 
     for (final opt in List<_OptimisticMessage>.from(_optimisticMessages)) {
       if (_deletedMessageIds.contains(opt.tempId) ||
@@ -1332,14 +1374,18 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         continue;
       }
 
-      final optGroupMsgId = (opt.message.groupMessageId ?? '').toLowerCase();
-      final isConfirmedInServerList = (opt.serverId != null &&
-              opt.serverId!.isNotEmpty &&
-              (serverIds.contains(opt.serverId!.toLowerCase()) ||
-                  serverGroupMsgIds.contains(opt.serverId!.toLowerCase()))) ||
-          (optGroupMsgId.isNotEmpty &&
-              (serverGroupMsgIds.contains(optGroupMsgId) ||
-                  serverIds.contains(optGroupMsgId)));
+      final optGroupMsgId =
+          (opt.message.groupMessageId ?? '').trim().toLowerCase();
+      final isConfirmedInServerList = !opt.isSending &&
+          !opt.hasFailed &&
+          ((opt.serverId != null &&
+                  opt.serverId!.isNotEmpty &&
+                  (confirmedServerIds.contains(opt.serverId!.toLowerCase()) ||
+                      confirmedServerGroupMsgIds
+                          .contains(opt.serverId!.toLowerCase()))) ||
+              (optGroupMsgId.isNotEmpty &&
+                  (confirmedServerGroupMsgIds.contains(optGroupMsgId) ||
+                      confirmedServerIds.contains(optGroupMsgId))));
 
       if (isConfirmedInServerList) {
         final effectiveServerKey = (opt.serverId != null &&
@@ -1359,7 +1405,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         continue;
       }
 
-      if (!opt.hasFailed) {
+      if (!opt.hasFailed && !opt.isSending) {
         int matchedIndex = -1;
         final optImgUrl = _normalizeMediaUrlForMatch(
           opt.message.resolvedImageUrl.isNotEmpty
@@ -1377,6 +1423,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         for (int i = filteredServer.length - 1; i >= 0; i--) {
           if (matchedServerIndices.contains(i)) continue;
           final srv = filteredServer[i];
+          final srvIdLower = srv.id.trim().toLowerCase();
+          if (srvIdLower.isEmpty ||
+              srvIdLower.startsWith('temp_') ||
+              srvIdLower.startsWith('gmsg_')) {
+            continue;
+          }
           if (!_isMessageFromMe(srv.senderId, myUid)) continue;
           final srvImgUrl = _normalizeMediaUrlForMatch(srv.resolvedImageUrl);
           final srvAudioUrl = _normalizeMediaUrlForMatch(srv.resolvedAudioUrl);
@@ -1430,6 +1482,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         }
       }
 
+      activeOptTempIds.add(opt.tempId.toLowerCase());
+      if (opt.serverId != null && opt.serverId!.isNotEmpty) {
+        activeOptTempIds.add(opt.serverId!.toLowerCase());
+      }
+      if (optGroupMsgId.isNotEmpty) {
+        activeOptGroupMsgIds.add(optGroupMsgId);
+      }
       remainingOptimistic.add(_applyOptimisticReactions(opt.displayMessage));
     }
 
@@ -1437,19 +1496,33 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       return filteredServer;
     }
 
+    final deduplicatedServer = filteredServer.where((m) {
+      final idLow = m.id.trim().toLowerCase();
+      final gmsgLow = (m.groupMessageId ?? '').trim().toLowerCase();
+      if (idLow.isNotEmpty && activeOptTempIds.contains(idLow)) return false;
+      if (gmsgLow.isNotEmpty && activeOptGroupMsgIds.contains(gmsgLow)) {
+        return false;
+      }
+      return true;
+    }).toList();
+
     final combined = <ChatMessage>[
-      ...filteredServer,
+      ...deduplicatedServer,
       ...remainingOptimistic,
     ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     return combined;
   }
 
   _OptimisticMessage? _findOptimisticForMessage(ChatMessage m) {
+    final msgGmsgId = (m.groupMessageId ?? '').trim().toLowerCase();
     for (final opt in _optimisticMessages) {
       if (opt.tempId == m.id ||
           (opt.serverId != null &&
               opt.serverId!.isNotEmpty &&
-              opt.serverId == m.id)) {
+              opt.serverId == m.id) ||
+          (msgGmsgId.isNotEmpty &&
+              (opt.message.groupMessageId ?? '').trim().toLowerCase() ==
+                  msgGmsgId)) {
         return opt;
       }
     }
@@ -1627,8 +1700,22 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             : null;
 
     final nowLocal = DateTime.now();
-    final tempId =
-        'temp_${nowLocal.microsecondsSinceEpoch}_${++_tempIdCounter}';
+    final seq = ++_tempIdCounter;
+    final tempId = 'temp_${nowLocal.microsecondsSinceEpoch}_$seq';
+    final clientMsgId = 'gmsg_${nowLocal.microsecondsSinceEpoch}_$seq';
+    final currentGamer = _authService.currentGamer;
+    final myMember = _activeGroupChat?.findMember(myUid);
+    final senderName = (currentGamer != null &&
+            currentGamer.displayName.trim().isNotEmpty)
+        ? currentGamer.displayName.trim()
+        : (myMember?.displayName.isNotEmpty == true
+            ? myMember!.displayName
+            : (currentGamer?.username ?? 'Gamer'));
+    final senderAvatar = DirectMessageService.normalizeAvatarUrl(
+      (currentGamer?.photoUrl.trim().isNotEmpty == true)
+          ? currentGamer!.photoUrl
+          : myMember?.avatarUrl,
+    );
     final optimisticMsg = ChatMessage(
       id: tempId,
       senderId: myUid,
@@ -1642,6 +1729,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       replyToSenderName: replyToSenderName,
       replyToImageUrl: replyToImageUrl,
       groupId: _activeGroupChat?.id,
+      groupMessageId: _isGroupChat ? clientMsgId : null,
+      senderName: _isGroupChat ? senderName : null,
+      senderAvatar: _isGroupChat ? senderAvatar : null,
     );
 
     final entry = _OptimisticMessage(
@@ -1654,9 +1744,15 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       _replyingToMessage = null;
       _optimisticMessages.add(entry);
     });
+    if (_isGroupChat && _activeGroupChat != null) {
+      _groupService.addOptimisticGroupMessage(
+        group: _activeGroupChat!,
+        optimisticMessage: optimisticMsg,
+      );
+    }
     _scrollToBottom();
 
-    await _persistOptimisticMessage(entry, myUid, targetOtherId);
+    unawaited(_persistOptimisticMessage(entry, myUid, targetOtherId));
   }
 
   Future<void> _pickAndSendImage() async {
@@ -1765,17 +1861,34 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
       final baseNow = DateTime.now();
       final batchEntries = <_OptimisticMessage>[];
+      final currentGamer = _authService.currentGamer;
+      final myMember = _activeGroupChat?.findMember(myUid);
+      final senderName = (currentGamer != null &&
+              currentGamer.displayName.trim().isNotEmpty)
+          ? currentGamer.displayName.trim()
+          : (myMember?.displayName.isNotEmpty == true
+              ? myMember!.displayName
+              : (currentGamer?.username ?? 'Gamer'));
+      final senderAvatar = DirectMessageService.normalizeAvatarUrl(
+        (currentGamer?.photoUrl.trim().isNotEmpty == true)
+            ? currentGamer!.photoUrl
+            : myMember?.avatarUrl,
+      );
 
       for (int i = 0; i < validFiles.length; i++) {
         final itemTime = baseNow.add(Duration(milliseconds: i * 15));
+        final seq = ++_tempIdCounter;
         final tempId =
-            'temp_img_${itemTime.microsecondsSinceEpoch}_${++_tempIdCounter}';
+            'temp_img_${itemTime.microsecondsSinceEpoch}_$seq';
+        final clientMsgId =
+            'gmsg_${itemTime.microsecondsSinceEpoch}_$seq';
         final isFirstInBatch = i == 0;
         final optimisticMsg = ChatMessage(
           id: tempId,
           senderId: myUid,
           receiverId: targetOtherId,
           message: isFirstInBatch ? captionText : '',
+          messageType: 'image',
           createdAt: itemTime,
           isRead: false,
           replyToId: isFirstInBatch ? replyToId : null,
@@ -1784,6 +1897,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           replyToSenderName: isFirstInBatch ? replyToSenderName : null,
           replyToImageUrl: isFirstInBatch ? replyToImageUrl : null,
           groupId: _activeGroupChat?.id,
+          groupMessageId: _isGroupChat ? clientMsgId : null,
+          senderName: _isGroupChat ? senderName : null,
+          senderAvatar: _isGroupChat ? senderAvatar : null,
         );
 
         batchEntries.add(
@@ -1801,13 +1917,19 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         _replyingToMessage = null;
         _optimisticMessages.addAll(batchEntries);
       });
+      if (_isGroupChat && _activeGroupChat != null) {
+        for (final entry in batchEntries) {
+          _groupService.addOptimisticGroupMessage(
+            group: _activeGroupChat!,
+            optimisticMessage: entry.message,
+          );
+        }
+      }
       _scrollToBottom();
 
-      await Future.wait(
-        batchEntries.map(
-          (entry) => _persistOptimisticMessage(entry, myUid, targetOtherId),
-        ),
-      );
+      for (final entry in batchEntries) {
+        unawaited(_persistOptimisticMessage(entry, myUid, targetOtherId));
+      }
     } catch (e) {
       debugPrint('[GamerChatScreen] Multi-image picker error: $e');
       if (mounted) {
@@ -1958,6 +2080,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               replyToSenderName: entry.message.replyToSenderName,
               replyToImageUrl: entry.message.replyToImageUrl,
               clientCreatedAt: entry.message.createdAt,
+              clientMessageId: entry.message.groupMessageId,
             )
           : await _dmService.sendMessageReturningRecord(
               senderId: myUid,
@@ -2680,6 +2803,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final sourceUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
     final myUid = _effectiveMyId.isNotEmpty ? _effectiveMyId : sourceUid;
     final isGroupMember = _isUserMemberOfCurrentGroup(myUid);
+    final isGroupAdminOrCreator = _isUserAdminOrCreatorOfCurrentGroup(myUid);
 
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
@@ -2832,7 +2956,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             ),
             actions: _isGroupChat
                 ? [
-                    if (isGroupMember)
+                    if (isGroupAdminOrCreator)
                       IconButton(
                         tooltip: 'Add Members',
                         icon: const Icon(
@@ -2858,7 +2982,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           body: Column(
             children: [
               if (_isGroupChat &&
-                  isGroupMember &&
+                  isGroupAdminOrCreator &&
                   _activeGroupChat!.pendingRequests.isNotEmpty)
                 _buildPendingGroupJoinRequestsBanner(),
               Expanded(
@@ -3250,24 +3374,25 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 runSpacing: 8,
                 alignment: WrapAlignment.center,
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: _openAddGroupFriendsSheet,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: neonCyan,
-                      side: BorderSide(color: neonCyan.withOpacity(0.45)),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                  if (_isUserAdminOrCreatorOfCurrentGroup())
+                    OutlinedButton.icon(
+                      onPressed: _openAddGroupFriendsSheet,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: neonCyan,
+                        side: BorderSide(color: neonCyan.withOpacity(0.45)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                      label: const Text(
+                        'Add Members',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12.5,
+                        ),
                       ),
                     ),
-                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
-                    label: const Text(
-                      'Add Members',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                      ),
-                    ),
-                  ),
                   OutlinedButton.icon(
                     onPressed: _openGroupInfoSheet,
                     style: OutlinedButton.styleFrom(

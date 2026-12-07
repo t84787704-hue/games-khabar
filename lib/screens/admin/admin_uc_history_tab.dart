@@ -375,6 +375,117 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                         ),
                         if (proofUrl.isNotEmpty) ...[
                           const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text(
+                                'Delivery Proof Screenshot:',
+                                style: TextStyle(
+                                  color: Color(0xFF00FF88),
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 11,
+                                ),
+                              ),
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () async {
+                                  final confirmed = await showDialog<bool>(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      backgroundColor: ThemeService.card,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(16),
+                                        side: const BorderSide(
+                                          color: Color(0xFFFF4655),
+                                          width: 1.3,
+                                        ),
+                                      ),
+                                      title: Text(
+                                        'Delete Proof Image?',
+                                        style: TextStyle(
+                                          color: ThemeService.textPrimary,
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 15.5,
+                                        ),
+                                      ),
+                                      content: Text(
+                                        'Remove the proof image for $claimCode from Supabase Storage? The claim history entry will remain.',
+                                        style: TextStyle(
+                                          color: ThemeService.textSecondary,
+                                          fontSize: 12.8,
+                                        ),
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(ctx, false),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor:
+                                                const Color(0xFFFF4655),
+                                            foregroundColor: Colors.white,
+                                          ),
+                                          onPressed: () =>
+                                              Navigator.pop(ctx, true),
+                                          icon: const Icon(
+                                            Icons.delete_outline_rounded,
+                                            size: 16,
+                                          ),
+                                          label: const Text(
+                                            'Delete Image',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w900,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (confirmed == true) {
+                                    await SupabaseService
+                                        .deleteClaimProofImageOnly(item);
+                                    if (mounted) {
+                                      setState(() {});
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            '🗑️ Proof image for $claimCode deleted from storage.',
+                                          ),
+                                          backgroundColor:
+                                              const Color(0xFF00FF88),
+                                          behavior: SnackBarBehavior.floating,
+                                        ),
+                                      );
+                                    }
+                                  }
+                                },
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 14,
+                                  color: Color(0xFFFF4655),
+                                ),
+                                label: const Text(
+                                  'Delete Image',
+                                  style: TextStyle(
+                                    color: Color(0xFFFF4655),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
                           GestureDetector(
                             onTap: () => _showFullScreenProof(proofUrl, claimCode, playerUid),
                             child: Container(
