@@ -33,6 +33,7 @@ import 'gamer_delete_account_screen.dart';
 import 'gamer_auth_screen.dart';
 import '../services/app_share_service.dart';
 import '../services/direct_message_service.dart';
+import 'gamer_profile_screen.dart';
 import '../services/gamer_social_service.dart';
 import '../services/notification_service.dart';
 import '../widgets/gamer_avatar.dart';
@@ -691,28 +692,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     }
                                     updatedAll10OnProfiles = true;
                                   } catch (_) {
-                                    final updatedRows = await SupabaseService
-                                        .client
-                                        .from('profiles')
-                                        .update(base6Columns)
-                                        .eq('id', currentUserId)
-                                        .select('id');
-                                    if ((updatedRows as List).isEmpty) {
-                                      await SupabaseService.client
+                                    try {
+                                      final updatedRows = await SupabaseService
+                                          .client
                                           .from('profiles')
-                                          .upsert({
-                                        'id': currentUserId,
-                                        ...base6Columns,
-                                      });
-                                    }
+                                          .update(base6Columns)
+                                          .eq('id', currentUserId)
+                                          .select('id');
+                                      if ((updatedRows as List).isEmpty) {
+                                        await SupabaseService.client
+                                            .from('profiles')
+                                            .upsert({
+                                          'id': currentUserId,
+                                          ...base6Columns,
+                                        });
+                                      }
+                                    } catch (_) {}
                                     // Best-effort individual column updates on profiles
                                     for (final entry in <String, dynamic>{
-                                      'show_gcoins_balance': showGcoinsBalance,
-                                      'show_main_game_rank': showMainGameRank,
-                                      'show_online_last_seen':
-                                          showOnlineLastSeen,
-                                      'allow_direct_messages':
-                                          allowDirectMessages,
+                                      ...all10Columns,
                                       'privacy_settings': metaUpdated,
                                     }.entries) {
                                       try {
@@ -792,6 +790,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                             );
                                       } catch (_) {}
                                     }
+                                    for (final entry in <String, dynamic>{
+                                      ...all10Columns,
+                                      'show_followers': showSquad,
+                                      'show_following': showAllies,
+                                      'is_coins_public': showGcoinsBalance,
+                                      'is_rank_public': showMainGameRank,
+                                      'is_game_public': showMainGameRank,
+                                      'is_uid_public': showUid,
+                                      'privacy_settings': metaUpdated,
+                                    }.entries) {
+                                      try {
+                                        await SupabaseService.client
+                                            .from('users')
+                                            .update({entry.key: entry.value})
+                                            .or(
+                                              'id.eq.$currentUserId,uid.eq.$currentUserId',
+                                            );
+                                      } catch (_) {}
+                                    }
                                   }
 
                                   // 3. If show_online_last_seen was disabled, immediately set user offline in DB
@@ -823,6 +840,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     ),
                                   );
                                 } catch (_) {}
+
+                                GamerProfileScreen.invalidateProfileCache(
+                                  currentUserId,
+                                );
 
                                 final existingGamer =
                                     GamerAuthService().currentGamer;

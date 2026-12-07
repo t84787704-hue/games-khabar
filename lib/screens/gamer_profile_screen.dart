@@ -53,6 +53,10 @@ class GamerProfileScreen extends StatefulWidget {
     this.initialUser,
   });
 
+  static void invalidateProfileCache([String? userId]) {
+    _GamerProfileScreenState.invalidateCache(userId);
+  }
+
   @override
   State<GamerProfileScreen> createState() => _GamerProfileScreenState();
 }
@@ -69,6 +73,20 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   static final Map<String, GamerUser> _memoryProfileCache = {};
   static final Map<String, DateTime> _memoryProfileCacheTime = {};
   static final Map<String, Map<String, int>> _memoryStatsCache = {};
+
+  static void invalidateCache([String? userId]) {
+    if (userId == null || userId.trim().isEmpty) {
+      _memoryProfileCache.clear();
+      _memoryProfileCacheTime.clear();
+      return;
+    }
+    final clean = userId.trim().toLowerCase();
+    final uuid = GamerSocialService.stringToUuid(clean).toLowerCase();
+    _memoryProfileCache.remove(clean);
+    _memoryProfileCache.remove(uuid);
+    _memoryProfileCacheTime.remove(clean);
+    _memoryProfileCacheTime.remove(uuid);
+  }
 
   bool _isBlockedByMe = false;
   bool _isBlockedByThem = false;
@@ -137,7 +155,6 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     _tabController.addListener(_handleTabSelection);
     if (widget.initialUser != null) {
       _cachedUser = widget.initialUser;
-      _cacheUserInMemory(widget.initialUser!);
       _initialFetchDone = true;
     } else if (widget.userId != null && widget.userId!.trim().isNotEmpty) {
       final cached = _getCachedUserFromMemory(widget.userId!);
@@ -408,7 +425,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     }
 
     final memoryCached = _getCachedUserFromMemory(uid);
-    if (_cachedUser == null && memoryCached != null && mounted) {
+    if (memoryCached != null && mounted) {
       final cachedStats = _memoryStatsCache[uid.toLowerCase()] ??
           _memoryStatsCache[memoryCached.uid.toLowerCase()];
       setState(() {
@@ -424,6 +441,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         final effectiveTargetId = memoryCached.uid.trim().isNotEmpty
             ? memoryCached.uid.trim()
             : uid;
+        unawaited(_fetchMatchSummaryStats(effectiveTargetId));
         await _socialController.bindProfile(
           targetUserId: effectiveTargetId,
           initialUser: memoryCached,
@@ -436,8 +454,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     final fetchedUser = await _fetchGamerFromSupabase(uid)
         .timeout(const Duration(seconds: 10), onTimeout: () => _cachedUser);
     final user = fetchedUser ?? _cachedUser ?? widget.initialUser;
-    if (user != null) {
-      _cacheUserInMemory(user);
+    if (fetchedUser != null) {
+      _cacheUserInMemory(fetchedUser);
     }
     bool inSquad = false;
     if (user != null && !_isOwnProfile && currentUid.isNotEmpty) {
@@ -475,9 +493,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     final cleanId = targetUserId.trim();
     if (cleanId.isEmpty) return;
 
+    final uuidId = GamerSocialService.stringToUuid(cleanId);
     final statsKey = cleanId.toLowerCase();
-    if (!forceRefresh && _memoryStatsCache.containsKey(statsKey)) {
-      final cached = _memoryStatsCache[statsKey]!;
+    final uuidStatsKey = uuidId.toLowerCase();
+    if (!forceRefresh &&
+        (_memoryStatsCache.containsKey(statsKey) ||
+            _memoryStatsCache.containsKey(uuidStatsKey))) {
+      final cached =
+          _memoryStatsCache[statsKey] ?? _memoryStatsCache[uuidStatsKey]!;
       if (mounted) {
         setState(() {
           _matchesPlayed = cached['played'] ?? 0;
@@ -492,6 +515,13 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     int won = 0;
     int tourneysJoined = 0;
 
+    final candidateIds = <String>{
+      cleanId,
+      if (uuidId.isNotEmpty) uuidId,
+      if (_cachedUser != null && _cachedUser!.uid.trim().isNotEmpty)
+        _cachedUser!.uid.trim(),
+    }.toList();
+
     try {
       final teamIds = <String>{};
 
@@ -500,8 +530,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         final leaderTeams = await SupabaseService.client
             .from('teams')
             .select('id, wins, losses, draws')
-            .eq('leader_id', cleanId)
-            .limit(10);
+            .inFilter('leader_id', candidateIds)
+            .limit(15);
         for (final row in (leaderTeams as List)) {
           if (row is! Map) continue;
           final tId = (row['id'] ?? '').toString();
@@ -520,8 +550,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         final memberRows = await SupabaseService.client
             .from('team_members')
             .select('team_id')
-            .eq('user_id', cleanId)
-            .limit(10);
+            .inFilter('user_id', candidateIds)
+            .limit(15);
         final extraTeamIds = <String>[];
         for (final r in (memberRows as List)) {
           if (r is! Map) continue;
@@ -554,7 +584,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         final regRows = await SupabaseService.client
             .from('tournament_registrations')
             .select('id, tournament_id, team_id')
-            .eq('leader_id', cleanId)
+            .inFilter('leader_id', candidateIds)
             .limit(50);
         tourneysJoined = (regRows as List).length;
       } catch (_) {}
@@ -578,11 +608,15 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       }
     } catch (_) {}
 
-    _memoryStatsCache[statsKey] = {
+    final statsPayload = {
       'played': played,
       'won': won,
       'tourneys': tourneysJoined,
     };
+    _memoryStatsCache[statsKey] = statsPayload;
+    if (uuidStatsKey.isNotEmpty) {
+      _memoryStatsCache[uuidStatsKey] = statsPayload;
+    }
 
     if (!mounted) return;
     setState(() {
@@ -625,6 +659,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       final uuidRegex = RegExp(
           r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
       final isUuid = uuidRegex.hasMatch(cleanId);
+      final candidateUuid = isUuid ? cleanId : GamerSocialService.stringToUuid(cleanId);
 
       Map<String, dynamic>? row;
       if (isUuid) {
@@ -647,6 +682,16 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         } catch (_) {}
       }
 
+      if (row == null && uuidRegex.hasMatch(candidateUuid) && candidateUuid != cleanId) {
+        try {
+          row = await SupabaseService.client
+              .from('users')
+              .select()
+              .eq('id', candidateUuid)
+              .maybeSingle();
+        } catch (_) {}
+      }
+
       if (row == null) {
         try {
           row = await SupabaseService.client
@@ -658,6 +703,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         } catch (_) {}
       }
 
+      Map<String, dynamic>? profRow;
       if (row == null) {
         final resolvedId = await _dmService.resolveToTableId(cleanId);
         if (resolvedId.isNotEmpty && uuidRegex.hasMatch(resolvedId)) {
@@ -669,31 +715,28 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                 .maybeSingle();
           } catch (_) {}
 
-          if (row == null) {
-            try {
-              final profRow = await SupabaseService.client
-                  .from('profiles')
-                  .select()
-                  .eq('id', resolvedId)
-                  .maybeSingle();
-              if (profRow != null) {
-                await _dmService.ensureUserRecordLinked(
-                  resolvedId,
-                  fallbackDisplayName:
-                      (profRow['display_name'] ?? profRow['username'] ?? '')
-                          .toString(),
-                  fallbackPhotoUrl: (profRow['avatar_url'] ?? '').toString(),
-                );
-                row = Map<String, dynamic>.from(profRow);
-              }
-            } catch (_) {}
-          }
+          try {
+            profRow = await SupabaseService.client
+                .from('profiles')
+                .select()
+                .eq('id', resolvedId)
+                .maybeSingle();
+            if (profRow != null && row == null) {
+              await _dmService.ensureUserRecordLinked(
+                resolvedId,
+                fallbackDisplayName:
+                    (profRow['display_name'] ?? profRow['username'] ?? '')
+                        .toString(),
+                fallbackPhotoUrl: (profRow['avatar_url'] ?? '').toString(),
+              );
+              row = Map<String, dynamic>.from(profRow);
+            }
+          } catch (_) {}
         }
       }
 
       if (row == null) {
         try {
-          Map<String, dynamic>? profRow;
           if (isUuid) {
             profRow = await SupabaseService.client
                 .from('profiles')
@@ -724,130 +767,161 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
       if (row != null) {
         final resolvedId = (row['id'] ?? row['uid'] ?? cleanId).toString();
-        var gamer = GamerUser.fromMap(row, resolvedId);
-
-        // Always fetch authoritative privacy settings & profile fields from public.profiles
-        if (uuidRegex.hasMatch(resolvedId)) {
+        if (profRow == null && uuidRegex.hasMatch(resolvedId)) {
           try {
-            final profRow = await SupabaseService.client
+            profRow = await SupabaseService.client
                 .from('profiles')
                 .select()
                 .eq('id', resolvedId)
                 .maybeSingle();
-            if (profRow != null) {
-              bool parsePriv(dynamic val, {required bool defaultVal}) {
-                if (val == null) return defaultVal;
-                if (val is bool) return val;
-                if (val is num) return val != 0;
-                if (val is String) {
-                  final s = val.trim().toLowerCase();
-                  if (s == 'true' || s == '1' || s == 't' || s == 'yes') {
-                    return true;
-                  }
-                  if (s == 'false' || s == '0' || s == 'f' || s == 'no') {
-                    return false;
-                  }
-                }
-                return defaultVal;
-              }
-
-              final profAvatar = DirectMessageService.normalizeAvatarUrl(
-                profRow['avatar_url']?.toString(),
-              );
-              final profName =
-                  (profRow['display_name'] ?? profRow['username'] ?? '')
-                      .toString()
-                      .trim();
-              final profUsername =
-                  (profRow['username'] ?? '').toString().trim();
-
-              final profPriv = (profRow['privacy_settings'] is Map)
-                  ? Map<String, dynamic>.from(profRow['privacy_settings'])
-                  : <String, dynamic>{};
-
-              final nextIsPrivate = parsePriv(
-                profRow['is_private'] ?? profPriv['is_private'],
-                defaultVal: gamer.isPrivate,
-              );
-              final nextShowUid = parsePriv(
-                profRow['show_game_uid'] ??
-                    profRow['is_uid_public'] ??
-                    profPriv['show_game_uid'],
-                defaultVal: gamer.showGameUid,
-              );
-              final nextShowStats = parsePriv(
-                profRow['show_match_stats'] ?? profPriv['show_match_stats'],
-                defaultVal: gamer.showMatchStats,
-              );
-              final nextShowSquad = parsePriv(
-                profRow['show_squad'] ??
-                    profRow['show_followers'] ??
-                    profPriv['show_squad'],
-                defaultVal: gamer.showSquad,
-              );
-              final nextShowAllies = parsePriv(
-                profRow['show_allies'] ??
-                    profRow['show_following'] ??
-                    profPriv['show_allies'],
-                defaultVal: gamer.showAllies,
-              );
-              final nextAllowChallenges = parsePriv(
-                profRow['allow_challenges'] ?? profPriv['allow_challenges'],
-                defaultVal: gamer.allowChallenges,
-              );
-              final nextShowGcoins = parsePriv(
-                profRow['show_gcoins_balance'] ??
-                    profRow['is_coins_public'] ??
-                    profPriv['show_gcoins_balance'],
-                defaultVal: gamer.showGcoinsBalance,
-              );
-              final nextShowMainGameRank = parsePriv(
-                profRow['show_main_game_rank'] ??
-                    profRow['is_rank_public'] ??
-                    profPriv['show_main_game_rank'],
-                defaultVal: gamer.showMainGameRank,
-              );
-              final nextShowOnlineLastSeen = parsePriv(
-                profRow['show_online_last_seen'] ??
-                    profPriv['show_online_last_seen'],
-                defaultVal: gamer.showOnlineLastSeen,
-              );
-              final nextAllowDirectMessages = parsePriv(
-                profRow['allow_direct_messages'] ??
-                    profPriv['allow_direct_messages'],
-                defaultVal: gamer.allowDirectMessages,
-              );
-
-              gamer = gamer.copyWith(
-                photoUrl:
-                    gamer.photoUrl.isNotEmpty ? gamer.photoUrl : profAvatar,
-                displayName: (gamer.displayName.isNotEmpty &&
-                        gamer.displayName != 'Gamer')
-                    ? gamer.displayName
-                    : (profName.isNotEmpty ? profName : gamer.displayName),
-                username: gamer.username.isNotEmpty
-                    ? gamer.username
-                    : profUsername,
-                isPrivate: nextIsPrivate,
-                showGameUid: nextShowUid,
-                showMatchStats: nextShowStats,
-                showSquad: nextShowSquad,
-                showAllies: nextShowAllies,
-                allowChallenges: nextAllowChallenges,
-                showGcoinsBalance: nextShowGcoins,
-                showMainGameRank: nextShowMainGameRank,
-                showOnlineLastSeen: nextShowOnlineLastSeen,
-                allowDirectMessages: nextAllowDirectMessages,
-                isUidPublic: nextShowUid,
-                isFollowersPublic: nextShowSquad,
-                isFollowingPublic: nextShowAllies,
-                isCoinsPublic: nextShowGcoins,
-                isRankPublic: nextShowMainGameRank,
-                isGamePublic: nextShowMainGameRank,
-              );
-            }
           } catch (_) {}
         }
+
+        // Merge profRow and row so non-empty fields from either table are preserved
+        final mergedData = <String, dynamic>{};
+        if (profRow != null) {
+          mergedData.addAll(profRow);
+        }
+        row.forEach((key, value) {
+          if (value != null) {
+            if (value is String) {
+              final trimmed = value.trim();
+              if (trimmed.isNotEmpty &&
+                  trimmed.toLowerCase() != 'null' &&
+                  trimmed.toLowerCase() != 'not set') {
+                mergedData[key] = value;
+              } else if (!mergedData.containsKey(key) ||
+                  mergedData[key] == null ||
+                  mergedData[key].toString().trim().isEmpty) {
+                mergedData[key] = value;
+              }
+            } else {
+              mergedData[key] = value;
+            }
+          }
+        });
+
+        var gamer = GamerUser.fromMap(mergedData, resolvedId);
+
+        bool parsePriv(dynamic val, {required bool defaultVal}) {
+          if (val == null) return defaultVal;
+          if (val is bool) return val;
+          if (val is num) return val != 0;
+          if (val is String) {
+            final s = val.trim().toLowerCase();
+            if (s == 'true' || s == '1' || s == 't' || s == 'yes') {
+              return true;
+            }
+            if (s == 'false' || s == '0' || s == 'f' || s == 'no') {
+              return false;
+            }
+          }
+          return defaultVal;
+        }
+
+        final profPriv = (profRow != null && profRow['privacy_settings'] is Map)
+            ? Map<String, dynamic>.from(profRow['privacy_settings'])
+            : <String, dynamic>{};
+        final userPriv = (row['privacy_settings'] is Map)
+            ? Map<String, dynamic>.from(row['privacy_settings'])
+            : <String, dynamic>{};
+
+        dynamic pickPrivacyVal(String key, [String? altKey]) {
+          // 1. Explicit privacy_settings JSON map on profiles or users
+          if (profPriv[key] != null) return profPriv[key];
+          if (altKey != null && profPriv[altKey] != null) return profPriv[altKey];
+          if (userPriv[key] != null) return userPriv[key];
+          if (altKey != null && userPriv[altKey] != null) return userPriv[altKey];
+          // 2. Top-level column on profiles or users
+          if (profRow != null && profRow[key] != null) return profRow[key];
+          if (altKey != null && profRow != null && profRow[altKey] != null) {
+            return profRow[altKey];
+          }
+          if (row != null && row[key] != null) return row[key];
+          if (altKey != null && row != null && row[altKey] != null) {
+            return row[altKey];
+          }
+          return null;
+        }
+
+        final nextIsPrivate = parsePriv(
+          pickPrivacyVal('is_private'),
+          defaultVal: false,
+        );
+        final nextShowUid = parsePriv(
+          pickPrivacyVal('show_game_uid', 'is_uid_public'),
+          defaultVal: true,
+        );
+        final nextShowStats = parsePriv(
+          pickPrivacyVal('show_match_stats'),
+          defaultVal: true,
+        );
+        final nextShowSquad = parsePriv(
+          pickPrivacyVal('show_squad', 'show_followers'),
+          defaultVal: true,
+        );
+        final nextShowAllies = parsePriv(
+          pickPrivacyVal('show_allies', 'show_following'),
+          defaultVal: true,
+        );
+        final nextAllowChallenges = parsePriv(
+          pickPrivacyVal('allow_challenges'),
+          defaultVal: true,
+        );
+        final nextShowGcoins = parsePriv(
+          pickPrivacyVal('show_gcoins_balance', 'is_coins_public'),
+          defaultVal: true,
+        );
+        final nextShowMainGameRank = parsePriv(
+          pickPrivacyVal('show_main_game_rank', 'is_rank_public'),
+          defaultVal: true,
+        );
+        final nextShowOnlineLastSeen = parsePriv(
+          pickPrivacyVal('show_online_last_seen'),
+          defaultVal: true,
+        );
+        final nextAllowDirectMessages = parsePriv(
+          pickPrivacyVal('allow_direct_messages'),
+          defaultVal: true,
+        );
+
+        final profAvatar = profRow != null
+            ? DirectMessageService.normalizeAvatarUrl(
+                profRow['avatar_url']?.toString(),
+              )
+            : '';
+        final profName = profRow != null
+            ? (profRow['display_name'] ?? profRow['username'] ?? '')
+                .toString()
+                .trim()
+            : '';
+        final profUsername =
+            profRow != null ? (profRow['username'] ?? '').toString().trim() : '';
+
+        gamer = gamer.copyWith(
+          photoUrl: gamer.photoUrl.isNotEmpty ? gamer.photoUrl : profAvatar,
+          displayName:
+              (gamer.displayName.isNotEmpty && gamer.displayName != 'Gamer')
+                  ? gamer.displayName
+                  : (profName.isNotEmpty ? profName : gamer.displayName),
+          username: gamer.username.isNotEmpty ? gamer.username : profUsername,
+          isPrivate: nextIsPrivate,
+          showGameUid: nextShowUid,
+          showMatchStats: nextShowStats,
+          showSquad: nextShowSquad,
+          showAllies: nextShowAllies,
+          allowChallenges: nextAllowChallenges,
+          showGcoinsBalance: nextShowGcoins,
+          showMainGameRank: nextShowMainGameRank,
+          showOnlineLastSeen: nextShowOnlineLastSeen,
+          allowDirectMessages: nextAllowDirectMessages,
+          isUidPublic: nextShowUid,
+          isFollowersPublic: nextShowSquad,
+          isFollowingPublic: nextShowAllies,
+          isCoinsPublic: nextShowGcoins,
+          isRankPublic: nextShowMainGameRank,
+          isGamePublic: nextShowMainGameRank,
+        );
 
         // Always read authoritative G-Coins balance from public.coin_wallets.g_coins
         try {
@@ -2676,7 +2750,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                 ],
                               ),
                             ],
-                            if (user.bio.isNotEmpty) ...[
+                            if ((isMe || (!isLockedPrivate && user.isBioPublic)) &&
+                                user.bio.isNotEmpty) ...[
                               const SizedBox(height: 10),
                               Text(
                                 user.bio,
@@ -3282,8 +3357,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               ),
                             ),
 
-                          // 3. Left/Right Swipeable G-Coins vs. Rewards Section & 4. Esports Team Eligibility
-                          if (canShowGcoinsBalance)
+                          // 3. Esports Team Eligibility Status (Public when profile is unlocked)
+                          if (isMe || !isLockedPrivate)
                             ValueListenableBuilder<int>(
                               valueListenable:
                                   WalletRepository.instance.gCoinsBalance,
@@ -3296,8 +3371,6 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                                 ?.gCoins ??
                                             user.coins))
                                     : user.coins;
-                                final String formattedGCoins =
-                                    '${NumberFormat('#,###').format(liveGCoins)} G-Coins';
 
                                 String esportsSubtitle;
                                 if (liveGCoins >= 1000) {
@@ -3322,67 +3395,25 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                       : 'Ineligible (Min 500 G-Coins)';
                                 }
 
-                                return Column(
-                                  children: [
-                                    _buildAboutTile(
-                                      icon: Icons.monetization_on_rounded,
-                                      iconColor: const Color(0xFFFFD700),
-                                      title:
-                                          'G-Coins (A-to-Z Balance & Passbook)',
-                                      subtitle: isMe
-                                          ? '$formattedGCoins • Earned via Ads, Streaks, Spins & Quizzes'
-                                          : formattedGCoins,
-                                      trailing: isMe
-                                          ? Container(
-                                              padding: const EdgeInsets.all(6),
-                                              decoration: BoxDecoration(
-                                                color:
-                                                    ThemeService.cardSecondary,
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                              ),
-                                              child: const Icon(
-                                                Icons.history_rounded,
-                                                size: 18,
-                                                color: Color(0xFFFFD700),
-                                              ),
-                                            )
-                                          : null,
-                                      onTap: isMe
-                                          ? () {
-                                              Navigator.push(
-                                                context,
-                                                MaterialPageRoute(
-                                                  builder: (_) =>
-                                                      const CoinWalletScreen(
-                                                        initialPage: 0,
-                                                      ),
-                                                ),
-                                              );
-                                            }
-                                          : null,
-                                    ),
-                                    _buildAboutTile(
-                                      icon: liveGCoins >= 1000
-                                          ? Icons.verified_user_rounded
-                                          : liveGCoins >= 500
-                                              ? Icons.shield_outlined
-                                              : Icons.warning_amber_rounded,
-                                      iconColor: liveGCoins >= 1000
-                                          ? const Color(0xFF00FF88)
-                                          : liveGCoins >= 500
-                                              ? const Color(0xFFFFB800)
-                                              : const Color(0xFFFF4655),
-                                      title: 'esports_team_status'.tr(),
-                                      subtitle: esportsSubtitle,
-                                    ),
-                                  ],
+                                return _buildAboutTile(
+                                  icon: liveGCoins >= 1000
+                                      ? Icons.verified_user_rounded
+                                      : liveGCoins >= 500
+                                          ? Icons.shield_outlined
+                                          : Icons.warning_amber_rounded,
+                                  iconColor: liveGCoins >= 1000
+                                      ? const Color(0xFF00FF88)
+                                      : liveGCoins >= 500
+                                          ? const Color(0xFFFFB800)
+                                          : const Color(0xFFFF4655),
+                                  title: 'esports_team_status'.tr(),
+                                  subtitle: esportsSubtitle,
                                 );
                               },
                             ),
 
-                          // 5. Blue Tick Verification Progress & Eligibility (Own Profile)
-                          if (isMe)
+                          // 4. Blue Tick Verification Progress & Status (Public when profile is unlocked)
+                          if (isMe || !isLockedPrivate)
                             _buildAboutTile(
                               icon: Icons.verified_rounded,
                               iconColor: const Color(0xFF1877F2),
@@ -3416,8 +3447,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               },
                             ),
 
-                          // 6. Squad Invite Code (Private: Shown only on own profile `isMe == true`)
-                          if (isMe)
+                          // 5. Squad Invite Code (Public when profile is unlocked & squad visibility enabled)
+                          if (isMe || (!isLockedPrivate && canShowSquad))
                             _buildAboutTile(
                               icon: Icons.group_add_rounded,
                               iconColor: const Color(0xFF38BDF8),

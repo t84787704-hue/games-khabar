@@ -575,20 +575,62 @@ class GamerUser {
                 data['uid'] == authUser.id ||
                 data['id'] == authUser.id));
 
+    bool parseBoolFlag(dynamic val) {
+      if (val == true || val == 1) return true;
+      if (val is String) {
+        final s = val.trim().toLowerCase();
+        return s == 'true' || s == '1' || s == 't' || s == 'yes';
+      }
+      return false;
+    }
+
+    bool parseBoolWithDefault(dynamic val, {required bool defaultValue}) {
+      if (val == null) return defaultValue;
+      if (val is bool) return val;
+      if (val is num) return val != 0;
+      if (val is String) {
+        final s = val.trim().toLowerCase();
+        if (s == 'true' || s == '1' || s == 't' || s == 'yes') return true;
+        if (s == 'false' || s == '0' || s == 'f' || s == 'no') return false;
+      }
+      return defaultValue;
+    }
+
     final rawStatus =
-        data['verificationStatus']?.toString().toLowerCase().trim();
-    final bool rawBlueTick = isOwner ||
-        data['isBlueTickVerified'] == true ||
-        data['blueTickVerified'] == true;
+        (data['verificationStatus'] ?? data['verification_status'])
+            ?.toString()
+            .toLowerCase()
+            .trim();
     final String rawBlueStatus =
-        data['blueTickStatus']?.toString().toLowerCase().trim() ?? '';
-    final bool hasApprovedBlueTick =
-        isOwner || (rawBlueTick && (rawBlueStatus == 'approved'));
+        (data['blueTickStatus'] ?? data['blue_tick_status'])
+                ?.toString()
+                .toLowerCase()
+                .trim() ??
+            '';
+    final bool rawBlueTick = isOwner ||
+        parseBoolFlag(data['isBlueTickVerified']) ||
+        parseBoolFlag(data['blueTickVerified']) ||
+        parseBoolFlag(data['is_blue_tick_verified']) ||
+        parseBoolFlag(data['is_verified']) ||
+        parseBoolFlag(data['isVerified']);
+    final bool hasApprovedBlueTick = isOwner ||
+        parseBoolFlag(data['is_verified']) ||
+        parseBoolFlag(data['isVerified']) ||
+        rawBlueStatus == 'approved' ||
+        rawBlueStatus == 'verified' ||
+        rawStatus == 'verified' ||
+        rawStatus == 'approved' ||
+        (rawBlueTick &&
+            (rawBlueStatus.isEmpty ||
+                rawBlueStatus == 'approved' ||
+                rawBlueStatus == 'verified'));
     final String status = isOwner
         ? 'verified'
         : (rawStatus != null && rawStatus.isNotEmpty
             ? rawStatus
-            : (hasApprovedBlueTick ? 'verified' : 'none'));
+            : (hasApprovedBlueTick
+                ? 'verified'
+                : (rawBlueStatus.isNotEmpty ? rawBlueStatus : 'none')));
 
     final rawGames = data['games'];
     List<UserGameRank> parsedGames = [];
@@ -608,6 +650,8 @@ class GamerUser {
 
     final int userLevel = (data['level'] as num?)?.toInt() ?? 1;
     final String rawRank = data['tier']?.toString() ??
+        data['selected_rank']?.toString() ??
+        data['selectedRank']?.toString() ??
         data['rank']?.toString() ??
         data['gamer_rank']?.toString() ??
         '';
@@ -632,14 +676,87 @@ class GamerUser {
             ? rawUidStr
             : (rawIdStr.isNotEmpty ? rawIdStr : (fallbackUid ?? '')));
 
-    bool parseBoolFlag(dynamic val) {
-      if (val == true || val == 1) return true;
-      if (val is String) {
-        final s = val.trim().toLowerCase();
-        return s == 'true' || s == '1' || s == 't' || s == 'yes';
-      }
-      return false;
-    }
+    final Map<String, dynamic> privMap = data['privacy_settings'] is Map
+        ? Map<String, dynamic>.from(data['privacy_settings'])
+        : <String, dynamic>{};
+
+    final bool parsedIsPrivate = parseBoolWithDefault(
+      data['is_private'] ?? data['isPrivate'] ?? privMap['is_private'],
+      defaultValue: false,
+    );
+    final bool parsedShowGameUid = parseBoolWithDefault(
+      data['show_game_uid'] ??
+          data['showGameUid'] ??
+          privMap['show_game_uid'] ??
+          data['is_uid_public'] ??
+          privMap['is_uid_public'],
+      defaultValue: true,
+    );
+    final bool parsedShowMatchStats = parseBoolWithDefault(
+      data['show_match_stats'] ??
+          data['showMatchStats'] ??
+          privMap['show_match_stats'],
+      defaultValue: true,
+    );
+    final bool parsedShowSquad = parseBoolWithDefault(
+      data['show_squad'] ??
+          data['showSquad'] ??
+          privMap['show_squad'] ??
+          privMap['show_followers'] ??
+          data['show_followers'] ??
+          data['is_followers_public'],
+      defaultValue: true,
+    );
+    final bool parsedShowAllies = parseBoolWithDefault(
+      data['show_allies'] ??
+          data['showAllies'] ??
+          privMap['show_allies'] ??
+          privMap['show_following'] ??
+          data['show_following'] ??
+          data['is_following_public'],
+      defaultValue: true,
+    );
+    final bool parsedAllowChallenges = parseBoolWithDefault(
+      data['allow_challenges'] ??
+          data['allowChallenges'] ??
+          privMap['allow_challenges'],
+      defaultValue: true,
+    );
+    final bool parsedShowGcoins = parseBoolWithDefault(
+      data['show_gcoins_balance'] ??
+          data['showGcoinsBalance'] ??
+          privMap['show_gcoins_balance'] ??
+          data['is_coins_public'] ??
+          privMap['is_coins_public'],
+      defaultValue: true,
+    );
+    final bool parsedShowMainGameRank = parseBoolWithDefault(
+      data['show_main_game_rank'] ??
+          data['showMainGameRank'] ??
+          privMap['show_main_game_rank'] ??
+          data['is_rank_public'] ??
+          data['is_game_public'] ??
+          privMap['is_rank_public'],
+      defaultValue: true,
+    );
+    final bool parsedShowOnlineLastSeen = parseBoolWithDefault(
+      data['show_online_last_seen'] ??
+          data['showOnlineLastSeen'] ??
+          privMap['show_online_last_seen'],
+      defaultValue: true,
+    );
+    final bool parsedAllowDirectMessages = parseBoolWithDefault(
+      data['allow_direct_messages'] ??
+          data['allowDirectMessages'] ??
+          privMap['allow_direct_messages'],
+      defaultValue: true,
+    );
+
+    final dynamic rawCoinsVal =
+        data['g_coins'] ?? data['gCoins'] ?? data['coins'];
+    final int resolvedCoins = rawCoinsVal is num
+        ? rawCoinsVal.toInt()
+        : (int.tryParse(rawCoinsVal?.toString() ?? '') ?? 0);
 
     return GamerUser(
       uid: resolvedUid,
@@ -678,12 +795,13 @@ class GamerUser {
             (s) => s.isNotEmpty && s.toLowerCase() != 'null',
             orElse: () => '',
           ),
-      bio: data['bio'] ?? '',
-      favoriteGame: data['favoriteGame'] ??
-          data['favorite_game'] ??
-          data['game_name'] ??
-          data['game'] ??
-          'BGMI',
+      bio: data['bio']?.toString() ?? '',
+      favoriteGame: (data['favoriteGame'] ??
+              data['favorite_game'] ??
+              data['game_name'] ??
+              data['game'] ??
+              'BGMI')
+          .toString(),
       selectedGame: data['selectedGame']?.toString() ??
           data['selected_game']?.toString() ??
           data['favoriteGame']?.toString() ??
@@ -754,6 +872,7 @@ class GamerUser {
             (s) =>
                 s.isNotEmpty &&
                 s.toLowerCase() != 'not set' &&
+                s.toLowerCase() != 'null' &&
                 s != resolvedUid,
             orElse: () => '',
           ),
@@ -782,10 +901,7 @@ class GamerUser {
           ),
       age: resolvedAge,
       dateOfBirth: parsedDob,
-      coins: (data['g_coins'] as num?)?.toInt() ??
-          (data['gCoins'] as num?)?.toInt() ??
-          (data['coins'] as num?)?.toInt() ??
-          0,
+      coins: resolvedCoins,
       level: userLevel,
       games: parsedGames,
       verificationProgress: data['verificationProgress'] is Map
@@ -812,85 +928,30 @@ class GamerUser {
       leaderboardSpotlightUntil: spotlightExpires,
       referredBy: (data['referred_by'] ?? data['referredBy'] ?? '').toString(),
       // Privacy fields
-      isPrivate: parseBoolFlag(
-        data['is_private'] ??
-            data['isPrivate'] ??
-            (data['privacy_settings'] is Map
-                ? data['privacy_settings']['is_private']
-                : null),
+      isPrivate: parsedIsPrivate,
+      showGameUid: parsedShowGameUid,
+      showMatchStats: parsedShowMatchStats,
+      showSquad: parsedShowSquad,
+      showAllies: parsedShowAllies,
+      allowChallenges: parsedAllowChallenges,
+      showGcoinsBalance: parsedShowGcoins,
+      showMainGameRank: parsedShowMainGameRank,
+      showOnlineLastSeen: parsedShowOnlineLastSeen,
+      allowDirectMessages: parsedAllowDirectMessages,
+      isRankPublic: parsedShowMainGameRank,
+      isUidPublic: parsedShowGameUid,
+      isCoinsPublic: parsedShowGcoins,
+      isMemberSincePublic: parseBoolWithDefault(
+        data['is_member_since_public'],
+        defaultValue: true,
       ),
-      showGameUid: (data['show_game_uid'] ??
-              data['showGameUid'] ??
-              (data['privacy_settings'] is Map
-                  ? data['privacy_settings']['show_game_uid']
-                  : null)) !=
-          false,
-      showMatchStats: (data['show_match_stats'] ??
-              data['showMatchStats'] ??
-              (data['privacy_settings'] is Map
-                  ? data['privacy_settings']['show_match_stats']
-                  : null)) !=
-          false,
-      showSquad: (data['show_squad'] ??
-              data['showSquad'] ??
-              (data['privacy_settings'] is Map
-                  ? (data['privacy_settings']['show_squad'] ??
-                      data['privacy_settings']['show_followers'])
-                  : null) ??
-              data['show_followers'] ??
-              data['is_followers_public']) !=
-          false,
-      showAllies: (data['show_allies'] ??
-              data['showAllies'] ??
-              (data['privacy_settings'] is Map
-                  ? (data['privacy_settings']['show_allies'] ??
-                      data['privacy_settings']['show_following'])
-                  : null) ??
-              data['show_following'] ??
-              data['is_following_public']) !=
-          false,
-      allowChallenges: (data['allow_challenges'] ??
-              data['allowChallenges'] ??
-              (data['privacy_settings'] is Map
-                  ? data['privacy_settings']['allow_challenges']
-                  : null)) !=
-          false,
-      showGcoinsBalance: (data['show_gcoins_balance'] ??
-              data['showGcoinsBalance'] ??
-              (data['privacy_settings'] is Map
-                  ? data['privacy_settings']['show_gcoins_balance']
-                  : null) ??
-              data['is_coins_public']) !=
-          false,
-      showMainGameRank: (data['show_main_game_rank'] ??
-              data['showMainGameRank'] ??
-              (data['privacy_settings'] is Map
-                  ? data['privacy_settings']['show_main_game_rank']
-                  : null) ??
-              data['is_rank_public']) !=
-          false,
-      showOnlineLastSeen: (data['show_online_last_seen'] ??
-              data['showOnlineLastSeen'] ??
-              (data['privacy_settings'] is Map
-                  ? data['privacy_settings']['show_online_last_seen']
-                  : null)) !=
-          false,
-      allowDirectMessages: (data['allow_direct_messages'] ??
-              data['allowDirectMessages'] ??
-              (data['privacy_settings'] is Map
-                  ? data['privacy_settings']['allow_direct_messages']
-                  : null)) !=
-          false,
-      isRankPublic: (data['show_main_game_rank'] ?? data['is_rank_public']) != false,
-      isUidPublic: (data['show_game_uid'] ?? data['is_uid_public']) != false,
-      isCoinsPublic: (data['show_gcoins_balance'] ?? data['is_coins_public']) != false,
-      isMemberSincePublic: data['is_member_since_public'] == true,
-      isFollowingPublic:
-          (data['show_allies'] ?? data['is_following_public'] ?? data['show_following']) != false,
-      isFollowersPublic:
-          (data['show_squad'] ?? data['is_followers_public'] ?? data['show_followers']) != false,
-      isBioPublic: data['is_bio_public'] != false,
-      isGamePublic: (data['show_main_game_rank'] ?? data['is_game_public']) != false,
+      isFollowingPublic: parsedShowAllies,
+      isFollowersPublic: parsedShowSquad,
+      isBioPublic: parseBoolWithDefault(
+        data['is_bio_public'],
+        defaultValue: true,
+      ),
+      isGamePublic: parsedShowMainGameRank,
       isOnline: parseBoolFlag(data['is_online']) || parseBoolFlag(data['isOnline']),
       lastSeen: parsedLastSeen,
     );

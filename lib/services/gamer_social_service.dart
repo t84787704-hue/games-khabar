@@ -765,46 +765,7 @@ class GamerSocialService {
     try {
       final rawUid = (row['id'] ?? row['uid'] ?? '').toString();
       if (rawUid.isEmpty) return null;
-
-      return GamerUser(
-        uid: rawUid,
-        username: (row['username'] ?? 'gamer').toString(),
-        displayName:
-            (row['display_name'] ?? row['username'] ?? 'Gamer').toString(),
-        photoUrl: (row['avatar_url'] ?? '').toString(),
-        coverUrl: (row['cover_url'] ?? '').toString(),
-        bio: (row['bio'] ?? '').toString(),
-        favoriteGame: (row['favorite_game'] ?? 'BGMI').toString(),
-        selectedGame: (row['selected_game'] ?? '').toString(),
-        selectedRank: (row['selected_rank'] ?? '').toString(),
-        rank: (row['rank'] ?? '').toString(),
-        rankStatus: (row['rank_status'] ?? 'None').toString(),
-        isRankVerified: row['is_rank_verified'] == true,
-        gameId: (row['game_id'] ?? '').toString(),
-        coins: (row['coins'] as num?)?.toInt() ?? 0,
-        followersCount:
-            ((row['followers_count'] ?? row['followersCount']) as num?)
-                    ?.toInt() ??
-                0,
-        followingCount:
-            ((row['following_count'] ?? row['followingCount']) as num?)
-                    ?.toInt() ??
-                0,
-        postsCount: (row['posts_count'] as num?)?.toInt() ?? 0,
-        isVerified: row['is_verified'] == true,
-        verificationStatus: (row['blue_tick_status'] ?? 'none').toString(),
-        activeFrame: (row['active_frame'] ?? '').toString(),
-        activeBadge: (row['active_badge'] ?? '').toString(),
-        isDemoAccount:
-            row['isDemoAccount'] == true || row['is_demo_account'] == true,
-        createdAt: DateTime.tryParse((row['created_at'] ?? '').toString()),
-        isBioPublic: row['is_bio_public'] != false,
-        isGamePublic: row['is_game_public'] != false,
-        isFollowersPublic:
-            (row['is_followers_public'] ?? row['show_followers']) != false,
-        isFollowingPublic:
-            (row['is_following_public'] ?? row['show_following']) != false,
-      );
+      return GamerUser.fromMap(row, rawUid);
     } catch (e) {
       debugPrint('[GamerSocialService] _rowToGamerUser error: $e');
       return null;
