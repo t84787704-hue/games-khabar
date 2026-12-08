@@ -238,19 +238,120 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
     }
   }
 
+  Future<void> _confirmAndDeleteHistoryRequest(
+    Map<String, dynamic> item,
+  ) async {
+    await _confirmAndBatchDeleteHistoryRequests(
+      [item],
+      actionLabel: 'Delete History Record',
+    );
+  }
+
+  Future<void> _confirmAndBatchDeleteHistoryRequests(
+    List<Map<String, dynamic>> targetClaims, {
+    required String actionLabel,
+  }) async {
+    if (targetClaims.isEmpty || _isBatchDeletingProofs) return;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.delete_forever_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$actionLabel (${targetClaims.length} Record(s))?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Permanently delete ${targetClaims.length} claim history record(s) and remove any attached proof images from Supabase Storage? Permanent tournament claim locks remain intact.',
+          style: TextStyle(
+            color: ThemeService.textSecondary,
+            fontSize: 12.8,
+            height: 1.35,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 16),
+            label: Text(
+              'Delete ${targetClaims.length} Record(s)',
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _isBatchDeletingProofs = true);
+    try {
+      await SupabaseService.batchDeleteRewardClaimRequests(targetClaims);
+      final Set<String> deletedKeys = targetClaims.map(_historyKey).toSet();
+      if (mounted) {
+        setState(() {
+          _selectedProofKeys.removeAll(deletedKeys);
+          _lastValidClaims.removeWhere(
+            (c) => deletedKeys.contains(_historyKey(c)),
+          );
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '🗑️ Deleted ${targetClaims.length} claim history record(s).',
+            ),
+            backgroundColor: const Color(0xFF00FF88),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isBatchDeletingProofs = false);
+      }
+    }
+  }
+
   Widget _buildProofBatchActionBar(List<Map<String, dynamic>> historyList) {
+    if (historyList.isEmpty) return const SizedBox.shrink();
+
     final List<Map<String, dynamic>> itemsWithProof = historyList
         .where((item) =>
             (item['proof_image_url'] ?? '').toString().trim().isNotEmpty)
         .toList();
-    if (itemsWithProof.isEmpty) return const SizedBox.shrink();
-
-    final Set<String> proofKeys = itemsWithProof.map(_historyKey).toSet();
-    final List<Map<String, dynamic>> selectedItems = itemsWithProof
+    final Set<String> allKeys = historyList.map(_historyKey).toSet();
+    final List<Map<String, dynamic>> selectedItems = historyList
         .where((c) => _selectedProofKeys.contains(_historyKey(c)))
         .toList();
     final bool allSelected =
-        proofKeys.isNotEmpty && selectedItems.length == proofKeys.length;
+        allKeys.isNotEmpty && selectedItems.length == allKeys.length;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
@@ -268,14 +369,14 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
           Row(
             children: [
               const Icon(
-                Icons.photo_library_outlined,
-                size: 15,
+                Icons.playlist_remove_rounded,
+                size: 16,
                 color: Color(0xFFFF4655),
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'History Proof Images: ${itemsWithProof.length} available • ${selectedItems.length} selected',
+                  'History Records: ${historyList.length} total (${itemsWithProof.length} with images) • ${selectedItems.length} selected',
                   style: TextStyle(
                     color: ThemeService.textPrimary,
                     fontWeight: FontWeight.w800,
@@ -316,9 +417,9 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                     : () {
                         setState(() {
                           if (allSelected) {
-                            _selectedProofKeys.removeAll(proofKeys);
+                            _selectedProofKeys.removeAll(allKeys);
                           } else {
-                            _selectedProofKeys.addAll(proofKeys);
+                            _selectedProofKeys.addAll(allKeys);
                           }
                         });
                       },
@@ -331,7 +432,7 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                 label: Text(
                   allSelected
                       ? 'Clear All'
-                      : 'Select All (${itemsWithProof.length})',
+                      : 'Select All (${historyList.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -354,15 +455,15 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                     ? null
                     : () {
                         setState(() {
-                          _selectedProofKeys.removeAll(proofKeys);
-                          for (final c in itemsWithProof.take(10)) {
+                          _selectedProofKeys.removeAll(allKeys);
+                          for (final c in historyList.take(10)) {
                             _selectedProofKeys.add(_historyKey(c));
                           }
                         });
                       },
                 icon: const Icon(Icons.filter_9_plus_rounded, size: 14),
                 label: Text(
-                  'Select 10 (${itemsWithProof.length < 10 ? itemsWithProof.length : 10})',
+                  'Select 10 (${historyList.length < 10 ? historyList.length : 10})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -384,9 +485,9 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                   ),
                   onPressed: _isBatchDeletingProofs
                       ? null
-                      : () => _confirmAndBatchDeleteProofImages(
+                      : () => _confirmAndBatchDeleteHistoryRequests(
                             selectedItems,
-                            actionLabel: 'Delete Selected Proof Images',
+                            actionLabel: 'Delete Selected Records',
                           ),
                   icon: const Icon(Icons.delete_outline_rounded, size: 14),
                   label: Text(
@@ -411,19 +512,47 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                 ),
                 onPressed: _isBatchDeletingProofs
                     ? null
-                    : () => _confirmAndBatchDeleteProofImages(
-                          itemsWithProof,
-                          actionLabel: 'Delete All Proof Images',
+                    : () => _confirmAndBatchDeleteHistoryRequests(
+                          historyList,
+                          actionLabel: 'Delete All Listed Records',
                         ),
                 icon: const Icon(Icons.delete_sweep_rounded, size: 14),
                 label: Text(
-                  'Delete All (${itemsWithProof.length})',
+                  'Delete All (${historyList.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
                   ),
                 ),
               ),
+              if (itemsWithProof.isNotEmpty)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFF8A00),
+                    side: const BorderSide(color: Color(0xFFFF8A00)),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _isBatchDeletingProofs
+                      ? null
+                      : () => _confirmAndBatchDeleteProofImages(
+                            itemsWithProof,
+                            actionLabel: 'Delete All Proof Images Only',
+                          ),
+                  icon: const Icon(Icons.hide_image_outlined, size: 14),
+                  label: Text(
+                    'Clear Images Only (${itemsWithProof.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
             ],
           ),
         ],
@@ -545,9 +674,8 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                         final status = (item['status'] ?? 'delivered').toString().toLowerCase();
                         final adminNote = (item['admin_note'] ?? '').toString();
                         final proofUrl = (item['proof_image_url'] ?? '').toString().trim();
-                        final bool hasProof = proofUrl.isNotEmpty;
                         final bool isProofSelected =
-                            hasProof && _selectedProofKeys.contains(key);
+                            _selectedProofKeys.contains(key);
 
                         final DateTime? deliveredAt =
                             DateTime.tryParse((item['delivered_at'] ?? item['created_at'] ?? '').toString());
@@ -577,32 +705,30 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                               Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  if (hasProof) ...[
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 6, right: 8),
-                                      child: SizedBox(
-                                        width: 24,
-                                        height: 24,
-                                        child: Checkbox(
-                                          value: isProofSelected,
-                                          activeColor: const Color(0xFFFF4655),
-                                          checkColor: Colors.white,
-                                          materialTapTargetSize:
-                                              MaterialTapTargetSize.shrinkWrap,
-                                          visualDensity: VisualDensity.compact,
-                                          onChanged: (val) {
-                                            setState(() {
-                                              if (val == true) {
-                                                _selectedProofKeys.add(key);
-                                              } else {
-                                                _selectedProofKeys.remove(key);
-                                              }
-                                            });
-                                          },
-                                        ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6, right: 8),
+                                    child: SizedBox(
+                                      width: 24,
+                                      height: 24,
+                                      child: Checkbox(
+                                        value: isProofSelected,
+                                        activeColor: const Color(0xFFFF4655),
+                                        checkColor: Colors.white,
+                                        materialTapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                        onChanged: (val) {
+                                          setState(() {
+                                            if (val == true) {
+                                              _selectedProofKeys.add(key);
+                                            } else {
+                                              _selectedProofKeys.remove(key);
+                                            }
+                                          });
+                                        },
                                       ),
                                     ),
-                                  ],
+                                  ),
                                   Container(
                                     padding: const EdgeInsets.all(10),
                                     decoration: BoxDecoration(
@@ -689,22 +815,51 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                                 ],
                               ),
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: isDelivered
-                                    ? const Color(0xFF00FF88).withOpacity(0.15)
-                                    : const Color(0xFFFF4655).withOpacity(0.15),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                status.toUpperCase(),
-                                style: TextStyle(
-                                  color: isDelivered ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w900,
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: isDelivered
+                                        ? const Color(0xFF00FF88).withOpacity(0.15)
+                                        : const Color(0xFFFF4655).withOpacity(0.15),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    status.toUpperCase(),
+                                    style: TextStyle(
+                                      color: isDelivered ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                const SizedBox(height: 6),
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFFFF4655),
+                                    side: const BorderSide(color: Color(0xFFFF4655)),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                  ),
+                                  onPressed: _isBatchDeletingProofs
+                                      ? null
+                                      : () => _confirmAndDeleteHistoryRequest(item),
+                                  icon: const Icon(Icons.delete_forever_rounded, size: 13),
+                                  label: const Text(
+                                    'Delete',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 10.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),

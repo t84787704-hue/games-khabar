@@ -3412,8 +3412,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               },
                             ),
 
-                          // 4. Blue Tick Verification Progress & Status (Public when profile is unlocked)
-                          if (isMe || !isLockedPrivate)
+                          // 4. Blue Tick Verification Progress & Status (Only visible on own profile)
+                          if (isMe)
                             _buildAboutTile(
                               icon: Icons.verified_rounded,
                               iconColor: const Color(0xFF1877F2),

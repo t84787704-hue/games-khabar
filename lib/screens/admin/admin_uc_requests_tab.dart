@@ -1185,17 +1185,132 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     }
   }
 
+  Future<void> _confirmAndDeleteClaimRequest(
+    Map<String, dynamic> claim,
+  ) async {
+    await _confirmAndBatchDeleteClaimRequests(
+      [claim],
+      actionLabel: 'Delete Reward Request',
+    );
+  }
+
+  Future<void> _confirmAndBatchDeleteClaimRequests(
+    List<Map<String, dynamic>> targetClaims, {
+    required String actionLabel,
+  }) async {
+    if (targetClaims.isEmpty || _isBatchDeletingProofs) return;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.delete_forever_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$actionLabel (${targetClaims.length} Request(s))?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Permanently delete ${targetClaims.length} reward request(s) from Supabase and clean up any attached proof images from Storage?',
+          style: TextStyle(
+            color: ThemeService.textSecondary,
+            fontSize: 12.8,
+            height: 1.35,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 16),
+            label: Text(
+              'Delete ${targetClaims.length} Request(s)',
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _isBatchDeletingProofs = true);
+    try {
+      final Set<String> extraUrls = <String>{};
+      final Set<String> targetKeys = <String>{};
+      for (final c in targetClaims) {
+        final String k = _claimKey(c);
+        targetKeys.add(k);
+        final String u = _uploadedProofUrls[k] ?? '';
+        if (u.isNotEmpty) extraUrls.add(u);
+      }
+      if (extraUrls.isNotEmpty) {
+        await SupabaseService.batchDeleteProofImagesFromStorage(extraUrls);
+      }
+      await SupabaseService.batchDeleteRewardClaimRequests(targetClaims);
+
+      if (mounted) {
+        setState(() {
+          for (final k in targetKeys) {
+            _selectedProofKeys.remove(k);
+            _uploadedProofUrls.remove(k);
+            _uploadedProofBytes.remove(k);
+            _movedToPendingIds.remove(k);
+          }
+          _lastValidClaims.removeWhere((c) => targetKeys.contains(_claimKey(c)));
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '🗑️ Deleted ${targetClaims.length} reward request(s).',
+            ),
+            backgroundColor: const Color(0xFF00FF88),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isBatchDeletingProofs = false);
+      }
+    }
+  }
+
   Widget _buildProofBatchActionBar(List<Map<String, dynamic>> filtered) {
+    if (filtered.isEmpty) return const SizedBox.shrink();
+
     final List<Map<String, dynamic>> itemsWithProof =
         filtered.where(_hasProofImage).toList();
-    if (itemsWithProof.isEmpty) return const SizedBox.shrink();
-
-    final Set<String> proofKeys = itemsWithProof.map(_claimKey).toSet();
-    final List<Map<String, dynamic>> selectedItems = itemsWithProof
+    final Set<String> allKeys = filtered.map(_claimKey).toSet();
+    final List<Map<String, dynamic>> selectedItems = filtered
         .where((c) => _selectedProofKeys.contains(_claimKey(c)))
         .toList();
     final bool allSelected =
-        proofKeys.isNotEmpty && selectedItems.length == proofKeys.length;
+        allKeys.isNotEmpty && selectedItems.length == allKeys.length;
 
     return Container(
       margin: const EdgeInsets.only(top: 8),
@@ -1213,14 +1328,14 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
           Row(
             children: [
               const Icon(
-                Icons.photo_library_outlined,
-                size: 15,
+                Icons.playlist_remove_rounded,
+                size: 16,
                 color: Color(0xFFFF4655),
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Proof Images: ${itemsWithProof.length} available • ${selectedItems.length} selected',
+                  'Reward Requests: ${filtered.length} total (${itemsWithProof.length} with images) • ${selectedItems.length} selected',
                   style: TextStyle(
                     color: ThemeService.textPrimary,
                     fontWeight: FontWeight.w800,
@@ -1261,9 +1376,9 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                     : () {
                         setState(() {
                           if (allSelected) {
-                            _selectedProofKeys.removeAll(proofKeys);
+                            _selectedProofKeys.removeAll(allKeys);
                           } else {
-                            _selectedProofKeys.addAll(proofKeys);
+                            _selectedProofKeys.addAll(allKeys);
                           }
                         });
                       },
@@ -1276,7 +1391,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                 label: Text(
                   allSelected
                       ? 'Clear All'
-                      : 'Select All (${itemsWithProof.length})',
+                      : 'Select All (${filtered.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -1299,15 +1414,15 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                     ? null
                     : () {
                         setState(() {
-                          _selectedProofKeys.removeAll(proofKeys);
-                          for (final c in itemsWithProof.take(10)) {
+                          _selectedProofKeys.removeAll(allKeys);
+                          for (final c in filtered.take(10)) {
                             _selectedProofKeys.add(_claimKey(c));
                           }
                         });
                       },
                 icon: const Icon(Icons.filter_9_plus_rounded, size: 14),
                 label: Text(
-                  'Select 10 (${itemsWithProof.length < 10 ? itemsWithProof.length : 10})',
+                  'Select 10 (${filtered.length < 10 ? filtered.length : 10})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -1329,9 +1444,9 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                   ),
                   onPressed: _isBatchDeletingProofs
                       ? null
-                      : () => _confirmAndBatchDeleteProofImages(
+                      : () => _confirmAndBatchDeleteClaimRequests(
                             selectedItems,
-                            actionLabel: 'Delete Selected Proof Images',
+                            actionLabel: 'Delete Selected Requests',
                           ),
                   icon: const Icon(Icons.delete_outline_rounded, size: 14),
                   label: Text(
@@ -1356,19 +1471,47 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                 ),
                 onPressed: _isBatchDeletingProofs
                     ? null
-                    : () => _confirmAndBatchDeleteProofImages(
-                          itemsWithProof,
-                          actionLabel: 'Delete All Proof Images',
+                    : () => _confirmAndBatchDeleteClaimRequests(
+                          filtered,
+                          actionLabel: 'Delete All Listed Requests',
                         ),
                 icon: const Icon(Icons.delete_sweep_rounded, size: 14),
                 label: Text(
-                  'Delete All (${itemsWithProof.length})',
+                  'Delete All (${filtered.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
                   ),
                 ),
               ),
+              if (itemsWithProof.isNotEmpty)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFF8A00),
+                    side: const BorderSide(color: Color(0xFFFF8A00)),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _isBatchDeletingProofs
+                      ? null
+                      : () => _confirmAndBatchDeleteProofImages(
+                            itemsWithProof,
+                            actionLabel: 'Delete All Proof Images Only',
+                          ),
+                  icon: const Icon(Icons.hide_image_outlined, size: 14),
+                  label: Text(
+                    'Clear Images Only (${itemsWithProof.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
             ],
           ),
         ],
@@ -1392,8 +1535,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     final String proofUrl =
         _uploadedProofUrls[key] ?? (claim['proof_image_url'] ?? '').toString().trim();
     final Uint8List? proofBytes = _uploadedProofBytes[key];
-    final bool hasProof = proofUrl.isNotEmpty || proofBytes != null;
-    final bool isProofSelected = hasProof && _selectedProofKeys.contains(key);
+    final bool isProofSelected = _selectedProofKeys.contains(key);
 
     final DateTime? createdAt = DateTime.tryParse((claim['created_at'] ?? '').toString());
     final DateTime? deliveredAt = DateTime.tryParse((claim['delivered_at'] ?? '').toString());
@@ -1435,29 +1577,27 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (hasProof) ...[
-                    SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: Checkbox(
-                        value: isProofSelected,
-                        activeColor: const Color(0xFFFF4655),
-                        checkColor: Colors.white,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        visualDensity: VisualDensity.compact,
-                        onChanged: (val) {
-                          setState(() {
-                            if (val == true) {
-                              _selectedProofKeys.add(key);
-                            } else {
-                              _selectedProofKeys.remove(key);
-                            }
-                          });
-                        },
-                      ),
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: Checkbox(
+                      value: isProofSelected,
+                      activeColor: const Color(0xFFFF4655),
+                      checkColor: Colors.white,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                      onChanged: (val) {
+                        setState(() {
+                          if (val == true) {
+                            _selectedProofKeys.add(key);
+                          } else {
+                            _selectedProofKeys.remove(key);
+                          }
+                        });
+                      },
                     ),
-                    const SizedBox(width: 6),
-                  ],
+                  ),
+                  const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                     decoration: BoxDecoration(
@@ -1989,8 +2129,25 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                 ],
+                ElevatedButton.icon(
+                  onPressed: (isProcessing || isUploadingProof || _isBatchDeletingProofs)
+                      ? null
+                      : () => _confirmAndDeleteClaimRequest(claim),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF4655),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.delete_forever_rounded, size: 16),
+                  label: const Text(
+                    'Delete',
+                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   flex: 2,
                   child: ElevatedButton.icon(
@@ -2020,6 +2177,26 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                   ),
                 ),
               ],
+            ),
+          ] else ...[
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: (isProcessing || isUploadingProof || _isBatchDeletingProofs)
+                    ? null
+                    : () => _confirmAndDeleteClaimRequest(claim),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF4655),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                icon: const Icon(Icons.delete_forever_rounded, size: 16),
+                label: const Text(
+                  'Delete Request',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                ),
+              ),
             ),
           ],
         ],

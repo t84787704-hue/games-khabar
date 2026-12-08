@@ -20,6 +20,9 @@ class _AdminReportsTabState extends State<AdminReportsTab> {
   String _searchQuery = '';
   String _selectedStatusFilter = 'pending'; // 'pending', 'resolved', 'all'
   bool _isRefreshing = false;
+  final Set<String> _selectedReportIds = <String>{};
+  final Set<String> _deletedReportIds = <String>{};
+  bool _isBatchDeleting = false;
 
   @override
   void dispose() {
@@ -160,6 +163,7 @@ class _AdminReportsTabState extends State<AdminReportsTab> {
 
               final allDocs = (snapshot.data ?? [])
                   .where(SupabaseService.isRealModerationReport)
+                  .where((r) => !_deletedReportIds.contains((r['id'] ?? '').toString().trim()))
                   .toList();
               final filtered = allDocs.where((r) {
                 final status = (r['status'] ?? 'pending').toString().toLowerCase();
@@ -195,19 +199,26 @@ class _AdminReportsTabState extends State<AdminReportsTab> {
                 return _buildEmptyState(allDocs);
               }
 
-              return RefreshIndicator(
-                color: const Color(0xFF00FF88),
-                backgroundColor: ThemeService.card,
-                onRefresh: _refreshReports,
-                child: ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
-                  itemCount: filtered.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) {
-                    final data = filtered[index];
-                    return _buildReportCard(data);
-                  },
-                ),
+              return Column(
+                children: [
+                  _buildBatchActionBar(filtered),
+                  Expanded(
+                    child: RefreshIndicator(
+                      color: const Color(0xFF00FF88),
+                      backgroundColor: ThemeService.card,
+                      onRefresh: _refreshReports,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (context, index) {
+                          final data = filtered[index];
+                          return _buildReportCard(data);
+                        },
+                      ),
+                    ),
+                  ),
+                ],
               );
             },
           ),
@@ -374,6 +385,7 @@ class _AdminReportsTabState extends State<AdminReportsTab> {
 
     final isPending = status == 'pending';
     final isResolved = status == 'resolved';
+    final bool isSelected = _selectedReportIds.contains(reportId);
 
     final statusColor = isResolved
         ? const Color(0xFF00FF88)
@@ -385,16 +397,39 @@ class _AdminReportsTabState extends State<AdminReportsTab> {
         color: ThemeService.card,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isPending ? const Color(0xFFFF8A00).withOpacity(0.4) : ThemeService.border,
-          width: isPending ? 1.2 : 1.0,
+          color: isSelected
+              ? const Color(0xFFFF4655)
+              : (isPending ? const Color(0xFFFF8A00).withOpacity(0.4) : ThemeService.border),
+          width: isSelected ? 1.8 : (isPending ? 1.2 : 1.0),
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header Row: Type, Status, Date, Delete
+          // Header Row: Checkbox, Type, Status, Date, Delete
           Row(
             children: [
+              SizedBox(
+                width: 24,
+                height: 24,
+                child: Checkbox(
+                  value: isSelected,
+                  activeColor: const Color(0xFFFF4655),
+                  checkColor: Colors.white,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                  onChanged: (val) {
+                    setState(() {
+                      if (val == true) {
+                        _selectedReportIds.add(reportId);
+                      } else {
+                        _selectedReportIds.remove(reportId);
+                      }
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
@@ -436,13 +471,27 @@ class _AdminReportsTabState extends State<AdminReportsTab> {
                 formattedDate,
                 style: TextStyle(color: ThemeService.textSecondary, fontSize: 11),
               ),
-              const SizedBox(width: 4),
-              IconButton(
-                icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFFF4655), size: 18),
-                tooltip: 'Delete Report',
-                constraints: const BoxConstraints(),
-                padding: const EdgeInsets.all(4),
-                onPressed: () => _confirmDeleteReport(reportId),
+              const SizedBox(width: 6),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFFF4655),
+                  side: const BorderSide(color: Color(0xFFFF4655)),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+                ),
+                onPressed: _isBatchDeleting
+                    ? null
+                    : () => _confirmAndBatchDeleteReports(
+                          [data],
+                          actionLabel: 'Delete Report',
+                        ),
+                icon: const Icon(Icons.delete_forever_rounded, size: 13),
+                label: const Text(
+                  'Delete',
+                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900),
+                ),
               ),
             ],
           ),
@@ -617,36 +666,266 @@ class _AdminReportsTabState extends State<AdminReportsTab> {
     }
   }
 
-  Future<void> _confirmDeleteReport(String reportId) async {
-    final confirm = await showDialog<bool>(
+  Future<void> _confirmAndBatchDeleteReports(
+    List<Map<String, dynamic>> targetReports, {
+    required String actionLabel,
+  }) async {
+    if (targetReports.isEmpty || _isBatchDeleting) return;
+
+    final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: ThemeService.card,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        title: Text('Delete Report?', style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 16)),
-        content: Text('Are you sure you want to delete this report record permanently?', style: TextStyle(color: ThemeService.textSecondary, fontSize: 13)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.delete_forever_rounded, color: Color(0xFFFF4655), size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$actionLabel (${targetReports.length} Report(s))?',
+                style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.w900, fontSize: 15.5),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Permanently delete ${targetReports.length} report record(s) from Supabase?',
+          style: TextStyle(color: ThemeService.textSecondary, fontSize: 13),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: TextStyle(color: ThemeService.textSecondary))),
-          ElevatedButton(
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancel', style: TextStyle(color: ThemeService.textSecondary)),
+          ),
+          ElevatedButton.icon(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF4655), foregroundColor: Colors.white),
-            child: const Text('Delete'),
+            icon: const Icon(Icons.delete_forever_rounded, size: 16),
+            label: Text('Delete ${targetReports.length} Report(s)', style: const TextStyle(fontWeight: FontWeight.w900)),
           ),
         ],
       ),
     );
+    if (confirmed != true) return;
 
-    if (confirm != true) return;
-
-    final ok = await SupabaseService.deleteReport(reportId);
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(ok ? 'Report deleted successfully' : 'Failed to delete report'),
-          backgroundColor: ok ? const Color(0xFFFF4655) : const Color(0xFFFF4655),
-        ),
+    setState(() => _isBatchDeleting = true);
+    try {
+      final Set<String> reportIds = targetReports
+          .map((r) => (r['id'] ?? '').toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      if (reportIds.isNotEmpty) {
+        try {
+          await SupabaseService.client
+              .from('reports')
+              .delete()
+              .inFilter('id', reportIds.toList());
+        } catch (_) {
+          for (final rid in reportIds) {
+            try {
+              await SupabaseService.deleteReport(rid);
+            } catch (_) {}
+          }
+        }
+      }
+      SupabaseService.cachedReports.removeWhere(
+        (r) => reportIds.contains((r['id'] ?? '').toString().trim()),
       );
+
+      if (mounted) {
+        setState(() {
+          _deletedReportIds.addAll(reportIds);
+          _selectedReportIds.removeAll(reportIds);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('🗑️ Deleted ${targetReports.length} report(s).'),
+            backgroundColor: const Color(0xFF00FF88),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isBatchDeleting = false);
+      }
     }
+  }
+
+  Widget _buildBatchActionBar(List<Map<String, dynamic>> filtered) {
+    if (filtered.isEmpty) return const SizedBox.shrink();
+
+    final Set<String> allIds = filtered
+        .map((r) => (r['id'] ?? '').toString().trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final List<Map<String, dynamic>> selectedReports = filtered
+        .where((r) => _selectedReportIds.contains((r['id'] ?? '').toString().trim()))
+        .toList();
+    final bool allSelected =
+        allIds.isNotEmpty && selectedReports.length == allIds.length;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFF4655).withOpacity(0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: const Color(0xFFFF4655).withOpacity(0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.playlist_remove_rounded,
+                size: 16,
+                color: Color(0xFFFF4655),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Reports: ${filtered.length} total • ${selectedReports.length} selected',
+                  style: TextStyle(
+                    color: ThemeService.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+              if (_isBatchDeleting)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFFFF4655),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF00FF88),
+                  side: const BorderSide(color: Color(0xFF00FF88)),
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeleting
+                    ? null
+                    : () {
+                        setState(() {
+                          if (allSelected) {
+                            _selectedReportIds.removeAll(allIds);
+                          } else {
+                            _selectedReportIds.addAll(allIds);
+                          }
+                        });
+                      },
+                icon: Icon(
+                  allSelected ? Icons.deselect_rounded : Icons.select_all_rounded,
+                  size: 14,
+                ),
+                label: Text(
+                  allSelected ? 'Clear All' : 'Select All (${filtered.length})',
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11),
+                ),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF38BDF8),
+                  side: const BorderSide(color: Color(0xFF38BDF8)),
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeleting
+                    ? null
+                    : () {
+                        setState(() {
+                          _selectedReportIds.removeAll(allIds);
+                          for (final r in filtered.take(10)) {
+                            final String rid = (r['id'] ?? '').toString().trim();
+                            if (rid.isNotEmpty) _selectedReportIds.add(rid);
+                          }
+                        });
+                      },
+                icon: const Icon(Icons.filter_9_plus_rounded, size: 14),
+                label: Text(
+                  'Select 10 (${filtered.length < 10 ? filtered.length : 10})',
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11),
+                ),
+              ),
+              if (selectedReports.isNotEmpty)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF4655),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _isBatchDeleting
+                      ? null
+                      : () => _confirmAndBatchDeleteReports(
+                            selectedReports,
+                            actionLabel: 'Delete Selected Reports',
+                          ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                  label: Text(
+                    'Delete Selected (${selectedReports.length})',
+                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11),
+                  ),
+                ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                onPressed: _isBatchDeleting
+                    ? null
+                    : () => _confirmAndBatchDeleteReports(
+                          filtered,
+                          actionLabel: 'Delete All Listed Reports',
+                        ),
+                icon: const Icon(Icons.delete_sweep_rounded, size: 14),
+                label: Text(
+                  'Delete All (${filtered.length})',
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showCreateTestReportDialog() async {

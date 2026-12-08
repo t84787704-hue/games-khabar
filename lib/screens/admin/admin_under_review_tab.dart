@@ -590,7 +590,6 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     final String key = _claimKey(claim);
     if (key.isEmpty || _processingIds.contains(key)) return;
 
-    final String claimId = (claim['id'] ?? '').toString().trim();
     final String claimCode = (claim['claim_code'] ?? '#RW').toString().trim();
     final String playerUid = (claim['player_uid'] ?? '').toString().trim();
     final String playerIgn = (claim['player_ign'] ?? '').toString().trim();
@@ -598,8 +597,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         (claim['team_name'] ?? 'Winning Team').toString().trim();
     final String gameName =
         _formatGameName((claim['game_name'] ?? '').toString());
-    final String userId = (claim['user_id'] ?? '').toString().trim();
-    final String weekKey = (claim['week_key'] ?? '').toString().trim();
+    final String status = _normalizeClaimStatus(claim['status']).toUpperCase();
 
     final bool? confirmed = await showDialog<bool>(
       context: context,
@@ -619,7 +617,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'Delete Delivered Claim?',
+                'Delete Claim Request?',
                 style: TextStyle(
                   color: ThemeService.textPrimary,
                   fontWeight: FontWeight.w900,
@@ -634,7 +632,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Are you sure you want to permanently delete this delivered reward claim and remove its delivery proof image from storage?',
+              'Permanently delete this claim request and any attached proof image from Supabase Storage? (Permanent tournament claim locks remain intact so claimed rewards cannot be re-claimed.)',
               style: TextStyle(
                 color: ThemeService.textSecondary,
                 fontSize: 12.8,
@@ -654,7 +652,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Claim: $claimCode • $gameName',
+                    'Claim: $claimCode • $gameName ($status)',
                     style: const TextStyle(
                       color: Color(0xFFFFD700),
                       fontWeight: FontWeight.w900,
@@ -706,7 +704,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             onPressed: () => Navigator.pop(ctx, true),
             icon: const Icon(Icons.delete_forever_rounded, size: 17),
             label: const Text(
-              'Delete Permanently',
+              'Delete Request',
               style: TextStyle(fontWeight: FontWeight.w900),
             ),
           ),
@@ -721,56 +719,21 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     }
 
     try {
-      // 1. Record & reinforce permanent (tournament_id, user_id) claim lock FIRST
-      // so the user's delivered status is never lost or re-enabled for claiming.
-      if (userId.isNotEmpty &&
-          weekKey.toLowerCase().startsWith('tourn_') &&
-          !weekKey.toLowerCase().startsWith('tourn_proof_')) {
-        await SupabaseService.recordPermanentTournamentClaimLock(
-          userId: userId,
-          weekKey: weekKey,
-          gameName: (claim['game_name'] ?? '').toString().trim(),
-          claimCode: claimCode,
-          teamId: (claim['team_id'] ?? '').toString().trim(),
-          teamName: teamName,
-          playerUid: playerUid,
-          playerIgn: playerIgn,
-          rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
-          shareAmountPkr: (claim['share_amount_pkr'] as num?)?.toInt(),
-          status: 'delivered',
-          deliveredAt: (claim['delivered_at'] ??
-                  DateTime.now().toUtc().toIso8601String())
-              .toString(),
-        );
-      }
-
-      // 2. Clean up delivery proof image from Supabase Storage and null out image URL fields ONLY
-      // while preserving status = 'delivered' in public.reward_claims!
       await _deleteProofFilesFromStorage(claim, key);
-      await SupabaseService.deleteClaimProofImageOnly({
-        ...claim,
-        'status': 'delivered',
-      });
-
-      final Map<String, dynamic> preservedDeliveredClaim = {
-        ...claim,
-        'status': 'delivered',
-        'proof_image_url': null,
-        'delivery_proof_url': null,
-        'proof_url': null,
-      };
-      SupabaseService.upsertCachedRewardClaim(preservedDeliveredClaim);
+      await SupabaseService.deleteRewardClaimRequest(claim);
 
       if (mounted) {
         setState(() {
+          _deletedClaimKeys.add(key);
+          _selectedClaimProofKeys.remove(key);
           _uploadedProofUrls.remove(key);
           _uploadedProofBytes.remove(key);
-          _upsertLocalClaim(preservedDeliveredClaim);
+          _lastValidClaims.removeWhere((c) => _claimKey(c) == key);
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '🗑️ Delivery proof image removed for $claimCode (Delivered status & permanent claim lock preserved).',
+              '🗑️ Claim request $claimCode deleted (permanent tournament claim lock preserved).',
             ),
             backgroundColor: const Color(0xFF00FF88),
             behavior: SnackBarBehavior.floating,
@@ -781,7 +744,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to clean up claim proof: $e'),
+            content: Text('Failed to delete claim request: $e'),
             backgroundColor: const Color(0xFFFF4655),
             behavior: SnackBarBehavior.floating,
           ),
@@ -2304,7 +2267,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '$actionLabel (${targetTournaments.length} Images)?',
+                '$actionLabel (${targetTournaments.length} Request(s))?',
                 style: TextStyle(
                   color: ThemeService.textPrimary,
                   fontWeight: FontWeight.w900,
@@ -2315,7 +2278,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           ],
         ),
         content: Text(
-          'Permanently delete ${targetTournaments.length} tournament win proof image(s) from Supabase Storage in batch?',
+          'Permanently delete ${targetTournaments.length} tournament win proof request(s) and remove any attached proof images from Supabase Storage?',
           style: TextStyle(
             color: ThemeService.textSecondary,
             fontSize: 12.8,
@@ -2335,7 +2298,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             onPressed: () => Navigator.pop(ctx, true),
             icon: const Icon(Icons.delete_forever_rounded, size: 16),
             label: Text(
-              'Delete ${targetTournaments.length} Image(s)',
+              'Delete ${targetTournaments.length} Request(s)',
               style: const TextStyle(fontWeight: FontWeight.w900),
             ),
           ),
@@ -2346,7 +2309,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
 
     setState(() => _isBatchDeletingWinProofs = true);
     try {
-      await SupabaseService.batchDeleteTournamentWinProofImagesOnly(
+      await SupabaseService.batchDeleteTournamentWinProofRequests(
         targetTournaments,
       );
       if (mounted) {
@@ -2362,6 +2325,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   'proof_url': null,
                   'win_proof_url': null,
                   'proof_image_url': null,
+                  'proof_status': 'none',
                 };
               }
             }
@@ -2373,7 +2337,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '🗑️ Deleted ${targetTournaments.length} win proof image(s) from Supabase Storage.',
+              '🗑️ Deleted ${targetTournaments.length} win proof request(s) and cleaned up storage.',
             ),
             backgroundColor: const Color(0xFF00FF88),
             behavior: SnackBarBehavior.floating,
@@ -2383,6 +2347,111 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     } finally {
       if (mounted) {
         setState(() => _isBatchDeletingWinProofs = false);
+      }
+    }
+  }
+
+  Future<void> _confirmAndBatchDeleteClaimRequests(
+    List<Map<String, dynamic>> targetClaims, {
+    required String actionLabel,
+  }) async {
+    if (targetClaims.isEmpty || _isBatchDeletingClaimProofs) return;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFFF4655), width: 1.3),
+        ),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.delete_sweep_rounded,
+              color: Color(0xFFFF4655),
+              size: 22,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$actionLabel (${targetClaims.length} Request(s))?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Permanently delete ${targetClaims.length} claim request(s) and remove any attached proof images from Supabase Storage? Permanent tournament claim locks remain intact so claimed rewards cannot be re-claimed.',
+          style: TextStyle(
+            color: ThemeService.textSecondary,
+            fontSize: 12.8,
+            height: 1.35,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 16),
+            label: Text(
+              'Delete ${targetClaims.length} Request(s)',
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _isBatchDeletingClaimProofs = true);
+    try {
+      final Set<String> extraUrls = <String>{};
+      for (final c in targetClaims) {
+        final String k = _claimKey(c);
+        final String u = _uploadedProofUrls[k] ?? '';
+        if (u.isNotEmpty) extraUrls.add(u);
+      }
+      if (extraUrls.isNotEmpty) {
+        await SupabaseService.batchDeleteProofImagesFromStorage(extraUrls);
+      }
+      await SupabaseService.batchDeleteRewardClaimRequests(targetClaims);
+
+      if (mounted) {
+        setState(() {
+          for (final c in targetClaims) {
+            final String k = _claimKey(c);
+            _deletedClaimKeys.add(k);
+            _selectedClaimProofKeys.remove(k);
+            _uploadedProofUrls.remove(k);
+            _uploadedProofBytes.remove(k);
+            _lastValidClaims.removeWhere((item) => _claimKey(item) == k);
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '🗑️ Deleted ${targetClaims.length} claim request(s) (permanent tournament claim locks preserved).',
+            ),
+            backgroundColor: const Color(0xFF00FF88),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isBatchDeletingClaimProofs = false);
       }
     }
   }
@@ -2522,21 +2591,18 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   Widget _buildTournamentWinProofBatchBar(
     List<Map<String, dynamic>> pendingTournaments,
   ) {
-    final List<Map<String, dynamic>> itemsWithProof = pendingTournaments
-        .where((t) => _extractProofImageUrl(t).isNotEmpty)
-        .toList();
-    if (itemsWithProof.isEmpty) return const SizedBox.shrink();
+    if (pendingTournaments.isEmpty) return const SizedBox.shrink();
 
-    final Set<String> proofIds = itemsWithProof
+    final Set<String> allIds = pendingTournaments
         .map((t) => (t['id'] ?? '').toString().trim())
         .where((id) => id.isNotEmpty)
         .toSet();
-    final List<Map<String, dynamic>> selectedItems = itemsWithProof
+    final List<Map<String, dynamic>> selectedItems = pendingTournaments
         .where((t) => _selectedWinProofTournamentIds
             .contains((t['id'] ?? '').toString().trim()))
         .toList();
     final bool allSelected =
-        proofIds.isNotEmpty && selectedItems.length == proofIds.length;
+        allIds.isNotEmpty && selectedItems.length == allIds.length;
 
     return Container(
       margin: const EdgeInsets.only(top: 8),
@@ -2554,14 +2620,14 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           Row(
             children: [
               const Icon(
-                Icons.photo_library_outlined,
-                size: 15,
+                Icons.playlist_remove_rounded,
+                size: 16,
                 color: Color(0xFFFF4655),
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Win Proof Images: ${itemsWithProof.length} available • ${selectedItems.length} selected',
+                  'Win Proof Requests: ${pendingTournaments.length} total • ${selectedItems.length} selected',
                   style: TextStyle(
                     color: ThemeService.textPrimary,
                     fontWeight: FontWeight.w800,
@@ -2602,9 +2668,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     : () {
                         setState(() {
                           if (allSelected) {
-                            _selectedWinProofTournamentIds.removeAll(proofIds);
+                            _selectedWinProofTournamentIds.removeAll(allIds);
                           } else {
-                            _selectedWinProofTournamentIds.addAll(proofIds);
+                            _selectedWinProofTournamentIds.addAll(allIds);
                           }
                         });
                       },
@@ -2617,7 +2683,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                 label: Text(
                   allSelected
                       ? 'Clear All'
-                      : 'Select All (${itemsWithProof.length})',
+                      : 'Select All (${pendingTournaments.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -2640,8 +2706,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     ? null
                     : () {
                         setState(() {
-                          _selectedWinProofTournamentIds.removeAll(proofIds);
-                          for (final t in itemsWithProof.take(10)) {
+                          _selectedWinProofTournamentIds.removeAll(allIds);
+                          for (final t in pendingTournaments.take(10)) {
                             final String tid =
                                 (t['id'] ?? '').toString().trim();
                             if (tid.isNotEmpty) {
@@ -2652,7 +2718,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                       },
                 icon: const Icon(Icons.filter_9_plus_rounded, size: 14),
                 label: Text(
-                  'Select 10 (${itemsWithProof.length < 10 ? itemsWithProof.length : 10})',
+                  'Select 10 (${pendingTournaments.length < 10 ? pendingTournaments.length : 10})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -2676,7 +2742,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                       ? null
                       : () => _confirmAndBatchDeleteWinProofs(
                             selectedItems,
-                            actionLabel: 'Delete Selected Win Proofs',
+                            actionLabel: 'Delete Selected Requests',
                           ),
                   icon: const Icon(Icons.delete_outline_rounded, size: 14),
                   label: Text(
@@ -2702,12 +2768,12 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                 onPressed: _isBatchDeletingWinProofs
                     ? null
                     : () => _confirmAndBatchDeleteWinProofs(
-                          itemsWithProof,
-                          actionLabel: 'Delete All Win Proofs',
+                          pendingTournaments,
+                          actionLabel: 'Delete All Win Proof Requests',
                         ),
                 icon: const Icon(Icons.delete_sweep_rounded, size: 14),
                 label: Text(
-                  'Delete All (${itemsWithProof.length})',
+                  'Delete All (${pendingTournaments.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -2722,16 +2788,16 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   }
 
   Widget _buildClaimProofBatchBar(List<Map<String, dynamic>> filteredClaims) {
+    if (filteredClaims.isEmpty) return const SizedBox.shrink();
+
     final List<Map<String, dynamic>> itemsWithProof =
         filteredClaims.where(_hasClaimAnyProof).toList();
-    if (itemsWithProof.isEmpty) return const SizedBox.shrink();
-
-    final Set<String> proofKeys = itemsWithProof.map(_claimKey).toSet();
-    final List<Map<String, dynamic>> selectedItems = itemsWithProof
+    final Set<String> allKeys = filteredClaims.map(_claimKey).toSet();
+    final List<Map<String, dynamic>> selectedItems = filteredClaims
         .where((c) => _selectedClaimProofKeys.contains(_claimKey(c)))
         .toList();
     final bool allSelected =
-        proofKeys.isNotEmpty && selectedItems.length == proofKeys.length;
+        allKeys.isNotEmpty && selectedItems.length == allKeys.length;
 
     return Container(
       margin: const EdgeInsets.only(top: 10),
@@ -2749,14 +2815,14 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           Row(
             children: [
               const Icon(
-                Icons.photo_library_outlined,
-                size: 15,
+                Icons.playlist_remove_rounded,
+                size: 16,
                 color: Color(0xFFFF4655),
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Claim Proof Images: ${itemsWithProof.length} available • ${selectedItems.length} selected',
+                  'Claim Requests: ${filteredClaims.length} total (${itemsWithProof.length} with images) • ${selectedItems.length} selected',
                   style: TextStyle(
                     color: ThemeService.textPrimary,
                     fontWeight: FontWeight.w800,
@@ -2797,9 +2863,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     : () {
                         setState(() {
                           if (allSelected) {
-                            _selectedClaimProofKeys.removeAll(proofKeys);
+                            _selectedClaimProofKeys.removeAll(allKeys);
                           } else {
-                            _selectedClaimProofKeys.addAll(proofKeys);
+                            _selectedClaimProofKeys.addAll(allKeys);
                           }
                         });
                       },
@@ -2812,7 +2878,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                 label: Text(
                   allSelected
                       ? 'Clear All'
-                      : 'Select All (${itemsWithProof.length})',
+                      : 'Select All (${filteredClaims.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -2835,15 +2901,15 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     ? null
                     : () {
                         setState(() {
-                          _selectedClaimProofKeys.removeAll(proofKeys);
-                          for (final c in itemsWithProof.take(10)) {
+                          _selectedClaimProofKeys.removeAll(allKeys);
+                          for (final c in filteredClaims.take(10)) {
                             _selectedClaimProofKeys.add(_claimKey(c));
                           }
                         });
                       },
                 icon: const Icon(Icons.filter_9_plus_rounded, size: 14),
                 label: Text(
-                  'Select 10 (${itemsWithProof.length < 10 ? itemsWithProof.length : 10})',
+                  'Select 10 (${filteredClaims.length < 10 ? filteredClaims.length : 10})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
@@ -2865,9 +2931,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   ),
                   onPressed: _isBatchDeletingClaimProofs
                       ? null
-                      : () => _confirmAndBatchDeleteClaimProofs(
+                      : () => _confirmAndBatchDeleteClaimRequests(
                             selectedItems,
-                            actionLabel: 'Delete Selected Proof Images',
+                            actionLabel: 'Delete Selected Requests',
                           ),
                   icon: const Icon(Icons.delete_outline_rounded, size: 14),
                   label: Text(
@@ -2892,19 +2958,47 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                 ),
                 onPressed: _isBatchDeletingClaimProofs
                     ? null
-                    : () => _confirmAndBatchDeleteClaimProofs(
-                          itemsWithProof,
-                          actionLabel: 'Delete All Proof Images',
+                    : () => _confirmAndBatchDeleteClaimRequests(
+                          filteredClaims,
+                          actionLabel: 'Delete All Listed Requests',
                         ),
                 icon: const Icon(Icons.delete_sweep_rounded, size: 14),
                 label: Text(
-                  'Delete All (${itemsWithProof.length})',
+                  'Delete All (${filteredClaims.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 11,
                   ),
                 ),
               ),
+              if (itemsWithProof.isNotEmpty)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFF8A00),
+                    side: const BorderSide(color: Color(0xFFFF8A00)),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _isBatchDeletingClaimProofs
+                      ? null
+                      : () => _confirmAndBatchDeleteClaimProofs(
+                            itemsWithProof,
+                            actionLabel: 'Delete All Proof Images Only',
+                          ),
+                  icon: const Icon(Icons.hide_image_outlined, size: 14),
+                  label: Text(
+                    'Clear Images Only (${itemsWithProof.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
             ],
           ),
         ],
@@ -2962,9 +3056,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             .trim();
     final String proofUrl = _extractProofImageUrl(t);
     final bool isBusy = _processingIds.contains('tourn_$id');
-    final bool hasProof = proofUrl.isNotEmpty && id.isNotEmpty;
     final bool isProofSelected =
-        hasProof && _selectedWinProofTournamentIds.contains(id);
+        id.isNotEmpty && _selectedWinProofTournamentIds.contains(id);
 
     final DateTime? submittedAt = DateTime.tryParse(
       (t['submitted_at'] ?? t['updated_at'] ?? t['created_at'] ?? '').toString(),
@@ -2992,7 +3085,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (hasProof) ...[
+              if (id.isNotEmpty) ...[
                 Padding(
                   padding: const EdgeInsets.only(top: 6, right: 8),
                   child: SizedBox(
@@ -3267,7 +3360,32 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: isBusy
+                    ? null
+                    : () => _confirmAndBatchDeleteWinProofs(
+                          [t],
+                          actionLabel: 'Delete Win Proof Request',
+                        ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF4655),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                icon: const Icon(Icons.delete_forever_rounded, size: 16),
+                label: const Text(
+                  'Delete',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                ),
+              ),
+              const SizedBox(width: 8),
               Expanded(
                 child: ElevatedButton.icon(
                   onPressed: isBusy
@@ -3331,10 +3449,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     final bool isRejected = status == 'rejected';
     final bool isProcessing = _processingIds.contains(key);
     final bool isUploadingProof = _uploadingProofIds.contains(key);
-    final bool hasProof =
-        proofUrl.isNotEmpty || proofBytes != null || userWinProofUrl.isNotEmpty;
-    final bool isProofSelected =
-        hasProof && _selectedClaimProofKeys.contains(key);
+    final bool isProofSelected = _selectedClaimProofKeys.contains(key);
 
     final Color statusColor = isDelivered
         ? const Color(0xFF00FF88)
@@ -3358,29 +3473,27 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         children: [
           Row(
             children: [
-              if (hasProof) ...[
-                SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: Checkbox(
-                    value: isProofSelected,
-                    activeColor: const Color(0xFFFF4655),
-                    checkColor: Colors.white,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    visualDensity: VisualDensity.compact,
-                    onChanged: (val) {
-                      setState(() {
-                        if (val == true) {
-                          _selectedClaimProofKeys.add(key);
-                        } else {
-                          _selectedClaimProofKeys.remove(key);
-                        }
-                      });
-                    },
-                  ),
+              SizedBox(
+                width: 24,
+                height: 24,
+                child: Checkbox(
+                  value: isProofSelected,
+                  activeColor: const Color(0xFFFF4655),
+                  checkColor: Colors.white,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                  onChanged: (val) {
+                    setState(() {
+                      if (val == true) {
+                        _selectedClaimProofKeys.add(key);
+                      } else {
+                        _selectedClaimProofKeys.remove(key);
+                      }
+                    });
+                  },
                 ),
-                const SizedBox(width: 6),
-              ],
+              ),
+              const SizedBox(width: 6),
               InkWell(
                 onTap: () => _copyToClipboard(claimCode, 'Claim Code'),
                 borderRadius: BorderRadius.circular(8),
@@ -3801,42 +3914,40 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   ),
                 ),
               ),
-              if (isDelivered) ...[
-                const SizedBox(width: 8),
-                ElevatedButton.icon(
-                  onPressed: isProcessing
-                      ? null
-                      : () => _confirmAndDeleteDeliveredClaim(claim),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFF4655),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 9,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
-                    ),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: isProcessing
+                    ? null
+                    : () => _confirmAndDeleteDeliveredClaim(claim),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF4655),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
                   ),
-                  icon: isProcessing
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.delete_forever_rounded, size: 16),
-                  label: const Text(
-                    'Delete',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 11.5,
-                    ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
                   ),
                 ),
-              ],
+                icon: isProcessing
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.delete_forever_rounded, size: 16),
+                label: const Text(
+                  'Delete',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
               if (!isDelivered) ...[
                 const SizedBox(width: 8),
                 Expanded(

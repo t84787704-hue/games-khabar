@@ -3849,4 +3849,253 @@ class SupabaseService {
       unawaited(deleteClaimProofImageOnly(claim));
     }
   }
+
+  /// Deletes a single reward claim request (with or without an image), cleans up any attached proof image
+  /// from Supabase Storage, and ALWAYS records/preserves the permanent tournament claim lock first so
+  /// claimed/delivered tournament rewards can never be re-claimed.
+  static Future<void> deleteRewardClaimRequest(
+    Map<String, dynamic> claim,
+  ) async {
+    await batchDeleteRewardClaimRequests([claim]);
+  }
+
+  /// Batch deletes multiple reward claim requests (with or without attached images), removes any storage
+  /// files in grouped batches, and ALWAYS records/preserves the permanent per-user per-tournament claim lock
+  /// before deleting from `reward_claims`.
+  static Future<int> batchDeleteRewardClaimRequests(
+    List<Map<String, dynamic>> claims,
+  ) async {
+    if (claims.isEmpty) return 0;
+
+    final Set<String> candidateUrls = <String>{};
+    final Set<String> claimIds = <String>{};
+    final Set<String> claimCodes = <String>{};
+    final Set<String> matchCompositeKeys = <String>{};
+
+    for (final claim in claims) {
+      final String cWk = (claim['week_key'] ?? '').toString().trim();
+      final String cUid = (claim['user_id'] ?? '').toString().trim();
+      final String cStatus =
+          (claim['status'] ?? 'pending').toString().trim().toLowerCase();
+
+      // CRITICAL: Record permanent tournament claim lock BEFORE deleting the claim record
+      if (cUid.isNotEmpty &&
+          cWk.toLowerCase().startsWith('tourn_') &&
+          !cWk.toLowerCase().startsWith('tourn_proof_') &&
+          cStatus != 'unclaimed' &&
+          cStatus != 'rejected') {
+        await recordPermanentTournamentClaimLock(
+          userId: cUid,
+          weekKey: cWk,
+          gameName: (claim['game_name'] ?? '').toString().trim(),
+          claimCode: (claim['claim_code'] ?? '').toString().trim(),
+          teamId: (claim['team_id'] ?? '').toString().trim(),
+          teamName: (claim['team_name'] ?? '').toString().trim(),
+          playerUid: (claim['player_uid'] ?? '').toString().trim(),
+          playerIgn: (claim['player_ign'] ?? '').toString().trim(),
+          rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
+          shareAmountPkr: (claim['share_amount_pkr'] as num?)?.toInt(),
+          status: (cStatus == 'delivered' || cStatus == 'completed')
+              ? 'delivered'
+              : 'claimed',
+          deliveredAt: (claim['delivered_at'] ?? '').toString().trim(),
+        );
+      }
+
+      for (final k in const [
+        'proof_image_url',
+        'delivery_proof_url',
+        'proof_url',
+        'win_proof_url',
+        'image_url',
+        'screenshot_url',
+      ]) {
+        final v = (claim[k] ?? '').toString().trim();
+        if (v.isNotEmpty && v.toLowerCase() != 'null') {
+          candidateUrls.add(v);
+        }
+      }
+      final extracted = extractProofImageUrlFromRow(claim);
+      if (extracted.isNotEmpty) {
+        candidateUrls.add(extracted);
+      }
+
+      final String claimId = (claim['id'] ?? '').toString().trim();
+      final String claimCode = (claim['claim_code'] ?? '').toString().trim();
+      if (claimId.isNotEmpty) claimIds.add(claimId);
+      if (claimCode.isNotEmpty) claimCodes.add(claimCode);
+      if (cUid.isNotEmpty && cWk.isNotEmpty) {
+        matchCompositeKeys.add('${cUid.toLowerCase()}|${cWk.toLowerCase()}');
+      }
+    }
+
+    if (candidateUrls.isNotEmpty) {
+      await batchDeleteProofImagesFromStorage(candidateUrls);
+    }
+
+    if (claimIds.isNotEmpty) {
+      try {
+        await client
+            .from('reward_claims')
+            .delete()
+            .inFilter('id', claimIds.toList());
+      } catch (_) {
+        for (final id in claimIds) {
+          try {
+            await client.from('reward_claims').delete().eq('id', id);
+          } catch (_) {}
+        }
+      }
+    }
+
+    if (claimCodes.isNotEmpty) {
+      try {
+        await client
+            .from('reward_claims')
+            .delete()
+            .inFilter('claim_code', claimCodes.toList());
+      } catch (_) {
+        for (final code in claimCodes) {
+          try {
+            await client
+                .from('reward_claims')
+                .delete()
+                .eq('claim_code', code);
+          } catch (_) {}
+        }
+      }
+    }
+
+    _cachedRewardClaims.removeWhere((c) {
+      final String id = (c['id'] ?? '').toString().trim();
+      final String code = (c['claim_code'] ?? '').toString().trim();
+      final String uid = (c['user_id'] ?? '').toString().trim().toLowerCase();
+      final String wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+      if (id.isNotEmpty && claimIds.contains(id)) return true;
+      if (code.isNotEmpty && claimCodes.contains(code)) return true;
+      if (uid.isNotEmpty &&
+          wk.isNotEmpty &&
+          matchCompositeKeys.contains('$uid|$wk')) {
+        return true;
+      }
+      return false;
+    });
+
+    unawaited(_savePersistentTournClaims());
+    if (!_rewardClaimsUpdateController.isClosed) {
+      _rewardClaimsUpdateController.add(_cachedRewardClaims);
+    }
+
+    return claims.length;
+  }
+
+  /// Deletes a single tournament win proof request (with or without an image), cleans up any proof image
+  /// from Supabase Storage, resets `proof_status` to `'none'`, and removes its `tourn_proof_<tid>` entry.
+  static Future<void> deleteTournamentWinProofRequest(
+    Map<String, dynamic> tournament,
+  ) async {
+    await batchDeleteTournamentWinProofRequests([tournament]);
+  }
+
+  /// Batch deletes tournament win proof requests (with or without attached images), removes storage files,
+  /// resets `proof_status` to `'none'`, and deletes `tourn_proof_<tid>` rows from `reward_claims`.
+  static Future<int> batchDeleteTournamentWinProofRequests(
+    List<Map<String, dynamic>> tournaments,
+  ) async {
+    if (tournaments.isEmpty) return 0;
+
+    final Set<String> candidateUrls = <String>{};
+    final Set<String> tournamentIds = <String>{};
+    final Set<String> proofWeekKeys = <String>{};
+
+    for (final tournament in tournaments) {
+      final String tournamentId = (tournament['id'] ?? '').toString().trim();
+      final directUrl = extractProofImageUrlFromRow(tournament);
+      if (directUrl.isNotEmpty) {
+        candidateUrls.add(directUrl);
+      }
+      if (tournamentId.isNotEmpty) {
+        tournamentIds.add(tournamentId);
+        final String wk = 'tourn_proof_$tournamentId';
+        proofWeekKeys.add(wk);
+        final String proofWkLower = wk.toLowerCase();
+        for (final c in _cachedRewardClaims) {
+          if ((c['week_key'] ?? '').toString().trim().toLowerCase() ==
+              proofWkLower) {
+            final cUrl = extractProofImageUrlFromRow(c);
+            if (cUrl.isNotEmpty) candidateUrls.add(cUrl);
+          }
+        }
+      }
+    }
+
+    if (candidateUrls.isNotEmpty) {
+      await batchDeleteProofImagesFromStorage(candidateUrls);
+    }
+
+    if (tournamentIds.isNotEmpty) {
+      try {
+        await client
+            .from('tournaments')
+            .update({'proof_url': null, 'proof_status': 'none'})
+            .inFilter('id', tournamentIds.toList());
+      } catch (_) {
+        try {
+          await client
+              .from('tournaments')
+              .update({'proof_url': null})
+              .inFilter('id', tournamentIds.toList());
+        } catch (_) {}
+      }
+
+      try {
+        await client
+            .from('tournament_registrations')
+            .update({'proof_url': null, 'proof_status': 'none'})
+            .inFilter('tournament_id', tournamentIds.toList());
+      } catch (_) {
+        try {
+          await client
+              .from('tournament_registrations')
+              .update({'proof_url': null})
+              .inFilter('tournament_id', tournamentIds.toList());
+        } catch (_) {}
+      }
+
+      try {
+        await client
+            .from('reward_claims')
+            .delete()
+            .inFilter('week_key', proofWeekKeys.toList());
+      } catch (_) {}
+    }
+
+    for (int i = 0; i < _cachedTournaments.length; i++) {
+      final String tid = (_cachedTournaments[i]['id'] ?? '').toString().trim();
+      if (tournamentIds.contains(tid)) {
+        _cachedTournaments[i] = {
+          ..._cachedTournaments[i],
+          'proof_url': null,
+          'win_proof_url': null,
+          'proof_image_url': null,
+          'proof_status': 'none',
+        };
+      }
+    }
+
+    final Set<String> lowerProofKeys =
+        proofWeekKeys.map((e) => e.toLowerCase()).toSet();
+    _cachedRewardClaims.removeWhere((c) {
+      final String wk =
+          (c['week_key'] ?? '').toString().trim().toLowerCase();
+      return lowerProofKeys.contains(wk);
+    });
+
+    unawaited(_savePersistentTournClaims());
+    if (!_rewardClaimsUpdateController.isClosed) {
+      _rewardClaimsUpdateController.add(_cachedRewardClaims);
+    }
+
+    return tournaments.length;
+  }
 }
