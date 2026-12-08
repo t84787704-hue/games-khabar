@@ -7146,10 +7146,18 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     ? 'tourn_${SupabaseService.toUuid(resolvedTeam.id)}_w$effectiveWinQuota'
                     : 'tourn_win';
 
-            // Check if the team has more tournament wins (`effectiveWinQuota`) than this specific member has redeemed (`redeemedBaseKeys.length`)
+            // Check if the team has an unredeemed tournament win ONLY when this member has zero redeemed/locked tournament claims
+            final bool hasAnyRedeemedOrLockedTourn =
+                redeemedBaseKeys.isNotEmpty ||
+                submittedTourn != null ||
+                SupabaseService.isTournamentClaimLockedForUser(
+                  userId: cleanUid,
+                  gameName: normalizedKey,
+                );
             final bool hasUnredeemedTeamWinCount = resolvedTeam != null &&
                 effectiveMatchesGame &&
                 (gWins > 0 || gPts >= 25) &&
+                !hasAnyRedeemedOrLockedTourn &&
                 redeemedBaseKeys.length < effectiveWinQuota &&
                 !redeemedBaseKeys.contains(defaultTournWk.toLowerCase());
 
@@ -7175,7 +7183,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   weekKey: targetBaseTournWeekKey,
                   gameName: normalizedKey,
                 ) ||
-                redeemedBaseKeys.length >= effectiveWinQuota;
+                redeemedBaseKeys.length >= effectiveWinQuota ||
+                (unclaimedTourn == null &&
+                    unclaimedTeamTournBaseKey == null &&
+                    hasAnyRedeemedOrLockedTourn);
 
             final bool hasUnclaimedTournamentForMe = !hasPermanentLockForTarget &&
                 !sessionClaimed &&

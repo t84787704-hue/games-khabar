@@ -3587,14 +3587,19 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           }
                         }
 
-                        // Check unclaimed tournament win first
+                        // Check unclaimed tournament win first (only if not permanently locked)
                         for (final c in memberTournClaims) {
                           if (TeamService.isUnclaimedRewardClaim(c)) {
                             final cWeek = (c['week_key'] ?? '').toString().trim();
-                            final baseW = cWeek.contains('_r')
-                                ? cWeek.split('_r').first.trim()
-                                : cWeek;
-                            if (!redeemedTournKeys.contains(baseW) &&
+                            final baseW = TeamService.normalizeBaseTournamentWeekKey(cWeek);
+                            final bool lockedForWk =
+                                SupabaseService.isTournamentClaimLockedForUser(
+                                  userId: cleanM,
+                                  weekKey: baseW,
+                                  gameName: normalizedTeamGameKey,
+                                );
+                            if (!lockedForWk &&
+                                !redeemedTournKeys.contains(baseW) &&
                                 !redeemedTournKeys.contains(cWeek)) {
                               return c;
                             }
@@ -3605,6 +3610,28 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           if (TeamService.isRedeemedOrSubmittedClaim(c)) {
                             return c;
                           }
+                        }
+                        // Fallback to permanent tournament claim lock if reward_claims or tournament row was deleted
+                        final Map<String, dynamic>? permanentLock =
+                            SupabaseService.getPermanentTournamentClaimLock(
+                              userId: cleanM,
+                              gameName: normalizedTeamGameKey,
+                            );
+                        if (permanentLock != null) {
+                          return <String, dynamic>{
+                            'claim_code': permanentLock['claim_code'] ?? '#TRW-LOCKED',
+                            'user_id': cleanM,
+                            'team_id': permanentLock['team_id'] ?? team.id,
+                            'team_name': permanentLock['team_name'] ?? '${team.name} [${team.tag}]',
+                            'week_key': permanentLock['week_key'] ?? 'tourn_${team.id}',
+                            'game_name': normalizedTeamGameKey,
+                            'player_uid': permanentLock['player_uid'] ?? 'N/A',
+                            'player_ign': permanentLock['player_ign'] ?? '',
+                            'reward_label': permanentLock['reward_label'] ?? '$primaryRewardAmount • 1,500 PKR Scale',
+                            'share_amount_pkr': permanentLock['share_amount_pkr'] ?? 375,
+                            'status': permanentLock['status'] ?? 'delivered',
+                            'delivered_at': permanentLock['delivered_at'],
+                          };
                         }
                         return null;
                       }
@@ -3643,18 +3670,41 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       // Tournament Win Reward state for current viewer (computed before Tab 0 so it can be shown persistently)
                       final Map<String, dynamic>? viewerTournamentClaim =
                           isViewerTeamMember ? findMemberTournamentClaim(viewerUid) : null;
+                      final Map<String, dynamic>? viewerPermanentTournLock =
+                          isViewerTeamMember
+                              ? SupabaseService.getPermanentTournamentClaimLock(
+                                  userId: viewerUid,
+                                  gameName: normalizedTeamGameKey,
+                                )
+                              : null;
+                      final bool hasViewerPermanentTournLock =
+                          viewerPermanentTournLock != null ||
+                          (isViewerTeamMember &&
+                              SupabaseService.isTournamentClaimLockedForUser(
+                                userId: viewerUid,
+                                gameName: normalizedTeamGameKey,
+                              ));
                       final bool hasViewerUnclaimedTournamentWin =
+                          !hasViewerPermanentTournLock &&
                           TeamService.isUnclaimedRewardClaim(viewerTournamentClaim);
                       final bool hasViewerClaimedTournamentWin =
+                          hasViewerPermanentTournLock ||
                           TeamService.isRedeemedOrSubmittedClaim(viewerTournamentClaim);
                       final bool isViewerTournamentWinDelivered =
                           (viewerTournamentClaim?['status'] ?? '')
                                   .toString()
                                   .trim()
                                   .toLowerCase() ==
+                              'delivered' ||
+                          (viewerPermanentTournLock?['status'] ?? '')
+                                  .toString()
+                                  .trim()
+                                  .toLowerCase() ==
                               'delivered';
                       final String viewerTournWeekKey =
-                          (viewerTournamentClaim?['week_key'] ?? 'tourn_${team.id}')
+                          (viewerTournamentClaim?['week_key'] ??
+                                  viewerPermanentTournLock?['week_key'] ??
+                                  'tourn_${team.id}')
                               .toString()
                               .trim();
                       final bool hasSessionClaimedTourn = isViewerTeamMember &&
@@ -3664,7 +3714,9 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             weekKeys: [viewerTournWeekKey],
                           );
                       final bool effectiveViewerClaimedTournament =
-                          hasViewerClaimedTournamentWin || hasSessionClaimedTourn;
+                          hasViewerClaimedTournamentWin ||
+                          hasSessionClaimedTourn ||
+                          hasViewerPermanentTournLock;
                       final bool canViewerClaimTournamentWin = isViewerTeamMember &&
                           !effectiveViewerClaimedTournament &&
                           (hasViewerUnclaimedTournamentWin || team.wins > 0);
@@ -3839,7 +3891,8 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       if (isViewerTeamMember &&
                           team.wins > 0 &&
                           viewerTournamentClaim == null &&
-                          !effectiveViewerClaimedTournament) {
+                          !effectiveViewerClaimedTournament &&
+                          !hasViewerPermanentTournLock) {
                         unawaited(_teamService.ensureTeamWinUnclaimedRewardForTeam(team));
                       }
 

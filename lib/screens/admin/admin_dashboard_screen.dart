@@ -3430,29 +3430,19 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
     if (confirm != true) return;
 
     try {
-      // If this tournament was completed/approved with a winner, ensure unclaimed reward_claims rows
-      // are persisted in public.reward_claims before deleting the tournament row from tournaments.
       final existingTourn = _tournaments.firstWhere(
         (t) => t['id']?.toString() == id,
         orElse: () => <String, dynamic>{},
       );
-      final String tStatus = (existingTourn['status'] ?? '').toString().trim().toLowerCase();
-      final String pStatus = (existingTourn['proof_status'] ?? '').toString().trim().toLowerCase();
-      final String winTid = (existingTourn['winner_team_id'] ??
-              existingTourn['proof_team_id'] ??
-              existingTourn['submitted_team_id'] ??
+      final String proofUrl = (existingTourn['proof_url'] ??
+              existingTourn['win_proof_url'] ??
+              existingTourn['proof_image_url'] ??
               '')
           .toString()
           .trim();
-      if ((tStatus == 'completed' || pStatus == 'approved' || pStatus == 'accepted') &&
-          winTid.isNotEmpty) {
+      if (proofUrl.isNotEmpty) {
         try {
-          await TeamService().awardTournamentWinner(
-            tournamentId: id,
-            teamId: winTid,
-            prizePool: 1500,
-            tournamentTitle: (existingTourn['title'] ?? 'Tournament').toString(),
-          );
+          await SupabaseService.deleteProofImageFromStorage(proofUrl);
         } catch (_) {}
       }
 

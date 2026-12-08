@@ -2032,12 +2032,53 @@ class TeamService {
     }
   }
 
+  static const String _awardedTournamentWinnersPrefsKey =
+      'awarded_tournament_winners_v1';
+  static final Set<String> _awardedTournamentWinnerKeys = <String>{};
+  static bool _awardedTournamentWinnersLoaded = false;
+
+  static Future<void> _loadAwardedTournamentWinnersIfNeeded() async {
+    if (_awardedTournamentWinnersLoaded) return;
+    _awardedTournamentWinnersLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = prefs.getStringList(_awardedTournamentWinnersPrefsKey);
+      if (list != null) {
+        _awardedTournamentWinnerKeys.addAll(
+          list.map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty),
+        );
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> _markTournamentWinnerAwarded(
+    String tournamentId,
+    String teamUuid,
+  ) async {
+    await _loadAwardedTournamentWinnersIfNeeded();
+    final String cleanTId =
+        SupabaseService.extractTournamentIdFromKey(tournamentId).toLowerCase();
+    final String cleanTeam = teamUuid.trim().toLowerCase();
+    if (cleanTId.isEmpty) return;
+    _awardedTournamentWinnerKeys.add(cleanTId);
+    if (cleanTeam.isNotEmpty) {
+      _awardedTournamentWinnerKeys.add('$cleanTId|$cleanTeam');
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        _awardedTournamentWinnersPrefsKey,
+        _awardedTournamentWinnerKeys.toList(),
+      );
+    } catch (_) {}
+  }
+
   /// 🏆 Award Tournament Winner:
-  /// 1. Updates team: wins + 1, points + 25
+  /// 1. Updates team: wins + 1, points + 25 (strictly idempotent per tournamentId)
   /// 2. Updates team_rankings for Top 100 Leaderboard: wins + 1, points + 25
   /// 3. Safely queries leader + all team_members
-  /// 4. Splits prize pool equally among all members via CoinWalletService.updateCoins
-  /// 5. Logs to active_matches / match history & notifications
+  /// 4. Splits prize pool equally among all members
+  /// 5. Logs to active_matches / match history & notifications (once only per tournament)
   Future<bool> awardTournamentWinner({
     required String tournamentId,
     required String teamId,
@@ -2046,7 +2087,67 @@ class TeamService {
   }) async {
     try {
       debugPrint('[TeamService] awardTournamentWinner: tournament=$tournamentId, team=$teamId, prize=$prizePool');
+      await _loadAwardedTournamentWinnersIfNeeded();
+      await SupabaseService.fetchTournamentClaimLocks(forceRefresh: false);
+
+      final String cleanTournamentId =
+          SupabaseService.extractTournamentIdFromKey(tournamentId).trim();
+      final String tournIdLower = cleanTournamentId.toLowerCase();
       final teamUuid = SupabaseService.toUuid(teamId);
+      final String teamUuidLower = teamUuid.toLowerCase();
+      final String matchRecordUuid =
+          SupabaseService.toUuid('tourn_${cleanTournamentId}_$teamUuid');
+      final String matchHistoryUuid =
+          SupabaseService.toUuid('tourn_win_${cleanTournamentId}_$teamUuid');
+
+      // 0. Check idempotency: determine whether this specific tournament victory was already awarded
+      bool alreadyAwarded = _awardedTournamentWinnerKeys.contains(tournIdLower) ||
+          _awardedTournamentWinnerKeys.contains('$tournIdLower|$teamUuidLower');
+
+      if (!alreadyAwarded && cleanTournamentId.isNotEmpty) {
+        final String targetBaseWk = 'tourn_$tournIdLower';
+        for (final c in SupabaseService.cachedRewardClaims) {
+          final String cWk = (c['week_key'] ?? '').toString().trim();
+          if (!cWk.toLowerCase().startsWith('tourn_')) continue;
+          if (cWk.toLowerCase().startsWith('tourn_proof_') ||
+              (c['player_uid'] ?? '').toString().trim().toUpperCase() ==
+                  'WIN_PROOF') {
+            continue;
+          }
+          final String cBase = normalizeBaseTournamentWeekKey(cWk).toLowerCase();
+          if (cBase == targetBaseWk) {
+            alreadyAwarded = true;
+            break;
+          }
+        }
+      }
+
+      if (!alreadyAwarded && cleanTournamentId.isNotEmpty) {
+        try {
+          final existingMatch = await SupabaseService.client
+              .from('active_matches')
+              .select('id')
+              .inFilter('id', [matchRecordUuid, matchHistoryUuid])
+              .limit(1);
+          if (existingMatch.isNotEmpty) {
+            alreadyAwarded = true;
+          }
+        } catch (_) {}
+      }
+
+      if (!alreadyAwarded && cleanTournamentId.isNotEmpty) {
+        try {
+          final existingProofLog = await SupabaseService.client
+              .from('proof_history')
+              .select('id')
+              .eq('tournament_id', cleanTournamentId)
+              .eq('status', 'approved')
+              .limit(1);
+          if (existingProofLog.isNotEmpty) {
+            alreadyAwarded = true;
+          }
+        } catch (_) {}
+      }
 
       // 1. Fetch team info
       Map<String, dynamic>? teamRow;
@@ -2069,43 +2170,52 @@ class TeamService {
       final currentLosses = (teamRow?['losses'] as num?)?.toInt() ?? 0;
       final currentDraws = (teamRow?['draws'] as num?)?.toInt() ?? 0;
 
-      final int newWins = currentWins + 1;
-      final int newPoints = currentPoints + 25; // ✅ Each tournament win gives +25 points
+      // Only increment wins & points if this tournament has NOT already been awarded!
+      final int newWins = alreadyAwarded
+          ? (currentWins > 0 ? currentWins : 1)
+          : (currentWins + 1);
+      final int newPoints = alreadyAwarded
+          ? (currentPoints >= newWins * 25 ? currentPoints : newWins * 25)
+          : (currentPoints + 25); // ✅ Each tournament win gives +25 points once only
       final int totalMatches = newWins + currentLosses + currentDraws;
       final nowIso = DateTime.now().toUtc().toIso8601String();
 
-      // 2. Update teams table
-      try {
-        await SupabaseService.client.from('teams').update({
-          'wins': newWins,
-          'points': newPoints,
-        }).or('id.eq.$teamUuid,id.eq.$teamId');
-      } catch (e) {
-        debugPrint('[TeamService] Error updating teams wins/points: $e');
-      }
+      await _markTournamentWinnerAwarded(cleanTournamentId, teamUuid);
 
-      // 3. Update team_rankings table (for Top 100 Leaderboard if table exists)
-      try {
-        await SupabaseService.client.from('team_rankings').upsert({
-          'team_id': teamUuid,
-          'teamId': teamUuid,
-          'team_name': teamName,
-          'teamName': teamName,
-          'leader_id': leaderId,
-          'leaderId': leaderId,
-          'avatar': avatar,
-          'game': game,
-          'wins': newWins,
-          'losses': currentLosses,
-          'draws': currentDraws,
-          'total_matches': totalMatches,
-          'totalMatches': totalMatches,
-          'points': newPoints,
-          'updated_at': nowIso,
-          'updatedAt': nowIso,
-        });
-      } catch (e) {
-        debugPrint('[TeamService] Note: team_rankings table update: $e');
+      // 2. Update teams table (only when points/wins changed)
+      if (!alreadyAwarded || newWins != currentWins || newPoints != currentPoints) {
+        try {
+          await SupabaseService.client.from('teams').update({
+            'wins': newWins,
+            'points': newPoints,
+          }).or('id.eq.$teamUuid,id.eq.$teamId');
+        } catch (e) {
+          debugPrint('[TeamService] Error updating teams wins/points: $e');
+        }
+
+        // 3. Update team_rankings table (for Top 100 Leaderboard if table exists)
+        try {
+          await SupabaseService.client.from('team_rankings').upsert({
+            'team_id': teamUuid,
+            'teamId': teamUuid,
+            'team_name': teamName,
+            'teamName': teamName,
+            'leader_id': leaderId,
+            'leaderId': leaderId,
+            'avatar': avatar,
+            'game': game,
+            'wins': newWins,
+            'losses': currentLosses,
+            'draws': currentDraws,
+            'total_matches': totalMatches,
+            'totalMatches': totalMatches,
+            'points': newPoints,
+            'updated_at': nowIso,
+            'updatedAt': nowIso,
+          });
+        } catch (e) {
+          debugPrint('[TeamService] Note: team_rankings table update: $e');
+        }
       }
 
       // Update cached team entry & invalidate leaderboard caches so +25 points appear immediately
@@ -2186,32 +2296,34 @@ class TeamService {
           memberIds: memberIds,
         );
 
-        for (final uid in memberIds) {
-          try {
-            await NotificationService().sendNotification(
-              userId: uid,
-              type: 'tournament_result',
-              title: '🏆 Tournament Champion! (+$tournamentWinPointsAward Pts & $memberRewardLabel)',
-              body:
-                  'Your team "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Points added to Leaderboard & $memberRewardLabel ($poolRewardLabel Pool) unlocked.',
-              data: {
-                'tournament_id': tournamentId,
-                'tournament_title': tournamentTitle,
-                'points_awarded': tournamentWinPointsAward,
-                'reward_label': memberRewardLabel,
-                'reward_scale': tournamentWinRewardScaleBasis,
-                'team_id': teamId,
-                'team_name': teamName,
-              },
-              priority: 'high',
-            );
-          } catch (_) {}
+        // Send win notification ONLY on the initial award (never re-send if already awarded!)
+        if (!alreadyAwarded) {
+          for (final uid in memberIds) {
+            try {
+              await NotificationService().sendNotification(
+                userId: uid,
+                type: 'tournament_result',
+                title: '🏆 Tournament Champion! (+$tournamentWinPointsAward Pts & $memberRewardLabel)',
+                body:
+                    'Your team "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Points added to Leaderboard & $memberRewardLabel ($poolRewardLabel Pool) unlocked.',
+                data: {
+                  'tournament_id': tournamentId,
+                  'tournament_title': tournamentTitle,
+                  'points_awarded': tournamentWinPointsAward,
+                  'reward_label': memberRewardLabel,
+                  'reward_scale': tournamentWinRewardScaleBasis,
+                  'team_id': teamId,
+                  'team_name': teamName,
+                },
+                priority: 'high',
+              );
+            } catch (_) {}
+          }
         }
       }
 
       // 6. Record victory in active_matches so it displays under Match & Tournament History
       try {
-        final matchRecordUuid = SupabaseService.toUuid('tourn_${tournamentId}_$teamUuid');
         await SupabaseService.client.from('active_matches').upsert({
           'id': matchRecordUuid,
           'team1_id': teamUuid,
@@ -2251,16 +2363,18 @@ class TeamService {
         } catch (_) {}
       }
 
-      // 8. Log proof history
-      try {
-        await SupabaseService.logProofHistory(
-          username: teamName,
-          proofType: 'Tournament Victory: $tournamentTitle',
-          status: 'approved',
-          adminName: 'Admin',
-          tournamentId: tournamentId,
-        );
-      } catch (_) {}
+      // 8. Log proof history (only on first award)
+      if (!alreadyAwarded) {
+        try {
+          await SupabaseService.logProofHistory(
+            username: teamName,
+            proofType: 'Tournament Victory: $tournamentTitle',
+            status: 'approved',
+            adminName: 'Admin',
+            tournamentId: tournamentId,
+          );
+        } catch (_) {}
+      }
 
       return true;
     } catch (e) {
@@ -2285,7 +2399,7 @@ class TeamService {
 
     try {
       final nowIso = DateTime.now().toUtc().toIso8601String();
-      final prefs = await SharedPreferences.getInstance();
+      await _loadAwardedTournamentWinnersIfNeeded();
 
       // 1. Fetch strictly completed tournaments
       List<dynamic> completedTourns = [];
@@ -2482,6 +2596,7 @@ class TeamService {
             final tTitle = (t['title'] ?? 'Championship Tournament').toString();
 
             if (tId.isEmpty) continue;
+            await _markTournamentWinnerAwarded(tId, teamUuid);
 
             // Ensure Match & Tournament History record in active_matches
             final matchHistoryUuid = SupabaseService.toUuid('tourn_win_${tId}_$teamUuid');
@@ -2516,56 +2631,6 @@ class TeamService {
           debugPrint('[TeamService] Error syncing team $rawTeamId: $e');
         }
       }
-
-      // 4. Also check teams that already have wins > 0 (e.g. if their tournament row was deleted earlier by an admin)
-      // and ensure their members have a persistent tournament reward record if they haven't claimed yet.
-      try {
-        final winningTeams = await SupabaseService.client
-            .from('teams')
-            .select()
-            .gt('wins', 0)
-            .limit(50);
-        for (final rawTeam in winningTeams) {
-          final teamRow = Map<String, dynamic>.from(rawTeam);
-          final String rawTid = (teamRow['id'] ?? '').toString().trim();
-          if (rawTid.isEmpty) continue;
-          final String teamUuid = SupabaseService.toUuid(rawTid);
-          final String teamName = (teamRow['name'] ?? 'Team').toString().trim();
-          final String teamTag = (teamRow['tag'] ?? '').toString().trim();
-          final String teamGame = (teamRow['game'] ?? 'Free Fire').toString().trim();
-          final String leaderId =
-              (teamRow['leader_id'] ?? teamRow['leaderId'] ?? '').toString().trim();
-          final int winsCount = (teamRow['wins'] as num?)?.toInt() ?? 1;
-
-          final List<String> memberIds = [];
-          if (leaderId.isNotEmpty) memberIds.add(leaderId);
-          try {
-            final memberRows = await SupabaseService.client
-                .from('team_members')
-                .select('user_id')
-                .or('team_id.eq.$teamUuid,team_id.eq.$rawTid');
-            for (final m in memberRows) {
-              final uid = (m['user_id'] ?? '').toString().trim();
-              if (uid.isNotEmpty && !memberIds.contains(uid)) {
-                memberIds.add(uid);
-              }
-            }
-          } catch (_) {}
-
-          if (memberIds.isNotEmpty) {
-            await ensurePersistentUnclaimedTournamentRewardRecords(
-              tournamentId: '${teamUuid}_w${winsCount > 0 ? winsCount : 1}',
-              tournamentTitle: 'Tournament Championship',
-              teamId: teamUuid,
-              teamName: teamName,
-              teamTag: teamTag,
-              gameName: teamGame,
-              memberIds: memberIds,
-              skipIfAnyTournamentClaimExistsForUser: true,
-            );
-          }
-        }
-      } catch (_) {}
     } catch (e) {
       debugPrint('[TeamService] syncAllTeamsTournamentWins error: $e');
     }
