@@ -3747,9 +3747,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                  builder: (_) => CoinWalletScreen(
-                                    userId: cleanUid,
-                                  ),
+                                  builder: (_) => const CoinWalletScreen(),
                                 ),
                               ).then((_) {
                                 if (mounted) setState(() {});
