@@ -453,7 +453,8 @@ class CoinWalletScreen extends StatefulWidget {
                 'game_name': normalizedGameKey,
                 'player_uid': permanentLock['player_uid'] ?? 'N/A',
                 'player_ign': permanentLock['player_ign'] ?? '',
-                'reward_label': permanentLock['reward_label'] ?? shareLabel,
+                'reward_label':
+                    permanentLock['reward_label'] ?? consistentRewardLabel,
                 'share_amount_pkr':
                     permanentLock['share_amount_pkr'] ?? equalPkrShare,
                 'status': permanentLock['status'] ?? 'delivered',
