@@ -479,7 +479,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                 .toLowerCase();
             final bool isRegApproved =
                 regProofStatus == 'approved' || regProofStatus == 'accepted';
-            if ((curTStatus != 'completed' || isRegApproved) &&
+            final bool isTournamentProofRejected =
+                curTProofStatus == 'rejected' || curTProofStatus == 'declined';
+            if (!isTournamentProofRejected &&
+                (curTStatus != 'completed' || isRegApproved) &&
                 curWinnerTid.isEmpty &&
                 !_isActiveProofStatus(curTProofStatus, curTProofUrl)) {
               _tournament!['proof_url'] = regProofUrl;
@@ -504,7 +507,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         final curTProofUrl = _extractProofImageUrl(_tournament);
         final curTStatus =
             (_tournament!['status'] ?? '').toString().trim().toLowerCase();
-        if (curTProofUrl.isEmpty && curTStatus != 'completed') {
+        final curTProofStatus = (_tournament!['proof_status'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (curTProofUrl.isEmpty &&
+            curTStatus != 'completed' &&
+            curTProofStatus != 'rejected' &&
+            curTProofStatus != 'declined') {
           final proofFromClaims = await _fetchWinProofFromRewardClaims(tId);
           if (proofFromClaims != null) {
             _tournament!.addAll(proofFromClaims);
@@ -1469,33 +1479,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   }) async {
     if (tournamentId.isEmpty) return null;
 
-    // 1. Check tournament_registrations for this (tournament_id, team_id) first
-    if (teamId.isNotEmpty) {
-      try {
-        final regRow = await SupabaseService.client
-            .from('tournament_registrations')
-            .select()
-            .eq('tournament_id', tournamentId)
-            .eq('team_id', teamId)
-            .maybeSingle();
-        if (regRow != null) {
-          final regProofUrl = _extractProofImageUrl(regRow);
-          final regProofStatus =
-              (regRow['proof_status'] ?? '').toString().trim().toLowerCase();
-          if (_isActiveProofStatus(regProofStatus, regProofUrl)) {
-            return {
-              'proof_url': regProofUrl,
-              'proof_status':
-                  regProofStatus.isEmpty ? 'under_review' : regProofStatus,
-              'proof_team_id': teamId,
-              'proof_team_name': _myTeamName ?? 'Your Team',
-            };
-          }
-        }
-      } catch (_) {}
-    }
-
-    // 2. Check the tournaments row for tournament_id
+    // 1. Check the tournaments row for tournament_id first
     try {
       final latestTournament = await SupabaseService.client
           .from('tournaments')
@@ -1510,7 +1494,16 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             .toLowerCase();
         final tStatus =
             (latestTournament['status'] ?? '').toString().trim().toLowerCase();
+
+        // If admin rejected the previous proof, explicitly allow a new upload
+        if (tProofStatus == 'rejected' || tProofStatus == 'declined') {
+          return null;
+        }
+
         final bool isCompletedOrActiveProof = tStatus == 'completed' ||
+            tProofStatus == 'approved' ||
+            tProofStatus == 'accepted' ||
+            tProofStatus == 'delivered' ||
             _isActiveProofStatus(tProofStatus, tProofUrl);
         if (isCompletedOrActiveProof) {
           final map = Map<String, dynamic>.from(latestTournament);
@@ -1518,6 +1511,35 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             map['proof_url'] = tProofUrl;
           }
           return map;
+        }
+      }
+    } catch (_) {}
+
+    // 2. Check tournament_registrations across the tournament_id
+    try {
+      final regRows = await SupabaseService.client
+          .from('tournament_registrations')
+          .select()
+          .eq('tournament_id', tournamentId)
+          .limit(50);
+      for (final r in regRows) {
+        final regRow = Map<String, dynamic>.from(r);
+        final regProofUrl = _extractProofImageUrl(regRow);
+        final regProofStatus =
+            (regRow['proof_status'] ?? '').toString().trim().toLowerCase();
+        if (regProofStatus == 'rejected' || regProofStatus == 'declined') {
+          continue;
+        }
+        if (_isActiveProofStatus(regProofStatus, regProofUrl)) {
+          final regTid = (regRow['team_id'] ?? teamId).toString().trim();
+          return {
+            'proof_url': regProofUrl,
+            'proof_status':
+                regProofStatus.isEmpty ? 'under_review' : regProofStatus,
+            if (regTid.isNotEmpty) 'proof_team_id': regTid,
+            'proof_team_name':
+                (regRow['team_name'] ?? _myTeamName ?? 'Your Team').toString(),
+          };
         }
       }
     } catch (_) {}
@@ -1561,7 +1583,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     }
     for (final r in rows) {
       final st = (r['status'] ?? '').toString().trim().toLowerCase();
-      if (st == 'rejected' || st == 'declined') continue;
+      if (st == 'rejected' || st == 'declined') {
+        return null;
+      }
       final imgUrl = _extractProofImageUrl(r);
       if (imgUrl.isEmpty) continue;
       final bool isApproved =
@@ -1778,7 +1802,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       );
       final bytes = await file.readAsBytes();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName = 'tournament_${tId}_$timestamp.jpg';
+      // Deterministic file name per tournament_id with upsert: true so only 1 proof image file exists per tournament
+      final fileName = 'tournament_$tId.jpg';
 
       String? uploadedUrl;
       for (final bucketName in <String>[
@@ -1796,7 +1821,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                 fileOptions: const FileOptions(
                   upsert: true,
                   contentType: 'image/jpeg',
-                  cacheControl: '31536000',
+                  cacheControl: '3600',
                 ),
               );
           final candidateUrl = SupabaseService.client.storage
@@ -1804,7 +1829,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               .getPublicUrl(storagePath)
               .trim();
           if (candidateUrl.isNotEmpty) {
-            uploadedUrl = candidateUrl;
+            uploadedUrl = candidateUrl.contains('?')
+                ? '$candidateUrl&v=$timestamp'
+                : '$candidateUrl?v=$timestamp';
             break;
           }
         } catch (_) {}
@@ -1887,14 +1914,13 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         }
       }
 
-      // Persist win proof submission in reward_claims ('tourn_proof_<tId>') so Admin Review ("Under Review Items" & "New Proof")
-      // always receives the uploaded win proof image in real time even when RLS restricts direct player updates on `tournaments`.
+      // Persist exactly ONE win proof submission row in reward_claims ('tourn_proof_<tId>')
+      // so Admin Review ("Under Review Items") always receives strictly 1 review request and 1 image per tournament_id.
       try {
         final String cleanShortTid =
             tId.replaceAll(RegExp(r'[^0-9A-Za-z]'), '').toUpperCase();
-        final String shortTs = timestamp.toString();
         final String proofClaimCode =
-            '#PRF-${cleanShortTid.length >= 4 ? cleanShortTid.substring(0, 4) : cleanShortTid.padRight(4, '0')}-${shortTs.length >= 4 ? shortTs.substring(shortTs.length - 4) : shortTs}';
+            '#PRF-${cleanShortTid.length >= 8 ? cleanShortTid.substring(0, 8) : cleanShortTid.padRight(8, '0')}';
         final String tournGame = TeamService.normalizeGameKey(
           (_tournament?['game'] ?? _tournament?['game_name'] ?? 'Free Fire')
               .toString(),
@@ -1907,6 +1933,21 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                     teamName)
                 .toString()
                 .trim();
+
+        // Remove any prior 'tourn_proof_<tId>' rows before saving so there is never more than 1 review row per tournament_id
+        final String targetProofWkLower = 'tourn_proof_$tId'.toLowerCase();
+        SupabaseService.cachedRewardClaims.removeWhere(
+          (c) =>
+              (c['week_key'] ?? '').toString().trim().toLowerCase() ==
+              targetProofWkLower,
+        );
+        try {
+          await SupabaseService.client
+              .from('reward_claims')
+              .delete()
+              .eq('week_key', 'tourn_proof_$tId');
+        } catch (_) {}
+
         final Map<String, dynamic> proofClaimPayload = {
           'claim_code': proofClaimCode,
           'user_id': currentUid.isNotEmpty

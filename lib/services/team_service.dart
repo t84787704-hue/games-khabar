@@ -2701,7 +2701,11 @@ class TeamService {
     bool skipIfAnyTournamentClaimExistsForUser = false,
   }) async {
     final String cleanTournId = tournamentId.trim();
-    if (cleanTournId.isEmpty || memberIds.isEmpty) return;
+    if (cleanTournId.isEmpty ||
+        memberIds.isEmpty ||
+        cleanTournId.toLowerCase().contains('_w')) {
+      return;
+    }
 
     final String tournWeekKey = normalizeBaseTournamentWeekKey(
       cleanTournId.toLowerCase().startsWith('tourn_')
@@ -2875,13 +2879,14 @@ class TeamService {
   }
 
   /// Ensures a winning team (`team.wins > 0`) has persistent unclaimed tournament reward records
-  /// for its active members even if the tournament row was deleted from `tournaments`.
+  /// for its active members when a real approved tournamentId is provided.
   Future<void> ensureTeamWinUnclaimedRewardForTeam(
     TeamModel team, {
     String? tournamentId,
     String? tournamentTitle,
   }) async {
-    if (team.wins <= 0 && team.points < 25 && (tournamentId == null || tournamentId.trim().isEmpty)) {
+    final String cleanTid = (tournamentId ?? '').trim();
+    if (cleanTid.isEmpty || cleanTid.toLowerCase().contains('_w')) {
       return;
     }
     final List<String> memberIds = <String>[];
@@ -2896,19 +2901,14 @@ class TeamService {
     }
     if (memberIds.isEmpty) return;
 
-    final String effectiveTournId = (tournamentId != null && tournamentId.trim().isNotEmpty)
-        ? tournamentId.trim()
-        : '${SupabaseService.toUuid(team.id)}_w${team.wins > 0 ? team.wins : 1}';
     await ensurePersistentUnclaimedTournamentRewardRecords(
-      tournamentId: effectiveTournId,
+      tournamentId: cleanTid,
       tournamentTitle: tournamentTitle ?? 'Tournament Championship',
       teamId: SupabaseService.toUuid(team.id),
       teamName: team.name,
       teamTag: team.tag,
       gameName: team.game,
       memberIds: memberIds,
-      skipIfAnyTournamentClaimExistsForUser:
-          tournamentId == null || tournamentId.trim().isEmpty,
     );
   }
 

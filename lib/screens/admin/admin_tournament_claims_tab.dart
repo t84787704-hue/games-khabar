@@ -189,8 +189,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
   }
 
   bool _hasProofImageForClaim(Map<String, dynamic> claim) {
-    return _resolveProofImageUrl(claim).isNotEmpty ||
-        _resolveUserWinProofForClaim(claim).isNotEmpty;
+    return _resolveProofImageUrl(claim).isNotEmpty;
   }
 
   Future<void> _confirmAndBatchDeleteProofImages(
@@ -1784,77 +1783,6 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
               ],
             ),
           ),
-          if (_resolveUserWinProofForClaim(claim).isNotEmpty &&
-              _resolveUserWinProofForClaim(claim) != deliveryProofUrl) ...[
-            const SizedBox(height: 10),
-            InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => _showFullScreenImage(
-                _resolveUserWinProofForClaim(claim),
-                'User Win Proof • ${claimCode.isNotEmpty ? claimCode : teamName}',
-              ),
-              child: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFD700).withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: const Color(0xFFFFD700).withOpacity(0.45),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.network(
-                        _resolveUserWinProofForClaim(claim),
-                        width: 52,
-                        height: 52,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const SizedBox(
-                          width: 52,
-                          height: 52,
-                          child: Icon(
-                            Icons.emoji_events_rounded,
-                            color: Color(0xFFFFD700),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'User Tournament Win Proof Screenshot 🏆',
-                            style: TextStyle(
-                              color: Color(0xFFFFD700),
-                              fontWeight: FontWeight.w900,
-                              fontSize: 11.5,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Uploaded by winning team (Tap to zoom)',
-                            style: TextStyle(
-                              color: ThemeService.textSecondary,
-                              fontSize: 10.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Icon(
-                      Icons.open_in_full_rounded,
-                      size: 16,
-                      color: Color(0xFFFFD700),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
           // Delivery Proof Image preview if uploaded
           if (deliveryProofUrl.isNotEmpty) ...[
             const SizedBox(height: 10),

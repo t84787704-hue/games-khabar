@@ -104,7 +104,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       if (regList.isNotEmpty && tList.isNotEmpty) {
         final Map<String, int> tIndexById = {};
         for (int i = 0; i < tList.length; i++) {
-          final tid = (tList[i]['id'] ?? '').toString().trim();
+          final tid = (tList[i]['id'] ?? '').toString().trim().toLowerCase();
           if (tid.isNotEmpty) tIndexById[tid] = i;
         }
         for (final r in regList) {
@@ -118,13 +118,21 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
               regProofStatus == 'declined') {
             continue;
           }
-          final tid = (r['tournament_id'] ?? '').toString().trim();
+          final tid = (r['tournament_id'] ?? '').toString().trim().toLowerCase();
           final idx = tIndexById[tid];
           if (idx == null) continue;
           final tRow = tList[idx];
           final curProofUrl = _extractProofImageUrl(tRow);
           final curStatus = (tRow['status'] ?? '').toString().trim().toLowerCase();
-          if (curStatus == 'completed') continue;
+          final curProofStatus =
+              (tRow['proof_status'] ?? '').toString().trim().toLowerCase();
+          if (curStatus == 'completed' ||
+              curProofStatus == 'approved' ||
+              curProofStatus == 'accepted' ||
+              curProofStatus == 'rejected' ||
+              curProofStatus == 'declined') {
+            continue;
+          }
           if (curProofUrl.isEmpty) {
             final teamMap = r['teams'] is Map ? Map<String, dynamic>.from(r['teams'] as Map) : null;
             final regTeamId = (r['team_id'] ?? teamMap?['id'] ?? '').toString().trim();
@@ -167,14 +175,12 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   ) {
     final String rawWk = (claim['week_key'] ?? '').toString().trim();
     final String baseWk = TeamService.normalizeBaseTournamentWeekKey(rawWk);
-    String tid = baseWk
+    final String tid = baseWk
         .replaceFirst(RegExp(r'^tourn_', caseSensitive: false), '')
         .split('_w')
         .first
         .trim();
-    final String claimTeamId = (claim['team_id'] ?? '').toString().trim();
-    final String claimTeamName =
-        (claim['team_name'] ?? '').toString().split('[').first.trim().toLowerCase();
+    if (tid.isEmpty) return null;
 
     final List<Map<String, dynamic>> allTourns = [
       ..._fetchedTournaments,
@@ -182,48 +188,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     ];
     for (final t in allTourns) {
       final String tId = (t['id'] ?? '').toString().trim();
-      if (tid.isNotEmpty && tId.toLowerCase() == tid.toLowerCase()) {
+      if (tId.toLowerCase() == tid.toLowerCase()) {
         final String u = _extractProofImageUrl(t);
         if (u.isNotEmpty) return t;
-      }
-    }
-    if (tid.isNotEmpty) {
-      final String targetProofWk = 'tourn_proof_$tid'.toLowerCase();
-      for (final c in _lastValidClaims) {
-        if ((c['week_key'] ?? '').toString().trim().toLowerCase() ==
-            targetProofWk) {
-          final String u = _extractProofImageUrl(c);
-          if (u.isNotEmpty) {
-            return {
-              'id': tid,
-              'title': c['reward_label'] ?? 'Tournament',
-              'proof_url': u,
-              'proof_team_id': c['team_id'],
-              'proof_team_name': c['team_name'],
-            };
-          }
-        }
-      }
-    }
-    for (final t in allTourns) {
-      final String u = _extractProofImageUrl(t);
-      if (u.isEmpty) continue;
-      final String winTeamId =
-          (t['winner_team_id'] ?? t['proof_team_id'] ?? '').toString().trim();
-      final String winTeamName =
-          (t['winner_team_name'] ?? t['proof_team_name'] ?? '')
-              .toString()
-              .split('[')
-              .first
-              .trim()
-              .toLowerCase();
-      if ((claimTeamId.isNotEmpty &&
-              winTeamId.isNotEmpty &&
-              claimTeamId.toLowerCase() == winTeamId.toLowerCase()) ||
-          (claimTeamName.isNotEmpty &&
-              winTeamName.isNotEmpty &&
-              claimTeamName == winTeamName)) {
-        return t;
       }
     }
     return null;
@@ -1017,24 +984,69 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             .eq('tournament_id', tournamentId);
       } catch (_) {}
 
+      // If rejected, also clean up the rejected image from Supabase Storage so the team can re-upload a fresh proof cleanly
+      if (status == 'rejected' && resolvedProofUrl.isNotEmpty) {
+        unawaited(
+          SupabaseService.deleteProofImageFromStorage(resolvedProofUrl)
+              .catchError((_) {}),
+        );
+      }
+
       // Remove temporary win proof backup record in reward_claims (week_key == 'tourn_proof_$tournamentId')
-      // so it is never treated as a 'delivered' reward claim when proof is accepted.
+      // so it is never treated as a 'delivered' reward claim when proof is accepted, or left behind when rejected.
       try {
+        final String targetProofWkLower =
+            'tourn_proof_$tournamentId'.toLowerCase();
         await SupabaseService.client
             .from('reward_claims')
             .delete()
             .eq('week_key', 'tourn_proof_$tournamentId');
         _lastValidClaims.removeWhere(
           (c) =>
-              (c['week_key'] ?? '').toString().trim() ==
-              'tourn_proof_$tournamentId',
+              (c['week_key'] ?? '').toString().trim().toLowerCase() ==
+              targetProofWkLower,
         );
         SupabaseService.cachedRewardClaims.removeWhere(
           (c) =>
-              (c['week_key'] ?? '').toString().trim() ==
-              'tourn_proof_$tournamentId',
+              (c['week_key'] ?? '').toString().trim().toLowerCase() ==
+              targetProofWkLower,
         );
       } catch (_) {}
+
+      // Immediately update local tournament caches so Under Review UI and badges reflect the approval or rejection
+      final String tidLower = tournamentId.trim().toLowerCase();
+      for (int i = 0; i < _fetchedTournaments.length; i++) {
+        if ((_fetchedTournaments[i]['id'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase() ==
+            tidLower) {
+          _fetchedTournaments[i] = {
+            ..._fetchedTournaments[i],
+            'proof_status': status,
+            'status': status == 'approved' ? 'completed' : 'upcoming',
+            if (status == 'rejected') 'proof_url': null,
+            if (status == 'rejected') 'win_proof_url': null,
+            if (status == 'rejected') 'proof_image_url': null,
+          };
+        }
+      }
+      for (int i = 0; i < SupabaseService.cachedTournaments.length; i++) {
+        if ((SupabaseService.cachedTournaments[i]['id'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase() ==
+            tidLower) {
+          SupabaseService.cachedTournaments[i] = {
+            ...SupabaseService.cachedTournaments[i],
+            'proof_status': status,
+            'status': status == 'approved' ? 'completed' : 'upcoming',
+            if (status == 'rejected') 'proof_url': null,
+            if (status == 'rejected') 'win_proof_url': null,
+            if (status == 'rejected') 'proof_image_url': null,
+          };
+        }
+      }
 
       // Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward
       if (status == 'approved' &&
@@ -1807,30 +1819,35 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   final streamTournaments = tournSnapshot.data ?? [];
                   final Map<String, Map<String, dynamic>> mergedTournamentsMap = {};
                   for (final t in streamTournaments) {
-                    final tid = (t['id'] ?? '').toString().trim();
-                    if (tid.isNotEmpty) {
+                    final tidRaw = (t['id'] ?? '').toString().trim();
+                    final tidKey = tidRaw.toLowerCase();
+                    if (tidKey.isNotEmpty) {
                       final pUrl = _extractProofImageUrl(t);
-                      mergedTournamentsMap[tid] = {
+                      mergedTournamentsMap[tidKey] = {
                         ...Map<String, dynamic>.from(t),
+                        'id': tidRaw,
                         if (pUrl.isNotEmpty) 'proof_url': pUrl,
                       };
                     }
                   }
                   for (final t in _fetchedTournaments) {
-                    final tid = (t['id'] ?? '').toString().trim();
-                    if (tid.isEmpty) continue;
-                    final existing = mergedTournamentsMap[tid];
+                    final tidRaw = (t['id'] ?? '').toString().trim();
+                    final tidKey = tidRaw.toLowerCase();
+                    if (tidKey.isEmpty) continue;
+                    final existing = mergedTournamentsMap[tidKey];
                     final fetchedProof = _extractProofImageUrl(t);
                     if (existing == null) {
-                      mergedTournamentsMap[tid] = {
+                      mergedTournamentsMap[tidKey] = {
                         ...Map<String, dynamic>.from(t),
+                        'id': tidRaw,
                         if (fetchedProof.isNotEmpty) 'proof_url': fetchedProof,
                       };
                     } else {
                       final existingProof = _extractProofImageUrl(existing);
-                      mergedTournamentsMap[tid] = {
+                      mergedTournamentsMap[tidKey] = {
                         ...existing,
                         ...t,
+                        'id': (existing['id'] ?? tidRaw).toString().trim(),
                         'proof_url': fetchedProof.isNotEmpty
                             ? fetchedProof
                             : existingProof,
@@ -1838,15 +1855,19 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     }
                   }
 
-                  // Also merge any team win proof submission records stored in reward_claims ('tourn_proof_<tid>')
-                  // so team-uploaded proof images always appear in "Tournament Win Proofs Under Review" and "New Proof"
-                  // even if RLS on tournaments prevented the player from updating tournaments.proof_url directly.
+                  // Merge at most ONE team win proof submission record per tournament_id from reward_claims ('tourn_proof_<tid>')
+                  // so 1 uploaded win proof always creates strictly 1 review item and 1 proof image.
+                  final Set<String> mergedProofClaimTids = <String>{};
                   for (final c in rawClaims) {
                     if (!_isWinProofSubmissionRecord(c)) continue;
                     final String cWk = (c['week_key'] ?? '').toString().trim();
                     if (!cWk.toLowerCase().startsWith('tourn_proof_')) continue;
-                    final String tid = cWk.substring('tourn_proof_'.length).trim();
-                    if (tid.isEmpty) continue;
+                    final String tidRaw =
+                        cWk.substring('tourn_proof_'.length).trim();
+                    final String tidKey = tidRaw.toLowerCase();
+                    if (tidKey.isEmpty || !mergedProofClaimTids.add(tidKey)) {
+                      continue;
+                    }
                     final String cStatus =
                         (c['status'] ?? 'unclaimed').toString().trim().toLowerCase();
                     if (cStatus == 'delivered' ||
@@ -1858,14 +1879,16 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     }
                     final String claimProofUrl = _extractProofImageUrl(c);
                     if (claimProofUrl.isEmpty) continue;
-                    final existing = mergedTournamentsMap[tid];
+                    final existing = mergedTournamentsMap[tidKey];
                     final String existingStatus =
                         (existing?['status'] ?? '').toString().trim().toLowerCase();
                     final String existingProofStatus =
                         (existing?['proof_status'] ?? '').toString().trim().toLowerCase();
                     if (existingStatus == 'completed' ||
                         existingProofStatus == 'approved' ||
-                        existingProofStatus == 'rejected') {
+                        existingProofStatus == 'accepted' ||
+                        existingProofStatus == 'rejected' ||
+                        existingProofStatus == 'declined') {
                       continue;
                     }
                     final String cTeamId = (c['team_id'] ?? '').toString().trim();
@@ -1873,9 +1896,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     final String cLeaderName = (c['player_ign'] ?? '').toString().trim();
                     final String cTitle = (c['reward_label'] ?? '').toString().trim();
                     final String cGame = (c['game_name'] ?? '').toString().trim();
-                    mergedTournamentsMap[tid] = {
+                    mergedTournamentsMap[tidKey] = {
                       if (existing != null) ...existing,
-                      'id': tid,
+                      'id': (existing?['id'] ?? tidRaw).toString().trim(),
                       if ((existing?['title'] ?? '').toString().trim().isEmpty &&
                           cTitle.isNotEmpty)
                         'title': cTitle,
@@ -1939,62 +1962,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     return true;
                   }).toList();
 
-                  final allTournClaims = rawClaims
-                      .where((c) =>
-                          !_isUnclaimedPlaceholder(c) &&
-                          _isTournamentRewardClaim(c))
-                      .toList();
-
-                  int pendingClaimsCount = 0;
-                  int deliveredClaimsCount = 0;
-                  int rejectedClaimsCount = 0;
-                  for (final c in allTournClaims) {
-                    final st = _normalizeClaimStatus(c['status']);
-                    if (st == 'delivered') {
-                      deliveredClaimsCount++;
-                    } else if (st == 'rejected') {
-                      rejectedClaimsCount++;
-                    } else {
-                      pendingClaimsCount++;
-                    }
-                  }
-
-                  final filteredTournClaims = allTournClaims.where((c) {
-                    if (_claimStatusFilter == 'new_proof') {
-                      return false;
-                    }
-                    final st = _normalizeClaimStatus(c['status']);
-                    if (_claimStatusFilter != 'all' &&
-                        st != _claimStatusFilter) {
-                      return false;
-                    }
-                    if (_searchQuery.isNotEmpty) {
-                      final code =
-                          (c['claim_code'] ?? '').toString().toLowerCase();
-                      final uid =
-                          (c['player_uid'] ?? '').toString().toLowerCase();
-                      final ign =
-                          (c['player_ign'] ?? '').toString().toLowerCase();
-                      final team =
-                          (c['team_name'] ?? '').toString().toLowerCase();
-                      final reward =
-                          (c['reward_label'] ?? '').toString().toLowerCase();
-                      if (!code.contains(_searchQuery) &&
-                          !uid.contains(_searchQuery) &&
-                          !ign.contains(_searchQuery) &&
-                          !team.contains(_searchQuery) &&
-                          !reward.contains(_searchQuery)) {
-                        return false;
-                      }
-                    }
-                    return true;
-                  }).toList();
-
                   if (tournSnapshot.connectionState ==
                           ConnectionState.waiting &&
                       !tournSnapshot.hasData &&
-                      _fetchedTournaments.isEmpty &&
-                      allTournClaims.isEmpty) {
+                      _fetchedTournaments.isEmpty) {
                     return const Center(
                       child: CircularProgressIndicator(
                         color: Color(0xFFFF8A00),
@@ -2006,7 +1977,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
                     children: [
                       // ========================================================
-                      // SECTION 1: PENDING TOURNAMENT WIN PROOFS (UNDER REVIEW)
+                      // PENDING TOURNAMENT WIN PROOFS (UNDER REVIEW)
+                      // 1 Proof Upload = Strictly 1 Admin Review Request & 1 Image
                       // ========================================================
                       Row(
                         children: [
@@ -2065,153 +2037,6 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                         )
                       else
                         ...pendingTournaments.map(_buildTournamentProofReviewCard),
-
-                      const SizedBox(height: 20),
-
-                      // ========================================================
-                      // SECTION 2: TOURNAMENT WINNER REWARD CLAIMS & DELIVERY PROOF UPLOAD
-                      // ========================================================
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.emoji_events_rounded,
-                            color: Color(0xFFFFD700),
-                            size: 18,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Tournament Winner Reward Claims (${allTournClaims.length})',
-                              style: TextStyle(
-                                color: ThemeService.textPrimary,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 14,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Upload delivery proof screenshots and mark approved tournament winner claims as Delivered so winning team members can view proof of delivery.',
-                        style: TextStyle(
-                          color: ThemeService.textSecondary,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            _buildStatusFilterChip(
-                              '📋 All (${allTournClaims.length})',
-                              'all',
-                              const Color(0xFF38BDF8),
-                            ),
-                            const SizedBox(width: 8),
-                            _buildStatusFilterChip(
-                              '🆕 New Proof (${pendingTournaments.length})',
-                              'new_proof',
-                              const Color(0xFFFF8A00),
-                            ),
-                            const SizedBox(width: 8),
-                            _buildStatusFilterChip(
-                              '⏳ Pending ($pendingClaimsCount)',
-                              'pending',
-                              const Color(0xFFFFB800),
-                            ),
-                            const SizedBox(width: 8),
-                            _buildStatusFilterChip(
-                              '✅ Delivered ($deliveredClaimsCount)',
-                              'delivered',
-                              const Color(0xFF00FF88),
-                            ),
-                            const SizedBox(width: 8),
-                            _buildStatusFilterChip(
-                              '❌ Rejected ($rejectedClaimsCount)',
-                              'rejected',
-                              const Color(0xFFFF4655),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_claimStatusFilter != 'new_proof')
-                        _buildClaimProofBatchBar(filteredTournClaims),
-                      const SizedBox(height: 10),
-                      if (_claimStatusFilter == 'new_proof') ...[
-                        if (pendingTournaments.isEmpty)
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 18,
-                            ),
-                            decoration: BoxDecoration(
-                              color: ThemeService.card,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: ThemeService.border),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(
-                                  Icons.fact_check_rounded,
-                                  color: Color(0xFFFF8A00),
-                                  size: 22,
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    'No new tournament win proofs awaiting review right now.',
-                                    style: TextStyle(
-                                      color: ThemeService.textSecondary,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        else
-                          ...pendingTournaments
-                              .map(_buildTournamentProofReviewCard),
-                      ] else if (filteredTournClaims.isEmpty)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 18,
-                          ),
-                          decoration: BoxDecoration(
-                            color: ThemeService.card,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: ThemeService.border),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.card_giftcard_rounded,
-                                color: Color(0xFFFFD700),
-                                size: 22,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'No tournament winner reward claims in this filter yet.',
-                                  style: TextStyle(
-                                    color: ThemeService.textSecondary,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      else
-                        ...filteredTournClaims.map(_buildTournamentClaimCard),
                     ],
                   );
                 },
@@ -2228,14 +2053,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     final String proofUrl =
         _uploadedProofUrls[key] ?? _extractProofImageUrl(claim);
     final Uint8List? proofBytes = _uploadedProofBytes[key];
-    final Map<String, dynamic>? matchedTourn =
-        _findMatchingTournamentForClaim(claim);
-    final String userWinProofUrl = matchedTourn != null
-        ? _extractProofImageUrl(matchedTourn)
-        : '';
-    return proofUrl.isNotEmpty ||
-        proofBytes != null ||
-        userWinProofUrl.isNotEmpty;
+    return proofUrl.isNotEmpty || proofBytes != null;
   }
 
   Future<void> _confirmAndBatchDeleteWinProofs(

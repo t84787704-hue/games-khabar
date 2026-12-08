@@ -463,6 +463,12 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
           if (!wk.startsWith('tourn_') || wk.startsWith('tourn_proof_')) {
             continue;
           }
+          final pUid = (c['player_uid'] ?? '').toString().trim().toUpperCase();
+          if (pUid.isEmpty ||
+              pUid == 'UNCLAIMED' ||
+              pUid.startsWith('WIN_PROOF')) {
+            continue;
+          }
           final status = (c['status'] ?? '').toString().trim().toLowerCase();
           if (!_isPendingRewardClaimStatus(status)) continue;
           final ts = _parseTimestampMs(
@@ -574,52 +580,64 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         }
         break;
 
-      case 15: // Under Review Items (Tournament Win Proofs + Tournament Claims + Active Match Proofs)
+      case 15: // Under Review Items (1 Tournament Win Proof = 1 Review Item per tournament_id)
         final Set<String> seenUnderReviewIds = <String>{};
+        final Set<String> resolvedTournamentIds = <String>{};
         for (final t in SupabaseService.cachedTournaments) {
-          final id = (t['id'] ?? '').toString().trim();
+          final id = (t['id'] ?? '').toString().trim().toLowerCase();
           if (id.isEmpty) continue;
+          final tStatus = (t['status'] ?? '').toString().trim().toLowerCase();
           final proofStatus =
-              (t['win_proof_status'] ?? '').toString().trim().toLowerCase();
+              (t['proof_status'] ?? t['win_proof_status'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+          if (tStatus == 'completed' ||
+              proofStatus == 'approved' ||
+              proofStatus == 'accepted' ||
+              proofStatus == 'rejected' ||
+              proofStatus == 'declined') {
+            resolvedTournamentIds.add(id);
+            continue;
+          }
           final proofUrl = SupabaseService.extractProofImageUrlFromRow(t);
-          if (proofStatus == 'under_review' ||
-              (proofUrl.isNotEmpty &&
-                  proofStatus != 'approved' &&
-                  proofStatus != 'rejected')) {
+          if (proofUrl.isNotEmpty) {
             final key = 'ur_tourn_$id';
             if (seenUnderReviewIds.add(key)) {
               final ts = _parseTimestampMs(
                 t,
-                const ['win_proof_submitted_at', 'updated_at', 'created_at'],
+                const [
+                  'submitted_at',
+                  'win_proof_submitted_at',
+                  'updated_at',
+                  'created_at',
+                ],
               );
               items.add(_AdminTabItemEntry(key: key, timestampMs: ts));
             }
           }
         }
         for (final c in SupabaseService.cachedRewardClaims) {
-          final id = (c['id'] ?? c['claim_code'] ?? '').toString().trim();
-          if (id.isEmpty) continue;
           final wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
-          if (!wk.startsWith('tourn_')) continue;
+          if (!wk.startsWith('tourn_proof_')) continue;
+          final tid = wk.substring('tourn_proof_'.length).trim();
+          if (tid.isEmpty || resolvedTournamentIds.contains(tid)) continue;
           final status = (c['status'] ?? '').toString().trim().toLowerCase();
-          if (!_isPendingRewardClaimStatus(status)) continue;
-          final key = 'ur_claim_${id}_$status';
+          if (status == 'delivered' ||
+              status == 'approved' ||
+              status == 'completed' ||
+              status == 'rejected' ||
+              status == 'declined') {
+            continue;
+          }
+          final proofUrl = SupabaseService.extractProofImageUrlFromRow(c);
+          if (proofUrl.isEmpty) continue;
+          final key = 'ur_tourn_$tid';
           if (seenUnderReviewIds.add(key)) {
             final ts = _parseTimestampMs(
               c,
-              const ['redeemed_at', 'updated_at', 'created_at'],
+              const ['updated_at', 'created_at'],
             );
-            items.add(_AdminTabItemEntry(key: key, timestampMs: ts));
-          }
-        }
-        for (final m in SupabaseService.cachedActiveMatches) {
-          final id = (m['id'] ?? '').toString().trim();
-          if (id.isEmpty) continue;
-          final status = (m['status'] ?? '').toString().trim().toLowerCase();
-          if (status != 'under_review') continue;
-          final key = 'ur_match_$id';
-          if (seenUnderReviewIds.add(key)) {
-            final ts = _parseTimestampMs(m, const ['created_at']);
             items.add(_AdminTabItemEntry(key: key, timestampMs: ts));
           }
         }
