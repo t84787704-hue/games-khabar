@@ -751,20 +751,15 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     }
 
     // Update in-memory cache immediately so Profile -> Giveaway Reward updates live
-    for (int i = 0; i < SupabaseService.cachedRewardClaims.length; i++) {
-      final c = SupabaseService.cachedRewardClaims[i];
-      final String cId = (c['id'] ?? '').toString().trim();
-      final String cCode = (c['claim_code'] ?? '').toString().trim();
-      if ((claimId.isNotEmpty && cId == claimId) ||
-          (claimCode.isNotEmpty && cCode == claimCode)) {
-        SupabaseService.cachedRewardClaims[i] = {
-          ...c,
-          'status': newStatus,
-          if (proofUrl != null && proofUrl.trim().isNotEmpty)
-            'proof_image_url': proofUrl.trim(),
-        };
-      }
-    }
+    final Map<String, dynamic> updatedClaimForCache = {
+      ...claim,
+      'status': newStatus,
+      if (proofUrl != null && proofUrl.trim().isNotEmpty)
+        'proof_image_url': proofUrl.trim(),
+      if (newStatus == 'delivered')
+        'delivered_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    SupabaseService.upsertCachedRewardClaim(updatedClaimForCache);
 
     if (userId.isNotEmpty && newStatus == 'delivered') {
       final String effectiveProofUrl =
@@ -773,6 +768,25 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
               : _resolveProofImageUrl(claim);
       final String playerUid = (claim['player_uid'] ?? '').toString().trim();
       final String weekKey = (claim['week_key'] ?? '').toString().trim();
+      if (weekKey.toLowerCase().startsWith('tourn_') &&
+          !weekKey.toLowerCase().startsWith('tourn_proof_')) {
+        unawaited(
+          SupabaseService.recordPermanentTournamentClaimLock(
+            userId: userId,
+            weekKey: weekKey,
+            gameName: gameName,
+            claimCode: claimCode,
+            teamId: (claim['team_id'] ?? '').toString().trim(),
+            teamName: (claim['team_name'] ?? '').toString().trim(),
+            playerUid: playerUid,
+            playerIgn: (claim['player_ign'] ?? '').toString().trim(),
+            rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
+            shareAmountPkr: (claim['share_amount_pkr'] as num?)?.toInt(),
+            status: 'delivered',
+            deliveredAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+        );
+      }
       try {
         await NotificationService().createNotification(
           userId: userId,

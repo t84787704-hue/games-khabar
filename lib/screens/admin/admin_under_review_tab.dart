@@ -720,74 +720,56 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     }
 
     try {
-      // 1. Clean up delivery proof image from Supabase Storage (best-effort, non-blocking)
+      // 1. Record & reinforce permanent (tournament_id, user_id) claim lock FIRST
+      // so the user's delivered status is never lost or re-enabled for claiming.
+      if (userId.isNotEmpty &&
+          weekKey.toLowerCase().startsWith('tourn_') &&
+          !weekKey.toLowerCase().startsWith('tourn_proof_')) {
+        await SupabaseService.recordPermanentTournamentClaimLock(
+          userId: userId,
+          weekKey: weekKey,
+          gameName: (claim['game_name'] ?? '').toString().trim(),
+          claimCode: claimCode,
+          teamId: (claim['team_id'] ?? '').toString().trim(),
+          teamName: teamName,
+          playerUid: playerUid,
+          playerIgn: playerIgn,
+          rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
+          shareAmountPkr: (claim['share_amount_pkr'] as num?)?.toInt(),
+          status: 'delivered',
+          deliveredAt: (claim['delivered_at'] ??
+                  DateTime.now().toUtc().toIso8601String())
+              .toString(),
+        );
+      }
+
+      // 2. Clean up delivery proof image from Supabase Storage and null out image URL fields ONLY
+      // while preserving status = 'delivered' in public.reward_claims!
       await _deleteProofFilesFromStorage(claim, key);
-
-      // 2. Permanently delete row from public.reward_claims
-      bool deletedInDb = false;
-      if (claimId.isNotEmpty) {
-        try {
-          await SupabaseService.client
-              .from('reward_claims')
-              .delete()
-              .eq('id', claimId);
-          deletedInDb = true;
-        } catch (e) {
-          debugPrint('[AdminUnderReview] delete by id note: $e');
-        }
-      }
-      if (claimCode.isNotEmpty && claimCode != '#RW') {
-        try {
-          await SupabaseService.client
-              .from('reward_claims')
-              .delete()
-              .eq('claim_code', claimCode);
-          deletedInDb = true;
-        } catch (e) {
-          debugPrint('[AdminUnderReview] delete by claim_code note: $e');
-        }
-      }
-      if (!deletedInDb && userId.isNotEmpty && weekKey.isNotEmpty) {
-        try {
-          await SupabaseService.client
-              .from('reward_claims')
-              .delete()
-              .eq('user_id', userId)
-              .eq('week_key', weekKey);
-        } catch (e) {
-          debugPrint('[AdminUnderReview] delete by user_id+week_key note: $e');
-        }
-      }
-
-      // 3. Remove from local state and shared cache immediately so All/Pending/Delivered counts update
-      _deletedClaimKeys.add(key);
-      if (claimId.isNotEmpty) _deletedClaimKeys.add(claimId);
-      if (claimCode.isNotEmpty) _deletedClaimKeys.add(claimCode);
-
-      SupabaseService.cachedRewardClaims.removeWhere((c) {
-        final String cId = (c['id'] ?? '').toString().trim();
-        final String cCode = (c['claim_code'] ?? '').toString().trim();
-        return (claimId.isNotEmpty && cId == claimId) ||
-            (claimCode.isNotEmpty && cCode == claimCode) ||
-            _claimKey(c) == key;
+      await SupabaseService.deleteClaimProofImageOnly({
+        ...claim,
+        'status': 'delivered',
       });
+
+      final Map<String, dynamic> preservedDeliveredClaim = {
+        ...claim,
+        'status': 'delivered',
+        'proof_image_url': null,
+        'delivery_proof_url': null,
+        'proof_url': null,
+      };
+      SupabaseService.upsertCachedRewardClaim(preservedDeliveredClaim);
 
       if (mounted) {
         setState(() {
           _uploadedProofUrls.remove(key);
           _uploadedProofBytes.remove(key);
-          _lastValidClaims.removeWhere((c) {
-            final String cId = (c['id'] ?? '').toString().trim();
-            final String cCode = (c['claim_code'] ?? '').toString().trim();
-            return (claimId.isNotEmpty && cId == claimId) ||
-                (claimCode.isNotEmpty && cCode == claimCode) ||
-                _claimKey(c) == key;
-          });
+          _upsertLocalClaim(preservedDeliveredClaim);
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '🗑️ Claim $claimCode & delivery proof permanently deleted.',
+              '🗑️ Delivery proof image removed for $claimCode (Delivered status & permanent claim lock preserved).',
             ),
             backgroundColor: const Color(0xFF00FF88),
             behavior: SnackBarBehavior.floating,
@@ -798,7 +780,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to delete claim: $e'),
+            content: Text('Failed to clean up claim proof: $e'),
             backgroundColor: const Color(0xFFFF4655),
             behavior: SnackBarBehavior.floating,
           ),
@@ -1693,6 +1675,26 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       _upsertLocalClaim({...claim, ...updatePayload});
       if (isDelivering) {
         TeamService().invalidateWeeklyCaches();
+        if (userId.isNotEmpty &&
+            rawWeekKey.toLowerCase().startsWith('tourn_') &&
+            !rawWeekKey.toLowerCase().startsWith('tourn_proof_')) {
+          unawaited(
+            SupabaseService.recordPermanentTournamentClaimLock(
+              userId: userId,
+              weekKey: rawWeekKey,
+              gameName: rawGameName,
+              claimCode: claimCode,
+              teamId: (claim['team_id'] ?? '').toString().trim(),
+              teamName: (claim['team_name'] ?? '').toString().trim(),
+              playerUid: playerUid,
+              playerIgn: playerIgn,
+              rewardLabel: rewardLabel,
+              shareAmountPkr: shareAmountPkr,
+              status: 'delivered',
+              deliveredAt: nowIso,
+            ),
+          );
+        }
       }
 
       if (userId.isNotEmpty) {

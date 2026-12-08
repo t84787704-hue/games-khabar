@@ -69,3 +69,24 @@ CREATE TABLE IF NOT EXISTS public.reposts (
 );
 ALTER TABLE public.reposts DISABLE ROW LEVEL SECURITY;
 
+-- Permanent append-only tournament claim locks keyed by (tournament_id, user_id)
+CREATE TABLE IF NOT EXISTS public.tournament_claim_locks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tournament_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    week_key TEXT,
+    game_name TEXT,
+    claim_code TEXT,
+    team_id TEXT,
+    team_name TEXT,
+    player_uid TEXT,
+    player_ign TEXT,
+    reward_label TEXT,
+    share_amount_pkr INT DEFAULT 375,
+    status TEXT NOT NULL DEFAULT 'claimed',
+    locked_at TIMESTAMPTZ DEFAULT NOW(),
+    delivered_at TIMESTAMPTZ,
+    UNIQUE(tournament_id, user_id)
+);
+ALTER TABLE public.tournament_claim_locks DISABLE ROW LEVEL SECURITY;
+

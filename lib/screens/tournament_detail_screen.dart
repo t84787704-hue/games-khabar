@@ -3098,7 +3098,28 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                               const SizedBox(width: 8),
                                               Expanded(
                                                 child: Text(
-                                                  'Proof Submitted by Team • Approved by Admin',
+                                                  (currentUid.isNotEmpty &&
+                                                          _isCurrentUserInWinningTeam(
+                                                              true) &&
+                                                          SupabaseService
+                                                              .isTournamentClaimLockedForUser(
+                                                            userId: currentUid,
+                                                            tournamentId:
+                                                                effectiveTournamentId,
+                                                          ))
+                                                      ? ((SupabaseService.getPermanentTournamentClaimLock(
+                                                                    userId:
+                                                                        currentUid,
+                                                                    tournamentId:
+                                                                        effectiveTournamentId,
+                                                                  )?['status'] ??
+                                                                  '')
+                                                              .toString()
+                                                              .toLowerCase() ==
+                                                          'delivered'
+                                                          ? 'Reward Delivered ✓ • Approved by Admin'
+                                                          : 'Reward Claimed ✓ • Approved by Admin')
+                                                      : 'Proof Submitted by Team • Approved by Admin',
                                                   style: TextStyle(
                                                     color: accentGreen,
                                                     fontWeight: FontWeight.w800,

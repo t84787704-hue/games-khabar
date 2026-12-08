@@ -1835,15 +1835,482 @@ class SupabaseService {
   static List<Map<String, dynamic>> get cachedProofHistory => _cachedProofHistory;
   static List<Map<String, dynamic>> get cachedRewardClaims => _cachedRewardClaims;
   static const String _persistentTournClaimsPrefsKey = 'persistent_tourn_reward_claims_v1';
+  static const String _persistentTournClaimLocksPrefsKey =
+      'persistent_tournament_claim_locks_v1';
   static bool _persistentTournClaimsLoaded = false;
+  static final Map<String, Map<String, dynamic>> _tournamentClaimLocks =
+      <String, Map<String, dynamic>>{};
+  static bool? _hasTournamentClaimLocksTable;
   static final StreamController<List<Map<String, dynamic>>> _rewardClaimsUpdateController =
       StreamController<List<Map<String, dynamic>>>.broadcast();
+
+  /// Normalizes any tournament `week_key` (stripping `_u_<uid>` and `_r<retry>` suffixes)
+  /// into a canonical base key `tourn_<tournamentId>`.
+  static String normalizeBaseTournamentWeekKey(String rawWeekKey) {
+    String wk = rawWeekKey.trim();
+    if (wk.contains('_u_')) {
+      wk = wk.split('_u_').first.trim();
+    }
+    if (wk.contains('_r')) {
+      wk = wk.split('_r').first.trim();
+    }
+    return wk;
+  }
+
+  /// Extracts the canonical `tournament_id` from a tournament ID or `week_key` (`tourn_<id>_u_...`).
+  static String extractTournamentIdFromKey(String rawKeyOrId) {
+    String cleaned = normalizeBaseTournamentWeekKey(rawKeyOrId);
+    if (cleaned.toLowerCase().startsWith('tourn_proof_')) {
+      cleaned = cleaned.substring('tourn_proof_'.length).trim();
+    } else if (cleaned.toLowerCase().startsWith('tourn_')) {
+      cleaned = cleaned.substring('tourn_'.length).trim();
+    }
+    return cleaned;
+  }
+
+  static List<String> _buildTournamentLockLookupKeys({
+    required String userId,
+    String? tournamentId,
+    String? weekKey,
+  }) {
+    final String cleanUid = userId.trim().toLowerCase();
+    if (cleanUid.isEmpty) return const <String>[];
+    final String uuidUid = toUuid(cleanUid).toLowerCase();
+    final Set<String> userKeys = <String>{cleanUid, if (uuidUid.isNotEmpty) uuidUid};
+
+    final Set<String> tournTokens = <String>{};
+    if (tournamentId != null && tournamentId.trim().isNotEmpty) {
+      final String tId = extractTournamentIdFromKey(tournamentId).toLowerCase();
+      if (tId.isNotEmpty) {
+        tournTokens.add(tId);
+        tournTokens.add('tourn_$tId');
+      }
+    }
+    if (weekKey != null && weekKey.trim().isNotEmpty) {
+      final String baseWk = normalizeBaseTournamentWeekKey(weekKey).toLowerCase();
+      final String tId = extractTournamentIdFromKey(baseWk).toLowerCase();
+      if (baseWk.isNotEmpty) tournTokens.add(baseWk);
+      if (tId.isNotEmpty) {
+        tournTokens.add(tId);
+        tournTokens.add('tourn_$tId');
+      }
+    }
+
+    final List<String> keys = <String>[];
+    for (final tk in tournTokens) {
+      for (final uk in userKeys) {
+        keys.add('$tk|$uk');
+      }
+    }
+    return keys;
+  }
+
+  /// Synchronously records an append-only permanent tournament claim lock in memory
+  /// and schedules local SharedPreferences persistence. Never downgrades `'delivered'` status.
+  static Map<String, dynamic> recordPermanentTournamentClaimLockSync({
+    required String userId,
+    String? tournamentId,
+    String? weekKey,
+    String? gameName,
+    String? claimCode,
+    String? teamId,
+    String? teamName,
+    String? playerUid,
+    String? playerIgn,
+    String? rewardLabel,
+    int? shareAmountPkr,
+    String status = 'delivered',
+    String? deliveredAt,
+    bool persistToPrefs = true,
+  }) {
+    final String cleanUid = userId.trim();
+    final String effectiveBaseWk = normalizeBaseTournamentWeekKey(
+      (weekKey != null && weekKey.trim().isNotEmpty)
+          ? weekKey.trim()
+          : ((tournamentId != null && tournamentId.trim().isNotEmpty)
+              ? (tournamentId.trim().toLowerCase().startsWith('tourn_')
+                  ? tournamentId.trim()
+                  : 'tourn_${tournamentId.trim()}')
+              : ''),
+    );
+    final String effectiveTournId = extractTournamentIdFromKey(
+      (tournamentId != null && tournamentId.trim().isNotEmpty)
+          ? tournamentId.trim()
+          : effectiveBaseWk,
+    );
+    if (cleanUid.isEmpty || (effectiveTournId.isEmpty && effectiveBaseWk.isEmpty)) {
+      return const <String, dynamic>{};
+    }
+
+    final List<String> lookupKeys = _buildTournamentLockLookupKeys(
+      userId: cleanUid,
+      tournamentId: effectiveTournId,
+      weekKey: effectiveBaseWk,
+    );
+    if (lookupKeys.isEmpty) return const <String, dynamic>{};
+
+    Map<String, dynamic>? existing;
+    for (final k in lookupKeys) {
+      if (_tournamentClaimLocks.containsKey(k)) {
+        existing = _tournamentClaimLocks[k];
+        break;
+      }
+    }
+
+    final String incomingStatus = status.trim().toLowerCase();
+    final String existingStatus =
+        (existing?['status'] ?? '').toString().trim().toLowerCase();
+    final bool isDelivered =
+        incomingStatus == 'delivered' || existingStatus == 'delivered';
+    final String resolvedStatus = isDelivered
+        ? 'delivered'
+        : (incomingStatus.isNotEmpty && incomingStatus != 'unclaimed'
+            ? incomingStatus
+            : (existingStatus.isNotEmpty ? existingStatus : 'claimed'));
+    final String nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final Map<String, dynamic> lockRecord = <String, dynamic>{
+      if (existing != null) ...existing,
+      'tournament_id': effectiveTournId.isNotEmpty ? effectiveTournId : effectiveBaseWk,
+      'user_id': cleanUid,
+      'week_key': effectiveBaseWk.isNotEmpty
+          ? effectiveBaseWk
+          : 'tourn_$effectiveTournId',
+      if (gameName != null && gameName.trim().isNotEmpty)
+        'game_name': gameName.trim().toLowerCase(),
+      if (claimCode != null && claimCode.trim().isNotEmpty)
+        'claim_code': claimCode.trim(),
+      if (teamId != null && teamId.trim().isNotEmpty) 'team_id': teamId.trim(),
+      if (teamName != null && teamName.trim().isNotEmpty)
+        'team_name': teamName.trim(),
+      if (playerUid != null &&
+          playerUid.trim().isNotEmpty &&
+          playerUid.trim().toUpperCase() != 'UNCLAIMED')
+        'player_uid': playerUid.trim(),
+      if (playerIgn != null && playerIgn.trim().isNotEmpty)
+        'player_ign': playerIgn.trim(),
+      if (rewardLabel != null && rewardLabel.trim().isNotEmpty)
+        'reward_label': rewardLabel.trim(),
+      if (shareAmountPkr != null && shareAmountPkr > 0)
+        'share_amount_pkr': shareAmountPkr,
+      'status': resolvedStatus,
+      'locked_at': existing?['locked_at'] ?? nowIso,
+      if (isDelivered)
+        'delivered_at': (deliveredAt != null && deliveredAt.trim().isNotEmpty)
+            ? deliveredAt.trim()
+            : (existing?['delivered_at'] ?? nowIso),
+    };
+
+    for (final k in lookupKeys) {
+      _tournamentClaimLocks[k] = lockRecord;
+    }
+
+    if (persistToPrefs) {
+      unawaited(_savePersistentTournClaims());
+    }
+    return lockRecord;
+  }
+
+  /// Records an append-only permanent tournament claim lock in memory, SharedPreferences,
+  /// and Supabase `public.tournament_claim_locks` (best-effort, non-blocking on missing table).
+  static Future<void> recordPermanentTournamentClaimLock({
+    required String userId,
+    String? tournamentId,
+    String? weekKey,
+    String? gameName,
+    String? claimCode,
+    String? teamId,
+    String? teamName,
+    String? playerUid,
+    String? playerIgn,
+    String? rewardLabel,
+    int? shareAmountPkr,
+    String status = 'delivered',
+    String? deliveredAt,
+  }) async {
+    await _loadPersistentTournClaimsIfNeeded();
+    final Map<String, dynamic> lockRecord = recordPermanentTournamentClaimLockSync(
+      userId: userId,
+      tournamentId: tournamentId,
+      weekKey: weekKey,
+      gameName: gameName,
+      claimCode: claimCode,
+      teamId: teamId,
+      teamName: teamName,
+      playerUid: playerUid,
+      playerIgn: playerIgn,
+      rewardLabel: rewardLabel,
+      shareAmountPkr: shareAmountPkr,
+      status: status,
+      deliveredAt: deliveredAt,
+      persistToPrefs: true,
+    );
+    if (lockRecord.isEmpty) return;
+
+    if (_hasTournamentClaimLocksTable == false) return;
+    try {
+      final String tId = (lockRecord['tournament_id'] ?? '').toString().trim();
+      final String uid = (lockRecord['user_id'] ?? '').toString().trim();
+      if (tId.isEmpty || uid.isEmpty) return;
+      await client.from('tournament_claim_locks').upsert(
+        {
+          'tournament_id': tId,
+          'user_id': uid,
+          'week_key': lockRecord['week_key'],
+          'game_name': lockRecord['game_name'],
+          'claim_code': lockRecord['claim_code'],
+          'team_id': lockRecord['team_id'],
+          'team_name': lockRecord['team_name'],
+          'player_uid': lockRecord['player_uid'],
+          'player_ign': lockRecord['player_ign'],
+          'reward_label': lockRecord['reward_label'],
+          'share_amount_pkr': lockRecord['share_amount_pkr'] ?? 375,
+          'status': lockRecord['status'] ?? 'delivered',
+          'locked_at': lockRecord['locked_at'],
+          'delivered_at': lockRecord['delivered_at'],
+        },
+        onConflict: 'tournament_id,user_id',
+      );
+      _hasTournamentClaimLocksTable = true;
+    } catch (e) {
+      final String errStr = e.toString().toLowerCase();
+      if (errStr.contains('42p01') ||
+          errStr.contains('pgrst205') ||
+          errStr.contains('does not exist') ||
+          errStr.contains('relation')) {
+        _hasTournamentClaimLocksTable = false;
+      }
+    }
+  }
+
+  /// Fetches permanent tournament claim locks for [userId] from Supabase `public.tournament_claim_locks`
+  /// (if available) and merges them into the permanent local cache.
+  static Future<void> fetchTournamentClaimLocks({
+    String? userId,
+    bool forceRefresh = false,
+  }) async {
+    await _loadPersistentTournClaimsIfNeeded();
+    if (_hasTournamentClaimLocksTable == false) return;
+    final String cleanUid = (userId ?? '').trim();
+    final String cleanUuid = cleanUid.isNotEmpty ? toUuid(cleanUid) : '';
+    final String cacheKey = cleanUid.isNotEmpty
+        ? 'tourn_claim_locks:$cleanUid'
+        : 'tourn_claim_locks:all';
+    if (!forceRefresh && _isCacheFresh(cacheKey)) return;
+
+    try {
+      final dynamic res = cleanUid.isNotEmpty
+          ? await client
+              .from('tournament_claim_locks')
+              .select()
+              .or('user_id.eq.$cleanUid,user_id.eq.$cleanUuid')
+              .limit(50)
+              .timeout(const Duration(seconds: 6))
+          : await client
+              .from('tournament_claim_locks')
+              .select()
+              .limit(100)
+              .timeout(const Duration(seconds: 6));
+      _hasTournamentClaimLocksTable = true;
+      if (res is List) {
+        for (final raw in res) {
+          if (raw is Map) {
+            final map = Map<String, dynamic>.from(raw);
+            recordPermanentTournamentClaimLockSync(
+              userId: (map['user_id'] ?? '').toString(),
+              tournamentId: (map['tournament_id'] ?? '').toString(),
+              weekKey: (map['week_key'] ?? '').toString(),
+              gameName: (map['game_name'] ?? '').toString(),
+              claimCode: (map['claim_code'] ?? '').toString(),
+              teamId: (map['team_id'] ?? '').toString(),
+              teamName: (map['team_name'] ?? '').toString(),
+              playerUid: (map['player_uid'] ?? '').toString(),
+              playerIgn: (map['player_ign'] ?? '').toString(),
+              rewardLabel: (map['reward_label'] ?? '').toString(),
+              shareAmountPkr: (map['share_amount_pkr'] as num?)?.toInt(),
+              status: (map['status'] ?? 'delivered').toString(),
+              deliveredAt: (map['delivered_at'] ?? '').toString(),
+              persistToPrefs: false,
+            );
+          }
+        }
+        unawaited(_savePersistentTournClaims());
+      }
+      _markCacheFresh(cacheKey);
+    } catch (e) {
+      final String errStr = e.toString().toLowerCase();
+      if (errStr.contains('42p01') ||
+          errStr.contains('pgrst205') ||
+          errStr.contains('does not exist') ||
+          errStr.contains('relation')) {
+        _hasTournamentClaimLocksTable = false;
+      }
+    }
+  }
+
+  /// Returns the permanent tournament claim lock record for `(tournamentId/weekKey, userId)` if locked.
+  static Map<String, dynamic>? getPermanentTournamentClaimLock({
+    required String userId,
+    String? tournamentId,
+    String? weekKey,
+    String? gameName,
+  }) {
+    final String cleanUid = userId.trim().toLowerCase();
+    if (cleanUid.isEmpty) return null;
+    final String cleanUuid = toUuid(cleanUid).toLowerCase();
+    final String normGame = (gameName ?? '').trim().toLowerCase();
+
+    final List<String> lookupKeys = _buildTournamentLockLookupKeys(
+      userId: cleanUid,
+      tournamentId: tournamentId,
+      weekKey: weekKey,
+    );
+    for (final k in lookupKeys) {
+      final lock = _tournamentClaimLocks[k];
+      if (lock != null) {
+        final String lGame = (lock['game_name'] ?? '').toString().trim().toLowerCase();
+        if (normGame.isEmpty || lGame.isEmpty || lGame == normGame) {
+          return Map<String, dynamic>.from(lock);
+        }
+      }
+    }
+
+    // If no specific tournamentId/weekKey was passed (or if checking by game), find any matching lock for this user & game
+    if ((tournamentId == null || tournamentId.trim().isEmpty) &&
+        (weekKey == null || weekKey.trim().isEmpty)) {
+      for (final lock in _tournamentClaimLocks.values) {
+        final String lUid = (lock['user_id'] ?? '').toString().trim().toLowerCase();
+        final String lUuid = lUid.isNotEmpty ? toUuid(lUid).toLowerCase() : '';
+        final bool sameUser =
+            lUid == cleanUid || (cleanUuid.isNotEmpty && lUuid == cleanUuid);
+        if (!sameUser) continue;
+        final String lGame = (lock['game_name'] ?? '').toString().trim().toLowerCase();
+        if (normGame.isNotEmpty && lGame.isNotEmpty && lGame != normGame) continue;
+        return Map<String, dynamic>.from(lock);
+      }
+    }
+    return null;
+  }
+
+  /// Returns true if `(tournamentId/weekKey, userId)` has a permanent claim lock OR an active/delivered claim.
+  static bool isTournamentClaimLockedForUser({
+    required String userId,
+    String? tournamentId,
+    String? weekKey,
+    String? gameName,
+  }) {
+    final lock = getPermanentTournamentClaimLock(
+      userId: userId,
+      tournamentId: tournamentId,
+      weekKey: weekKey,
+      gameName: gameName,
+    );
+    if (lock != null) return true;
+
+    final String cleanUid = userId.trim().toLowerCase();
+    if (cleanUid.isEmpty) return false;
+    final String cleanUuid = toUuid(cleanUid).toLowerCase();
+    final String normGame = (gameName ?? '').trim().toLowerCase();
+    final String targetBaseWk = normalizeBaseTournamentWeekKey(
+      (weekKey != null && weekKey.trim().isNotEmpty)
+          ? weekKey.trim()
+          : ((tournamentId != null && tournamentId.trim().isNotEmpty)
+              ? (tournamentId.trim().toLowerCase().startsWith('tourn_')
+                  ? tournamentId.trim()
+                  : 'tourn_${tournamentId.trim()}')
+              : ''),
+    ).toLowerCase();
+
+    for (final c in _cachedRewardClaims) {
+      final String cWk = (c['week_key'] ?? '').toString().trim();
+      if (!cWk.toLowerCase().startsWith('tourn_')) continue;
+      if (cWk.toLowerCase().startsWith('tourn_proof_') ||
+          (c['player_uid'] ?? '').toString().trim().toUpperCase() == 'WIN_PROOF') {
+        continue;
+      }
+      final String cStatus = (c['status'] ?? '').toString().trim().toLowerCase();
+      if (cStatus.isEmpty || cStatus == 'unclaimed' || cStatus == 'rejected') {
+        continue;
+      }
+      final String cUid = (c['user_id'] ?? '').toString().trim().toLowerCase();
+      if (cUid.isEmpty) continue;
+      final String cUuid = toUuid(cUid).toLowerCase();
+      final bool sameUser =
+          cUid == cleanUid || (cleanUuid.isNotEmpty && cUuid == cleanUuid);
+      if (!sameUser) continue;
+      final String cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
+      if (normGame.isNotEmpty && cGame.isNotEmpty && cGame != normGame) continue;
+      final String cBaseWk = normalizeBaseTournamentWeekKey(cWk).toLowerCase();
+      if (targetBaseWk.isEmpty || cBaseWk == targetBaseWk) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Returns all base tournament `week_key`s (`tourn_<tournamentId>`) permanently locked for [userId].
+  static Set<String> getLockedTournamentBaseWeekKeysForUser(
+    String userId, {
+    String? gameName,
+  }) {
+    final String cleanUid = userId.trim().toLowerCase();
+    if (cleanUid.isEmpty) return const <String>{};
+    final String cleanUuid = toUuid(cleanUid).toLowerCase();
+    final String normGame = (gameName ?? '').trim().toLowerCase();
+    final Set<String> lockedBaseKeys = <String>{};
+
+    for (final lock in _tournamentClaimLocks.values) {
+      final String lUid = (lock['user_id'] ?? '').toString().trim().toLowerCase();
+      final String lUuid = lUid.isNotEmpty ? toUuid(lUid).toLowerCase() : '';
+      final bool sameUser =
+          lUid == cleanUid || (cleanUuid.isNotEmpty && lUuid == cleanUuid);
+      if (!sameUser) continue;
+      final String lGame = (lock['game_name'] ?? '').toString().trim().toLowerCase();
+      if (normGame.isNotEmpty && lGame.isNotEmpty && lGame != normGame) continue;
+      final String wk = (lock['week_key'] ?? '').toString().trim();
+      final String tId = (lock['tournament_id'] ?? '').toString().trim();
+      final String baseWk = normalizeBaseTournamentWeekKey(
+        wk.isNotEmpty ? wk : (tId.isNotEmpty ? 'tourn_$tId' : ''),
+      ).toLowerCase();
+      if (baseWk.isNotEmpty) {
+        lockedBaseKeys.add(baseWk);
+      }
+    }
+    return lockedBaseKeys;
+  }
 
   static Future<void> _loadPersistentTournClaimsIfNeeded() async {
     if (_persistentTournClaimsLoaded) return;
     _persistentTournClaimsLoaded = true;
     try {
       final prefs = await SharedPreferences.getInstance();
+      final rawLocksJson = prefs.getString(_persistentTournClaimLocksPrefsKey);
+      if (rawLocksJson != null && rawLocksJson.trim().isNotEmpty) {
+        final decodedLocks = jsonDecode(rawLocksJson);
+        if (decodedLocks is List) {
+          for (final item in decodedLocks) {
+            if (item is Map) {
+              final map = Map<String, dynamic>.from(item);
+              recordPermanentTournamentClaimLockSync(
+                userId: (map['user_id'] ?? '').toString(),
+                tournamentId: (map['tournament_id'] ?? '').toString(),
+                weekKey: (map['week_key'] ?? '').toString(),
+                gameName: (map['game_name'] ?? '').toString(),
+                claimCode: (map['claim_code'] ?? '').toString(),
+                teamId: (map['team_id'] ?? '').toString(),
+                teamName: (map['team_name'] ?? '').toString(),
+                playerUid: (map['player_uid'] ?? '').toString(),
+                playerIgn: (map['player_ign'] ?? '').toString(),
+                rewardLabel: (map['reward_label'] ?? '').toString(),
+                shareAmountPkr: (map['share_amount_pkr'] as num?)?.toInt(),
+                status: (map['status'] ?? 'delivered').toString(),
+                deliveredAt: (map['delivered_at'] ?? '').toString(),
+                persistToPrefs: false,
+              );
+            }
+          }
+        }
+      }
       final rawJson = prefs.getString(_persistentTournClaimsPrefsKey);
       if (rawJson != null && rawJson.trim().isNotEmpty) {
         final decoded = jsonDecode(rawJson);
@@ -1869,6 +2336,23 @@ class SupabaseService {
         return wk.startsWith('tourn_');
       }).toList();
       await prefs.setString(_persistentTournClaimsPrefsKey, jsonEncode(tournClaims));
+
+      // Also persist deduplicated permanent tournament claim locks
+      final Map<String, Map<String, dynamic>> uniqueLocks =
+          <String, Map<String, dynamic>>{};
+      for (final lock in _tournamentClaimLocks.values) {
+        final String tId =
+            (lock['tournament_id'] ?? '').toString().trim().toLowerCase();
+        final String uid =
+            toUuid((lock['user_id'] ?? '').toString().trim()).toLowerCase();
+        if (tId.isNotEmpty && uid.isNotEmpty) {
+          uniqueLocks['$tId|$uid'] = lock;
+        }
+      }
+      await prefs.setString(
+        _persistentTournClaimLocksPrefsKey,
+        jsonEncode(uniqueLocks.values.toList()),
+      );
     } catch (_) {}
   }
 
@@ -1897,16 +2381,50 @@ class SupabaseService {
             (normalizedClaim['player_uid'] ?? '').toString().trim().toUpperCase() ==
                 'WIN_PROOF';
     final String baseWk = rawWk.split('_u_').first.split('_r').first.trim();
+    final bool isIncomingTourn =
+        !isWinProofRecord && rawWk.toLowerCase().startsWith('tourn_');
+
+    // Automatically record a permanent tournament claim lock whenever a tournament claim
+    // is submitted/pending/approved/delivered for (tournament_id, user_id).
+    if (isIncomingTourn &&
+        targetUid.isNotEmpty &&
+        baseWk.isNotEmpty &&
+        status.isNotEmpty &&
+        status != 'unclaimed' &&
+        status != 'rejected') {
+      recordPermanentTournamentClaimLockSync(
+        userId: (normalizedClaim['user_id'] ?? '').toString().trim(),
+        weekKey: baseWk,
+        gameName: targetGame,
+        claimCode: code,
+        teamId: (normalizedClaim['team_id'] ?? '').toString().trim(),
+        teamName: (normalizedClaim['team_name'] ?? '').toString().trim(),
+        playerUid: (normalizedClaim['player_uid'] ?? '').toString().trim(),
+        playerIgn: (normalizedClaim['player_ign'] ?? '').toString().trim(),
+        rewardLabel: (normalizedClaim['reward_label'] ?? '').toString().trim(),
+        shareAmountPkr: (normalizedClaim['share_amount_pkr'] as num?)?.toInt(),
+        status: status,
+        deliveredAt: rawDeliveredAt,
+        persistToPrefs: false,
+      );
+    }
 
     final updated = List<Map<String, dynamic>>.from(_cachedRewardClaims);
 
     // If incoming status is 'unclaimed' (and not a win proof submission), do not overwrite or re-insert
-    // if this user already has a redeemed/submitted/delivered claim for the same game + baseWk (or any tournament claim).
+    // if this user already has a permanent lock OR a redeemed/submitted/delivered claim for the same game + baseWk.
     if (!isWinProofRecord &&
         status == 'unclaimed' &&
         targetUid.isNotEmpty &&
         baseWk.isNotEmpty) {
-      final bool isIncomingTourn = rawWk.toLowerCase().startsWith('tourn_');
+      if (isIncomingTourn &&
+          isTournamentClaimLockedForUser(
+            userId: targetUid,
+            weekKey: baseWk,
+            gameName: targetGame,
+          )) {
+        return;
+      }
       final bool hasExistingRedeemed = updated.any((c) {
         final String cWk = (c['week_key'] ?? '').toString().trim();
         if (cWk.toLowerCase().startsWith('tourn_proof_')) return false;
@@ -2082,11 +2600,17 @@ class SupabaseService {
         final String baseCycleKey = '$uidUuid|$game|${baseWeek.toLowerCase()}';
         final String userGameTournKey = '$uidUuid|$game|tourn';
         final bool isTourn = baseWeek.toLowerCase().startsWith('tourn_');
-        // Only suppress duplicate 'unclaimed' placeholder rows when a real claim already exists
+        // Only suppress duplicate 'unclaimed' placeholder rows when a real claim or permanent lock already exists
         // for that user + game + week cycle; never drop distinct submitted pending/delivered claims.
         if (status == 'unclaimed') {
           if (seenUserGameWeekKeys.contains(baseCycleKey) ||
-              (isTourn && seenUserTournRedeemedGames.contains(userGameTournKey))) {
+              (isTourn &&
+                  (seenUserTournRedeemedGames.contains(userGameTournKey) ||
+                      isTournamentClaimLockedForUser(
+                        userId: uid,
+                        weekKey: baseWeek,
+                        gameName: game,
+                      )))) {
             continue;
           }
           seenUserGameWeekKeys.add(baseCycleKey);
@@ -2115,6 +2639,12 @@ class SupabaseService {
   }) async {
     await _loadPersistentTournClaimsIfNeeded();
     final String cleanUid = (userId ?? '').trim();
+    unawaited(
+      fetchTournamentClaimLocks(
+        userId: cleanUid.isNotEmpty ? cleanUid : null,
+        forceRefresh: forceRefresh,
+      ),
+    );
     final String cleanUuid = cleanUid.isNotEmpty ? toUuid(cleanUid) : '';
     final String cacheKey =
         cleanUid.isNotEmpty ? 'reward_claims:$cleanUid' : 'reward_claims:all';
@@ -2964,6 +3494,31 @@ class SupabaseService {
     }
 
     for (final claim in claims) {
+      final String cWk = (claim['week_key'] ?? '').toString().trim();
+      final String cUid = (claim['user_id'] ?? '').toString().trim();
+      final String cStatus = (claim['status'] ?? 'delivered').toString().trim().toLowerCase();
+      if (cUid.isNotEmpty &&
+          cWk.toLowerCase().startsWith('tourn_') &&
+          !cWk.toLowerCase().startsWith('tourn_proof_') &&
+          cStatus != 'unclaimed' &&
+          cStatus != 'rejected') {
+        unawaited(
+          recordPermanentTournamentClaimLock(
+            userId: cUid,
+            weekKey: cWk,
+            gameName: (claim['game_name'] ?? '').toString().trim(),
+            claimCode: (claim['claim_code'] ?? '').toString().trim(),
+            teamId: (claim['team_id'] ?? '').toString().trim(),
+            teamName: (claim['team_name'] ?? '').toString().trim(),
+            playerUid: (claim['player_uid'] ?? '').toString().trim(),
+            playerIgn: (claim['player_ign'] ?? '').toString().trim(),
+            rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
+            shareAmountPkr: (claim['share_amount_pkr'] as num?)?.toInt(),
+            status: cStatus.isEmpty ? 'delivered' : cStatus,
+            deliveredAt: (claim['delivered_at'] ?? '').toString().trim(),
+          ),
+        );
+      }
       final updatedClaim = Map<String, dynamic>.from(claim);
       updatedClaim['proof_image_url'] = null;
       updatedClaim['delivery_proof_url'] = null;
@@ -3091,6 +3646,33 @@ class SupabaseService {
   static Future<void> deleteClaimProofImageOnly(
     Map<String, dynamic> claim,
   ) async {
+    final String claimUid = (claim['user_id'] ?? '').toString().trim();
+    final String claimWk = (claim['week_key'] ?? '').toString().trim();
+    final String claimStatus =
+        (claim['status'] ?? 'delivered').toString().trim().toLowerCase();
+    if (claimUid.isNotEmpty &&
+        claimWk.toLowerCase().startsWith('tourn_') &&
+        !claimWk.toLowerCase().startsWith('tourn_proof_') &&
+        claimStatus != 'unclaimed' &&
+        claimStatus != 'rejected') {
+      unawaited(
+        recordPermanentTournamentClaimLock(
+          userId: claimUid,
+          weekKey: claimWk,
+          gameName: (claim['game_name'] ?? '').toString().trim(),
+          claimCode: (claim['claim_code'] ?? '').toString().trim(),
+          teamId: (claim['team_id'] ?? '').toString().trim(),
+          teamName: (claim['team_name'] ?? '').toString().trim(),
+          playerUid: (claim['player_uid'] ?? '').toString().trim(),
+          playerIgn: (claim['player_ign'] ?? '').toString().trim(),
+          rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
+          shareAmountPkr: (claim['share_amount_pkr'] as num?)?.toInt(),
+          status: claimStatus.isEmpty ? 'delivered' : claimStatus,
+          deliveredAt: (claim['delivered_at'] ?? '').toString().trim(),
+        ),
+      );
+    }
+
     final Set<String> candidateUrls = <String>{};
     for (final k in const [
       'proof_image_url',

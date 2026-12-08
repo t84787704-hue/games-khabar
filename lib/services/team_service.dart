@@ -2621,6 +2621,7 @@ class TeamService {
         teamTag.trim().isNotEmpty ? '$teamName [${teamTag.trim()}]' : teamName;
 
     final List<Map<String, dynamic>> existingRows = [];
+    await SupabaseService.fetchTournamentClaimLocks(forceRefresh: false);
     try {
       final rows = await SupabaseService.client
           .from('reward_claims')
@@ -2640,6 +2641,25 @@ class TeamService {
       final String cleanUid = rawUid.trim();
       if (cleanUid.isEmpty) continue;
       final String cleanUuidLower = SupabaseService.toUuid(cleanUid).toLowerCase();
+
+      // 1. Check permanent tournament claim lock for (tournament_id, user_id) first!
+      // If this member already claimed or received delivery for this tournament, NEVER create an 'unclaimed' row.
+      final bool isMemberLockedForTourn =
+          SupabaseService.isTournamentClaimLockedForUser(
+            userId: cleanUid,
+            tournamentId: cleanTournId,
+            weekKey: tournWeekKey,
+            gameName: normalizedGame,
+          ) ||
+          ((skipIfAnyTournamentClaimExistsForUser ||
+                  tournWeekKey.contains('_w')) &&
+              SupabaseService.isTournamentClaimLockedForUser(
+                userId: cleanUid,
+                gameName: normalizedGame,
+              ));
+      if (isMemberLockedForTourn) {
+        continue;
+      }
 
       Map<String, dynamic>? existingForMember;
       for (final row in existingRows) {
@@ -2662,6 +2682,23 @@ class TeamService {
         final String baseWeek = normalizeBaseTournamentWeekKey(rWeek);
         final String rStatus = (row['status'] ?? '').toString().trim().toLowerCase();
         if (rStatus == 'rejected') continue;
+
+        if (rStatus.isNotEmpty && rStatus != 'unclaimed') {
+          SupabaseService.recordPermanentTournamentClaimLockSync(
+            userId: cleanUid,
+            weekKey: baseWeek,
+            gameName: normalizedGame,
+            claimCode: (row['claim_code'] ?? '').toString().trim(),
+            teamId: (row['team_id'] ?? '').toString().trim(),
+            teamName: (row['team_name'] ?? '').toString().trim(),
+            playerUid: (row['player_uid'] ?? '').toString().trim(),
+            playerIgn: (row['player_ign'] ?? '').toString().trim(),
+            rewardLabel: (row['reward_label'] ?? '').toString().trim(),
+            shareAmountPkr: (row['share_amount_pkr'] as num?)?.toInt(),
+            status: rStatus,
+            deliveredAt: (row['delivered_at'] ?? '').toString().trim(),
+          );
+        }
 
         if (baseWeek.toLowerCase() == tournWeekKey.toLowerCase() ||
             skipIfAnyTournamentClaimExistsForUser ||
