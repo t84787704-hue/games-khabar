@@ -28,6 +28,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
   final Map<String, bool> _busyClaims = {};
   final Set<String> _selectedProofClaimKeys = <String>{};
   bool _isBatchDeletingProofs = false;
+  StreamSubscription<List<Map<String, dynamic>>>? _realtimeClaimsSub;
 
   SupabaseClient get _client => SupabaseService.client;
 
@@ -35,10 +36,15 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
   void initState() {
     super.initState();
     _loadClaims();
+    _realtimeClaimsSub = SupabaseService.getRealtimeRewardClaims().listen((rows) {
+      if (!mounted) return;
+      _mergeRealtimeClaims(rows);
+    });
   }
 
   @override
   void dispose() {
+    _realtimeClaimsSub?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -633,6 +639,54 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     );
   }
 
+  void _mergeRealtimeClaims(List<Map<String, dynamic>> incomingRows) {
+    final Map<String, Map<String, dynamic>> merged = {};
+    void addClaim(Map<String, dynamic> c) {
+      if (TeamService.isWinProofSubmissionRow(c) ||
+          SupabaseService.isWinProofRecordMap(c)) {
+        return;
+      }
+      if (!TeamService.isRedeemedOrSubmittedClaim(c)) {
+        return;
+      }
+      final String id = (c['id'] ?? '').toString().trim();
+      final String code = (c['claim_code'] ?? '').toString().trim();
+      final String uid = (c['user_id'] ?? '').toString().trim();
+      final String wk = (c['week_key'] ?? '').toString().trim();
+      final String baseWk = TeamService.normalizeBaseTournamentWeekKey(wk);
+      final String gm = (c['game_name'] ?? '').toString().trim().toLowerCase();
+      final String key = (uid.isNotEmpty && baseWk.isNotEmpty)
+          ? 'u:${uid.toLowerCase()}|w:${baseWk.toLowerCase()}|g:$gm'
+          : (id.isNotEmpty
+              ? 'id:$id'
+              : (code.isNotEmpty ? 'code:$code' : 'u:$uid|w:$wk|g:$gm'));
+      merged[key] = c;
+    }
+
+    for (final c in _claims) {
+      addClaim(c);
+    }
+    for (final c in SupabaseService.cachedRewardClaims) {
+      addClaim(c);
+    }
+    for (final c in incomingRows) {
+      addClaim(c);
+    }
+
+    final List<Map<String, dynamic>> list = merged.values.toList();
+    list.sort((a, b) {
+      final String aCreated = (a['created_at'] ?? '').toString();
+      final String bCreated = (b['created_at'] ?? '').toString();
+      return bCreated.compareTo(aCreated);
+    });
+
+    if (mounted) {
+      setState(() {
+        _claims = list;
+      });
+    }
+  }
+
   Future<void> _loadClaims() async {
     if (mounted) {
       setState(() => _isLoading = true);
@@ -655,11 +709,8 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
 
       final Map<String, Map<String, dynamic>> merged = {};
       void addClaim(Map<String, dynamic> c) {
-        final String wk = (c['week_key'] ?? '').toString().trim();
-        final String pUid =
-            (c['player_uid'] ?? '').toString().trim().toUpperCase();
-        if (wk.toLowerCase().startsWith('tourn_proof_') ||
-            pUid == 'WIN_PROOF') {
+        if (TeamService.isWinProofSubmissionRow(c) ||
+            SupabaseService.isWinProofRecordMap(c)) {
           return;
         }
         if (!TeamService.isRedeemedOrSubmittedClaim(c)) {
@@ -668,10 +719,14 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
         final String id = (c['id'] ?? '').toString().trim();
         final String code = (c['claim_code'] ?? '').toString().trim();
         final String uid = (c['user_id'] ?? '').toString().trim();
-        final String gm = (c['game_name'] ?? '').toString().trim();
-        final String key = id.isNotEmpty
-            ? 'id:$id'
-            : (code.isNotEmpty ? 'code:$code' : 'u:$uid|w:$wk|g:$gm');
+        final String wk = (c['week_key'] ?? '').toString().trim();
+        final String baseWk = TeamService.normalizeBaseTournamentWeekKey(wk);
+        final String gm = (c['game_name'] ?? '').toString().trim().toLowerCase();
+        final String key = (uid.isNotEmpty && baseWk.isNotEmpty)
+            ? 'u:${uid.toLowerCase()}|w:${baseWk.toLowerCase()}|g:$gm'
+            : (id.isNotEmpty
+                ? 'id:$id'
+                : (code.isNotEmpty ? 'code:$code' : 'u:$uid|w:$wk|g:$gm'));
         merged[key] = c;
       }
 
@@ -843,39 +898,55 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     final String gameName =
         (claim['game_name'] ?? 'Free Fire').toString().trim();
 
+    final String cleanProofUrl = (proofUrl ?? '').trim();
+    final String nowIso = DateTime.now().toUtc().toIso8601String();
     final Map<String, dynamic> payload = {
       'status': newStatus,
-      if (proofUrl != null && proofUrl.trim().isNotEmpty)
-        'proof_image_url': proofUrl.trim(),
-      if (newStatus == 'delivered')
-        'delivered_at': DateTime.now().toIso8601String(),
+      if (cleanProofUrl.isNotEmpty) 'proof_image_url': cleanProofUrl,
+      if (newStatus == 'delivered') 'delivered_at': nowIso,
     };
 
-    try {
-      if (claimId.isNotEmpty) {
-        await _client.from('reward_claims').update(payload).eq('id', claimId);
+    final bool hasRealDbUuid = claimId.isNotEmpty &&
+        !claimId.startsWith('tourn_win_') &&
+        !claimId.startsWith('local_') &&
+        !claimId.startsWith('unclaimed_');
+
+    Future<void> runUpdate(Map<String, dynamic> body) async {
+      if (hasRealDbUuid) {
+        await _client.from('reward_claims').update(body).eq('id', claimId);
       } else if (claimCode.isNotEmpty) {
         await _client
             .from('reward_claims')
-            .update(payload)
+            .update(body)
             .eq('claim_code', claimCode);
+      } else if (userId.isNotEmpty && gameName.isNotEmpty) {
+        await _client
+            .from('reward_claims')
+            .update(body)
+            .eq('user_id', SupabaseService.toUuid(userId))
+            .eq('game_name', gameName);
       }
+    }
+
+    try {
+      await runUpdate(payload);
     } catch (_) {
-      final Map<String, dynamic> fallbackPayload = {
-        'status': newStatus,
-        if (proofUrl != null && proofUrl.trim().isNotEmpty)
-          'proof_image_url': proofUrl.trim(),
-      };
-      if (claimId.isNotEmpty) {
-        await _client
-            .from('reward_claims')
-            .update(fallbackPayload)
-            .eq('id', claimId);
-      } else if (claimCode.isNotEmpty) {
-        await _client
-            .from('reward_claims')
-            .update(fallbackPayload)
-            .eq('claim_code', claimCode);
+      try {
+        final Map<String, dynamic> fallbackPayload = {
+          'status': newStatus,
+          if (cleanProofUrl.isNotEmpty)
+            'admin_note': 'DELIVERY_PROOF|$cleanProofUrl',
+          if (newStatus == 'delivered') 'delivered_at': nowIso,
+        };
+        await runUpdate(fallbackPayload);
+      } catch (_) {
+        try {
+          await runUpdate({
+            'status': newStatus,
+            if (cleanProofUrl.isNotEmpty)
+              'admin_note': 'DELIVERY_PROOF|$cleanProofUrl',
+          });
+        } catch (_) {}
       }
     }
 
@@ -883,26 +954,26 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     final Map<String, dynamic> updatedClaimForCache = {
       ...claim,
       'status': newStatus,
-      if (proofUrl != null && proofUrl.trim().isNotEmpty)
-        'proof_image_url': proofUrl.trim(),
-      if (newStatus == 'delivered')
-        'delivered_at': DateTime.now().toUtc().toIso8601String(),
+      if (cleanProofUrl.isNotEmpty) 'proof_image_url': cleanProofUrl,
+      if (cleanProofUrl.isNotEmpty) 'delivery_proof_url': cleanProofUrl,
+      if (newStatus == 'delivered') 'delivered_at': nowIso,
     };
     SupabaseService.upsertCachedRewardClaim(updatedClaimForCache);
 
     if (userId.isNotEmpty && newStatus == 'delivered') {
-      final String effectiveProofUrl =
-          (proofUrl != null && proofUrl.trim().isNotEmpty)
-              ? proofUrl.trim()
-              : _resolveProofImageUrl(claim);
+      final String effectiveProofUrl = cleanProofUrl.isNotEmpty
+          ? cleanProofUrl
+          : _resolveProofImageUrl(claim);
       final String playerUid = (claim['player_uid'] ?? '').toString().trim();
       final String weekKey = (claim['week_key'] ?? '').toString().trim();
-      if (weekKey.toLowerCase().startsWith('tourn_') &&
-          !weekKey.toLowerCase().startsWith('tourn_proof_')) {
+      final bool isTournClaim = (weekKey.toLowerCase().startsWith('tourn_') ||
+              claimCode.toUpperCase().startsWith('#TRW-')) &&
+          !TeamService.isWinProofSubmissionRow(claim);
+      if (isTournClaim) {
         unawaited(
           SupabaseService.recordPermanentTournamentClaimLock(
             userId: userId,
-            weekKey: weekKey,
+            weekKey: weekKey.isNotEmpty ? weekKey : 'tourn_$claimCode',
             gameName: gameName,
             claimCode: claimCode,
             teamId: (claim['team_id'] ?? '').toString().trim(),
@@ -910,9 +981,9 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
             playerUid: playerUid,
             playerIgn: (claim['player_ign'] ?? '').toString().trim(),
             rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
-            shareAmountPkr: (claim['share_amount_pkr'] as num?)?.toInt(),
+            shareAmountPkr: ((claim['share_amount_pkr'] ?? claim['share_pkr']) as num?)?.toInt(),
             status: 'delivered',
-            deliveredAt: DateTime.now().toUtc().toIso8601String(),
+            deliveredAt: nowIso,
           ),
         );
       }

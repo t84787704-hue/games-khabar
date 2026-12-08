@@ -4,6 +4,7 @@
 // File: lib/screens/admin/admin_uc_requests_tab.dart
 // ===============================================================================
 
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -685,6 +686,27 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
       _upsertLocalClaim({...claim, ...updatePayload});
       if (isDelivering) {
         TeamService().invalidateWeeklyCaches();
+        if (_isTournamentRewardClaim(claim) &&
+            !TeamService.isWinProofSubmissionRow(claim)) {
+          unawaited(
+            SupabaseService.recordPermanentTournamentClaimLock(
+              userId: userId,
+              weekKey: baseWeekKey.isNotEmpty ? baseWeekKey : 'tourn_$claimCode',
+              gameName: rawGameName,
+              claimCode: claimCode,
+              teamId: (claim['team_id'] ?? '').toString().trim(),
+              teamName: (claim['team_name'] ?? '').toString().trim(),
+              playerUid: playerUid,
+              playerIgn: (claim['player_ign'] ?? '').toString().trim(),
+              rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
+              shareAmountPkr:
+                  ((claim['share_amount_pkr'] ?? claim['share_pkr']) as num?)
+                      ?.toInt(),
+              status: 'delivered',
+              deliveredAt: nowIso,
+            ),
+          );
+        }
       }
 
       if (userId.isNotEmpty) {
@@ -759,7 +781,9 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
         // Strictly display ONLY weekly leaderboard reward claims in the Weekly Reward tab
         final list = rawList
             .where((c) =>
-                !_isUnclaimedPlaceholder(c) && !_isTournamentRewardClaim(c))
+                !TeamService.isWinProofSubmissionRow(c) &&
+                !_isUnclaimedPlaceholder(c) &&
+                !_isTournamentRewardClaim(c))
             .toList();
 
         int newRequestCount = 0;

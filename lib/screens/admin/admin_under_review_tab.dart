@@ -1017,28 +1017,23 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             .eq('tournament_id', tournamentId);
       } catch (_) {}
 
-      // Sync win proof record in reward_claims (week_key == 'tourn_proof_$tournamentId')
+      // Remove temporary win proof backup record in reward_claims (week_key == 'tourn_proof_$tournamentId')
+      // so it is never treated as a 'delivered' reward claim when proof is accepted.
       try {
-        final String nextClaimStatus =
-            status == 'approved' ? 'delivered' : 'rejected';
         await SupabaseService.client
             .from('reward_claims')
-            .update({
-              'status': nextClaimStatus,
-              if (status == 'rejected' && rejectReason != null)
-                'admin_note': rejectReason,
-            })
+            .delete()
             .eq('week_key', 'tourn_proof_$tournamentId');
-        for (int i = 0; i < _lastValidClaims.length; i++) {
-          if ((_lastValidClaims[i]['week_key'] ?? '').toString().trim() ==
-              'tourn_proof_$tournamentId') {
-            _lastValidClaims[i] = {
-              ..._lastValidClaims[i],
-              'status': nextClaimStatus,
-            };
-            SupabaseService.upsertCachedRewardClaim(_lastValidClaims[i]);
-          }
-        }
+        _lastValidClaims.removeWhere(
+          (c) =>
+              (c['week_key'] ?? '').toString().trim() ==
+              'tourn_proof_$tournamentId',
+        );
+        SupabaseService.cachedRewardClaims.removeWhere(
+          (c) =>
+              (c['week_key'] ?? '').toString().trim() ==
+              'tourn_proof_$tournamentId',
+        );
       } catch (_) {}
 
       // Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward

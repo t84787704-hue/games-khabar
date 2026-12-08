@@ -3557,6 +3557,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         final List<Map<String, dynamic>> memberTournClaims = [];
 
                         for (final c in allClaims) {
+                          if (TeamService.isWinProofSubmissionRow(c)) continue;
                           final cUid = (c['user_id'] ?? '').toString().trim();
                           final cLower = cUid.toLowerCase();
                           final cUuidLower = cUid.isNotEmpty
@@ -3670,37 +3671,51 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       // Tournament Win Reward state for current viewer (computed before Tab 0 so it can be shown persistently)
                       final Map<String, dynamic>? viewerTournamentClaim =
                           isViewerTeamMember ? findMemberTournamentClaim(viewerUid) : null;
+                      final String specificTournWeekKey =
+                          (viewerTournamentClaim?['week_key'] ?? '').toString().trim();
+                      final bool isExplicitUnclaimedTournRow =
+                          TeamService.isUnclaimedRewardClaim(viewerTournamentClaim);
                       final Map<String, dynamic>? viewerPermanentTournLock =
                           isViewerTeamMember
                               ? SupabaseService.getPermanentTournamentClaimLock(
                                   userId: viewerUid,
+                                  weekKey: specificTournWeekKey.isNotEmpty
+                                      ? specificTournWeekKey
+                                      : null,
                                   gameName: normalizedTeamGameKey,
                                 )
                               : null;
                       final bool hasViewerPermanentTournLock =
-                          viewerPermanentTournLock != null ||
-                          (isViewerTeamMember &&
-                              SupabaseService.isTournamentClaimLockedForUser(
-                                userId: viewerUid,
-                                gameName: normalizedTeamGameKey,
-                              ));
+                          !isExplicitUnclaimedTournRow &&
+                          (viewerPermanentTournLock != null ||
+                              (isViewerTeamMember &&
+                                  SupabaseService.isTournamentClaimLockedForUser(
+                                    userId: viewerUid,
+                                    weekKey: specificTournWeekKey.isNotEmpty
+                                        ? specificTournWeekKey
+                                        : null,
+                                    gameName: normalizedTeamGameKey,
+                                  )));
                       final bool hasViewerUnclaimedTournamentWin =
-                          !hasViewerPermanentTournLock &&
-                          TeamService.isUnclaimedRewardClaim(viewerTournamentClaim);
+                          isExplicitUnclaimedTournRow ||
+                          (!hasViewerPermanentTournLock &&
+                              TeamService.isUnclaimedRewardClaim(viewerTournamentClaim));
                       final bool hasViewerClaimedTournamentWin =
-                          hasViewerPermanentTournLock ||
-                          TeamService.isRedeemedOrSubmittedClaim(viewerTournamentClaim);
+                          !isExplicitUnclaimedTournRow &&
+                          (hasViewerPermanentTournLock ||
+                              TeamService.isRedeemedOrSubmittedClaim(viewerTournamentClaim));
                       final bool isViewerTournamentWinDelivered =
-                          (viewerTournamentClaim?['status'] ?? '')
-                                  .toString()
-                                  .trim()
-                                  .toLowerCase() ==
-                              'delivered' ||
-                          (viewerPermanentTournLock?['status'] ?? '')
-                                  .toString()
-                                  .trim()
-                                  .toLowerCase() ==
-                              'delivered';
+                          !isExplicitUnclaimedTournRow &&
+                          ((viewerTournamentClaim?['status'] ?? '')
+                                      .toString()
+                                      .trim()
+                                      .toLowerCase() ==
+                                  'delivered' ||
+                              (viewerPermanentTournLock?['status'] ?? '')
+                                      .toString()
+                                      .trim()
+                                      .toLowerCase() ==
+                                  'delivered');
                       final String viewerTournWeekKey =
                           (viewerTournamentClaim?['week_key'] ??
                                   viewerPermanentTournLock?['week_key'] ??

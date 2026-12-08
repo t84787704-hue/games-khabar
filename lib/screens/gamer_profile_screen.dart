@@ -3534,11 +3534,11 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
             mergedByKey.values.toList();
 
         final List<Map<String, dynamic>> myClaimedRewards = [];
+        final List<Map<String, dynamic>> myUnclaimedRewards = [];
+        final Set<String> redeemedBaseWeekKeys = <String>{};
+
         for (final c in allClaims) {
-          final String cWeek = (c['week_key'] ?? '').toString().trim();
-          if (cWeek.toLowerCase().startsWith('tourn_proof_') ||
-              (c['player_uid'] ?? '').toString().trim().toUpperCase() ==
-                  'WIN_PROOF') {
+          if (TeamService.isWinProofSubmissionRow(c)) {
             continue;
           }
           final String cUid = (c['user_id'] ?? '').toString().trim();
@@ -3548,8 +3548,40 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                   SupabaseService.toUuid(cUid).toLowerCase() ==
                       cleanUuidLower);
           if (!isMine) continue;
+          final String cWeek = (c['week_key'] ?? '').toString().trim();
+          final String baseW = TeamService.normalizeBaseTournamentWeekKey(cWeek);
           if (TeamService.isRedeemedOrSubmittedClaim(c)) {
             myClaimedRewards.add(c);
+            if (baseW.isNotEmpty) redeemedBaseWeekKeys.add(baseW);
+            if (cWeek.isNotEmpty) redeemedBaseWeekKeys.add(cWeek);
+          }
+        }
+
+        for (final c in allClaims) {
+          if (TeamService.isWinProofSubmissionRow(c)) {
+            continue;
+          }
+          final String cUid = (c['user_id'] ?? '').toString().trim();
+          final bool isMine = cUid == cleanUid ||
+              cUid.toLowerCase() == cleanUidLower ||
+              (cUid.isNotEmpty &&
+                  SupabaseService.toUuid(cUid).toLowerCase() ==
+                      cleanUuidLower);
+          if (!isMine) continue;
+          if (TeamService.isUnclaimedRewardClaim(c)) {
+            final String cWeek = (c['week_key'] ?? '').toString().trim();
+            final String baseW = TeamService.normalizeBaseTournamentWeekKey(cWeek);
+            final String gName = (c['game_name'] ?? 'Free Fire').toString().trim();
+            final bool locked = SupabaseService.isTournamentClaimLockedForUser(
+              userId: cleanUid,
+              weekKey: baseW,
+              gameName: gName,
+            );
+            if (!locked &&
+                !redeemedBaseWeekKeys.contains(baseW) &&
+                !redeemedBaseWeekKeys.contains(cWeek)) {
+              myUnclaimedRewards.add(c);
+            }
           }
         }
 
@@ -3638,7 +3670,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                         ),
                       ),
                       child: Text(
-                        '${myClaimedRewards.length} Claimed',
+                        myUnclaimedRewards.isNotEmpty
+                            ? '${myUnclaimedRewards.length} Ready to Claim'
+                            : '${myClaimedRewards.length} Claimed',
                         style: TextStyle(
                           color: isDark
                               ? const Color(0xFF00FF88)
@@ -3650,6 +3684,108 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                     ),
                   ],
                 ),
+                if (myUnclaimedRewards.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  ...myUnclaimedRewards.map((unclaimed) {
+                    final String cWeek =
+                        (unclaimed['week_key'] ?? '').toString().trim();
+                    final String gameName =
+                        (unclaimed['game_name'] ?? 'Free Fire').toString().trim();
+                    final int sharePkr =
+                        int.tryParse((unclaimed['share_pkr'] ?? '375').toString()) ??
+                            375;
+                    final String displayRewardLabel =
+                        ((unclaimed['reward_label'] ?? '').toString().trim().isNotEmpty)
+                            ? (unclaimed['reward_label']).toString().trim()
+                            : CoinWalletScreen.getConsistentRewardLabelForShare(
+                                gameName,
+                                sharePkr,
+                              );
+                    final String teamName =
+                        (unclaimed['team_name'] ?? 'Winning Team').toString().trim();
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? Colors.black.withOpacity(0.28)
+                            : Colors.white,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: const Color(0xFF00FF88).withOpacity(0.65),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '🏆 Tournament Win • $gameName ($displayRewardLabel)',
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Team: $teamName • Share: $sharePkr PKR',
+                                  style: TextStyle(
+                                    color: ThemeService.textSecondary,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10.8,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton.icon(
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => CoinWalletScreen(
+                                    userId: cleanUid,
+                                  ),
+                                ),
+                              ).then((_) {
+                                if (mounted) setState(() {});
+                              });
+                            },
+                            icon: const Icon(
+                              Icons.redeem_rounded,
+                              size: 14,
+                              color: Colors.black,
+                            ),
+                            label: const Text(
+                              'Claim',
+                              style: TextStyle(
+                                color: Colors.black,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF00FF88),
+                              foregroundColor: Colors.black,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
                 if (myClaimedRewards.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   ...myClaimedRewards.map((claim) {

@@ -255,10 +255,32 @@ class TeamService {
     return null;
   }
 
+  /// Returns true when [claim] is a tournament win-proof upload backup row (`tourn_proof_...` / `WIN_PROOF`)
+  /// rather than a player's personal reward claim.
+  static bool isWinProofSubmissionRow(Map<String, dynamic>? claim) {
+    if (claim == null) return false;
+    final String wk = (claim['week_key'] ?? '').toString().trim().toLowerCase();
+    final String pUid =
+        (claim['player_uid'] ?? '').toString().trim().toUpperCase();
+    final String pIgn =
+        (claim['player_ign'] ?? '').toString().trim().toLowerCase();
+    final String note =
+        (claim['admin_note'] ?? '').toString().trim().toUpperCase();
+    final String code =
+        (claim['claim_code'] ?? '').toString().trim().toUpperCase();
+    return wk.startsWith('tourn_proof_') ||
+        pUid == 'WIN_PROOF' ||
+        pUid.startsWith('WIN_PROOF') ||
+        note.startsWith('WIN_PROOF|') ||
+        code.startsWith('#PRF-') ||
+        pIgn.startsWith('http://') ||
+        pIgn.startsWith('https://');
+  }
+
   /// Returns true when [claim] represents an earned Rank #1 team reward that has NOT yet
   /// been redeemed by the user (`status == 'unclaimed'` and `redeemed_at` is null/empty).
   static bool isUnclaimedRewardClaim(Map<String, dynamic>? claim) {
-    if (claim == null) return false;
+    if (claim == null || isWinProofSubmissionRow(claim)) return false;
     final String status =
         (claim['status'] ?? '').toString().trim().toLowerCase();
     return status == 'unclaimed';
@@ -267,9 +289,12 @@ class TeamService {
   /// Returns true when [claim] has already been redeemed/claimed by the user
   /// (`status` is `'pending'`, `'claimed'`, `'redeemed'`, `'processing'`, or `'delivered'`).
   static bool isRedeemedOrSubmittedClaim(Map<String, dynamic>? claim) {
-    if (claim == null) return false;
+    if (claim == null || isWinProofSubmissionRow(claim)) return false;
     final String status =
         (claim['status'] ?? '').toString().trim().toLowerCase();
+    final String pUid =
+        (claim['player_uid'] ?? '').toString().trim().toUpperCase();
+    if (pUid.isEmpty || pUid == 'UNCLAIMED') return false;
     return status == 'pending' ||
         status == 'claimed' ||
         status == 'redeemed' ||
@@ -2286,6 +2311,17 @@ class TeamService {
         );
         final String teamTag = (teamRow?['tag'] ?? '').toString().trim();
 
+        // Remove any temporary win-proof backup row ('tourn_proof_<tournamentId>') from public.reward_claims
+        // so it is never treated as a delivered reward claim or blocks UNIQUE(user_id, game_name).
+        if (cleanTournamentId.isNotEmpty) {
+          try {
+            await SupabaseService.client
+                .from('reward_claims')
+                .delete()
+                .eq('week_key', 'tourn_proof_$cleanTournamentId');
+          } catch (_) {}
+        }
+
         await ensurePersistentUnclaimedTournamentRewardRecords(
           tournamentId: tournamentId,
           tournamentTitle: tournamentTitle,
@@ -2728,13 +2764,9 @@ class TeamService {
 
       Map<String, dynamic>? existingForMember;
       for (final row in existingRows) {
+        if (isWinProofSubmissionRow(row)) continue;
         final String rWeek = (row['week_key'] ?? '').toString().trim();
         if (!rWeek.toLowerCase().startsWith('tourn_')) continue;
-        if (rWeek.toLowerCase().startsWith('tourn_proof_') ||
-            (row['player_uid'] ?? '').toString().trim().toUpperCase() ==
-                'WIN_PROOF') {
-          continue;
-        }
         final String rUid = (row['user_id'] ?? '').toString().trim();
         if (rUid.isEmpty) continue;
         final bool sameUser = rUid.toLowerCase() == cleanUid.toLowerCase() ||
@@ -2748,7 +2780,7 @@ class TeamService {
         final String rStatus = (row['status'] ?? '').toString().trim().toLowerCase();
         if (rStatus == 'rejected') continue;
 
-        if (rStatus.isNotEmpty && rStatus != 'unclaimed') {
+        if (rStatus == 'delivered') {
           SupabaseService.recordPermanentTournamentClaimLockSync(
             userId: cleanUid,
             weekKey: baseWeek,
@@ -2810,7 +2842,29 @@ class TeamService {
           SupabaseService.upsertCachedRewardClaim(rowMap);
           continue;
         }
-      } catch (_) {}
+      } catch (_) {
+        try {
+          final updated = await SupabaseService.client
+              .from('reward_claims')
+              .update({
+                ...unclaimedPayload,
+                'delivered_at': null,
+                'proof_image_url': null,
+                'admin_note': null,
+                'created_at': DateTime.now().toUtc().toIso8601String(),
+              })
+              .eq('user_id', cleanUid)
+              .eq('game_name', normalizedGame)
+              .neq('status', 'pending')
+              .select();
+          if (updated.isNotEmpty) {
+            final rowMap = Map<String, dynamic>.from(updated.first);
+            rowMap['redeemed_at'] = null;
+            SupabaseService.upsertCachedRewardClaim(rowMap);
+            continue;
+          }
+        } catch (_) {}
+      }
 
       SupabaseService.upsertCachedRewardClaim({
         ...unclaimedPayload,

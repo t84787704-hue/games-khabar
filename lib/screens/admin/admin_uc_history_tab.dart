@@ -603,8 +603,13 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                   ? _lastValidClaims
                   : (snapshot.data ?? const <Map<String, dynamic>>[]);
               final historyList = list.where((req) {
+                if (TeamService.isWinProofSubmissionRow(req) ||
+                    SupabaseService.isWinProofRecordMap(req) ||
+                    TeamService.isUnclaimedRewardClaim(req)) {
+                  return false;
+                }
                 final status = _normalizeStatus(req['status']);
-                if (status == 'pending') return false;
+                if (status == 'pending' || status == 'unclaimed') return false;
 
                 if (_searchQuery.isNotEmpty) {
                   final code = (req['claim_code'] ?? '').toString().toLowerCase();
