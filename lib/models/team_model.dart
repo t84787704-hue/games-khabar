@@ -104,30 +104,72 @@ class TeamModel {
   int get totalMatches => wins + losses + draws;
   double get winRate => totalMatches > 0 ? (wins / totalMatches) * 100 : 0.0;
 
-  /// Normalizes game labels so PUBG / BGMI / pubg_mobile always display as 'PUBG Mobile'
-  /// and free_fire / Free Fire always display as 'Free Fire'.
-  static String normalizeDisplayGameName(String? rawGame) {
+  /// Canonical short game identifier:
+  /// - Maps all PUBG variants ('pubg', 'PUBG', 'pubg_mobile', 'PUBG Mobile', 'bgmi', 'uc') -> 'pubg'
+  /// - Maps all Free Fire variants ('free_fire', 'free fire', 'Free Fire', 'ff', 'diamonds') -> 'free_fire'
+  /// - Returns '' when [allowEmpty] is true and input is empty/unrecognized, otherwise defaults to 'free_fire'.
+  static String normalizeGame(String? rawGame, {bool allowEmpty = false}) {
     final clean = (rawGame ?? '').trim();
-    if (clean.isEmpty) return 'Free Fire';
+    if (clean.isEmpty || clean.toLowerCase() == 'null') {
+      return allowEmpty ? '' : 'free_fire';
+    }
     final lower = clean.toLowerCase();
     if (lower == 'bgmi' ||
         lower == 'pubg' ||
         lower == 'pubg mobile' ||
         lower == 'pubg_mobile' ||
-        lower.contains('battlegrounds mobile')) {
-      return 'PUBG Mobile';
+        lower == 'uc' ||
+        lower == 'pubg uc' ||
+        lower.contains('pubg') ||
+        lower.contains('bgmi') ||
+        lower.contains('battlegrounds')) {
+      return 'pubg';
     }
     if (lower == 'free fire' ||
         lower == 'free_fire' ||
+        lower == 'freefire' ||
+        lower == 'ff' ||
         lower == 'free fire max' ||
-        lower == 'garena free fire') {
-      return 'Free Fire';
+        lower == 'garena free fire' ||
+        lower == 'diamonds' ||
+        lower == 'free fire diamonds' ||
+        lower.contains('free fire') ||
+        lower.contains('free_fire')) {
+      return 'free_fire';
     }
+    return allowEmpty ? '' : 'free_fire';
+  }
+
+  /// Canonical currency unit for a normalized game:
+  /// - 'pubg' -> 'UC'
+  /// - 'free_fire' -> 'Diamonds'
+  static String currencyForGame(String? rawGame) {
+    return normalizeGame(rawGame) == 'pubg' ? 'UC' : 'Diamonds';
+  }
+
+  /// Strict comparison of two game strings after canonical normalization ('pubg' vs 'free_fire').
+  static bool isSameNormalizedGame(String? gameA, String? gameB) {
+    final a = normalizeGame(gameA, allowEmpty: true);
+    final b = normalizeGame(gameB, allowEmpty: true);
+    return a.isNotEmpty && a == b;
+  }
+
+  /// Normalizes game labels so PUBG / BGMI / pubg_mobile always display as 'PUBG Mobile'
+  /// and free_fire / Free Fire always display as 'Free Fire'.
+  static String normalizeDisplayGameName(String? rawGame) {
+    final clean = (rawGame ?? '').trim();
+    if (clean.isEmpty) return 'Free Fire';
+    final norm = normalizeGame(clean, allowEmpty: true);
+    if (norm == 'pubg') return 'PUBG Mobile';
+    if (norm == 'free_fire') return 'Free Fire';
     return clean;
   }
 
   /// Normalizes game name to canonical storage key: 'free_fire' or 'pubg_mobile'
   static String normalizeGameKey(String? rawGame) {
+    final norm = normalizeGame(rawGame, allowEmpty: true);
+    if (norm == 'pubg') return 'pubg_mobile';
+    if (norm == 'free_fire') return 'free_fire';
     final display = normalizeDisplayGameName(rawGame);
     if (display == 'PUBG Mobile') return 'pubg_mobile';
     if (display == 'Free Fire') return 'free_fire';

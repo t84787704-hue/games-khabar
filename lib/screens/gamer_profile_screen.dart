@@ -3571,7 +3571,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           if (TeamService.isUnclaimedRewardClaim(c)) {
             final String cWeek = (c['week_key'] ?? '').toString().trim();
             final String baseW = TeamService.normalizeBaseTournamentWeekKey(cWeek);
-            final String gName = (c['game_name'] ?? 'Free Fire').toString().trim();
+            final String resolvedNormGame =
+                TeamService.resolveClaimOrTournamentGame(
+              c,
+              userTeams: TeamService().getCachedUserTeams(cleanUid),
+              fallback: (c['game_name'] ?? 'Free Fire').toString(),
+            );
+            final String gName =
+                resolvedNormGame == 'pubg' ? 'pubg_mobile' : 'free_fire';
             final bool locked = SupabaseService.isTournamentClaimLockedForUser(
               userId: cleanUid,
               weekKey: baseW,
@@ -3689,14 +3696,27 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                   ...myUnclaimedRewards.map((unclaimed) {
                     final String cWeek =
                         (unclaimed['week_key'] ?? '').toString().trim();
+                    final String resolvedUnclaimedNormGame =
+                        TeamService.resolveClaimOrTournamentGame(
+                      unclaimed,
+                      userTeams: TeamService().getCachedUserTeams(cleanUid),
+                      fallback: (unclaimed['game_name'] ?? 'Free Fire').toString(),
+                    );
                     final String gameName =
-                        (unclaimed['game_name'] ?? 'Free Fire').toString().trim();
+                        TeamService.displayGameLabel(resolvedUnclaimedNormGame);
                     final int sharePkr =
-                        int.tryParse((unclaimed['share_pkr'] ?? '375').toString()) ??
+                        int.tryParse((unclaimed['share_amount_pkr'] ?? unclaimed['share_pkr'] ?? '375').toString()) ??
                             375;
+                    final String rawLabel =
+                        (unclaimed['reward_label'] ?? '').toString().trim();
+                    final bool labelMatchesCurrency = resolvedUnclaimedNormGame == 'pubg'
+                        ? (rawLabel.toLowerCase().contains('uc') &&
+                            !rawLabel.toLowerCase().contains('diamond'))
+                        : (rawLabel.toLowerCase().contains('diamond') &&
+                            !rawLabel.toLowerCase().contains('uc'));
                     final String displayRewardLabel =
-                        ((unclaimed['reward_label'] ?? '').toString().trim().isNotEmpty)
-                            ? (unclaimed['reward_label']).toString().trim()
+                        (rawLabel.isNotEmpty && labelMatchesCurrency)
+                            ? rawLabel
                             : CoinWalletScreen.getConsistentRewardLabelForShare(
                                 gameName,
                                 sharePkr,
@@ -3747,7 +3767,12 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                  builder: (_) => const CoinWalletScreen(),
+                                  builder: (_) => CoinWalletScreen(
+                                    initialPage: 1,
+                                    userId: cleanUid,
+                                    initialGameTab: gameName,
+                                    initialTournamentGameTab: gameName,
+                                  ),
                                 ),
                               ).then((_) {
                                 if (mounted) setState(() {});

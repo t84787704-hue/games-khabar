@@ -34,7 +34,17 @@ class LiveStreamModel {
     this.endedAt,
   });
 
-  bool get isLive => status.trim().toLowerCase() == 'live';
+  static const Duration maxBroadcastTtl = Duration(hours: 6);
+
+  bool get isStaleBroadcast {
+    final age = DateTime.now().toUtc().difference(startedAt.toUtc());
+    return age >= maxBroadcastTtl;
+  }
+
+  bool get isLive {
+    final normalized = status.trim().toLowerCase();
+    return normalized == 'live' && endedAt == null && !isStaleBroadcast;
+  }
 
   factory LiveStreamModel.fromMap(
     Map<String, dynamic> map, {

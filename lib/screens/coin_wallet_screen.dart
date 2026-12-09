@@ -36,35 +36,30 @@ import 'teams_screen.dart';
 
 class CoinWalletScreen extends StatefulWidget {
   final int initialPage;
+  final String? userId;
+  final String? initialGameTab;
+  final String? initialTournamentGameTab;
 
   const CoinWalletScreen({
     super.key,
     this.initialPage = 0,
+    this.userId,
+    this.initialGameTab,
+    this.initialTournamentGameTab,
   });
 
   static final Set<String> _inFlightClaimDialogLocks = <String>{};
   static final Set<String> _inFlightClaimSubmissionLocks = <String>{};
 
   static String normalizeGameKeyForClaim(String gameName) {
-    if (TeamService.matchesGameName(gameName, 'PUBG Mobile')) {
+    if (TeamService.normalizeGame(gameName) == 'pubg') {
       return 'pubg_mobile';
     }
     return 'free_fire';
   }
 
   static String getConsistentRewardLabelForShare(String gameName, int shareAmountPkr) {
-    final isPubg = TeamService.matchesGameName(gameName, 'PUBG Mobile');
-    if (isPubg) {
-      if (shareAmountPkr >= 1500) return '660 UC (1,500 PKR Share)';
-      if (shareAmountPkr >= 750) return '325 UC (750 PKR Share)';
-      if (shareAmountPkr >= 500) return '180 UC (500 PKR Share)';
-      return '60 UC (375 PKR Share)';
-    } else {
-      if (shareAmountPkr >= 1500) return '520 Diamonds (1,500 PKR Share)';
-      if (shareAmountPkr >= 750) return '310 Diamonds (750 PKR Share)';
-      if (shareAmountPkr >= 500) return '170 Diamonds (500 PKR Share)';
-      return '100 Diamonds (375 PKR Share)';
-    }
+    return TeamService.getConsistentRewardLabelForShare(gameName, shareAmountPkr);
   }
 
   /// Resolves the logged-in user's locked Game UID & default IGN directly from their Gamer Profile
@@ -224,13 +219,43 @@ class CoinWalletScreen extends StatefulWidget {
     Map<String, dynamic>? specificUnclaimedClaim,
     bool isTournamentReward = false,
     String? tournamentWeekKey,
+    String? requestedGame,
   }) async {
     final cleanUid = userId.trim();
     if (cleanUid.isEmpty) return;
 
-    final String gameName = TeamService.matchesGameName(activeTeam.game, 'PUBG Mobile')
-        ? 'PUBG Mobile'
-        : 'Free Fire';
+    final List<TeamModel>? cachedUserTeams =
+        TeamService().getCachedUserTeams(cleanUid);
+    final String resolvedWinNormGame = TeamService.resolveClaimOrTournamentGame(
+      specificUnclaimedClaim,
+      team: activeTeam,
+      userTeams: cachedUserTeams,
+      fallback: requestedGame ?? activeTeam.game,
+    );
+    if (requestedGame != null &&
+        requestedGame.trim().isNotEmpty &&
+        !TeamService.isSameNormalizedGame(requestedGame, resolvedWinNormGame)) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                '⚠️ Game Mismatch: This win belongs to ${TeamService.displayGameLabel(resolvedWinNormGame)} (${TeamService.currencyForGame(resolvedWinNormGame)}). Please claim on the ${TeamService.displayGameLabel(resolvedWinNormGame)} tab.',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+      }
+      return;
+    }
+
+    final String gameName = TeamService.displayGameLabel(resolvedWinNormGame);
     final int memberCount = activeTeam.memberCount.clamp(1, TeamModel.maxMembers);
     final int equalPkrShare = TeamService.getEqualPkrShare(memberCount);
     final String currencyLabel = TeamService.getGameCurrencyLabel(gameName);
@@ -276,8 +301,8 @@ class CoinWalletScreen extends StatefulWidget {
           final rows = await SupabaseService.client
               .from('reward_claims')
               .select()
-              .eq('game_name', normalizedGameKey)
-              .order('created_at', ascending: false);
+              .order('created_at', ascending: false)
+              .limit(120);
           for (final r in rows) {
             candidateRows.add(Map<String, dynamic>.from(r));
           }
@@ -320,8 +345,13 @@ class CoinWalletScreen extends StatefulWidget {
               rowUid.toLowerCase() == cleanUid.toLowerCase() ||
               (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
           if (!uidMatch) continue;
-          final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-          if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+          final String rNormGame = TeamService.resolveClaimOrTournamentGame(
+            row,
+            team: activeTeam,
+            userTeams: cachedUserTeams,
+            fallback: resolvedWinNormGame,
+          );
+          if (rNormGame != resolvedWinNormGame) continue;
           if (TeamService.isRedeemedOrSubmittedClaim(row)) {
             final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
             final String baseWeek = isRowTourn
@@ -377,8 +407,13 @@ class CoinWalletScreen extends StatefulWidget {
                 rowUid.toLowerCase() == cleanUid.toLowerCase() ||
                 (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
             if (!uidMatch) continue;
-            final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-            if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+            final String rNormGame = TeamService.resolveClaimOrTournamentGame(
+              row,
+              team: activeTeam,
+              userTeams: cachedUserTeams,
+              fallback: resolvedWinNormGame,
+            );
+            if (rNormGame != resolvedWinNormGame) continue;
             if (TeamService.isUnclaimedRewardClaim(row)) {
               final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
               if (isRowTourn != effectiveIsTournament) continue;
@@ -416,8 +451,13 @@ class CoinWalletScreen extends StatefulWidget {
                 rowUid.toLowerCase() == cleanUid.toLowerCase() ||
                 (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
             if (!uidMatch) continue;
-            final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-            if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+            final String rNormGame = TeamService.resolveClaimOrTournamentGame(
+              row,
+              team: activeTeam,
+              userTeams: cachedUserTeams,
+              fallback: resolvedWinNormGame,
+            );
+            if (rNormGame != resolvedWinNormGame) continue;
             if (!TeamService.isRedeemedOrSubmittedClaim(row)) continue;
             final bool isRowTourn = rWeek.toLowerCase().startsWith('tourn_');
             if (isRowTourn != effectiveIsTournament) continue;
@@ -736,10 +776,35 @@ class CoinWalletScreen extends StatefulWidget {
     final int activeRedeemSharePkr = targetUnclaimedClaim != null
         ? ((targetUnclaimedClaim['share_amount_pkr'] as num?)?.toInt() ?? equalPkrShare)
         : equalPkrShare;
-    final String activeRedeemRewardLabel = targetUnclaimedClaim != null &&
-            (targetUnclaimedClaim['reward_label'] ?? '').toString().trim().isNotEmpty
-        ? (targetUnclaimedClaim['reward_label']).toString().trim()
-        : getConsistentRewardLabelForShare(gameName, activeRedeemSharePkr);
+    final String rawUnclaimedLabel = targetUnclaimedClaim != null
+        ? (targetUnclaimedClaim['reward_label'] ?? '').toString().trim()
+        : '';
+    final String expectedCurrency = TeamService.currencyForGame(resolvedWinNormGame);
+    final bool labelMatchesCurrency = resolvedWinNormGame == 'pubg'
+        ? (rawUnclaimedLabel.toLowerCase().contains('uc') &&
+            !rawUnclaimedLabel.toLowerCase().contains('diamond'))
+        : (rawUnclaimedLabel.toLowerCase().contains('diamond') &&
+            !rawUnclaimedLabel.toLowerCase().contains('uc'));
+    final String activeRedeemRewardLabel =
+        (rawUnclaimedLabel.isNotEmpty && labelMatchesCurrency)
+            ? rawUnclaimedLabel
+            : getConsistentRewardLabelForShare(gameName, activeRedeemSharePkr);
+    if (!activeRedeemRewardLabel
+        .toLowerCase()
+        .contains(expectedCurrency.toLowerCase())) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '⚠️ Currency Mismatch: $gameName rewards must be in $expectedCurrency.',
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+      }
+      return;
+    }
 
     final prefs = await SharedPreferences.getInstance();
     final identity = await resolveLockedProfileGameIdentity(
@@ -1005,12 +1070,24 @@ class CoinWalletScreen extends StatefulWidget {
     _inFlightClaimSubmissionLocks.add(submissionLockKey);
 
     try {
-      final dupRows = await SupabaseService.client
+      final rawDupRows = await SupabaseService.client
           .from('reward_claims')
           .select()
           .eq('user_id', cleanUid)
-          .eq('game_name', normalizedGameKey)
           .order('created_at', ascending: false);
+      final List<Map<String, dynamic>> dupRows = <Map<String, dynamic>>[];
+      for (final r in rawDupRows) {
+        final rowMap = Map<String, dynamic>.from(r);
+        final String rowNormGame = TeamService.resolveClaimOrTournamentGame(
+          rowMap,
+          team: activeTeam,
+          userTeams: cachedUserTeams,
+          fallback: resolvedWinNormGame,
+        );
+        if (rowNormGame == resolvedWinNormGame) {
+          dupRows.add(rowMap);
+        }
+      }
       Map<String, dynamic>? activeOrDeliveredDup;
       Map<String, dynamic>? existingUnclaimedDbRow = targetUnclaimedClaim;
       bool hasRejectedSameWeekRow = false;
@@ -1536,6 +1613,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
   bool _isContributingCoins = false;
   String _selectedGameTab = 'Free Fire';
   String _selectedTournamentGameTab = 'Free Fire';
+  bool _didUserManuallySwitchWeeklyTab = false;
+  bool _didUserManuallySwitchTournTab = false;
   String _selectedContributionMode = 'custom'; // 'all', 'custom', 'zero'
   String? _selectedContributeTeamId;
   List<TeamModel> _userTeams = [];
@@ -1554,6 +1633,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
   String _resolvedUserId = '';
 
   String get _userId {
+    final widgetUid = widget.userId?.trim();
+    if (widgetUid != null && widgetUid.isNotEmpty) return widgetUid;
     final authUid = GamerAuthService().currentUid;
     if (authUid != null && authUid.trim().isNotEmpty) return authUid.trim();
     final supaUid = SupabaseService.client.auth.currentUser?.id;
@@ -1561,16 +1642,132 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     return _resolvedUserId;
   }
 
+  void _syncSelectedGameTabsWithWinsAndTeams(
+    List<TeamModel> activeTeams,
+    List<Map<String, dynamic>> claims,
+  ) {
+    final String cleanUid = _userId.trim();
+    final String cleanUidLower = cleanUid.toLowerCase();
+    final String cleanUuidLower =
+        cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
+
+    // 1. Auto-select Tournament Game Tab if user hasn't manually switched it
+    if (!_didUserManuallySwitchTournTab) {
+      String? resolvedTournTab;
+      if (widget.initialTournamentGameTab != null &&
+          widget.initialTournamentGameTab!.trim().isNotEmpty) {
+        resolvedTournTab =
+            TeamService.displayGameLabel(widget.initialTournamentGameTab);
+      }
+      if (resolvedTournTab == null) {
+        // Check unclaimed tournament claims for this user or their team
+        for (final c in claims) {
+          if (TeamService.isWinProofSubmissionRow(c)) continue;
+          final String cWeek = (c['week_key'] ?? '').toString().trim();
+          if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+          if (!TeamService.isUnclaimedRewardClaim(c)) continue;
+          final String cUid = (c['user_id'] ?? '').toString().trim();
+          final bool isMyRow = cUid == cleanUid ||
+              cUid.toLowerCase() == cleanUidLower ||
+              (cleanUuidLower.isNotEmpty &&
+                  cUid.isNotEmpty &&
+                  SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
+          if (!isMyRow) continue;
+          final String normG = TeamService.resolveClaimOrTournamentGame(
+            c,
+            userTeams: activeTeams,
+          );
+          resolvedTournTab = TeamService.displayGameLabel(normG);
+          break;
+        }
+      }
+      if (resolvedTournTab == null && activeTeams.isNotEmpty) {
+        // Prefer any team with wins > 0 or points >= 25, otherwise primary team
+        TeamModel? winningTeam;
+        for (final t in activeTeams) {
+          if (t.wins > 0 || t.points >= 25) {
+            winningTeam = t;
+            break;
+          }
+        }
+        final TeamModel refTeam = winningTeam ?? activeTeams.first;
+        resolvedTournTab = TeamService.displayGameLabel(refTeam.game);
+      }
+      if (resolvedTournTab != null &&
+          TeamService.supportedGames.contains(resolvedTournTab)) {
+        _selectedTournamentGameTab = resolvedTournTab;
+      }
+    }
+
+    // 2. Auto-select Weekly #1 Game Tab if user hasn't manually switched it
+    if (!_didUserManuallySwitchWeeklyTab) {
+      String? resolvedWeeklyTab;
+      if (widget.initialGameTab != null &&
+          widget.initialGameTab!.trim().isNotEmpty) {
+        resolvedWeeklyTab = TeamService.displayGameLabel(widget.initialGameTab);
+      }
+      if (resolvedWeeklyTab == null) {
+        for (final c in claims) {
+          if (TeamService.isWinProofSubmissionRow(c)) continue;
+          final String cWeek = (c['week_key'] ?? '').toString().trim();
+          if (cWeek.toLowerCase().startsWith('tourn_')) continue;
+          if (!TeamService.isUnclaimedRewardClaim(c)) continue;
+          final String cUid = (c['user_id'] ?? '').toString().trim();
+          final bool isMyRow = cUid == cleanUid ||
+              cUid.toLowerCase() == cleanUidLower ||
+              (cleanUuidLower.isNotEmpty &&
+                  cUid.isNotEmpty &&
+                  SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
+          if (!isMyRow) continue;
+          final String normG = TeamService.resolveClaimOrTournamentGame(
+            c,
+            userTeams: activeTeams,
+          );
+          resolvedWeeklyTab = TeamService.displayGameLabel(normG);
+          break;
+        }
+      }
+      if (resolvedWeeklyTab == null && activeTeams.isNotEmpty) {
+        TeamModel? rank1Team;
+        for (final t in activeTeams) {
+          if (t.weeklyRank == 1 || t.wins > 0) {
+            rank1Team = t;
+            break;
+          }
+        }
+        final TeamModel refTeam = rank1Team ?? activeTeams.first;
+        resolvedWeeklyTab = TeamService.displayGameLabel(refTeam.game);
+      }
+      if (resolvedWeeklyTab != null &&
+          TeamService.supportedGames.contains(resolvedWeeklyTab)) {
+        _selectedGameTab = resolvedWeeklyTab;
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _currentWalletPage = widget.initialPage.clamp(0, 1);
     _walletPageController = PageController(initialPage: _currentWalletPage);
+    if (widget.initialGameTab != null &&
+        widget.initialGameTab!.trim().isNotEmpty) {
+      _selectedGameTab = TeamService.displayGameLabel(widget.initialGameTab);
+    }
+    if (widget.initialTournamentGameTab != null &&
+        widget.initialTournamentGameTab!.trim().isNotEmpty) {
+      _selectedTournamentGameTab =
+          TeamService.displayGameLabel(widget.initialTournamentGameTab);
+    }
     final uid = _userId;
     final cachedTeams = uid.isNotEmpty ? _teamService.getCachedUserTeams(uid) : null;
     if (cachedTeams != null) {
       _userTeams = cachedTeams;
       _isLoadingTeams = false;
+      _syncSelectedGameTabsWithWinsAndTeams(
+        _userTeams,
+        SupabaseService.cachedRewardClaims,
+      );
     } else {
       _isLoadingTeams = true;
     }
@@ -1802,6 +1999,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         setState(() {
           _userTeams = teams;
           _isLoadingTeams = false;
+          _syncSelectedGameTabsWithWinsAndTeams(
+            teams,
+            SupabaseService.cachedRewardClaims,
+          );
         });
       }
     } catch (_) {
@@ -2166,16 +2367,24 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       return;
     }
 
-    // 2. Find user's team for this game (or primary team)
+    // 2. Find user's team strictly matching this game
+    final String requestedNormGame = TeamService.normalizeGame(gameName);
     TeamModel? matchingTeam;
     for (final t in activeTeams) {
-      if (TeamService.matchesGameName(t.game, gameName)) {
+      if (TeamService.isSameNormalizedGame(t.game, requestedNormGame)) {
         matchingTeam = t;
         break;
       }
     }
-    final activeTeam = matchingTeam ?? activeTeams.first;
-    final bool matchesSelectedGame = TeamService.matchesGameName(activeTeam.game, gameName);
+    if (matchingTeam == null) {
+      _showWinnerOnlyRedemptionDialog(
+        gameName: gameName,
+        hasTeam: false,
+      );
+      return;
+    }
+    final activeTeam = matchingTeam;
+    const bool matchesSelectedGame = true;
 
     final stats = _teamService.getCachedTeamWeeklyStats(activeTeam.id) ??
         await _teamService.getTeamWeeklyCoinStats(activeTeam);
@@ -2218,8 +2427,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           final rows = await SupabaseService.client
               .from('reward_claims')
               .select()
-              .eq('game_name', normalizedGameKey)
-              .order('created_at', ascending: false);
+              .order('created_at', ascending: false)
+              .limit(120);
           for (final r in rows) {
             candidateRows.add(Map<String, dynamic>.from(r));
           }
@@ -2246,8 +2455,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               rowUid.toLowerCase() == cleanUid.toLowerCase() ||
               (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
           if (!uidMatch) continue;
-          final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-          if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+          final String rNormGame = TeamService.resolveClaimOrTournamentGame(
+            row,
+            team: activeTeam,
+            userTeams: activeTeams,
+            fallback: requestedNormGame,
+          );
+          if (rNormGame != requestedNormGame) continue;
           if (TeamService.isRedeemedOrSubmittedClaim(row)) {
             final String rWeek = (row['week_key'] ?? '').toString().trim();
             final String baseWeek = rWeek.split('_r').first.trim();
@@ -2267,8 +2481,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               rowUid.toLowerCase() == cleanUid.toLowerCase() ||
               (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
           if (!uidMatch) continue;
-          final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-          if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+          final String rNormGame = TeamService.resolveClaimOrTournamentGame(
+            row,
+            team: activeTeam,
+            userTeams: activeTeams,
+            fallback: requestedNormGame,
+          );
+          if (rNormGame != requestedNormGame) continue;
           if (TeamService.isUnclaimedRewardClaim(row)) {
             final String rWeek = (row['week_key'] ?? '').toString().trim();
             final String baseWeek = rWeek.split('_r').first.trim();
@@ -2290,8 +2509,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 rowUid.toLowerCase() == cleanUid.toLowerCase() ||
                 (cleanUuid.isNotEmpty && rowUuid.toLowerCase() == cleanUuid.toLowerCase());
             if (!uidMatch) continue;
-            final String rGame = (row['game_name'] ?? '').toString().trim().toLowerCase();
-            if (rGame.isNotEmpty && rGame != normalizedGameKey) continue;
+            final String rNormGame = TeamService.resolveClaimOrTournamentGame(
+              row,
+              team: activeTeam,
+              userTeams: activeTeams,
+              fallback: requestedNormGame,
+            );
+            if (rNormGame != requestedNormGame) continue;
             if (!TeamService.isRedeemedOrSubmittedClaim(row)) continue;
             final String rWeek = (row['week_key'] ?? '').toString().trim();
             if (rWeek.toLowerCase().startsWith('tourn_')) continue;
@@ -2587,10 +2811,18 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       final int activeRedeemSharePkr = targetUnclaimedClaim != null
           ? ((targetUnclaimedClaim['share_amount_pkr'] as num?)?.toInt() ?? equalPkrShare)
           : equalPkrShare;
-      final String activeRedeemRewardLabel = targetUnclaimedClaim != null &&
-              (targetUnclaimedClaim['reward_label'] ?? '').toString().trim().isNotEmpty
-          ? (targetUnclaimedClaim['reward_label']).toString().trim()
-          : _getConsistentRewardLabel(gameName, activeRedeemSharePkr);
+      final String rawPackLabel = targetUnclaimedClaim != null
+          ? (targetUnclaimedClaim['reward_label'] ?? '').toString().trim()
+          : '';
+      final bool packLabelMatchesCurrency = requestedNormGame == 'pubg'
+          ? (rawPackLabel.toLowerCase().contains('uc') &&
+              !rawPackLabel.toLowerCase().contains('diamond'))
+          : (rawPackLabel.toLowerCase().contains('diamond') &&
+              !rawPackLabel.toLowerCase().contains('uc'));
+      final String activeRedeemRewardLabel =
+          (rawPackLabel.isNotEmpty && packLabelMatchesCurrency)
+              ? rawPackLabel
+              : _getConsistentRewardLabel(gameName, activeRedeemSharePkr);
 
       final prefs = await SharedPreferences.getInstance();
     final identity = await CoinWalletScreen.resolveLockedProfileGameIdentity(
@@ -6061,22 +6293,27 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     List<TeamModel> activeTeams, {
     required bool isLoadingTeams,
   }) {
+    _syncSelectedGameTabsWithWinsAndTeams(
+      activeTeams,
+      SupabaseService.cachedRewardClaims,
+    );
     final games = TeamService.supportedGames; // ['Free Fire', 'PUBG Mobile']
     if (!games.contains(_selectedGameTab)) {
       _selectedGameTab = games.first;
     }
-    final bool hasTeam = activeTeams.isNotEmpty;
+    final String selectedNormGame = TeamService.normalizeGame(_selectedGameTab);
 
-    // Check if the user belongs to the Rank #1 team in _selectedGameTab
+    // Check if the user belongs to a team strictly in _selectedGameTab
     TeamModel? matchingGameTeam;
     for (final t in activeTeams) {
-      if (TeamService.matchesGameName(t.game, _selectedGameTab)) {
+      if (TeamService.isSameNormalizedGame(t.game, selectedNormGame)) {
         matchingGameTeam = t;
         break;
       }
     }
-    final TeamModel? evaluatedTeam =
-        matchingGameTeam ?? (activeTeams.isNotEmpty ? activeTeams.first : null);
+    final TeamModel? evaluatedTeam = matchingGameTeam;
+    final bool hasTeamInSelectedGame = evaluatedTeam != null;
+    final bool hasTeam = hasTeamInSelectedGame;
     final cachedTeamStats = evaluatedTeam != null
         ? _teamService.getCachedTeamWeeklyStats(evaluatedTeam.id)
         : null;
@@ -6086,9 +6323,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     final int teamWeeklyCoinsInGame =
         (cachedTeamStats?['weeklyCoins'] as num?)?.toInt() ??
             (evaluatedTeam?.weeklyCoins ?? 0);
-    final bool isRankOneInSelectedGame = hasTeam &&
-        evaluatedTeam != null &&
-        TeamService.matchesGameName(evaluatedTeam.game, _selectedGameTab) &&
+    final bool isRankOneInSelectedGame = hasTeamInSelectedGame &&
+        TeamService.isSameNormalizedGame(evaluatedTeam.game, selectedNormGame) &&
         teamRankInGame == 1 &&
         teamWeeklyCoinsInGame > 0;
     final String normalizedSelectedGameKey =
@@ -6100,6 +6336,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         : '';
     final Set<String> redeemedSelectedGameWeeks = <String>{};
     for (final c in SupabaseService.cachedRewardClaims) {
+      final String cWeek = (c['week_key'] ?? '').toString().trim();
+      if (cWeek.toLowerCase().startsWith('tourn_')) continue;
       final cUid = (c['user_id'] ?? '').toString().trim();
       final bool userMatches = cUid == cleanUid ||
           cUid.toLowerCase() == cleanUidLower ||
@@ -6107,18 +6345,23 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               cUid.isNotEmpty &&
               SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
       if (!userMatches) continue;
-      final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
-      if (cGame.isNotEmpty && cGame != normalizedSelectedGameKey) continue;
+      final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+        c,
+        team: matchingGameTeam,
+        userTeams: activeTeams,
+      );
+      if (cNormGame != selectedNormGame) continue;
       if (TeamService.isRedeemedOrSubmittedClaim(c)) {
-        final wKey = (c['week_key'] ?? '').toString().trim();
         final baseW =
-            wKey.contains('_r') ? wKey.split('_r').first.trim() : wKey;
+            cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
         if (baseW.isNotEmpty) redeemedSelectedGameWeeks.add(baseW);
-        if (wKey.isNotEmpty) redeemedSelectedGameWeeks.add(wKey);
+        if (cWeek.isNotEmpty) redeemedSelectedGameWeeks.add(cWeek);
       }
     }
     final bool hasUnclaimedRewardInSelectedGame =
         SupabaseService.cachedRewardClaims.any((c) {
+      final String wKey = (c['week_key'] ?? '').toString().trim();
+      if (wKey.toLowerCase().startsWith('tourn_')) return false;
       if (!TeamService.isUnclaimedRewardClaim(c)) return false;
       final cUid = (c['user_id'] ?? '').toString().trim();
       final bool userMatches = cUid == cleanUid ||
@@ -6127,17 +6370,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               cUid.isNotEmpty &&
               SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
       if (!userMatches) return false;
-      final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
-      if (cGame.isNotEmpty && cGame != normalizedSelectedGameKey) return false;
-      final wKey = (c['week_key'] ?? '').toString().trim();
+      final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+        c,
+        team: matchingGameTeam,
+        userTeams: activeTeams,
+      );
+      if (cNormGame != selectedNormGame) return false;
       final baseW = wKey.contains('_r') ? wKey.split('_r').first.trim() : wKey;
       return !redeemedSelectedGameWeeks.contains(baseW) &&
           !redeemedSelectedGameWeeks.contains(wKey);
     });
 
-    final Map<String, dynamic>? teamCycleEval = (hasTeam &&
-            evaluatedTeam != null &&
-            TeamService.matchesGameName(evaluatedTeam.game, _selectedGameTab))
+    final Map<String, dynamic>? teamCycleEval = (hasTeamInSelectedGame &&
+            TeamService.isSameNormalizedGame(evaluatedTeam.game, selectedNormGame))
         ? TeamService.evaluateTeamRewardCycleReset(
             team: evaluatedTeam,
             allClaims: SupabaseService.cachedRewardClaims,
@@ -6410,7 +6655,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   ),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(11),
-                    onTap: () => setState(() => _selectedGameTab = game),
+                    onTap: () => setState(() {
+                      _didUserManuallySwitchWeeklyTab = true;
+                      _selectedGameTab = game;
+                    }),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -6989,16 +7237,18 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           String targetGame, {
           required bool isTournamentCard,
         }) {
+          final String targetNormGame = TeamService.normalizeGame(targetGame);
           TeamModel? gameTeam;
           for (final t in activeTeams) {
-            if (TeamService.matchesGameName(t.game, targetGame)) {
+            if (TeamService.isSameNormalizedGame(t.game, targetNormGame)) {
               gameTeam = t;
               break;
             }
           }
-          final TeamModel? effectiveTeam = gameTeam ?? primaryTeam;
+          // Strictly scope to the team matching targetGame; NEVER fall back to a primaryTeam of a different game!
+          final TeamModel? effectiveTeam = gameTeam;
           final bool matchesTeamGame = effectiveTeam != null &&
-              TeamService.matchesGameName(effectiveTeam.game, targetGame);
+              TeamService.isSameNormalizedGame(effectiveTeam.game, targetNormGame);
           final int memberCount =
               (effectiveTeam?.memberCount ?? 4).clamp(1, TeamModel.maxMembers);
           final int equalPkrShare = TeamService.getEqualPkrShare(memberCount);
@@ -7016,7 +7266,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             final Set<String> redeemedBaseKeys = <String>{};
             final Set<String> redeemedExactKeys = <String>{};
 
-            // 1. Collect all tournament keys already redeemed/submitted by THIS specific user (`cleanUid`)
+            // 1. Collect all tournament keys already redeemed/submitted by THIS specific user (`cleanUid`) in targetGame
             for (final c in allClaims) {
               final String cWeek = (c['week_key'] ?? '').toString().trim();
               if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
@@ -7025,9 +7275,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       'WIN_PROOF') {
                 continue;
               }
-              final String cGame =
-                  (c['game_name'] ?? '').toString().trim().toLowerCase();
-              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+              final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+                c,
+                team: gameTeam,
+                userTeams: activeTeams,
+              );
+              if (cNormGame != targetNormGame) continue;
               final String cUid = (c['user_id'] ?? '').toString().trim();
               final bool userMatches = cUid == cleanUid ||
                   cUid.toLowerCase() == cleanUidLower ||
@@ -7068,16 +7321,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             final bool userReachedWinQuota =
                 redeemedBaseKeys.length >= teamWinQuotaPrelim;
 
-            // 2. Collect ALL persistent 'unclaimed' tournament rows belonging to THIS user (`cleanUid`)
+            // 2. Collect ALL persistent 'unclaimed' tournament rows belonging to THIS user (`cleanUid`) in targetGame
             final List<Map<String, dynamic>> unclaimedTournList = [];
             final Set<String> seenUnclaimedBases = <String>{};
             for (final c in allClaims) {
               if (TeamService.isWinProofSubmissionRow(c)) continue;
               final String cWeek = (c['week_key'] ?? '').toString().trim();
               if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
-              final String cGame =
-                  (c['game_name'] ?? '').toString().trim().toLowerCase();
-              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+              final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+                c,
+                team: gameTeam,
+                userTeams: activeTeams,
+              );
+              if (cNormGame != targetNormGame) continue;
               final String cUid = (c['user_id'] ?? '').toString().trim();
               final bool userMatches = cUid == cleanUid ||
                   cUid.toLowerCase() == cleanUidLower ||
@@ -7116,8 +7372,6 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             }
 
             // 3. Also discover tournament wins from teammates' `tourn_` rows for the user's team (`effectiveTeam`)
-            // so that if one teammate already claimed (or if the tournament row was deleted),
-            // other members of the winning team still see all their unclaimed tournament wins!
             String? unclaimedTeamTournBaseKey;
             if (effectiveTeam != null && matchesTeamGame) {
               final String effTeamIdLower = effectiveTeam.id.trim().toLowerCase();
@@ -7129,9 +7383,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 if (TeamService.isWinProofSubmissionRow(c)) continue;
                 final String cWeek = (c['week_key'] ?? '').toString().trim();
                 if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
-                final String cGame =
-                    (c['game_name'] ?? '').toString().trim().toLowerCase();
-                if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+                final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+                  c,
+                  team: effectiveTeam,
+                  userTeams: activeTeams,
+                );
+                if (cNormGame != targetNormGame) continue;
                 final String cStatus =
                     (c['status'] ?? '').toString().trim().toLowerCase();
                 if (cStatus == 'rejected') continue;
@@ -7392,9 +7649,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             for (final c in allClaims) {
               final String cWeek = (c['week_key'] ?? '').toString().trim();
               if (cWeek.toLowerCase().startsWith('tourn_')) continue;
-              final String cGame =
-                  (c['game_name'] ?? '').toString().trim().toLowerCase();
-              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+              final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+                c,
+                team: gameTeam,
+                userTeams: activeTeams,
+              );
+              if (cNormGame != targetNormGame) continue;
               final String cUid = (c['user_id'] ?? '').toString().trim();
               final bool userMatches = cUid == cleanUid ||
                   cUid.toLowerCase() == cleanUidLower ||
@@ -7417,9 +7677,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               final String cWeek = (c['week_key'] ?? '').toString().trim();
               if (cWeek.toLowerCase().startsWith('tourn_')) continue;
               if (!TeamService.isUnclaimedRewardClaim(c)) continue;
-              final String cGame =
-                  (c['game_name'] ?? '').toString().trim().toLowerCase();
-              if (cGame.isNotEmpty && cGame != normalizedKey) continue;
+              final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+                c,
+                team: gameTeam,
+                userTeams: activeTeams,
+              );
+              if (cNormGame != targetNormGame) continue;
               final String cUid = (c['user_id'] ?? '').toString().trim();
               final bool userMatches = cUid == cleanUid ||
                   cUid.toLowerCase() == cleanUidLower ||
@@ -7490,6 +7753,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           }
         }
 
+        _syncSelectedGameTabsWithWinsAndTeams(activeTeams, allClaims);
         final games = TeamService.supportedGames; // ['Free Fire', 'PUBG Mobile']
         if (!games.contains(_selectedTournamentGameTab)) {
           _selectedTournamentGameTab = games.first;
@@ -7511,6 +7775,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             selectedTournState['isDelivered'] == true;
         final TeamModel? targetTournTeam =
             selectedTournState['team'] as TeamModel?;
+        final int selectedGameTeamWins = targetTournTeam?.wins ?? 0;
+        final int selectedGameTeamPoints = targetTournTeam != null
+            ? (targetTournTeam.points > 0
+                ? targetTournTeam.points
+                : selectedGameTeamWins * 25)
+            : 0;
         final Map<String, dynamic>? activeClaimRow =
             (selectedTournState['unclaimedClaim'] ??
                     selectedTournState['submittedClaim'])
@@ -7671,7 +7941,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                               : 'CLAIMED ✓')
                           : (canClaimTournInSelectedGame
                               ? 'CLAIM READY ($unclaimedTournCount)'
-                              : '$teamPoints PTS • ${teamWins}W'),
+                              : '$selectedGameTeamPoints PTS • ${selectedGameTeamWins}W'),
                       style: TextStyle(
                         color: headerBadgeColor,
                         fontWeight: FontWeight.w900,
@@ -7688,9 +7958,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     ? 'Your $_selectedTournamentGameTab tournament share (${NumberFormat('#,###').format(activeTournSharePkr)} PKR) has been claimed. Other unclaimed teammates can still claim their share independently.'
                     : (canClaimTournInSelectedGame
                         ? 'Your $_selectedTournamentGameTab tournament win proof is approved (+25 Pts)! Tap your matching ${NumberFormat('#,###').format(activeTournSharePkr)} PKR share tier card below to claim your reward.'
-                        : (primaryTeam == null
-                            ? 'Winning an official tournament awards +25 Leaderboard Points per win (0 G-Coins) and unlocks your member share tier on the 1,500 PKR pool for Free Fire (520 Diamonds) or PUBG Mobile (660 UC).'
-                            : 'Tournament Win rewards for ${primaryTeam.name} [${primaryTeam.tag}] unlock on your matching member share tier (${NumberFormat('#,###').format(activeTournSharePkr)} PKR share) once admin approves your tournament win proof (+25 Pts).')),
+                        : (targetTournTeam == null
+                            ? 'Winning an official $_selectedTournamentGameTab tournament awards +25 Leaderboard Points per win (0 G-Coins) and unlocks your member share tier on the 1,500 PKR pool (${_selectedTournamentGameTab == 'PUBG Mobile' ? '660 UC' : '520 Diamonds'}).'
+                            : 'Tournament Win rewards for ${targetTournTeam.name} [${targetTournTeam.tag}] in $_selectedTournamentGameTab unlock on your matching member share tier (${NumberFormat('#,###').format(activeTournSharePkr)} PKR share) once admin approves your tournament win proof (+25 Pts).')),
                 style: TextStyle(
                   color: ThemeService.textSecondary,
                   fontSize: 11.5,
@@ -7715,8 +7985,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                       ),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(11),
-                        onTap: () =>
-                            setState(() => _selectedTournamentGameTab = game),
+                        onTap: () => setState(() {
+                          _didUserManuallySwitchTournTab = true;
+                          _selectedTournamentGameTab = game;
+                        }),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
@@ -7875,6 +8147,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                               specificUnclaimedClaim: item,
                                               isTournamentReward: true,
                                               tournamentWeekKey: itemWk,
+                                              requestedGame:
+                                                  _selectedTournamentGameTab,
                                               onClaimSubmitted: () {
                                                 if (mounted) setState(() {});
                                               },
@@ -7997,6 +8271,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                             (selectedTournState['weekKey'] ??
                                                     '')
                                                 .toString(),
+                                        requestedGame:
+                                            _selectedTournamentGameTab,
                                         onClaimSubmitted: () {
                                           if (mounted) setState(() {});
                                         },

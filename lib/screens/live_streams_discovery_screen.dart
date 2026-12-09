@@ -446,6 +446,15 @@ class LiveStreamsDiscoveryScreen extends StatefulWidget {
 class _LiveStreamsDiscoveryScreenState
     extends State<LiveStreamsDiscoveryScreen> {
   String _selectedFilter = 'All';
+  late final Stream<List<LiveStreamModel>> _activeStreamsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final liveService = LiveStreamService();
+    liveService.ensureRealtimeSubscriptionStarted();
+    _activeStreamsStream = liveService.watchActiveLiveStreams();
+  }
 
   List<String> get _filters => [
         'All',
@@ -605,7 +614,7 @@ class _LiveStreamsDiscoveryScreenState
 
               Expanded(
                 child: StreamBuilder<List<LiveStreamModel>>(
-                  stream: LiveStreamService().watchActiveLiveStreams(),
+                  stream: _activeStreamsStream,
                   initialData:
                       LiveStreamService().sanitizeAndDeduplicateLiveStreams(
                     LiveStreamService().activeStreamsNotifier.value,
@@ -623,24 +632,37 @@ class _LiveStreamsDiscoveryScreenState
                                 _selectedFilter.toLowerCase())
                             .toList();
 
-                    if (filtered.isEmpty) {
-                      return _buildEmptyLiveState();
-                    }
-
-                    return GridView.builder(
-                      padding: const EdgeInsets.all(12),
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
-                        mainAxisSpacing: 12,
-                        crossAxisSpacing: 12,
-                        childAspectRatio: 0.72,
-                      ),
-                      itemCount: filtered.length,
-                      itemBuilder: (context, index) {
-                        final stream = filtered[index];
-                        return _buildVerticalLiveStreamCard(stream);
-                      },
+                    return RefreshIndicator(
+                      color: const Color(0xFFFF2D55),
+                      onRefresh: () =>
+                          LiveStreamService().fetchActiveLiveStreams(),
+                      child: filtered.isEmpty
+                          ? ListView(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              children: [
+                                SizedBox(
+                                  height:
+                                      MediaQuery.of(context).size.height * 0.65,
+                                  child: _buildEmptyLiveState(),
+                                ),
+                              ],
+                            )
+                          : GridView.builder(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: const EdgeInsets.all(12),
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 2,
+                                mainAxisSpacing: 12,
+                                crossAxisSpacing: 12,
+                                childAspectRatio: 0.72,
+                              ),
+                              itemCount: filtered.length,
+                              itemBuilder: (context, index) {
+                                final stream = filtered[index];
+                                return _buildVerticalLiveStreamCard(stream);
+                              },
+                            ),
                     );
                   },
                 ),

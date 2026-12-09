@@ -109,10 +109,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   List<StreamMessageModel> _messages = <StreamMessageModel>[];
   final Set<String> _animatedReactionMessageIds = <String>{};
   final Set<String> _toastedMessageIds = <String>{};
-  bool _hasCompletedInitialMessagesLoad = false;
+  final Map<String, String> _messageUiKeyById = <String, String>{};
+  bool _hasCompletedInitialFetchSeed = false;
+  bool _hasCompletedInitialRealtimeSeed = false;
   bool _isSendingChat = false;
 
-  // Upward-floating & auto-hiding live chat messages overlay state
+  // Single upward-floating & auto-hiding live chat messages overlay state
   final List<StreamMessageModel> _floatingChatBubbles = <StreamMessageModel>[];
 
   // Floating hearts overlay state
@@ -179,6 +181,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       });
       return;
     }
+
+    // Ensure any lingering 'live' row from an earlier crashed session is retired
+    // before the host explicitly taps "Go Live" in preview.
+    unawaited(_liveService.cleanupStaleHostStreams());
 
     setState(() {
       _isCheckingVerification = false;
@@ -672,7 +678,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       });
     });
 
-    _hasCompletedInitialMessagesLoad = false;
+    _hasCompletedInitialFetchSeed = false;
+    _hasCompletedInitialRealtimeSeed = false;
     unawaited(_loadInitialMessagesForStream(cleanStreamId));
 
     _messagesSub?.cancel();
@@ -699,61 +706,116 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     );
   }
 
+  bool _isSameRecentLocalMessage(
+    StreamMessageModel a,
+    StreamMessageModel b,
+  ) {
+    final senderA = a.senderId.trim().toLowerCase();
+    final senderB = b.senderId.trim().toLowerCase();
+    if (senderA.isEmpty || senderB.isEmpty || senderA != senderB) {
+      return false;
+    }
+    if (a.message.trim() != b.message.trim()) {
+      return false;
+    }
+    if (a.messageType.trim() != b.messageType.trim()) {
+      return false;
+    }
+    return (a.createdAt.toUtc().difference(b.createdAt.toUtc()).inSeconds)
+            .abs() <=
+        20;
+  }
+
+  bool _isSyntheticMessageId(String id) {
+    return id.startsWith('temp_') || id.startsWith('msg_');
+  }
+
   void _processIncomingStreamMessages(
     List<StreamMessageModel> incoming, {
     required bool isRealtimeSnapshot,
   }) {
     if (!mounted) return;
 
-    final bool wasInitialLoad = !_hasCompletedInitialMessagesLoad;
-    _hasCompletedInitialMessagesLoad = true;
+    final bool isInitialSnapshotForSource = isRealtimeSnapshot
+        ? !_hasCompletedInitialRealtimeSeed
+        : !_hasCompletedInitialFetchSeed;
+    if (isRealtimeSnapshot) {
+      _hasCompletedInitialRealtimeSeed = true;
+    } else {
+      _hasCompletedInitialFetchSeed = true;
+    }
 
     // 1. Spawn floating heart animations for any new reaction messages
     for (final msg in incoming) {
       if (msg.isReaction && _animatedReactionMessageIds.add(msg.id)) {
-        if (!wasInitialLoad) {
+        if (!isInitialSnapshotForSource) {
           _spawnFloatingHeart();
         }
       }
     }
 
-    // 2. Merge visible chat/join messages with any locally appended messages
-    //    so optimistic/just-sent messages never flicker or disappear before the
-    //    Realtime stream emits them.
+    // 2. Deduplicate visible chat/join messages against already-displayed local/optimistic messages
     final incomingVisible =
         incoming.where((m) => !m.isReaction).toList(growable: false);
 
     final Map<String, StreamMessageModel> mergedById =
-        <String, StreamMessageModel>{};
-
-    for (final existing in _messages) {
-      if (!existing.isReaction) {
-        mergedById[existing.id] = existing;
-      }
-    }
+        <String, StreamMessageModel>{
+      for (final existing in _messages)
+        if (!existing.isReaction) existing.id: existing,
+    };
 
     final List<StreamMessageModel> newlyArrivedToFloat = <StreamMessageModel>[];
     for (final msg in incomingVisible) {
-      bool matchedRecentTemp = false;
-      mergedById.removeWhere((key, existingVal) {
-        if (key == msg.id) return false;
-        final isSameRecentMessage = existingVal.senderId == msg.senderId &&
-            existingVal.message == msg.message &&
-            (existingVal.createdAt.difference(msg.createdAt).inSeconds).abs() <=
-                8;
-        if (key.startsWith('temp_') && isSameRecentMessage) {
-          matchedRecentTemp = true;
-          return true;
+      if (isInitialSnapshotForSource) {
+        // Seed initial history IDs so historical messages before joining do not pop up as new bubbles
+        _toastedMessageIds.add(msg.id);
+        mergedById[msg.id] = msg;
+        continue;
+      }
+
+      bool matchedExistingLocal = _toastedMessageIds.contains(msg.id);
+      String? inheritedUiKey;
+
+      // Reconcile any optimistic ('temp_...') or fallback ('msg_...') local entry with the persisted DB row
+      final List<String> keysToReplace = <String>[];
+      mergedById.forEach((key, existingVal) {
+        if (key == msg.id) return;
+        if (_isSameRecentLocalMessage(existingVal, msg)) {
+          if (_isSyntheticMessageId(key) ||
+              _toastedMessageIds.contains(key)) {
+            matchedExistingLocal = true;
+            inheritedUiKey ??= _messageUiKeyById[key] ?? key;
+            keysToReplace.add(key);
+          }
         }
-        return isSameRecentMessage;
       });
 
-      mergedById[msg.id] = msg;
+      for (final oldKey in keysToReplace) {
+        mergedById.remove(oldKey);
+      }
 
-      if (matchedRecentTemp) {
-        // Already floated when the user tapped Send; mark persisted ID as seen so it never duplicates
-        _toastedMessageIds.add(msg.id);
-      } else if (_toastedMessageIds.add(msg.id)) {
+      // Also check active floating bubbles in case a bubble is currently animating with a temp ID
+      for (int i = 0; i < _floatingChatBubbles.length; i++) {
+        final activeBubble = _floatingChatBubbles[i];
+        if (activeBubble.id == msg.id ||
+            (_isSyntheticMessageId(activeBubble.id) &&
+                _isSameRecentLocalMessage(activeBubble, msg))) {
+          matchedExistingLocal = true;
+          final existingUiKey =
+              _messageUiKeyById[activeBubble.id] ?? activeBubble.id;
+          _messageUiKeyById[msg.id] = existingUiKey;
+          break;
+        }
+      }
+
+      if (inheritedUiKey != null) {
+        _messageUiKeyById[msg.id] = inheritedUiKey!;
+      }
+
+      mergedById[msg.id] = msg;
+      _toastedMessageIds.add(msg.id);
+
+      if (!matchedExistingLocal) {
         newlyArrivedToFloat.add(msg);
       }
     }
@@ -765,34 +827,26 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       _messages = mergedList;
     });
 
-    // 3. Spawn upward-floating auto-fading chat bubble for newly received messages
-    if (newlyArrivedToFloat.isNotEmpty) {
-      if (wasInitialLoad) {
-        final latest = newlyArrivedToFloat.last;
-        final ageSeconds = DateTime.now()
-            .toUtc()
-            .difference(latest.createdAt.toUtc())
-            .inSeconds
-            .abs();
-        if (isRealtimeSnapshot && ageSeconds <= 20) {
-          _spawnFloatingChatBubble(latest);
-        }
-      } else {
-        for (final msg in newlyArrivedToFloat) {
-          _spawnFloatingChatBubble(msg);
-        }
-      }
+    // 3. Spawn upward-floating auto-fading chat bubble once per genuinely new message
+    for (final msg in newlyArrivedToFloat) {
+      _spawnFloatingChatBubble(msg);
     }
-
-    _scrollToLatestChatMessage();
   }
 
   void _appendLocalStreamMessage(
     StreamMessageModel msg, {
     required bool triggerFloatingBubble,
+    String? replacesTempId,
   }) {
     if (!mounted) return;
     _toastedMessageIds.add(msg.id);
+
+    if (replacesTempId != null && replacesTempId.isNotEmpty) {
+      final prevUiKey = _messageUiKeyById[replacesTempId] ?? replacesTempId;
+      _messageUiKeyById[msg.id] = prevUiKey;
+    } else {
+      _messageUiKeyById.putIfAbsent(msg.id, () => msg.id);
+    }
 
     final Map<String, StreamMessageModel> mergedById =
         <String, StreamMessageModel>{
@@ -800,12 +854,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         if (!existing.isReaction) existing.id: existing,
     };
 
-    // Replace any matching optimistic entry
+    // Replace any matching optimistic/temp entry
     mergedById.removeWhere((key, existingVal) {
       if (key == msg.id) return false;
-      return key.startsWith('temp_') &&
-          existingVal.senderId == msg.senderId &&
-          existingVal.message == msg.message;
+      if (replacesTempId != null && key == replacesTempId) return true;
+      return _isSyntheticMessageId(key) &&
+          _isSameRecentLocalMessage(existingVal, msg);
     });
 
     mergedById[msg.id] = msg;
@@ -820,17 +874,28 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     if (triggerFloatingBubble) {
       _spawnFloatingChatBubble(msg);
     }
-    _scrollToLatestChatMessage();
   }
 
   void _spawnFloatingChatBubble(StreamMessageModel msg) {
     if (!mounted || msg.isReaction) return;
-    // Prevent duplicate floating items for the same message ID
-    if (_floatingChatBubbles.any((b) => b.id == msg.id)) return;
+    final String uiKey = _messageUiKeyById[msg.id] ?? msg.id;
+    _messageUiKeyById[msg.id] = uiKey;
+
+    // Prevent duplicate floating items for the same message ID, UI key, or identical recent local message
+    final bool alreadyFloating = _floatingChatBubbles.any((b) {
+      final bUiKey = _messageUiKeyById[b.id] ?? b.id;
+      if (b.id == msg.id || bUiKey == uiKey) return true;
+      if ((_isSyntheticMessageId(b.id) || _isSyntheticMessageId(msg.id)) &&
+          _isSameRecentLocalMessage(b, msg)) {
+        return true;
+      }
+      return false;
+    });
+    if (alreadyFloating) return;
 
     setState(() {
       _floatingChatBubbles.add(msg);
-      if (_floatingChatBubbles.length > 3) {
+      if (_floatingChatBubbles.length > 4) {
         _floatingChatBubbles.removeAt(0);
       }
     });
@@ -838,7 +903,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     Future.delayed(const Duration(milliseconds: 3800), () {
       if (!mounted) return;
       setState(() {
-        _floatingChatBubbles.removeWhere((b) => b.id == msg.id);
+        _floatingChatBubbles.removeWhere((b) {
+          final bUiKey = _messageUiKeyById[b.id] ?? b.id;
+          return b.id == msg.id || bUiKey == uiKey;
+        });
       });
     });
   }
@@ -1452,7 +1520,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       return;
     }
 
-    // Clear the input field immediately and show an optimistic chat bubble + floating toast
+    // Clear the input field immediately and show a single upward-floating auto-hiding chat bubble
     _chatController.clear();
     HapticFeedback.lightImpact();
 
@@ -1486,10 +1554,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       setState(() {
         _isSendingChat = false;
       });
-      // Replace optimistic temp ID with persisted ID in chat list without spawning a 2nd floating bubble
+      // Reconcile optimistic temp ID with persisted ID without spawning a 2nd bubble
       _appendLocalStreamMessage(
         createdMsg,
         triggerFloatingBubble: false,
+        replacesTempId: tempId,
       );
     } catch (e) {
       if (!mounted) return;
@@ -2609,8 +2678,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     );
   }
 
-  /// Transparent scrolling live chat overlay, upward-floating auto-fading live chat
-  /// message animation, message input box, host camera/mic controls, and floating heart button.
+  /// Single upward-floating auto-fading live chat message overlay,
+  /// message input box, host camera/mic controls, and floating heart button.
   Widget _buildLiveBottomChatAndControlsOverlay() {
     final hostId = _activeStream?.hostId ?? '';
 
@@ -2620,160 +2689,25 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Upward-Floating & Auto-Hiding Live Chat Message Bubbles
+          // 1. Single Upward-Floating & Auto-Hiding Live Chat Message Bubbles
+          // (Removed the duplicate static 200px ListView that left a 2nd copy stuck behind on screen)
           if (_floatingChatBubbles.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.only(bottom: 8),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: _floatingChatBubbles
-                    .map(
-                      (msg) => _AnimatedFloatingChatBubbleWidget(
-                        key: ValueKey('float_chat_${msg.id}'),
-                        message: msg,
-                        isHostSender:
-                            hostId.isNotEmpty && msg.senderId == hostId,
-                      ),
-                    )
-                    .toList(),
+                children: _floatingChatBubbles.map((msg) {
+                  final uiKey = _messageUiKeyById[msg.id] ?? msg.id;
+                  return _AnimatedFloatingChatBubbleWidget(
+                    key: ValueKey('float_chat_$uiKey'),
+                    message: msg,
+                    isHostSender:
+                        hostId.isNotEmpty && msg.senderId == hostId,
+                  );
+                }).toList(),
               ),
             ),
-
-          // 2. Scrolling Transparent Live Chat Overlay
-          SizedBox(
-            height: 200,
-            width: MediaQuery.of(context).size.width * 0.78,
-            child: _messages.isEmpty
-                ? Align(
-                    alignment: Alignment.bottomLeft,
-                    child: Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.45),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: const Text(
-                        '👋 Welcome to live chat! Say hello and keep it respectful.',
-                        style: TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  )
-                : ShaderMask(
-                    shaderCallback: (rect) {
-                      return const LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Colors.black,
-                          Colors.black,
-                        ],
-                        stops: [0.0, 0.16, 1.0],
-                      ).createShader(rect);
-                    },
-                    blendMode: BlendMode.dstIn,
-                    child: ListView.builder(
-                      controller: _chatScrollController,
-                      padding: const EdgeInsets.only(top: 18, bottom: 6),
-                      itemCount: _messages.length,
-                      itemBuilder: (context, index) {
-                        final msg = _messages[index];
-                        final isHostSender =
-                            hostId.isNotEmpty && msg.senderId == hostId;
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withOpacity(0.55),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: isHostSender
-                                      ? const Color(0xFFFF2D55)
-                                          .withOpacity(0.65)
-                                      : Colors.white12,
-                                  width: 0.9,
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  GamerAvatar(
-                                    photoUrl: msg.senderAvatar,
-                                    displayName: msg.senderName,
-                                    radius: 10,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: RichText(
-                                      text: TextSpan(
-                                        children: [
-                                          if (isHostSender)
-                                            const WidgetSpan(
-                                              alignment:
-                                                  PlaceholderAlignment.middle,
-                                              child: Padding(
-                                                padding:
-                                                    EdgeInsets.only(right: 4),
-                                                child: Icon(
-                                                  Icons.sensors_rounded,
-                                                  color: Color(0xFFFF2D55),
-                                                  size: 13,
-                                                ),
-                                              ),
-                                            ),
-                                          TextSpan(
-                                            text: '${msg.senderName}: ',
-                                            style: TextStyle(
-                                              color: isHostSender
-                                                  ? const Color(0xFFFF2D55)
-                                                  : const Color(0xFF00FF88),
-                                              fontWeight: FontWeight.w900,
-                                              fontSize: 12.5,
-                                            ),
-                                          ),
-                                          TextSpan(
-                                            text: msg.message,
-                                            style: TextStyle(
-                                              color: msg.isJoinNotice
-                                                  ? Colors.white70
-                                                  : Colors.white,
-                                              fontStyle: msg.isJoinNotice
-                                                  ? FontStyle.italic
-                                                  : FontStyle.normal,
-                                              fontSize: 12.5,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-          ),
-          const SizedBox(height: 6),
 
           // 3. Bottom Input Bar + Host Controls + Floating Heart Trigger
           Row(

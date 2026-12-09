@@ -94,6 +94,7 @@ class NotificationService {
   final Set<String> _seenNewsDocumentIds = {};
   final Set<String> _inFlightNotificationKeys = <String>{};
   final Set<String> _recentRewardNotificationKeys = <String>{};
+  final Set<String> _shownLiveStreamAlertIds = <String>{};
   final Map<String, List<String>> _collapsedDuplicateIdsByPrimaryId =
       <String, List<String>>{};
   DateTime? _lastGamingNewsAlertTime;
@@ -803,9 +804,81 @@ class NotificationService {
     }
   }
 
+  Future<void> showLiveStreamStartedLocalAlert({
+    required String streamId,
+    required String roomName,
+    required String hostId,
+    required String hostName,
+    required String hostAvatar,
+    required String title,
+    required String gameName,
+  }) async {
+    final cleanStreamId = streamId.trim();
+    if (cleanStreamId.isEmpty) return;
+    final currentUid = (SupabaseService.client.auth.currentUser?.id ??
+            GamerAuthService().currentUid ??
+            '')
+        .trim();
+    if (currentUid.isNotEmpty) {
+      final currentUuid = SupabaseService.toUuid(currentUid).toLowerCase();
+      final cleanHostUuid =
+          hostId.trim().isNotEmpty ? SupabaseService.toUuid(hostId.trim()).toLowerCase() : '';
+      if (currentUuid == cleanHostUuid ||
+          currentUid.toLowerCase() == hostId.trim().toLowerCase()) {
+        return;
+      }
+    }
+    if (_shownLiveStreamAlertIds.contains(cleanStreamId)) {
+      return;
+    }
+
+    final notifTitle = '🔴 $hostName is LIVE now!';
+    final notifBody = '$title • Tap to watch $gameName live stream!';
+    final notif = InAppNotification(
+      id: 'live_$cleanStreamId',
+      userId: currentUid,
+      senderId: hostId,
+      senderName: hostName,
+      senderAvatar: hostAvatar,
+      type: 'live_stream_started',
+      title: notifTitle,
+      body: notifBody,
+      isRead: false,
+      createdAt: DateTime.now(),
+      data: {
+        'type': 'live_stream_started',
+        'stream_id': cleanStreamId,
+        'room_name': roomName,
+        'host_id': hostId,
+        'host_name': hostName,
+        'host_avatar': hostAvatar,
+        'title': title,
+        'game_name': gameName,
+      },
+    );
+    await showInAppLocalNotification(notif);
+  }
+
   Future<void> showInAppLocalNotification(InAppNotification notif) async {
     try {
-      final isNewsNotif = notif.type.toLowerCase() == 'news' ||
+      final lowerType = notif.type.trim().toLowerCase();
+      final isLiveNotif = lowerType == 'live_stream_started' ||
+          lowerType.startsWith('live_stream') ||
+          (notif.data != null &&
+              (notif.data!.containsKey('stream_id') ||
+                  notif.data!.containsKey('streamId')));
+      if (isLiveNotif) {
+        final streamId = (notif.data?['stream_id'] ??
+                notif.data?['streamId'] ??
+                '')
+            .toString()
+            .trim();
+        if (streamId.isNotEmpty && !_shownLiveStreamAlertIds.add(streamId)) {
+          return;
+        }
+      }
+
+      final isNewsNotif = lowerType == 'news' ||
           (notif.data != null && notif.data!.containsKey('newsId'));
 
       // Never show generic fallback news reminders
@@ -1079,6 +1152,9 @@ class NotificationService {
     final String weekKey = (data?['week_key'] ?? '').toString().trim().toLowerCase();
     final String todayKey = _utcDayKey(DateTime.now());
 
+    final String streamId =
+        (data?['stream_id'] ?? data?['streamId'] ?? '').toString().trim();
+
     String? idempotencyKey;
     if (isRewardSent) {
       final String cycleOrDay = weekKey.isNotEmpty ? weekKey : todayKey;
@@ -1088,6 +1164,10 @@ class NotificationService {
       idempotencyKey = 'reward_claim|$lowerRecipient|$lowerType|$claimCode';
     } else if (lowerType == 'weekly_team_reward') {
       idempotencyKey = 'weekly_team_reward|$lowerRecipient|${title.trim()}|$todayKey';
+    } else if ((lowerType == 'live_stream_started' ||
+            lowerType.startsWith('live_stream')) &&
+        streamId.isNotEmpty) {
+      idempotencyKey = 'live_stream|$lowerRecipient|$streamId';
     }
 
     if (idempotencyKey != null) {

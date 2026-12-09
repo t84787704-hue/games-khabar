@@ -2513,6 +2513,30 @@ class SupabaseService {
     }
   }
 
+  static String _normalizeCanonicalGame(String? rawGame) {
+    final clean = (rawGame ?? '').trim().toLowerCase();
+    if (clean.isEmpty || clean == 'null') return '';
+    if (clean == 'pubg' ||
+        clean == 'pubg_mobile' ||
+        clean == 'pubg mobile' ||
+        clean == 'bgmi' ||
+        clean == 'uc' ||
+        clean.contains('pubg') ||
+        clean.contains('bgmi')) {
+      return 'pubg';
+    }
+    if (clean == 'free_fire' ||
+        clean == 'free fire' ||
+        clean == 'freefire' ||
+        clean == 'ff' ||
+        clean.contains('free fire') ||
+        clean.contains('free_fire') ||
+        clean.contains('diamond')) {
+      return 'free_fire';
+    }
+    return clean;
+  }
+
   /// Returns the permanent tournament claim lock record for `(tournamentId/weekKey, userId)` if locked.
   static Map<String, dynamic>? getPermanentTournamentClaimLock({
     required String userId,
@@ -2523,7 +2547,7 @@ class SupabaseService {
     final String cleanUid = userId.trim().toLowerCase();
     if (cleanUid.isEmpty) return null;
     final String cleanUuid = toUuid(cleanUid).toLowerCase();
-    final String normGame = (gameName ?? '').trim().toLowerCase();
+    final String normGame = _normalizeCanonicalGame(gameName);
 
     final List<String> lookupKeys = _buildTournamentLockLookupKeys(
       userId: cleanUid,
@@ -2533,7 +2557,9 @@ class SupabaseService {
     for (final k in lookupKeys) {
       final lock = _tournamentClaimLocks[k];
       if (lock != null && _isValidLockedClaimRecord(lock)) {
-        final String lGame = (lock['game_name'] ?? '').toString().trim().toLowerCase();
+        final String lGame = _normalizeCanonicalGame(
+          (lock['game_name'] ?? lock['reward_label'] ?? '').toString(),
+        );
         if (normGame.isEmpty || lGame.isEmpty || lGame == normGame) {
           return Map<String, dynamic>.from(lock);
         }
@@ -2550,8 +2576,10 @@ class SupabaseService {
         final bool sameUser =
             lUid == cleanUid || (cleanUuid.isNotEmpty && lUuid == cleanUuid);
         if (!sameUser) continue;
-        final String lGame = (lock['game_name'] ?? '').toString().trim().toLowerCase();
-        if (normGame.isNotEmpty && lGame.isNotEmpty && lGame != normGame) continue;
+        final String lGame = _normalizeCanonicalGame(
+          (lock['game_name'] ?? lock['reward_label'] ?? '').toString(),
+        );
+        if (normGame.isNotEmpty && lGame != normGame) continue;
         return Map<String, dynamic>.from(lock);
       }
     }
@@ -2576,7 +2604,7 @@ class SupabaseService {
     final String cleanUid = userId.trim().toLowerCase();
     if (cleanUid.isEmpty) return false;
     final String cleanUuid = toUuid(cleanUid).toLowerCase();
-    final String normGame = (gameName ?? '').trim().toLowerCase();
+    final String normGame = _normalizeCanonicalGame(gameName);
     final String targetBaseWk = normalizeBaseTournamentWeekKey(
       (weekKey != null && weekKey.trim().isNotEmpty)
           ? weekKey.trim()
@@ -2605,10 +2633,16 @@ class SupabaseService {
       final bool sameUser =
           cUid == cleanUid || (cleanUuid.isNotEmpty && cUuid == cleanUuid);
       if (!sameUser) continue;
-      final String cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
-      if (normGame.isNotEmpty && cGame.isNotEmpty && cGame != normGame) continue;
+      final String cGame = _normalizeCanonicalGame(
+        (c['game_name'] ?? c['reward_label'] ?? '').toString(),
+      );
       final String cBaseWk = normalizeBaseTournamentWeekKey(cWk).toLowerCase();
-      if (targetBaseWk.isEmpty || cBaseWk == targetBaseWk) {
+      if (targetBaseWk.isNotEmpty) {
+        if (cBaseWk == targetBaseWk &&
+            (normGame.isEmpty || cGame.isEmpty || cGame == normGame)) {
+          return true;
+        }
+      } else if (normGame.isEmpty || cGame == normGame) {
         return true;
       }
     }
@@ -2623,7 +2657,7 @@ class SupabaseService {
     final String cleanUid = userId.trim().toLowerCase();
     if (cleanUid.isEmpty) return const <String>{};
     final String cleanUuid = toUuid(cleanUid).toLowerCase();
-    final String normGame = (gameName ?? '').trim().toLowerCase();
+    final String normGame = _normalizeCanonicalGame(gameName);
     final Set<String> lockedBaseKeys = <String>{};
 
     for (final lock in _tournamentClaimLocks.values) {
@@ -2633,7 +2667,9 @@ class SupabaseService {
       final bool sameUser =
           lUid == cleanUid || (cleanUuid.isNotEmpty && lUuid == cleanUuid);
       if (!sameUser) continue;
-      final String lGame = (lock['game_name'] ?? '').toString().trim().toLowerCase();
+      final String lGame = _normalizeCanonicalGame(
+        (lock['game_name'] ?? lock['reward_label'] ?? '').toString(),
+      );
       if (normGame.isNotEmpty && lGame.isNotEmpty && lGame != normGame) continue;
       final String wk = (lock['week_key'] ?? '').toString().trim();
       final String tId = (lock['tournament_id'] ?? '').toString().trim();

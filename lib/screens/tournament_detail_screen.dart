@@ -1921,9 +1921,22 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             tId.replaceAll(RegExp(r'[^0-9A-Za-z]'), '').toUpperCase();
         final String proofClaimCode =
             '#PRF-${cleanShortTid.length >= 8 ? cleanShortTid.substring(0, 8) : cleanShortTid.padRight(8, '0')}';
-        final String tournGame = TeamService.normalizeGameKey(
-          (_tournament?['game'] ?? _tournament?['game_name'] ?? 'Free Fire')
+        final String resolvedTournNorm = TeamService.resolveClaimOrTournamentGame(
+          _tournament,
+          team: teamId.isNotEmpty ? TeamService().getCachedTeam(teamId) : null,
+          userTeams: currentUid.isNotEmpty
+              ? TeamService().getCachedUserTeams(currentUid)
+              : null,
+          fallback: (_tournament?['game'] ??
+                  _tournament?['game_mode'] ??
+                  _tournament?['game_name'] ??
+                  _tournament?['tournament_game'] ??
+                  _tournament?['title'] ??
+                  'Free Fire')
               .toString(),
+        );
+        final String tournGame = TeamService.normalizeGameKey(
+          resolvedTournNorm.isNotEmpty ? resolvedTournNorm : 'Free Fire',
         );
         final String tournTitle =
             (_tournament?['title'] ?? 'Tournament Match').toString().trim();

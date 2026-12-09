@@ -510,6 +510,21 @@ class TeamService {
     };
   }
 
+  /// Canonical short game identifier ('pubg' or 'free_fire', or '' when allowEmpty is true)
+  static String normalizeGame(String? rawGame, {bool allowEmpty = false}) {
+    return TeamModel.normalizeGame(rawGame, allowEmpty: allowEmpty);
+  }
+
+  /// Canonical currency unit for a game ('UC' for PUBG, 'Diamonds' for Free Fire)
+  static String currencyForGame(String? rawGame) {
+    return TeamModel.currencyForGame(rawGame);
+  }
+
+  /// Strict comparison of two game strings after canonical normalization ('pubg' vs 'free_fire')
+  static bool isSameNormalizedGame(String? gameA, String? gameB) {
+    return TeamModel.isSameNormalizedGame(gameA, gameB);
+  }
+
   /// Canonical snake_case game key ('free_fire' or 'pubg_mobile')
   static String normalizeGameKey(String game) {
     return TeamModel.normalizeGameKey(game);
@@ -523,26 +538,125 @@ class TeamService {
   /// Normalizes game names so e.g. 'PUBG', 'BGMI', 'pubg_mobile', and 'PUBG Mobile'
   /// or 'Free Fire' and 'free_fire' match accurately.
   static bool matchesGameName(String teamGame, String targetGame) {
+    final normA = normalizeGame(teamGame, allowEmpty: true);
+    final normB = normalizeGame(targetGame, allowEmpty: true);
+    if (normA.isNotEmpty && normB.isNotEmpty) {
+      return normA == normB;
+    }
     final a = teamGame.trim().toLowerCase();
     final b = targetGame.trim().toLowerCase();
-    if (a == b) return true;
-    const pubgAliases = {'pubg', 'pubg mobile', 'pubg_mobile', 'bgmi'};
-    if (pubgAliases.contains(a) && pubgAliases.contains(b)) {
-      return true;
-    }
-    const freeFireAliases = {
-      'free fire',
-      'free_fire',
-      'free fire max',
-      'garena free fire',
-    };
-    if (freeFireAliases.contains(a) && freeFireAliases.contains(b)) {
-      return true;
-    }
+    if (a.isNotEmpty && a == b) return true;
     if ((a == 'cod' || a == 'cod mobile') && (b == 'cod' || b == 'cod mobile')) {
       return true;
     }
     return false;
+  }
+
+  /// Resolves the canonical normalized game ('pubg' or 'free_fire') of a reward claim row
+  /// or tournament row by inspecting:
+  /// 1. Explicit tournament/game fields ('tournament_game', 'game_mode', 'game')
+  /// 2. The associated team's game via 'team_id' or 'team_name' in [userTeams], [team], or TeamService cache
+  ///    (ensuring e.g. team "mtk" playing PUBG Mobile always resolves to 'pubg' even if an older claim row
+  ///    was previously defaulted to 'free_fire')
+  /// 3. Explicit UC currency keyword in 'reward_label'
+  /// 4. 'game_name' column
+  /// 5. Explicit Diamonds keyword in 'reward_label', or 'title' / 'admin_note'
+  static String resolveClaimOrTournamentGame(
+    Map<String, dynamic>? row, {
+    TeamModel? team,
+    List<TeamModel>? userTeams,
+    String fallback = '',
+  }) {
+    if (row == null) {
+      if (team != null) {
+        final tg = normalizeGame(team.game, allowEmpty: true);
+        if (tg.isNotEmpty) return tg;
+      }
+      return normalizeGame(fallback, allowEmpty: true);
+    }
+
+    // 1. Explicit tournament game columns
+    for (final key in const ['tournament_game', 'game_mode', 'game']) {
+      final raw = (row[key] ?? '').toString().trim();
+      if (raw.isNotEmpty) {
+        final norm = normalizeGame(raw, allowEmpty: true);
+        if (norm.isNotEmpty) return norm;
+      }
+    }
+
+    // 2. Match against known team by team_id or team_name (authoritative for team wins)
+    final String rawTid = (row['team_id'] ?? row['winner_team_id'] ?? '').toString().trim();
+    final String rawTidLower = rawTid.toLowerCase();
+    final String rawTidUuid =
+        rawTid.isNotEmpty ? SupabaseService.toUuid(rawTid).toLowerCase() : '';
+    final String rawTName = (row['team_name'] ?? '').toString().trim().toLowerCase();
+    final String strippedTName =
+        rawTName.contains('[') ? rawTName.split('[').first.trim() : rawTName;
+
+    final List<TeamModel> candidateTeams = <TeamModel>[
+      if (userTeams != null) ...userTeams,
+      if (team != null) team,
+    ];
+    if (rawTid.isNotEmpty) {
+      final cached = TeamService().getCachedTeam(rawTid);
+      if (cached != null) {
+        candidateTeams.add(cached);
+      }
+    }
+
+    for (final t in candidateTeams) {
+      final tIdLower = t.id.trim().toLowerCase();
+      final tUuidLower =
+          tIdLower.isNotEmpty ? SupabaseService.toUuid(t.id.trim()).toLowerCase() : '';
+      final bool idMatch = rawTidLower.isNotEmpty &&
+          (rawTidLower == tIdLower ||
+              rawTidLower == tUuidLower ||
+              (rawTidUuid.isNotEmpty && rawTidUuid == tUuidLower));
+      final String tNameLower = t.name.trim().toLowerCase();
+      final String tFullLower = '${t.name.trim()} [${t.tag.trim()}]'.toLowerCase();
+      final bool nameMatch = rawTName.isNotEmpty &&
+          tNameLower.isNotEmpty &&
+          (rawTName == tFullLower ||
+              rawTName == tNameLower ||
+              (strippedTName.isNotEmpty && strippedTName == tNameLower));
+      if (idMatch || nameMatch) {
+        final teamNorm = normalizeGame(t.game, allowEmpty: true);
+        if (teamNorm.isNotEmpty) {
+          return teamNorm;
+        }
+      }
+    }
+
+    // 3. Check if reward_label explicitly names UC
+    final String rewardLabelLower = (row['reward_label'] ?? '').toString().trim().toLowerCase();
+    if (RegExp(r'\buc\b').hasMatch(rewardLabelLower)) {
+      return 'pubg';
+    }
+
+    // 4. Check game_name field
+    final String rawGameName = (row['game_name'] ?? '').toString().trim();
+    if (rawGameName.isNotEmpty) {
+      final norm = normalizeGame(rawGameName, allowEmpty: true);
+      if (norm.isNotEmpty) return norm;
+    }
+
+    // 5. Check reward_label for Diamonds, or title / admin_note for game name
+    if (rewardLabelLower.contains('diamond')) {
+      return 'free_fire';
+    }
+    for (final key in const ['title', 'tournament_title', 'admin_note']) {
+      final text = (row[key] ?? '').toString().trim();
+      if (text.isNotEmpty) {
+        final norm = normalizeGame(text, allowEmpty: true);
+        if (norm.isNotEmpty) return norm;
+      }
+    }
+
+    if (team != null) {
+      final tg = normalizeGame(team.game, allowEmpty: true);
+      if (tg.isNotEmpty) return tg;
+    }
+    return normalizeGame(fallback, allowEmpty: true);
   }
 
   /// Privacy & Data Minimization (Play Policy):
@@ -2109,9 +2223,10 @@ class TeamService {
     required String teamId,
     required int prizePool,
     String tournamentTitle = 'Tournament',
+    String? gameName,
   }) async {
     try {
-      debugPrint('[TeamService] awardTournamentWinner: tournament=$tournamentId, team=$teamId, prize=$prizePool');
+      debugPrint('[TeamService] awardTournamentWinner: tournament=$tournamentId, team=$teamId, prize=$prizePool, game=$gameName');
       await _loadAwardedTournamentWinnersIfNeeded();
       await SupabaseService.fetchTournamentClaimLocks(forceRefresh: false);
 
@@ -2174,7 +2289,7 @@ class TeamService {
         } catch (_) {}
       }
 
-      // 1. Fetch team info
+      // 1. Fetch team info & tournament game info
       Map<String, dynamic>? teamRow;
       try {
         teamRow = await SupabaseService.client
@@ -2186,9 +2301,41 @@ class TeamService {
         debugPrint('[TeamService] fetch team error: $e');
       }
 
-      final teamName = teamRow?['name']?.toString() ?? 'Winning Team';
-      final leaderId = (teamRow?['leader_id'] ?? teamRow?['leaderId'] ?? '').toString();
-      final game = (teamRow?['game'] ?? 'Free Fire').toString();
+      Map<String, dynamic>? tournRow;
+      if (cleanTournamentId.isNotEmpty) {
+        try {
+          tournRow = await SupabaseService.client
+              .from('tournaments')
+              .select()
+              .eq('id', cleanTournamentId)
+              .maybeSingle();
+        } catch (_) {}
+      }
+
+      final cachedTeam = getCachedTeam(teamId);
+      final teamName = teamRow?['name']?.toString() ?? cachedTeam?.name ?? 'Winning Team';
+      final leaderId =
+          (teamRow?['leader_id'] ?? teamRow?['leaderId'] ?? cachedTeam?.leaderId ?? '').toString();
+      final String teamRawGame =
+          (teamRow?['game'] ?? cachedTeam?.game ?? '').toString().trim();
+      final String tournRawGame = (gameName ??
+              tournRow?['game'] ??
+              tournRow?['game_mode'] ??
+              tournRow?['game_name'] ??
+              tournRow?['tournament_game'] ??
+              tournamentTitle)
+          .toString()
+          .trim();
+      // Resolve authoritative game: if the winning team is PUBG or the tournament is PUBG, resolve to 'PUBG Mobile'
+      final String teamNorm = normalizeGame(teamRawGame, allowEmpty: true);
+      final String tournNorm = normalizeGame(tournRawGame, allowEmpty: true);
+      final String resolvedNormGame = (teamNorm == 'pubg' || tournNorm == 'pubg')
+          ? 'pubg'
+          : (teamNorm.isNotEmpty
+              ? teamNorm
+              : (tournNorm.isNotEmpty ? tournNorm : 'free_fire'));
+      final String game =
+          resolvedNormGame == 'pubg' ? 'PUBG Mobile' : 'Free Fire';
       final avatar = (teamRow?['logo_url'] ?? teamRow?['avatar'] ?? '').toString();
       final currentWins = (teamRow?['wins'] as num?)?.toInt() ?? 0;
       final currentPoints = (teamRow?['points'] as num?)?.toInt() ?? (currentWins * 25);
@@ -2244,9 +2391,8 @@ class TeamService {
       }
 
       // Update cached team entry & invalidate leaderboard caches so +25 points appear immediately
-      final cachedTeam = getCachedTeam(teamId);
       if (cachedTeam != null) {
-        _storeTeamCache(cachedTeam.copyWith(wins: newWins, points: newPoints));
+        _storeTeamCache(cachedTeam.copyWith(wins: newWins, points: newPoints, game: game));
       }
       invalidateWeeklyCaches();
 
@@ -2350,6 +2496,7 @@ class TeamService {
                   'reward_scale': tournamentWinRewardScaleBasis,
                   'team_id': teamId,
                   'team_name': teamName,
+                  'game_name': normalizeGameKey(game),
                 },
                 priority: 'high',
               );
@@ -2595,7 +2742,7 @@ class TeamService {
               'leader_id': leaderId,
               'leaderId': leaderId,
               'avatar': teamRow['avatar_url'] ?? '',
-              'game': teamRow['game'] ?? 'Free Fire',
+              'game': displayGameLabel((teamRow['game'] ?? 'Free Fire').toString()),
               'wins': targetWins,
               'losses': dbLosses,
               'draws': dbDraws,
@@ -2625,11 +2772,26 @@ class TeamService {
 
           // For each tournament won by this team:
           final String teamTag = (teamRow['tag'] ?? '').toString().trim();
-          final String teamGame = (teamRow['game'] ?? 'Free Fire').toString();
+          final String teamGameRaw = (teamRow['game'] ?? '').toString().trim();
+          final String teamNorm = normalizeGame(teamGameRaw, allowEmpty: true);
           for (int i = 0; i < teamTournaments.length; i++) {
             final t = teamTournaments[i];
             final tId = (t['id'] ?? '').toString().trim();
             final tTitle = (t['title'] ?? 'Championship Tournament').toString();
+            final String tournGameRaw = (t['game'] ??
+                    t['game_mode'] ??
+                    t['game_name'] ??
+                    t['tournament_game'] ??
+                    tTitle)
+                .toString()
+                .trim();
+            final String tournNorm = normalizeGame(tournGameRaw, allowEmpty: true);
+            final String resolvedTournGame =
+                (teamNorm == 'pubg' || tournNorm == 'pubg')
+                    ? 'PUBG Mobile'
+                    : (teamNorm.isNotEmpty
+                        ? displayGameLabel(teamNorm)
+                        : (tournNorm.isNotEmpty ? displayGameLabel(tournNorm) : 'Free Fire'));
 
             if (tId.isEmpty) continue;
             await _markTournamentWinnerAwarded(tId, teamUuid);
@@ -2659,7 +2821,7 @@ class TeamService {
               teamId: teamUuid,
               teamName: teamName,
               teamTag: teamTag,
-              gameName: teamGame,
+              gameName: resolvedTournGame,
               memberIds: memberIds,
             );
           }
@@ -2713,6 +2875,7 @@ class TeamService {
           : 'tourn_$cleanTournId',
     );
     final String normalizedGame = normalizeGameKey(gameName);
+    final String expectedCurrency = currencyForGame(gameName); // 'UC' or 'Diamonds'
     final int memberCount = memberIds.length.clamp(1, maxTeamMembers);
     final int equalScaleShare = (tournamentWinRewardScaleBasis / memberCount).floor();
     final String memberRewardLabel = getTournamentUcDiamondsMemberShareLabel(
@@ -2731,7 +2894,7 @@ class TeamService {
       final rows = await SupabaseService.client
           .from('reward_claims')
           .select()
-          .eq('game_name', normalizedGame)
+          .ilike('week_key', '$tournWeekKey%')
           .order('created_at', ascending: false)
           .limit(200);
       for (final r in rows) {
@@ -2777,12 +2940,13 @@ class TeamService {
             SupabaseService.toUuid(rUid).toLowerCase() == cleanUuidLower;
         if (!sameUser) continue;
 
-        final String rGame = normalizeGameKey((row['game_name'] ?? '').toString());
-        if (rGame.isNotEmpty && rGame != normalizedGame) continue;
-
         final String baseWeek = normalizeBaseTournamentWeekKey(rWeek);
         final String rStatus = (row['status'] ?? '').toString().trim().toLowerCase();
         if (rStatus == 'rejected') continue;
+
+        final bool isSameTourn = baseWeek.toLowerCase() == tournWeekKey.toLowerCase();
+        final String rGame = normalizeGameKey((row['game_name'] ?? '').toString());
+        if (!isSameTourn && rGame.isNotEmpty && rGame != normalizedGame) continue;
 
         if (rStatus == 'delivered') {
           SupabaseService.recordPermanentTournamentClaimLockSync(
@@ -2801,7 +2965,7 @@ class TeamService {
           );
         }
 
-        if (baseWeek.toLowerCase() == tournWeekKey.toLowerCase() ||
+        if (isSameTourn ||
             skipIfAnyTournamentClaimExistsForUser ||
             tournWeekKey.contains('_w')) {
           existingForMember = row;
@@ -2810,6 +2974,55 @@ class TeamService {
       }
 
       if (existingForMember != null) {
+        // Repair any previously mis-tagged unclaimed row (e.g. 'free_fire' / 'Diamonds' on a PUBG tournament win)
+        final String exStatus =
+            (existingForMember['status'] ?? '').toString().trim().toLowerCase();
+        final String exGame =
+            normalizeGameKey((existingForMember['game_name'] ?? '').toString());
+        final String exLabel =
+            (existingForMember['reward_label'] ?? '').toString().trim();
+        final bool hasWrongCurrency = expectedCurrency == 'UC'
+            ? exLabel.toLowerCase().contains('diamond')
+            : RegExp(r'\buc\b').hasMatch(exLabel.toLowerCase());
+        if (exStatus == 'unclaimed' && (exGame != normalizedGame || hasWrongCurrency)) {
+          final Map<String, dynamic> repaired = {
+            ...existingForMember,
+            'game_name': normalizedGame,
+            'team_id': teamId,
+            'team_name': fullTeamDisplayName,
+            'reward_label': '$memberRewardLabel • $cleanTitle',
+            'share_amount_pkr': equalScaleShare,
+          };
+          try {
+            final exId = (existingForMember['id'] ?? '').toString().trim();
+            final exCode = (existingForMember['claim_code'] ?? '').toString().trim();
+            if (exId.isNotEmpty) {
+              await SupabaseService.client
+                  .from('reward_claims')
+                  .update({
+                    'game_name': normalizedGame,
+                    'team_id': teamId,
+                    'team_name': fullTeamDisplayName,
+                    'reward_label': '$memberRewardLabel • $cleanTitle',
+                    'share_amount_pkr': equalScaleShare,
+                  })
+                  .eq('id', exId);
+            } else if (exCode.isNotEmpty) {
+              await SupabaseService.client
+                  .from('reward_claims')
+                  .update({
+                    'game_name': normalizedGame,
+                    'team_id': teamId,
+                    'team_name': fullTeamDisplayName,
+                    'reward_label': '$memberRewardLabel • $cleanTitle',
+                    'share_amount_pkr': equalScaleShare,
+                  })
+                  .eq('claim_code', exCode);
+            }
+          } catch (_) {}
+          SupabaseService.upsertCachedRewardClaim(repaired);
+          continue;
+        }
         SupabaseService.upsertCachedRewardClaim(existingForMember);
         continue;
       }

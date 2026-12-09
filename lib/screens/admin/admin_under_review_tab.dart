@@ -1053,11 +1053,19 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       if (status == 'approved' &&
           winningTeamId != null &&
           winningTeamId.isNotEmpty) {
+        final String resolvedTournamentGame = (tournData?['game'] ??
+                tournData?['game_mode'] ??
+                tournData?['game_name'] ??
+                tournData?['tournament_game'] ??
+                claimProofRow?['game_name'] ??
+                tournamentTitle)
+            .toString();
         await TeamService().awardTournamentWinner(
           tournamentId: tournamentId,
           teamId: winningTeamId,
           prizePool: prizePool,
           tournamentTitle: tournamentTitle,
+          gameName: resolvedTournamentGame,
         );
       }
 
