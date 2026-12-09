@@ -44,8 +44,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   String _formatNotifText(String text) {
     if (text.isEmpty) return '';
-    final translated = text.tr();
-    return (translated.isNotEmpty && translated != text) ? translated : text;
+    String normalized = text;
+    if (normalized.contains('Giveaway Reward Delivered')) {
+      normalized = normalized
+          .replaceAll('🎁 Giveaway Reward Delivered!', '🏆 Tournament Reward Delivered!')
+          .replaceAll('Giveaway Reward Delivered!', '🏆 Tournament Reward Delivered!')
+          .replaceAll('Giveaway Reward Delivered', 'Tournament Reward Delivered');
+    }
+    final translated = normalized.tr();
+    return (translated.isNotEmpty && translated != normalized)
+        ? translated
+        : normalized;
   }
 
   @override
@@ -102,6 +111,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         (lowerType.contains('reward') || lowerType.contains('claim'));
     return lowerType == 'reward_claim_delivered' ||
         lowerType == 'reward_delivered' ||
+        lowerType == 'tournament_reward_delivered' ||
         lowerTitle.startsWith('reward sent') ||
         lowerTitle.contains('reward delivered') ||
         lowerBody.contains('reward sent') ||
@@ -296,7 +306,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Reward Sent! 🎁',
+                    (notif.type.toLowerCase().contains('tournament') ||
+                            notif.title.toLowerCase().contains('tournament') ||
+                            notif.title.toLowerCase().contains('giveaway reward delivered') ||
+                            ((notif.data?['week_key'] ?? '')
+                                .toString()
+                                .toLowerCase()
+                                .startsWith('tourn_')))
+                        ? 'Tournament Reward Delivered! 🏆'
+                        : 'Reward Sent! 🎁',
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 16,

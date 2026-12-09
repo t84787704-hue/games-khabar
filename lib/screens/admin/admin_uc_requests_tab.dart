@@ -39,6 +39,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
   List<Map<String, dynamic>> _lastValidClaims = [];
   bool _isRefreshing = false;
   final Set<String> _selectedProofKeys = <String>{};
+  final Set<String> _deletedClaimKeys = <String>{};
   bool _isBatchDeletingProofs = false;
 
   @override
@@ -671,12 +672,15 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
         if (finalProofUrl.isNotEmpty) 'proof_image_url': finalProofUrl,
       };
 
-      if (claimId.isNotEmpty) {
+      final bool isUuidId =
+          claimId.isNotEmpty && TeamService.isValidUuid(claimId);
+      if (isUuidId) {
         await SupabaseService.client
             .from('reward_claims')
             .update(updatePayload)
             .eq('id', claimId);
-      } else {
+      }
+      if (claimCode.isNotEmpty) {
         await SupabaseService.client
             .from('reward_claims')
             .update(updatePayload)
@@ -684,9 +688,10 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
       }
 
       _upsertLocalClaim({...claim, ...updatePayload});
+      final bool isTournClaim = _isTournamentRewardClaim(claim);
       if (isDelivering) {
         TeamService().invalidateWeeklyCaches();
-        if (_isTournamentRewardClaim(claim) &&
+        if (isTournClaim &&
             !TeamService.isWinProofSubmissionRow(claim)) {
           unawaited(
             SupabaseService.recordPermanentTournamentClaimLock(
@@ -714,12 +719,16 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
           await NotificationService().createNotification(
             userId: userId,
             title: isDelivering
-                ? 'Reward Sent! 🎁 ($claimCode)'
+                ? (isTournClaim
+                    ? '🏆 Tournament Reward Delivered! ($claimCode)'
+                    : 'Reward Sent! 🎁 ($claimCode)')
                 : 'Reward Claim Update ($claimCode)',
             body: isDelivering
                 ? 'Reward Sent! آپ کا ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ چیک کر لیں۔ (Claim: $claimCode • Game UID: $playerUid)'
                 : 'Your reward claim $claimCode status was updated to $newStatus.${adminNote.isNotEmpty ? ' Note: $adminNote' : ''}',
-            type: 'reward_claim_$newStatus',
+            type: isDelivering && isTournClaim
+                ? 'tournament_reward_delivered'
+                : 'reward_claim_$newStatus',
             additionalData: {
               if (claimId.isNotEmpty) 'claim_id': claimId,
               'claim_code': claimCode,
@@ -781,6 +790,8 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
         // Strictly display ONLY weekly leaderboard reward claims in the Weekly Reward tab
         final list = rawList
             .where((c) =>
+                !_deletedClaimKeys.contains(_claimKey(c)) &&
+                !SupabaseService.isRewardClaimDeletedInSession(c) &&
                 !TeamService.isWinProofSubmissionRow(c) &&
                 !_isUnclaimedPlaceholder(c) &&
                 !_isTournamentRewardClaim(c))
@@ -1282,31 +1293,33 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     );
     if (confirmed != true) return;
 
-    setState(() => _isBatchDeletingProofs = true);
-    try {
-      final Set<String> extraUrls = <String>{};
-      final Set<String> targetKeys = <String>{};
-      for (final c in targetClaims) {
-        final String k = _claimKey(c);
-        targetKeys.add(k);
-        final String u = _uploadedProofUrls[k] ?? '';
-        if (u.isNotEmpty) extraUrls.add(u);
+    final Set<String> extraUrls = <String>{};
+    final Set<String> targetKeys = <String>{};
+    for (final c in targetClaims) {
+      final String k = _claimKey(c);
+      targetKeys.add(k);
+      final String u = _uploadedProofUrls[k] ?? '';
+      if (u.isNotEmpty) extraUrls.add(u);
+    }
+
+    setState(() {
+      _isBatchDeletingProofs = true;
+      _deletedClaimKeys.addAll(targetKeys);
+      for (final k in targetKeys) {
+        _selectedProofKeys.remove(k);
+        _uploadedProofUrls.remove(k);
+        _uploadedProofBytes.remove(k);
+        _movedToPendingIds.remove(k);
       }
+      _lastValidClaims.removeWhere((c) => targetKeys.contains(_claimKey(c)));
+    });
+    try {
       if (extraUrls.isNotEmpty) {
-        await SupabaseService.batchDeleteProofImagesFromStorage(extraUrls);
+        unawaited(SupabaseService.batchDeleteProofImagesFromStorage(extraUrls));
       }
       await SupabaseService.batchDeleteRewardClaimRequests(targetClaims);
 
       if (mounted) {
-        setState(() {
-          for (final k in targetKeys) {
-            _selectedProofKeys.remove(k);
-            _uploadedProofUrls.remove(k);
-            _uploadedProofBytes.remove(k);
-            _movedToPendingIds.remove(k);
-          }
-          _lastValidClaims.removeWhere((c) => targetKeys.contains(_claimKey(c)));
-        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(

@@ -24,6 +24,7 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
   late Stream<List<Map<String, dynamic>>> _claimsStream;
   List<Map<String, dynamic>> _lastValidClaims = [];
   final Set<String> _selectedProofKeys = <String>{};
+  final Set<String> _deletedHistoryKeys = <String>{};
   bool _isBatchDeletingProofs = false;
 
   @override
@@ -312,17 +313,18 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
     );
     if (confirmed != true) return;
 
-    setState(() => _isBatchDeletingProofs = true);
+    final Set<String> deletedKeys = targetClaims.map(_historyKey).toSet();
+    setState(() {
+      _isBatchDeletingProofs = true;
+      _deletedHistoryKeys.addAll(deletedKeys);
+      _selectedProofKeys.removeAll(deletedKeys);
+      _lastValidClaims.removeWhere(
+        (c) => deletedKeys.contains(_historyKey(c)),
+      );
+    });
     try {
       await SupabaseService.batchDeleteRewardClaimRequests(targetClaims);
-      final Set<String> deletedKeys = targetClaims.map(_historyKey).toSet();
       if (mounted) {
-        setState(() {
-          _selectedProofKeys.removeAll(deletedKeys);
-          _lastValidClaims.removeWhere(
-            (c) => deletedKeys.contains(_historyKey(c)),
-          );
-        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -604,6 +606,10 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                   ? _lastValidClaims
                   : (snapshot.data ?? const <Map<String, dynamic>>[]);
               final historyList = list.where((req) {
+                if (_deletedHistoryKeys.contains(_historyKey(req)) ||
+                    SupabaseService.isRewardClaimDeletedInSession(req)) {
+                  return false;
+                }
                 if (TeamService.isWinProofSubmissionRow(req) ||
                     SupabaseService.isWinProofRecordMap(req) ||
                     TeamService.isUnclaimedRewardClaim(req)) {

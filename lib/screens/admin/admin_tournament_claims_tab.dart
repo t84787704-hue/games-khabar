@@ -27,6 +27,8 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
   final TextEditingController _searchController = TextEditingController();
   final Map<String, bool> _busyClaims = {};
   final Set<String> _selectedProofClaimKeys = <String>{};
+  final Set<String> _deletedClaimKeys = <String>{};
+  final Map<String, String> _localStatusOverrides = <String, String>{};
   bool _isBatchDeletingProofs = false;
   StreamSubscription<List<Map<String, dynamic>>>? _realtimeClaimsSub;
 
@@ -49,17 +51,91 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     super.dispose();
   }
 
-  static String _classifyGameCategory(String rawGameName) {
-    final String lower = rawGameName.trim().toLowerCase();
-    if (lower.contains('free fire') ||
-        lower == 'ff' ||
-        lower.contains('freefire')) {
+  static String _classifyGameCategory(
+    String rawGameName, [
+    String rawRewardLabel = '',
+  ]) {
+    final String normalized = rawGameName
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[_\-\s]+'), ' ');
+    final String compact = normalized.replaceAll(' ', '');
+    final String labelLower = rawRewardLabel.trim().toLowerCase();
+    if (normalized.contains('free fire') ||
+        compact.contains('freefire') ||
+        normalized == 'ff' ||
+        compact == 'ff' ||
+        normalized.contains('garena')) {
       return 'Free Fire';
     }
-    if (lower.contains('pubg') || lower.contains('bgmi')) {
+    if (normalized.contains('pubg') ||
+        normalized.contains('bgmi') ||
+        compact.contains('pubg') ||
+        compact.contains('bgmi') ||
+        normalized.contains('battlegrounds')) {
+      return 'PUBG Mobile';
+    }
+    if (labelLower.contains('diamond')) {
+      return 'Free Fire';
+    }
+    if (RegExp(r'\buc\b').hasMatch(labelLower)) {
       return 'PUBG Mobile';
     }
     return 'Other Games';
+  }
+
+  static String _formatDisplayGameName(
+    String rawGameName, [
+    String rawRewardLabel = '',
+  ]) {
+    final String cat = _classifyGameCategory(rawGameName, rawRewardLabel);
+    if (cat == 'Free Fire' || cat == 'PUBG Mobile') return cat;
+    final String trimmed = rawGameName.trim();
+    return trimmed.isEmpty ? 'Free Fire' : trimmed;
+  }
+
+  static String _normalizeClaimStatus(dynamic rawStatus) {
+    final String s = (rawStatus ?? 'pending').toString().trim().toLowerCase();
+    if (s == 'delivered' ||
+        s == 'completed' ||
+        s == 'approved' ||
+        s == 'sent') {
+      return 'delivered';
+    }
+    if (s == 'rejected' ||
+        s == 'declined' ||
+        s == 'cancelled' ||
+        s.contains('reject')) {
+      return 'rejected';
+    }
+    if (s == 'unclaimed') return 'unclaimed';
+    return 'pending';
+  }
+
+  bool _isSubmittedOrRejectedClaim(Map<String, dynamic>? claim) {
+    if (claim == null ||
+        TeamService.isWinProofSubmissionRow(claim) ||
+        SupabaseService.isWinProofRecordMap(claim)) {
+      return false;
+    }
+    if (SupabaseService.isRewardClaimDeletedInSession(claim)) {
+      return false;
+    }
+    final String selKey = _claimSelectionKey(claim);
+    if (_deletedClaimKeys.contains(selKey)) {
+      return false;
+    }
+    final String pUid =
+        (claim['player_uid'] ?? '').toString().trim().toUpperCase();
+    if (pUid.isEmpty || pUid == 'UNCLAIMED' || pUid == 'WIN_PROOF') {
+      return false;
+    }
+    final String status = _normalizeClaimStatus(
+      _localStatusOverrides[selKey] ?? claim['status'],
+    );
+    return status == 'pending' ||
+        status == 'delivered' ||
+        status == 'rejected';
   }
 
   static String _resolveProofImageUrl(Map<String, dynamic> row) {
@@ -360,16 +436,26 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     );
     if (confirmed != true) return;
 
-    setState(() => _isBatchDeletingProofs = true);
+    final Set<String> deletedSelectionKeys =
+        targetClaims.map(_claimSelectionKey).toSet();
+    setState(() {
+      _isBatchDeletingProofs = true;
+      _deletedClaimKeys.addAll(deletedSelectionKeys);
+      _selectedProofClaimKeys.removeAll(deletedSelectionKeys);
+      _claims.removeWhere(
+        (c) =>
+            deletedSelectionKeys.contains(_claimSelectionKey(c)) ||
+            SupabaseService.isRewardClaimDeletedInSession(c),
+      );
+    });
     try {
       await SupabaseService.batchDeleteRewardClaimRequests(targetClaims);
-      final Set<String> deletedSelectionKeys =
-          targetClaims.map(_claimSelectionKey).toSet();
       if (mounted) {
         setState(() {
-          _selectedProofClaimKeys.removeAll(deletedSelectionKeys);
           _claims.removeWhere(
-            (c) => deletedSelectionKeys.contains(_claimSelectionKey(c)),
+            (c) =>
+                deletedSelectionKeys.contains(_claimSelectionKey(c)) ||
+                SupabaseService.isRewardClaimDeletedInSession(c),
           );
         });
         ScaffoldMessenger.of(context).showSnackBar(
@@ -609,20 +695,24 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
 
   void _mergeRealtimeClaims(List<Map<String, dynamic>> incomingRows) {
     final Map<String, Map<String, dynamic>> merged = {};
-    void addClaim(Map<String, dynamic> c) {
-      if (TeamService.isWinProofSubmissionRow(c) ||
-          SupabaseService.isWinProofRecordMap(c)) {
+    void addClaim(Map<String, dynamic> rawClaim) {
+      if (!_isSubmittedOrRejectedClaim(rawClaim)) {
         return;
       }
-      if (!TeamService.isRedeemedOrSubmittedClaim(c)) {
-        return;
-      }
+      final String selKey = _claimSelectionKey(rawClaim);
+      final String overrideStatus = _localStatusOverrides[selKey] ?? '';
+      final Map<String, dynamic> c = overrideStatus.isNotEmpty
+          ? <String, dynamic>{...rawClaim, 'status': overrideStatus}
+          : rawClaim;
       final String id = (c['id'] ?? '').toString().trim();
       final String code = (c['claim_code'] ?? '').toString().trim();
       final String uid = (c['user_id'] ?? '').toString().trim();
       final String wk = (c['week_key'] ?? '').toString().trim();
       final String baseWk = TeamService.normalizeBaseTournamentWeekKey(wk);
-      final String gm = (c['game_name'] ?? '').toString().trim().toLowerCase();
+      final String gm = _classifyGameCategory(
+        (c['game_name'] ?? '').toString(),
+        (c['reward_label'] ?? '').toString(),
+      ).toLowerCase();
       final String key = (uid.isNotEmpty && baseWk.isNotEmpty)
           ? 'u:${uid.toLowerCase()}|w:${baseWk.toLowerCase()}|g:$gm'
           : (id.isNotEmpty
@@ -631,14 +721,17 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
       merged[key] = c;
     }
 
-    for (final c in _claims) {
+    for (final c in incomingRows) {
       addClaim(c);
     }
     for (final c in SupabaseService.cachedRewardClaims) {
       addClaim(c);
     }
-    for (final c in incomingRows) {
-      addClaim(c);
+    for (final c in _claims) {
+      if (!_deletedClaimKeys.contains(_claimSelectionKey(c)) &&
+          !SupabaseService.isRewardClaimDeletedInSession(c)) {
+        addClaim(c);
+      }
     }
 
     final List<Map<String, dynamic>> list = merged.values.toList();
@@ -676,20 +769,24 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
       }
 
       final Map<String, Map<String, dynamic>> merged = {};
-      void addClaim(Map<String, dynamic> c) {
-        if (TeamService.isWinProofSubmissionRow(c) ||
-            SupabaseService.isWinProofRecordMap(c)) {
+      void addClaim(Map<String, dynamic> rawClaim) {
+        if (!_isSubmittedOrRejectedClaim(rawClaim)) {
           return;
         }
-        if (!TeamService.isRedeemedOrSubmittedClaim(c)) {
-          return;
-        }
+        final String selKey = _claimSelectionKey(rawClaim);
+        final String overrideStatus = _localStatusOverrides[selKey] ?? '';
+        final Map<String, dynamic> c = overrideStatus.isNotEmpty
+            ? <String, dynamic>{...rawClaim, 'status': overrideStatus}
+            : rawClaim;
         final String id = (c['id'] ?? '').toString().trim();
         final String code = (c['claim_code'] ?? '').toString().trim();
         final String uid = (c['user_id'] ?? '').toString().trim();
         final String wk = (c['week_key'] ?? '').toString().trim();
         final String baseWk = TeamService.normalizeBaseTournamentWeekKey(wk);
-        final String gm = (c['game_name'] ?? '').toString().trim().toLowerCase();
+        final String gm = _classifyGameCategory(
+          (c['game_name'] ?? '').toString(),
+          (c['reward_label'] ?? '').toString(),
+        ).toLowerCase();
         final String key = (uid.isNotEmpty && baseWk.isNotEmpty)
             ? 'u:${uid.toLowerCase()}|w:${baseWk.toLowerCase()}|g:$gm'
             : (id.isNotEmpty
@@ -698,10 +795,10 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
         merged[key] = c;
       }
 
-      for (final c in SupabaseService.cachedRewardClaims) {
+      for (final c in rawRows) {
         addClaim(c);
       }
-      for (final c in rawRows) {
+      for (final c in SupabaseService.cachedRewardClaims) {
         addClaim(c);
       }
 
@@ -727,22 +824,22 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
 
   List<Map<String, dynamic>> _filteredClaimsForGame(String gameTab) {
     return _claims.where((c) {
-      final String gameName = (c['game_name'] ?? 'Free Fire').toString();
-      final String cat = _classifyGameCategory(gameName);
+      if (!_isSubmittedOrRejectedClaim(c)) return false;
+      final String gameName = (c['game_name'] ?? '').toString();
+      final String rewardLbl = (c['reward_label'] ?? '').toString();
+      final String cat = _classifyGameCategory(gameName, rewardLbl);
       if (gameTab != 'All Games' && cat != gameTab) {
         return false;
       }
 
-      final String status =
-          (c['status'] ?? 'pending').toString().trim().toLowerCase();
-      if (_statusFilter == 'Pending' &&
-          status != 'pending' &&
-          status != 'processing') {
+      final String selKey = _claimSelectionKey(c);
+      final String status = _normalizeClaimStatus(
+        _localStatusOverrides[selKey] ?? c['status'],
+      );
+      if (_statusFilter == 'Pending' && status != 'pending') {
         return false;
       }
-      if (_statusFilter == 'Delivered' &&
-          status != 'delivered' &&
-          status != 'completed') {
+      if (_statusFilter == 'Delivered' && status != 'delivered') {
         return false;
       }
       if (_statusFilter == 'Rejected' && status != 'rejected') {
@@ -769,10 +866,13 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
   }
 
   int _countForGameTab(String gameTab) {
-    if (gameTab == 'All Games') return _claims.length;
-    return _claims.where((c) {
-      final String gameName = (c['game_name'] ?? 'Free Fire').toString();
-      return _classifyGameCategory(gameName) == gameTab;
+    final Iterable<Map<String, dynamic>> activeClaims =
+        _claims.where(_isSubmittedOrRejectedClaim);
+    if (gameTab == 'All Games') return activeClaims.length;
+    return activeClaims.where((c) {
+      final String gameName = (c['game_name'] ?? '').toString();
+      final String rewardLbl = (c['reward_label'] ?? '').toString();
+      return _classifyGameCategory(gameName, rewardLbl) == gameTab;
     }).length;
   }
 
@@ -858,23 +958,49 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     required String newStatus,
     String? proofUrl,
   }) async {
+    final String normalizedTargetStatus = _normalizeClaimStatus(newStatus);
+    final String selKey = _claimSelectionKey(claim);
     final String claimId = (claim['id'] ?? '').toString().trim();
     final String claimCode = (claim['claim_code'] ?? '').toString().trim();
     final String userId = (claim['user_id'] ?? '').toString().trim();
+    final String weekKey = (claim['week_key'] ?? '').toString().trim();
     final String rewardLabel =
         (claim['reward_label'] ?? 'Game Reward').toString().trim();
-    final String gameName =
+    final String rawGameName =
         (claim['game_name'] ?? 'Free Fire').toString().trim();
+    final String displayGameName =
+        _formatDisplayGameName(rawGameName, rewardLabel);
 
     final String cleanProofUrl = (proofUrl ?? '').trim();
     final String nowIso = DateTime.now().toUtc().toIso8601String();
     final Map<String, dynamic> payload = {
-      'status': newStatus,
+      'status': normalizedTargetStatus,
       if (cleanProofUrl.isNotEmpty) 'proof_image_url': cleanProofUrl,
-      if (newStatus == 'delivered') 'delivered_at': nowIso,
+      if (normalizedTargetStatus == 'delivered') 'delivered_at': nowIso,
     };
 
+    // Update local state and cache immediately so Rejected / Delivered tabs reflect the change right away
+    final Map<String, dynamic> updatedClaimForCache = {
+      ...claim,
+      'status': normalizedTargetStatus,
+      if (cleanProofUrl.isNotEmpty) 'proof_image_url': cleanProofUrl,
+      if (cleanProofUrl.isNotEmpty) 'delivery_proof_url': cleanProofUrl,
+      if (normalizedTargetStatus == 'delivered') 'delivered_at': nowIso,
+    };
+    _localStatusOverrides[selKey] = normalizedTargetStatus;
+    SupabaseService.upsertCachedRewardClaim(updatedClaimForCache);
+    if (mounted) {
+      setState(() {
+        for (int i = 0; i < _claims.length; i++) {
+          if (_claimSelectionKey(_claims[i]) == selKey) {
+            _claims[i] = {..._claims[i], ...updatedClaimForCache};
+          }
+        }
+      });
+    }
+
     final bool hasRealDbUuid = claimId.isNotEmpty &&
+        TeamService.isValidUuid(claimId) &&
         !claimId.startsWith('tourn_win_') &&
         !claimId.startsWith('local_') &&
         !claimId.startsWith('unclaimed_');
@@ -882,17 +1008,31 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     Future<void> runUpdate(Map<String, dynamic> body) async {
       if (hasRealDbUuid) {
         await _client.from('reward_claims').update(body).eq('id', claimId);
-      } else if (claimCode.isNotEmpty) {
+      }
+      if (claimCode.isNotEmpty) {
         await _client
             .from('reward_claims')
             .update(body)
             .eq('claim_code', claimCode);
-      } else if (userId.isNotEmpty && gameName.isNotEmpty) {
+      }
+      if (!hasRealDbUuid &&
+          claimCode.isEmpty &&
+          userId.isNotEmpty &&
+          weekKey.isNotEmpty) {
         await _client
             .from('reward_claims')
             .update(body)
             .eq('user_id', SupabaseService.toUuid(userId))
-            .eq('game_name', gameName);
+            .eq('week_key', weekKey);
+      } else if (!hasRealDbUuid &&
+          claimCode.isEmpty &&
+          userId.isNotEmpty &&
+          rawGameName.isNotEmpty) {
+        await _client
+            .from('reward_claims')
+            .update(body)
+            .eq('user_id', SupabaseService.toUuid(userId))
+            .eq('game_name', rawGameName);
       }
     }
 
@@ -901,16 +1041,16 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     } catch (_) {
       try {
         final Map<String, dynamic> fallbackPayload = {
-          'status': newStatus,
+          'status': normalizedTargetStatus,
           if (cleanProofUrl.isNotEmpty)
             'admin_note': 'DELIVERY_PROOF|$cleanProofUrl',
-          if (newStatus == 'delivered') 'delivered_at': nowIso,
+          if (normalizedTargetStatus == 'delivered') 'delivered_at': nowIso,
         };
         await runUpdate(fallbackPayload);
       } catch (_) {
         try {
           await runUpdate({
-            'status': newStatus,
+            'status': normalizedTargetStatus,
             if (cleanProofUrl.isNotEmpty)
               'admin_note': 'DELIVERY_PROOF|$cleanProofUrl',
           });
@@ -918,31 +1058,23 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
       }
     }
 
-    // Update in-memory cache immediately so Profile -> Giveaway Reward updates live
-    final Map<String, dynamic> updatedClaimForCache = {
-      ...claim,
-      'status': newStatus,
-      if (cleanProofUrl.isNotEmpty) 'proof_image_url': cleanProofUrl,
-      if (cleanProofUrl.isNotEmpty) 'delivery_proof_url': cleanProofUrl,
-      if (newStatus == 'delivered') 'delivered_at': nowIso,
-    };
-    SupabaseService.upsertCachedRewardClaim(updatedClaimForCache);
-
-    if (userId.isNotEmpty && newStatus == 'delivered') {
+    if (userId.isNotEmpty && normalizedTargetStatus == 'delivered') {
       final String effectiveProofUrl = cleanProofUrl.isNotEmpty
           ? cleanProofUrl
           : _resolveProofImageUrl(claim);
       final String playerUid = (claim['player_uid'] ?? '').toString().trim();
-      final String weekKey = (claim['week_key'] ?? '').toString().trim();
+      final String rewardLblLower = rewardLabel.toLowerCase();
       final bool isTournClaim = (weekKey.toLowerCase().startsWith('tourn_') ||
-              claimCode.toUpperCase().startsWith('#TRW-')) &&
+              claimCode.toUpperCase().startsWith('#TRW-') ||
+              rewardLblLower.contains('tournament') ||
+              rewardLblLower.contains('scale')) &&
           !TeamService.isWinProofSubmissionRow(claim);
       if (isTournClaim) {
         unawaited(
           SupabaseService.recordPermanentTournamentClaimLock(
             userId: userId,
             weekKey: weekKey.isNotEmpty ? weekKey : 'tourn_$claimCode',
-            gameName: gameName,
+            gameName: rawGameName,
             claimCode: claimCode,
             teamId: (claim['team_id'] ?? '').toString().trim(),
             teamName: (claim['team_name'] ?? '').toString().trim(),
@@ -958,16 +1090,22 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
       try {
         await NotificationService().createNotification(
           userId: userId,
-          title: '🎁 Giveaway Reward Delivered!',
-          body:
-              'Your $gameName reward ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.',
-          type: 'reward_delivered',
+          title: isTournClaim
+              ? '🏆 Tournament Reward Delivered!'
+              : '🎁 Weekly Leaderboard Reward Delivered!',
+          body: isTournClaim
+              ? 'Your $displayGameName tournament reward ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.'
+              : 'Your $displayGameName reward ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.',
+          type: isTournClaim
+              ? 'tournament_reward_delivered'
+              : 'reward_delivered',
           additionalData: {
             if (claimId.isNotEmpty) 'claim_id': claimId,
             if (claimCode.isNotEmpty) 'claim_code': claimCode,
             if (playerUid.isNotEmpty) 'player_uid': playerUid,
             if (weekKey.isNotEmpty) 'week_key': weekKey,
-            if (gameName.isNotEmpty) 'game_name': gameName,
+            if (rawGameName.isNotEmpty) 'game_name': rawGameName,
+            'is_tournament_reward': isTournClaim,
             if (effectiveProofUrl.isNotEmpty)
               'proof_image_url': effectiveProofUrl,
             if (effectiveProofUrl.isNotEmpty)
@@ -982,11 +1120,11 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            newStatus == 'delivered'
+            normalizedTargetStatus == 'delivered'
                 ? 'Marked as Delivered${(proofUrl != null && proofUrl.isNotEmpty) ? " with Delivery Proof ✅" : " ✅"}'
-                : 'Claim status updated to ${newStatus.toUpperCase()}',
+                : 'Claim status updated to ${normalizedTargetStatus.toUpperCase()}',
           ),
-          backgroundColor: newStatus == 'delivered'
+          backgroundColor: normalizedTargetStatus == 'delivered'
               ? const Color(0xFF10B981)
               : Colors.orangeAccent,
         ),
@@ -1641,7 +1779,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  gameName,
+                  _formatDisplayGameName(gameName, rewardLabel),
                   style: const TextStyle(
                     color: Color(0xFF00FF88),
                     fontWeight: FontWeight.w900,

@@ -37,6 +37,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   final Set<String> _processingIds = {};
   final Set<String> _uploadingProofIds = {};
   final Set<String> _deletedClaimKeys = {};
+  final Set<String> _deletedWinProofTournamentIds = <String>{};
   final Map<String, String> _uploadedProofUrls = {};
   final Map<String, Uint8List> _uploadedProofBytes = {};
   late Stream<List<Map<String, dynamic>>> _claimsStream;
@@ -1929,6 +1930,12 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   final tournaments = mergedTournamentsMap.values.toList();
 
                   final pendingTournaments = tournaments.where((t) {
+                    final String tidLower =
+                        (t['id'] ?? '').toString().trim().toLowerCase();
+                    if (tidLower.isNotEmpty &&
+                        _deletedWinProofTournamentIds.contains(tidLower)) {
+                      return false;
+                    }
                     final proofUrl = _extractProofImageUrl(t);
                     final proofStatus = (t['proof_status'] ?? 'pending')
                         .toString()
@@ -2120,32 +2127,50 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     );
     if (confirmed != true) return;
 
-    setState(() => _isBatchDeletingWinProofs = true);
+    setState(() {
+      _isBatchDeletingWinProofs = true;
+      for (final t in targetTournaments) {
+        final String tid = (t['id'] ?? '').toString().trim();
+        if (tid.isNotEmpty) {
+          _deletedWinProofTournamentIds.add(tid.toLowerCase());
+          _selectedWinProofTournamentIds.remove(tid);
+        }
+        for (int i = 0; i < _fetchedTournaments.length; i++) {
+          if ((_fetchedTournaments[i]['id'] ?? '').toString().trim() == tid) {
+            _fetchedTournaments[i] = {
+              ..._fetchedTournaments[i],
+              'proof_url': null,
+              'win_proof_url': null,
+              'proof_image_url': null,
+              'proof_status': 'none',
+            };
+          }
+        }
+      }
+      final Set<String> deletedProofWks = targetTournaments
+          .map((t) => 'tourn_proof_${(t['id'] ?? '').toString().trim().toLowerCase()}')
+          .toSet();
+      for (final c in _lastValidClaims) {
+        final String wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+        if (deletedProofWks.contains(wk)) {
+          _deletedClaimKeys.add(_claimKey(c));
+        }
+      }
+      _lastValidClaims.removeWhere((c) {
+        final String wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+        return deletedProofWks.contains(wk);
+      });
+    });
     try {
       await SupabaseService.batchDeleteTournamentWinProofRequests(
         targetTournaments,
       );
       if (mounted) {
         setState(() {
-          for (final t in targetTournaments) {
-            final String tid = (t['id'] ?? '').toString().trim();
-            _selectedWinProofTournamentIds.remove(tid);
-            for (int i = 0; i < _fetchedTournaments.length; i++) {
-              if ((_fetchedTournaments[i]['id'] ?? '').toString().trim() ==
-                  tid) {
-                _fetchedTournaments[i] = {
-                  ..._fetchedTournaments[i],
-                  'proof_url': null,
-                  'win_proof_url': null,
-                  'proof_image_url': null,
-                  'proof_status': 'none',
-                };
-              }
-            }
-          }
-          _lastValidClaims = List<Map<String, dynamic>>.from(
-            SupabaseService.cachedRewardClaims,
-          );
+          _lastValidClaims = SupabaseService.cachedRewardClaims
+              .where((c) => !_deletedClaimKeys.contains(_claimKey(c)))
+              .map((c) => Map<String, dynamic>.from(c))
+              .toList();
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -2228,14 +2253,26 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     );
     if (confirmed != true) return;
 
-    setState(() => _isBatchDeletingClaimProofs = true);
-    try {
-      final Set<String> extraUrls = <String>{};
-      for (final c in targetClaims) {
-        final String k = _claimKey(c);
-        final String u = _uploadedProofUrls[k] ?? '';
-        if (u.isNotEmpty) extraUrls.add(u);
+    final Set<String> extraUrls = <String>{};
+    final Set<String> targetKeys = <String>{};
+    for (final c in targetClaims) {
+      final String k = _claimKey(c);
+      targetKeys.add(k);
+      final String u = _uploadedProofUrls[k] ?? '';
+      if (u.isNotEmpty) extraUrls.add(u);
+    }
+
+    setState(() {
+      _isBatchDeletingClaimProofs = true;
+      for (final k in targetKeys) {
+        _deletedClaimKeys.add(k);
+        _selectedClaimProofKeys.remove(k);
+        _uploadedProofUrls.remove(k);
+        _uploadedProofBytes.remove(k);
       }
+      _lastValidClaims.removeWhere((item) => targetKeys.contains(_claimKey(item)));
+    });
+    try {
       if (extraUrls.isNotEmpty) {
         await SupabaseService.batchDeleteProofImagesFromStorage(extraUrls);
       }
@@ -2243,14 +2280,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
 
       if (mounted) {
         setState(() {
-          for (final c in targetClaims) {
-            final String k = _claimKey(c);
-            _deletedClaimKeys.add(k);
-            _selectedClaimProofKeys.remove(k);
-            _uploadedProofUrls.remove(k);
-            _uploadedProofBytes.remove(k);
-            _lastValidClaims.removeWhere((item) => _claimKey(item) == k);
-          }
+          _lastValidClaims.removeWhere((item) => targetKeys.contains(_claimKey(item)));
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -3186,32 +3216,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              ElevatedButton.icon(
-                onPressed: isBusy
-                    ? null
-                    : () => _confirmAndBatchDeleteWinProofs(
-                          [t],
-                          actionLabel: 'Delete Win Proof Request',
-                        ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFF4655),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                ),
-                icon: const Icon(Icons.delete_forever_rounded, size: 16),
-                label: const Text(
-                  'Delete',
-                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
-                ),
-              ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Expanded(
                 child: ElevatedButton.icon(
                   onPressed: isBusy
