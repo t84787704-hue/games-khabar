@@ -29,11 +29,7 @@ class AdminProofHistoryTabState extends State<AdminProofHistoryTab> {
   }
 
   String _logKey(Map<String, dynamic> log) {
-    final String id = (log['id'] ?? '').toString().trim();
-    if (id.isNotEmpty) return 'id:$id';
-    final String user = (log['username'] ?? log['user_id'] ?? '').toString().trim();
-    final String created = (log['created_at'] ?? '').toString().trim();
-    return 'u:$user|t:$created';
+    return SupabaseService.proofHistoryLogKey(log);
   }
 
   Future<void> _confirmAndBatchDeleteLogs(
@@ -96,51 +92,16 @@ class AdminProofHistoryTabState extends State<AdminProofHistoryTab> {
     );
     if (confirmed != true) return;
 
-    setState(() => _isBatchDeleting = true);
+    final Set<String> keysToRemove = targetLogs.map(_logKey).toSet();
+    setState(() {
+      _isBatchDeleting = true;
+      _deletedLogKeys.addAll(keysToRemove);
+      _selectedLogKeys.removeAll(keysToRemove);
+    });
     try {
-      final Set<String> logIds = <String>{};
-      final Set<String> proofUrls = <String>{};
-      final Set<String> keysToRemove = <String>{};
-      for (final log in targetLogs) {
-        keysToRemove.add(_logKey(log));
-        final String id = (log['id'] ?? '').toString().trim();
-        if (id.isNotEmpty) logIds.add(id);
-        for (final k in const ['proof_url', 'screenshot_url', 'image_url', 'proof_image_url']) {
-          final String url = (log[k] ?? '').toString().trim();
-          if (url.isNotEmpty && url.toLowerCase() != 'null') {
-            proofUrls.add(url);
-          }
-        }
-      }
-
-      if (proofUrls.isNotEmpty) {
-        await SupabaseService.batchDeleteProofImagesFromStorage(proofUrls);
-      }
-
-      if (logIds.isNotEmpty) {
-        try {
-          await SupabaseService.client
-              .from('proof_history')
-              .delete()
-              .inFilter('id', logIds.toList());
-        } catch (_) {
-          for (final lid in logIds) {
-            try {
-              await SupabaseService.client.from('proof_history').delete().eq('id', lid);
-            } catch (_) {}
-          }
-        }
-      }
-
-      SupabaseService.cachedProofHistory.removeWhere(
-        (log) => keysToRemove.contains(_logKey(log)),
-      );
+      await SupabaseService.batchDeleteProofHistoryLogs(targetLogs);
 
       if (mounted) {
-        setState(() {
-          _deletedLogKeys.addAll(keysToRemove);
-          _selectedLogKeys.removeAll(keysToRemove);
-        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('🗑️ Deleted ${targetLogs.length} proof history record(s).'),
@@ -355,7 +316,10 @@ class AdminProofHistoryTabState extends State<AdminProofHistoryTab> {
 
               final logs = snapshot.data ?? SupabaseService.cachedProofHistory;
               final filtered = logs.where((log) {
-                if (_deletedLogKeys.contains(_logKey(log))) return false;
+                if (_deletedLogKeys.contains(_logKey(log)) ||
+                    SupabaseService.isProofHistoryLogDeleted(log)) {
+                  return false;
+                }
                 if (_searchQuery.isEmpty) return true;
                 final title = (log['title'] ?? log['username'] ?? log['proof_type'] ?? '').toString().toLowerCase();
                 return title.contains(_searchQuery);
@@ -398,11 +362,14 @@ class AdminProofHistoryTabState extends State<AdminProofHistoryTab> {
                         final status = (log['status'] ?? 'approved').toString().toLowerCase();
                         final adminName = log['admin_name'] ?? log['reviewed_by'] ?? 'Admin';
 
-                        DateTime? createdAt;
-                        if (log['created_at'] != null) {
-                          createdAt = DateTime.tryParse(log['created_at'].toString());
-                        }
-                        final formattedDate = createdAt != null ? DateFormat('dd MMM yyyy, hh:mm a').format(createdAt) : 'Past Record';
+                        final DateTime? createdAt =
+                            SupabaseService.parseTimestampToLocal(
+                          log['created_at'] ?? log['updated_at'],
+                        );
+                        final formattedDate = createdAt != null
+                            ? DateFormat('dd MMM yyyy • hh:mm a')
+                                .format(createdAt)
+                            : 'Past Record';
 
                         final isApproved = status == 'approved';
 

@@ -690,9 +690,15 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                             _selectedProofKeys.contains(key);
 
                         final DateTime? deliveredAt =
-                            DateTime.tryParse((item['delivered_at'] ?? item['created_at'] ?? '').toString());
+                            SupabaseService.parseTimestampToLocal(
+                          item['delivered_at'] ??
+                              item['redeemed_at'] ??
+                              item['created_at'] ??
+                              item['updated_at'],
+                        );
                         final String formattedDate = deliveredAt != null
-                            ? DateFormat('dd MMM yyyy, hh:mm a').format(deliveredAt.toLocal())
+                            ? DateFormat('dd MMM yyyy • hh:mm a')
+                                .format(deliveredAt)
                             : 'Recent';
 
                         final bool isDelivered = status == 'delivered' || status == 'approved' || status == 'completed';

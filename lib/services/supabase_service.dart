@@ -1741,6 +1741,172 @@ class SupabaseService {
     }, 'id', matchId);
   }
 
+  static const String _persistentDeletedProofHistoryKeysPrefsKey =
+      'persistent_deleted_proof_history_keys_v1';
+  static final Set<String> _deletedProofHistoryLogKeys = <String>{};
+  static bool _deletedProofHistoryKeysLoaded = false;
+  static final StreamController<List<Map<String, dynamic>>>
+      _proofHistoryUpdateController =
+      StreamController<List<Map<String, dynamic>>>.broadcast();
+
+  static Future<void> _ensureDeletedProofHistoryKeysLoaded() async {
+    if (_deletedProofHistoryKeysLoaded) return;
+    _deletedProofHistoryKeysLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved =
+          prefs.getStringList(_persistentDeletedProofHistoryKeysPrefsKey);
+      if (saved != null) {
+        _deletedProofHistoryLogKeys.addAll(saved);
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> _persistDeletedProofHistoryKeys() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        _persistentDeletedProofHistoryKeysPrefsKey,
+        _deletedProofHistoryLogKeys.take(1500).toList(),
+      );
+    } catch (_) {}
+  }
+
+  static List<String> _extractProofHistoryIdentityKeys(
+    Map<String, dynamic> log,
+  ) {
+    final List<String> keys = <String>[];
+    final String id = (log['id'] ?? '').toString().trim();
+    if (id.isNotEmpty && id.toLowerCase() != 'null') {
+      keys.add('id:$id');
+    }
+    final String user =
+        (log['username'] ?? log['gamer_name'] ?? log['user_id'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+    final String created = (log['created_at'] ?? '').toString().trim();
+    final String proofType =
+        (log['proof_type'] ?? log['type'] ?? '').toString().trim().toLowerCase();
+    final String proofUrl = (log['proof_url'] ??
+            log['screenshot_url'] ??
+            log['image_url'] ??
+            log['proof_image_url'] ??
+            '')
+        .toString()
+        .trim();
+    if (created.isNotEmpty) {
+      keys.add('u:$user|t:$created');
+      final DateTime? dt = parseTimestampToLocal(created);
+      if (dt != null) {
+        keys.add('u:$user|ms:${dt.toUtc().millisecondsSinceEpoch}');
+      }
+    }
+    if (proofUrl.isNotEmpty && proofUrl.toLowerCase() != 'null') {
+      keys.add('url:$proofUrl|t:$created');
+    }
+    if (keys.isEmpty) {
+      keys.add('u:$user|p:$proofType');
+    }
+    return keys;
+  }
+
+  static String proofHistoryLogKey(Map<String, dynamic> log) {
+    final List<String> keys = _extractProofHistoryIdentityKeys(log);
+    return keys.first;
+  }
+
+  static bool isProofHistoryLogDeleted(Map<String, dynamic> log) {
+    for (final k in _extractProofHistoryIdentityKeys(log)) {
+      if (_deletedProofHistoryLogKeys.contains(k)) return true;
+    }
+    return false;
+  }
+
+  /// Parses any timestamp value from Supabase/cache into local DateTime,
+  /// treating timestamps without a timezone suffix as UTC so there is never a ~3-hour offset.
+  static DateTime? parseTimestampToLocal(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is DateTime) return raw.toLocal();
+    if (raw is int) {
+      return DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true).toLocal();
+    }
+    final String str = raw.toString().trim();
+    if (str.isEmpty || str.toLowerCase() == 'null') return null;
+    final bool hasTz = str.endsWith('Z') ||
+        str.endsWith('z') ||
+        RegExp(r'[+-]\d{2}(:?\d{2})?$').hasMatch(str);
+    final String normalized =
+        hasTz ? str : '${str.replaceFirst(' ', 'T')}Z';
+    final DateTime? parsed =
+        DateTime.tryParse(normalized) ?? DateTime.tryParse(str);
+    return parsed?.toLocal();
+  }
+
+  /// Extracts and formats the submission date & time from a proof or claim record.
+  static String formatSubmissionDateTime(
+    Map<String, dynamic> row, {
+    List<String> keys = const [
+      'submitted_at',
+      'win_proof_submitted_at',
+      'proof_submitted_at',
+      'redeemed_at',
+      'claimed_at',
+      'updated_at',
+      'created_at',
+    ],
+    String fallback = 'Just now',
+  }) {
+    for (final k in keys) {
+      final dt = parseTimestampToLocal(row[k]);
+      if (dt != null) {
+        const months = [
+          'Jan',
+          'Feb',
+          'Mar',
+          'Apr',
+          'May',
+          'Jun',
+          'Jul',
+          'Aug',
+          'Sep',
+          'Oct',
+          'Nov',
+          'Dec',
+        ];
+        final String day = dt.day.toString().padLeft(2, '0');
+        final String month = months[(dt.month - 1).clamp(0, 11)];
+        final int year = dt.year;
+        final int hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+        final String hStr = hour12.toString().padLeft(2, '0');
+        final String mStr = dt.minute.toString().padLeft(2, '0');
+        final String amPm = dt.hour >= 12 ? 'PM' : 'AM';
+        return '$day $month $year • $hStr:$mStr $amPm';
+      }
+    }
+    return fallback;
+  }
+
+  /// Returns true when a row in `active_matches` is an actual Team vs Team match
+  /// (excluding tournament win history logs like `tourn_win_<id>`).
+  static bool isRealTeamMatchRow(Map<String, dynamic> m) {
+    final String id =
+        (m['id'] ?? m['match_id'] ?? '').toString().trim().toLowerCase();
+    if (id.isEmpty || id.startsWith('tourn_win_') || id.startsWith('tourn_')) {
+      return false;
+    }
+    final String matchType =
+        (m['match_type'] ?? m['type'] ?? '').toString().trim().toLowerCase();
+    if (matchType == 'tournament' || matchType == 'tournament_win') {
+      return false;
+    }
+    final String mode = (m['mode'] ?? '').toString().trim().toLowerCase();
+    if (mode.contains('tournament')) {
+      return false;
+    }
+    return true;
+  }
+
   static Future<void> logProofHistory({
     required String username,
     required String proofType,
@@ -1750,6 +1916,7 @@ class SupabaseService {
     String? tournamentId,
   }) async {
     try {
+      await _ensureDeletedProofHistoryKeysLoaded();
       final payload = <String, dynamic>{
         'username': username.trim().isNotEmpty ? username.trim() : 'User',
         'proof_type': proofType.trim().isNotEmpty ? proofType.trim() : 'Match Proof',
@@ -1769,12 +1936,18 @@ class SupabaseService {
       } else {
         _cachedProofHistory.insert(0, payload);
       }
+      if (!_proofHistoryUpdateController.isClosed) {
+        _proofHistoryUpdateController.add(
+          List<Map<String, dynamic>>.from(_cachedProofHistory),
+        );
+      }
     } catch (e) {
       debugPrint('[SupabaseService] logProofHistory error: $e');
     }
   }
 
   static Future<List<Map<String, dynamic>>> getProofHistoryLogs({int limit = 40}) async {
+    await _ensureDeletedProofHistoryKeysLoaded();
     try {
       final res = await client
           .from('proof_history')
@@ -1782,13 +1955,128 @@ class SupabaseService {
           .order('created_at', ascending: false)
           .limit(limit);
       if (res is List) {
-        _cachedProofHistory = List<Map<String, dynamic>>.from(res);
+        _cachedProofHistory = res
+            .map((r) => Map<String, dynamic>.from(r))
+            .where((r) => !isProofHistoryLogDeleted(r))
+            .toList();
+        _markCacheFresh('proof_history');
+        if (!_proofHistoryUpdateController.isClosed) {
+          _proofHistoryUpdateController.add(
+            List<Map<String, dynamic>>.from(_cachedProofHistory),
+          );
+        }
         return _cachedProofHistory;
       }
     } catch (e) {
       debugPrint('[SupabaseService] getProofHistoryLogs error: $e');
     }
+    _cachedProofHistory = _cachedProofHistory
+        .where((r) => !isProofHistoryLogDeleted(r))
+        .toList();
     return _cachedProofHistory;
+  }
+
+  static Future<int> batchDeleteProofHistoryLogs(
+    Iterable<Map<String, dynamic>> logs,
+  ) async {
+    await _ensureDeletedProofHistoryKeysLoaded();
+    final List<Map<String, dynamic>> list = logs.toList();
+    if (list.isEmpty) return 0;
+
+    final Set<String> stringIds = <String>{};
+    final Set<int> intIds = <int>{};
+    final Set<String> createdAts = <String>{};
+    final Set<String> proofUrls = <String>{};
+
+    for (final log in list) {
+      for (final k in _extractProofHistoryIdentityKeys(log)) {
+        _deletedProofHistoryLogKeys.add(k);
+      }
+      final String rawId = (log['id'] ?? '').toString().trim();
+      if (rawId.isNotEmpty && rawId.toLowerCase() != 'null') {
+        stringIds.add(rawId);
+        final int? parsedInt = int.tryParse(rawId);
+        if (parsedInt != null) {
+          intIds.add(parsedInt);
+        }
+      }
+      final String createdAt = (log['created_at'] ?? '').toString().trim();
+      if (createdAt.isNotEmpty && createdAt.toLowerCase() != 'null') {
+        createdAts.add(createdAt);
+      }
+      for (final k in const [
+        'proof_url',
+        'screenshot_url',
+        'image_url',
+        'proof_image_url',
+      ]) {
+        final String url = (log[k] ?? '').toString().trim();
+        if (url.isNotEmpty && url.toLowerCase() != 'null') {
+          proofUrls.add(url);
+        }
+      }
+    }
+
+    _cachedProofHistory.removeWhere((row) => isProofHistoryLogDeleted(row));
+    _markCacheFresh('proof_history');
+    if (!_proofHistoryUpdateController.isClosed) {
+      _proofHistoryUpdateController.add(
+        List<Map<String, dynamic>>.from(_cachedProofHistory),
+      );
+    }
+    unawaited(_persistDeletedProofHistoryKeys());
+
+    if (proofUrls.isNotEmpty) {
+      unawaited(batchDeleteProofImagesFromStorage(proofUrls));
+    }
+
+    final List<Future<void>> deleteTasks = <Future<void>>[];
+    if (intIds.isNotEmpty) {
+      deleteTasks.add(
+        Future(() async {
+          try {
+            await client
+                .from('proof_history')
+                .delete()
+                .inFilter('id', intIds.toList());
+          } catch (_) {}
+        }),
+      );
+    }
+    if (stringIds.isNotEmpty) {
+      deleteTasks.add(
+        Future(() async {
+          try {
+            await client
+                .from('proof_history')
+                .delete()
+                .inFilter('id', stringIds.toList());
+          } catch (_) {
+            for (final sid in stringIds) {
+              try {
+                await client.from('proof_history').delete().eq('id', sid);
+              } catch (_) {}
+            }
+          }
+        }),
+      );
+    }
+    if (createdAts.isNotEmpty) {
+      deleteTasks.add(
+        Future(() async {
+          try {
+            await client
+                .from('proof_history')
+                .delete()
+                .inFilter('created_at', createdAts.toList());
+          } catch (_) {}
+        }),
+      );
+    }
+    if (deleteTasks.isNotEmpty) {
+      await Future.wait(deleteTasks);
+    }
+    return list.length;
   }
 
   // IN-MEMORY CACHES WITH TTL DEDUPLICATION PREVENTING REPEATED FETCHES ON TAB SWITCH
@@ -3216,37 +3504,75 @@ class SupabaseService {
   }
 
   static Stream<List<Map<String, dynamic>>> getRealtimeProofHistory() {
-    Stream<List<Map<String, dynamic>>> stream() async* {
-      if (_cachedProofHistory.isNotEmpty) {
-        yield _cachedProofHistory;
-      }
-      while (true) {
-        try {
-          if (!_isCacheFresh('proof_history') || _cachedProofHistory.isEmpty) {
-            final res = await client
-                .from('proof_history')
-                .select()
-                .order('created_at', ascending: false)
-                .limit(30)
-                .timeout(const Duration(seconds: 4));
-            if (res is List) {
-              final list = List<Map<String, dynamic>>.from(res);
-              _cachedProofHistory = list;
-              _markCacheFresh('proof_history');
-              yield list;
+    late StreamController<List<Map<String, dynamic>>> controller;
+    StreamSubscription<List<Map<String, dynamic>>>? updateSub;
+    Timer? pollTimer;
+
+    Future<void> poll({bool force = false}) async {
+      await _ensureDeletedProofHistoryKeysLoaded();
+      try {
+        if (force || !_isCacheFresh('proof_history')) {
+          final res = await client
+              .from('proof_history')
+              .select()
+              .order('created_at', ascending: false)
+              .limit(30)
+              .timeout(const Duration(seconds: 4));
+          if (res is List) {
+            final list = res
+                .map((r) => Map<String, dynamic>.from(r))
+                .where((r) => !isProofHistoryLogDeleted(r))
+                .toList();
+            _cachedProofHistory = list;
+            _markCacheFresh('proof_history');
+            if (!controller.isClosed) {
+              controller.add(List<Map<String, dynamic>>.from(list));
             }
           }
-        } catch (e) {
-          debugPrint('getRealtimeProofHistory error: $e');
-          if (_cachedProofHistory.isNotEmpty) {
-            yield _cachedProofHistory;
-          }
         }
-        await Future.delayed(const Duration(seconds: 60));
+      } catch (e) {
+        debugPrint('getRealtimeProofHistory error: $e');
+        if (!controller.isClosed) {
+          controller.add(
+            _cachedProofHistory
+                .where((r) => !isProofHistoryLogDeleted(r))
+                .toList(),
+          );
+        }
       }
     }
 
-    return stream().asBroadcastStream(onCancel: (sub) => sub.cancel());
+    controller = StreamController<List<Map<String, dynamic>>>.broadcast(
+      onListen: () async {
+        await _ensureDeletedProofHistoryKeysLoaded();
+        _cachedProofHistory = _cachedProofHistory
+            .where((r) => !isProofHistoryLogDeleted(r))
+            .toList();
+        if (!controller.isClosed) {
+          controller.add(
+            List<Map<String, dynamic>>.from(_cachedProofHistory),
+          );
+        }
+        updateSub = _proofHistoryUpdateController.stream.listen((rows) {
+          if (!controller.isClosed) {
+            controller.add(
+              rows.where((r) => !isProofHistoryLogDeleted(r)).toList(),
+            );
+          }
+        });
+        await poll();
+        pollTimer = Timer.periodic(
+          const Duration(seconds: 60),
+          (_) => poll(),
+        );
+      },
+      onCancel: () {
+        updateSub?.cancel();
+        pollTimer?.cancel();
+      },
+    );
+
+    return controller.stream;
   }
 
   static Stream<List<Map<String, dynamic>>> getRealtimeSingleRoom(String roomId) {

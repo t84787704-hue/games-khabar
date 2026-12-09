@@ -1102,12 +1102,10 @@ class CoinWalletScreen extends StatefulWidget {
           } else if (dStatus == 'unclaimed') {
             if (dBase.toLowerCase() == baseRedeemWeekKey.toLowerCase()) {
               existingUnclaimedDbRow = d;
-            } else {
-              existingUnclaimedDbRow ??= d;
-            }
-            final String dId = (d['id'] ?? '').toString().trim();
-            if (dId.isNotEmpty && !allUnclaimedTournIdsForUser.contains(dId)) {
-              allUnclaimedTournIdsForUser.add(dId);
+              final String dId = (d['id'] ?? '').toString().trim();
+              if (dId.isNotEmpty && !allUnclaimedTournIdsForUser.contains(dId)) {
+                allUnclaimedTournIdsForUser.add(dId);
+              }
             }
           } else if (dStatus == 'rejected') {
             hasRejectedSameWeekRow = true;
@@ -1143,6 +1141,9 @@ class CoinWalletScreen extends StatefulWidget {
         SupabaseService.upsertCachedRewardClaim(activeOrDeliveredDup);
         final String syntheticTeamWk =
             'tourn_${SupabaseService.toUuid(activeTeam.id)}_w$effectiveTournWinQuotaForSubmit';
+        final bool shouldMarkSyntheticWk =
+            existingRedeemedTournBasesForUser.length >= effectiveTournWinQuotaForSubmit ||
+                baseRedeemWeekKey.toLowerCase() == syntheticTeamWk.toLowerCase();
         TeamService.markUserClaimedInSession(
           userId: cleanUid,
           gameKey: normalizedGameKey,
@@ -1150,7 +1151,7 @@ class CoinWalletScreen extends StatefulWidget {
             activeRedeemWeekKey,
             baseRedeemWeekKey,
             perMemberTournWeekKey,
-            syntheticTeamWk,
+            if (shouldMarkSyntheticWk) syntheticTeamWk,
             weekKey,
           ],
         );
@@ -1357,6 +1358,11 @@ class CoinWalletScreen extends StatefulWidget {
 
       final String syntheticTeamWkAfter =
           'tourn_${SupabaseService.toUuid(activeTeam.id)}_w$effectiveTournWinQuotaForSubmit';
+      final bool shouldMarkSyntheticAfter =
+          (existingRedeemedTournBasesForUser.length + 1) >=
+                  effectiveTournWinQuotaForSubmit ||
+              baseRedeemWeekKey.toLowerCase() ==
+                  syntheticTeamWkAfter.toLowerCase();
       TeamService.markUserClaimedInSession(
         userId: cleanUid,
         gameKey: gameName,
@@ -1365,9 +1371,9 @@ class CoinWalletScreen extends StatefulWidget {
           baseRedeemWeekKey,
           perMemberTournWeekKey,
           effectiveWeekKey,
-          syntheticTeamWkAfter,
-          TeamService.getWeekCycleKey(),
-          TeamService.getConcludedWeekKey(),
+          if (shouldMarkSyntheticAfter) syntheticTeamWkAfter,
+          if (!isRedeemTourn) TeamService.getWeekCycleKey(),
+          if (!isRedeemTourn) TeamService.getConcludedWeekKey(),
         ],
       );
 
@@ -7062,7 +7068,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             final bool userReachedWinQuota =
                 redeemedBaseKeys.length >= teamWinQuotaPrelim;
 
-            // 2. Find any persistent 'unclaimed' tournament row belonging to THIS user (`cleanUid`)
+            // 2. Collect ALL persistent 'unclaimed' tournament rows belonging to THIS user (`cleanUid`)
+            final List<Map<String, dynamic>> unclaimedTournList = [];
+            final Set<String> seenUnclaimedBases = <String>{};
             for (final c in allClaims) {
               if (TeamService.isWinProofSubmissionRow(c)) continue;
               final String cWeek = (c['week_key'] ?? '').toString().trim();
@@ -7084,26 +7092,34 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 if (baseW.contains('_w') && userReachedWinQuota) {
                   continue;
                 }
-                if (!redeemedExactKeys.contains(cWeek.toLowerCase()) &&
-                    !redeemedBaseKeys.contains(baseW.toLowerCase()) &&
+                final String baseLower = baseW.toLowerCase();
+                final bool alreadyClaimedInSession =
+                    TeamService.hasUserClaimedInSession(
+                  userId: cleanUid,
+                  gameKey: normalizedKey,
+                  weekKeys: [cWeek, baseW],
+                );
+                if (!alreadyClaimedInSession &&
+                    !redeemedExactKeys.contains(cWeek.toLowerCase()) &&
+                    !redeemedBaseKeys.contains(baseLower) &&
+                    !seenUnclaimedBases.contains(baseLower) &&
                     !SupabaseService.isTournamentClaimLockedForUser(
                       userId: cleanUid,
                       weekKey: baseW,
                       gameName: normalizedKey,
                     )) {
-                  unclaimedTourn = c;
-                  break;
+                  seenUnclaimedBases.add(baseLower);
+                  unclaimedTournList.add(Map<String, dynamic>.from(c));
+                  unclaimedTourn ??= c;
                 }
               }
             }
 
             // 3. Also discover tournament wins from teammates' `tourn_` rows for the user's team (`effectiveTeam`)
             // so that if one teammate already claimed (or if the tournament row was deleted),
-            // other members of the winning team still see their unclaimed tournament win!
+            // other members of the winning team still see all their unclaimed tournament wins!
             String? unclaimedTeamTournBaseKey;
-            if (unclaimedTourn == null &&
-                effectiveTeam != null &&
-                matchesTeamGame) {
+            if (effectiveTeam != null && matchesTeamGame) {
               final String effTeamIdLower = effectiveTeam.id.trim().toLowerCase();
               final String effTeamUuidLower =
                   SupabaseService.toUuid(effectiveTeam.id).toLowerCase();
@@ -7138,15 +7154,31 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 if (baseW.contains('_w') && userReachedWinQuota) {
                   continue;
                 }
+                final String baseLower = baseW.toLowerCase();
+                final bool alreadyClaimedInSession =
+                    TeamService.hasUserClaimedInSession(
+                  userId: cleanUid,
+                  gameKey: normalizedKey,
+                  weekKeys: [baseW],
+                );
                 if (baseW.isNotEmpty &&
-                    !redeemedBaseKeys.contains(baseW.toLowerCase()) &&
+                    !alreadyClaimedInSession &&
+                    !redeemedBaseKeys.contains(baseLower) &&
+                    !seenUnclaimedBases.contains(baseLower) &&
                     !SupabaseService.isTournamentClaimLockedForUser(
                       userId: cleanUid,
                       weekKey: baseW,
                       gameName: normalizedKey,
                     )) {
-                  unclaimedTeamTournBaseKey = baseW;
-                  break;
+                  seenUnclaimedBases.add(baseLower);
+                  unclaimedTeamTournBaseKey ??= baseW;
+                  unclaimedTournList.add({
+                    ...Map<String, dynamic>.from(c),
+                    'id': '',
+                    'user_id': cleanUid,
+                    'week_key': '${baseW}_u$cleanUid',
+                    'status': 'unclaimed',
+                  });
                 }
               }
             }
@@ -7189,6 +7221,57 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     ? 'tourn_${SupabaseService.toUuid(resolvedTeam.id)}_w$effectiveWinQuota'
                     : 'tourn_win';
 
+            // If the team has multiple tournament wins (e.g. 2, 3, 4 wins) and some win slots
+            // don't have explicit `unclaimed` DB rows yet, add synthetic unclaimed slots up to `effectiveWinQuota`
+            // so the user always sees their exact remaining unclaimed win count (`1`, `2`, `3`, `4`...).
+            if (resolvedTeam != null &&
+                effectiveMatchesGame &&
+                (gWins > 0 || gPts >= 25) &&
+                (redeemedBaseKeys.length + unclaimedTournList.length) <
+                    effectiveWinQuota) {
+              for (int winIdx = 1; winIdx <= effectiveWinQuota; winIdx++) {
+                if ((redeemedBaseKeys.length + unclaimedTournList.length) >=
+                    effectiveWinQuota) {
+                  break;
+                }
+                final String slotWk =
+                    'tourn_${SupabaseService.toUuid(resolvedTeam.id)}_w$winIdx';
+                final String slotLower = slotWk.toLowerCase();
+                final bool slotClaimedInSession =
+                    TeamService.hasUserClaimedInSession(
+                  userId: cleanUid,
+                  gameKey: normalizedKey,
+                  weekKeys: [slotWk],
+                );
+                if (!slotClaimedInSession &&
+                    !redeemedBaseKeys.contains(slotLower) &&
+                    !seenUnclaimedBases.contains(slotLower) &&
+                    !SupabaseService.isTournamentClaimLockedForUser(
+                      userId: cleanUid,
+                      weekKey: slotWk,
+                      gameName: normalizedKey,
+                    )) {
+                  seenUnclaimedBases.add(slotLower);
+                  unclaimedTeamTournBaseKey ??= slotWk;
+                  unclaimedTournList.add({
+                    'id': '',
+                    'user_id': cleanUid,
+                    'team_id': resolvedTeam.id,
+                    'team_name': resolvedTeam.name,
+                    'game_name': normalizedKey,
+                    'week_key': slotWk,
+                    'reward_label': shareLabel,
+                    'share_amount_pkr': equalPkrShare,
+                    'status': 'unclaimed',
+                  });
+                }
+              }
+            }
+
+            if (unclaimedTourn == null && unclaimedTournList.isNotEmpty) {
+              unclaimedTourn = unclaimedTournList.first;
+            }
+
             // Check if the team has an unredeemed tournament win ONLY when this member has zero redeemed/locked tournament claims
             final bool hasAnyRedeemedOrLockedTourn =
                 redeemedBaseKeys.isNotEmpty ||
@@ -7210,6 +7293,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             final String targetBaseTournWeekKey =
                 TeamService.normalizeBaseTournamentWeekKey(targetTournWeekKey);
             final bool hasExplicitUnclaimedTourn =
+                unclaimedTournList.isNotEmpty ||
                 (unclaimedTourn != null && !targetBaseTournWeekKey.contains('_w')) ||
                 (unclaimedTeamTournBaseKey != null &&
                     !unclaimedTeamTournBaseKey.contains('_w'));
@@ -7242,7 +7326,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     redeemedBaseKeys.length < effectiveWinQuota) &&
                 !redeemedBaseKeys
                     .contains(targetBaseTournWeekKey.toLowerCase()) &&
-                (unclaimedTourn != null ||
+                (unclaimedTournList.isNotEmpty ||
+                    unclaimedTourn != null ||
                     unclaimedTeamTournBaseKey != null ||
                     hasUnredeemedTeamWinCount);
 
@@ -7269,6 +7354,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             final bool canClaim = resolvedTeam != null &&
                 effectiveMatchesGame &&
                 hasUnclaimedTournamentForMe;
+            final int unclaimedWinCount = canClaim
+                ? (unclaimedTournList.isNotEmpty ? unclaimedTournList.length : 1)
+                : 0;
 
             if (effectiveTeam != null &&
                 matchesTeamGame &&
@@ -7291,6 +7379,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               'isClaimed': isClaimed,
               'isDelivered': isDelivered,
               'canClaim': canClaim,
+              'unclaimedWinCount': unclaimedWinCount,
+              'unclaimedTournList': unclaimedTournList,
               'unclaimedClaim': unclaimedTourn,
               'submittedClaim': submittedTourn,
               'weekKey': targetTournWeekKey,
@@ -7408,6 +7498,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             evalGameCardState(_selectedTournamentGameTab, isTournamentCard: true);
         final bool canClaimTournInSelectedGame =
             selectedTournState['canClaim'] == true;
+        final int unclaimedTournCount =
+            (selectedTournState['unclaimedWinCount'] as int?) ??
+                (canClaimTournInSelectedGame ? 1 : 0);
+        final List<Map<String, dynamic>> unclaimedTournItems =
+            ((selectedTournState['unclaimedTournList'] as List?) ?? const [])
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
         final bool isClaimedTournInSelectedGame =
             selectedTournState['isClaimed'] == true;
         final bool isDeliveredTournInSelectedGame =
@@ -7573,7 +7670,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                               ? 'DELIVERED ✅'
                               : 'CLAIMED ✓')
                           : (canClaimTournInSelectedGame
-                              ? 'CLAIM READY'
+                              ? 'CLAIM READY ($unclaimedTournCount)'
                               : '$teamPoints PTS • ${teamWins}W'),
                       style: TextStyle(
                         color: headerBadgeColor,
@@ -7668,6 +7765,178 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                   );
                 }).toList(),
               ),
+              if (canClaimTournInSelectedGame && unclaimedTournCount > 0) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: greenColor.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: greenColor.withOpacity(0.55),
+                      width: 1.2,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: greenColor,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '$unclaimedTournCount',
+                              style: const TextStyle(
+                                color: Colors.black,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  unclaimedTournCount == 1
+                                      ? '1 Unclaimed Tournament Win Reward'
+                                      : '$unclaimedTournCount Unclaimed Tournament Win Rewards',
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  unclaimedTournCount == 1
+                                      ? 'Tap Claim below to submit your tournament win reward.'
+                                      : 'You have $unclaimedTournCount separate tournament win rewards ready to claim one by one.',
+                                  style: TextStyle(
+                                    color: ThemeService.textSecondary,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (unclaimedTournItems.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (int idx = 0;
+                                idx < unclaimedTournItems.length;
+                                idx++)
+                              Builder(
+                                builder: (context) {
+                                  final item = unclaimedTournItems[idx];
+                                  final String itemWk =
+                                      (item['week_key'] ?? '').toString().trim();
+                                  final String baseWk =
+                                      TeamService.normalizeBaseTournamentWeekKey(
+                                          itemWk);
+                                  final String shortId = baseWk
+                                      .replaceFirst(
+                                          RegExp(r'^tourn_',
+                                              caseSensitive: false),
+                                          '')
+                                      .toUpperCase();
+                                  final String codeTag = shortId.length > 6
+                                      ? shortId.substring(0, 6)
+                                      : (shortId.isNotEmpty
+                                          ? shortId
+                                          : 'WIN${idx + 1}');
+                                  return InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: targetTournTeam == null
+                                        ? null
+                                        : () {
+                                            CoinWalletScreen
+                                                .openWinnerTeamMemberClaimDialog(
+                                              context: context,
+                                              activeTeam: targetTournTeam,
+                                              userId: cleanUid,
+                                              specificUnclaimedClaim: item,
+                                              isTournamentReward: true,
+                                              tournamentWeekKey: itemWk,
+                                              onClaimSubmitted: () {
+                                                if (mounted) setState(() {});
+                                              },
+                                            );
+                                          },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: ThemeService.card,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: greenColor.withOpacity(0.5),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 5,
+                                              vertical: 1.5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  greenColor.withOpacity(0.2),
+                                              borderRadius:
+                                                  BorderRadius.circular(5),
+                                            ),
+                                            child: Text(
+                                              '#${idx + 1}',
+                                              style: TextStyle(
+                                                color: greenColor,
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 9.5,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            'Win #$codeTag • Claim',
+                                            style: TextStyle(
+                                              color: ThemeService.textPrimary,
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 10,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               Column(
                 children: [
@@ -7871,7 +8140,76 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                 ),
                                               ],
                                             ),
-                                            const SizedBox(height: 10),
+                                            const SizedBox(height: 8),
+                                            if (canClaimThisTier &&
+                                                unclaimedTournCount > 0) ...[
+                                              Container(
+                                                width: double.infinity,
+                                                margin: const EdgeInsets.only(
+                                                  bottom: 5,
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: greenColor
+                                                      .withOpacity(0.16),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                  border: Border.all(
+                                                    color: greenColor
+                                                        .withOpacity(0.55),
+                                                  ),
+                                                ),
+                                                child: Row(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.center,
+                                                  children: [
+                                                    Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 5,
+                                                        vertical: 1,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: greenColor,
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(4),
+                                                      ),
+                                                      child: Text(
+                                                        '$unclaimedTournCount',
+                                                        style: const TextStyle(
+                                                          color: Colors.black,
+                                                          fontWeight:
+                                                              FontWeight.w900,
+                                                          fontSize: 9.5,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 5),
+                                                    Flexible(
+                                                      child: Text(
+                                                        unclaimedTournCount == 1
+                                                            ? '1 Unclaimed Win Ready'
+                                                            : '$unclaimedTournCount Unclaimed Wins Ready',
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          color: greenColor,
+                                                          fontWeight:
+                                                              FontWeight.w900,
+                                                          fontSize: 9.5,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
                                             IgnorePointer(
                                               ignoring: isThisTierClaimed,
                                               child: ClipRRect(
@@ -7950,7 +8288,10 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                                                                       ? 'Delivered'
                                                                       : 'Claimed (4h)')
                                                                   : (canClaimThisTier
-                                                                      ? 'Claim $title'
+                                                                      ? (unclaimedTournCount >
+                                                                              1
+                                                                          ? 'Claim $title ($unclaimedTournCount)'
+                                                                          : 'Claim $title')
                                                                       : 'Win (+25 Pts)'),
                                                               maxLines: 1,
                                                               softWrap: true,

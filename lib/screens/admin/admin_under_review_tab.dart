@@ -1921,9 +1921,18 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                       if (cLeaderName.isNotEmpty &&
                           (existing?['proof_leader_name'] ?? '').toString().trim().isEmpty)
                         'proof_leader_name': cLeaderName,
-                      if ((existing?['submitted_at'] ?? '').toString().trim().isEmpty &&
-                          (c['created_at'] ?? '').toString().trim().isNotEmpty)
-                        'submitted_at': c['created_at'],
+                      if ((c['redeemed_at'] ??
+                                  c['submitted_at'] ??
+                                  c['updated_at'] ??
+                                  c['created_at'] ??
+                                  '')
+                              .toString()
+                              .trim()
+                              .isNotEmpty)
+                        'submitted_at': c['redeemed_at'] ??
+                            c['submitted_at'] ??
+                            c['updated_at'] ??
+                            c['created_at'],
                     };
                   }
 
@@ -2902,12 +2911,18 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     final bool isProofSelected =
         id.isNotEmpty && _selectedWinProofTournamentIds.contains(id);
 
-    final DateTime? submittedAt = DateTime.tryParse(
-      (t['submitted_at'] ?? t['updated_at'] ?? t['created_at'] ?? '').toString(),
+    final String dateText = SupabaseService.formatSubmissionDateTime(
+      t,
+      keys: const [
+        'submitted_at',
+        'win_proof_submitted_at',
+        'proof_submitted_at',
+        'redeemed_at',
+        'updated_at',
+        'created_at',
+      ],
+      fallback: 'Recently Submitted',
     );
-    final String dateText = submittedAt != null
-        ? DateFormat('dd MMM yyyy • hh:mm a').format(submittedAt.toLocal())
-        : 'Pending Verification';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -2989,12 +3004,33 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Submitted by: $leaderName • $dateText',
+                      'Submitted by: $leaderName',
                       style: TextStyle(
                         color: ThemeService.textSecondary,
-                        fontSize: 11.2,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 11.3,
+                        fontWeight: FontWeight.w700,
                       ),
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.schedule_rounded,
+                          size: 13,
+                          color: Color(0xFF38BDF8),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            'Submitted: $dateText',
+                            style: const TextStyle(
+                              color: Color(0xFF38BDF8),
+                              fontSize: 11.2,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -3435,6 +3471,54 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     fontSize: 11.8,
                   ),
                 ),
+                const SizedBox(height: 5),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.schedule_rounded,
+                      size: 13,
+                      color: Color(0xFF38BDF8),
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        'Submitted: ${SupabaseService.formatSubmissionDateTime(claim, keys: const ['redeemed_at', 'submitted_at', 'claimed_at', 'created_at', 'updated_at'], fallback: 'Recently')}',
+                        style: const TextStyle(
+                          color: Color(0xFF38BDF8),
+                          fontSize: 11.2,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (isDelivered &&
+                    SupabaseService.parseTimestampToLocal(
+                          claim['delivered_at'],
+                        ) !=
+                        null) ...[
+                  const SizedBox(height: 3),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.verified_rounded,
+                        size: 13,
+                        color: Color(0xFF00FF88),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          'Delivered: ${SupabaseService.formatSubmissionDateTime(claim, keys: const ['delivered_at'])}',
+                          style: const TextStyle(
+                            color: Color(0xFF00FF88),
+                            fontSize: 11.2,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 if (adminNote.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(

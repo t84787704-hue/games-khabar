@@ -460,12 +460,75 @@ class _AdminTeamMatchesScreenState extends State<AdminTeamMatchesScreen> {
           if (res is List) {
             for (final m in res) {
               try {
-                matches.add(TeamMatch.fromMap(m));
+                matches.add(TeamMatch.fromMap(Map<String, dynamic>.from(m)));
               } catch (_) {}
             }
           }
         } catch (e) {
           debugPrint('[AdminTeamMatches] Error loading team_matches: $e');
+        }
+
+        // 1b. Also include real Team vs Team matches from active_matches (excluding tourn_win_ tournament history logs)
+        try {
+          final activeRes = await SupabaseService.client
+              .from('active_matches')
+              .select()
+              .order('created_at', ascending: false)
+              .limit(30);
+          if (activeRes is List) {
+            for (final rawM in activeRes) {
+              final m = Map<String, dynamic>.from(rawM);
+              if (!SupabaseService.isRealTeamMatchRow(m)) continue;
+              final mId = (m['id'] ?? m['match_id'] ?? '').toString().trim();
+              if (mId.isEmpty || matches.any((x) => x.matchId == mId)) continue;
+              final rawStatus =
+                  (m['status'] ?? 'active').toString().trim().toLowerCase();
+              final String winProof = (m['win_proof_url'] ??
+                      m['proof_url'] ??
+                      m['team1_proof'] ??
+                      '')
+                  .toString()
+                  .trim();
+              String mappedStatus = 'Live';
+              if (m['disputed'] == true ||
+                  rawStatus == 'disputed' ||
+                  rawStatus == 'under_review') {
+                mappedStatus = winProof.isNotEmpty ? 'Proof Submitted' : 'Disputed';
+              } else if (winProof.isNotEmpty ||
+                  rawStatus == 'review_pending' ||
+                  rawStatus == 'proof_submitted') {
+                mappedStatus = 'Proof Submitted';
+              } else if (rawStatus == 'completed' || rawStatus == 'verified') {
+                mappedStatus = 'Verified';
+              } else if (rawStatus == 'rejected') {
+                mappedStatus = 'Rejected';
+              } else if (rawStatus == 'pending') {
+                mappedStatus = 'Pending';
+              } else if (rawStatus == 'accepted') {
+                mappedStatus = 'Accepted';
+              }
+              try {
+                matches.add(
+                  TeamMatch.fromMap({
+                    ...m,
+                    'match_id': mId,
+                    'id': mId,
+                    'team1_name':
+                        (m['team1_name'] ?? m['host_name'] ?? 'Team 1').toString(),
+                    'team2_name':
+                        (m['team2_name'] ?? m['opponent_name'] ?? 'Team 2')
+                            .toString(),
+                    'game': (m['game'] ?? m['game_name'] ?? 'Free Fire').toString(),
+                    'mode': (m['mode'] ?? '4v4').toString(),
+                    'status': mappedStatus,
+                    'team1_proof': winProof.isNotEmpty ? winProof : null,
+                  }),
+                );
+              } catch (_) {}
+            }
+          }
+        } catch (e) {
+          debugPrint('[AdminTeamMatches] Error loading active_matches: $e');
         }
 
         // 2. Fetch team rooms / 2v2 / 4v4 format rooms from rooms table
@@ -778,28 +841,56 @@ class _AdminTeamMatchesScreenState extends State<AdminTeamMatchesScreen> {
       children: [
         // Filter Chips Row
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          color: const Color(0xFF131A29),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: ThemeService.card,
+            border: Border(
+              bottom: BorderSide(color: ThemeService.border),
+            ),
+          ),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: _filterOptions.map((f) {
                 final isSel = _selectedFilter == f;
                 final isDisputed = f == 'Disputed';
+                final String rawDisputedLabel = 'disputed_chip_priority'.tr();
+                final String chipLabel = isDisputed
+                    ? (rawDisputedLabel != 'disputed_chip_priority' &&
+                            rawDisputedLabel.isNotEmpty
+                        ? rawDisputedLabel
+                        : '⚠️ Disputed (Priority)')
+                    : f;
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: FilterChip(
                     label: Text(
-                      isDisputed ? 'disputed_chip_priority'.tr() : f,
+                      chipLabel,
                       style: TextStyle(
-                        color: isSel ? Colors.black : (isDisputed ? const Color(0xFFFF4655) : Colors.white),
-                        fontWeight: FontWeight.bold,
+                        color: isSel
+                            ? (isDisputed ? Colors.white : Colors.black)
+                            : (isDisputed
+                                ? const Color(0xFFFF4655)
+                                : ThemeService.textPrimary),
+                        fontWeight: FontWeight.w900,
                         fontSize: 12,
                       ),
                     ),
                     selected: isSel,
-                    selectedColor: isDisputed ? const Color(0xFFFF4655) : const Color(0xFF00FF88),
-                    backgroundColor: const Color(0xFF1A2234),
+                    checkmarkColor: isDisputed ? Colors.white : Colors.black,
+                    selectedColor: isDisputed
+                        ? const Color(0xFFFF4655)
+                        : const Color(0xFF00FF88),
+                    backgroundColor: ThemeService.cardSecondary,
+                    side: BorderSide(
+                      color: isSel
+                          ? (isDisputed
+                              ? const Color(0xFFFF4655)
+                              : const Color(0xFF00FF88))
+                          : (isDisputed
+                              ? const Color(0xFFFF4655).withOpacity(0.55)
+                              : ThemeService.border),
+                    ),
                     onSelected: (val) {
                       setState(() => _selectedFilter = f);
                     },
@@ -837,17 +928,51 @@ class _AdminTeamMatchesScreenState extends State<AdminTeamMatchesScreen> {
               }).toList();
 
               if (visibleReports.isEmpty && visibleMatches.isEmpty) {
+                final String emptyTitle = _selectedFilter == 'All'
+                    ? 'No team matches or disputes found'
+                    : 'No team matches found for "$_selectedFilter"';
                 return Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.sports_esports_rounded, size: 48, color: Color(0xFF8B949E)),
-                      const SizedBox(height: 12),
-                      Text(
-                        'no_matches_found_filter'.tr(args: [_selectedFilter]),
-                        style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
-                      ),
-                    ],
+                  child: Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(18),
+                          decoration: BoxDecoration(
+                            color: ThemeService.card,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: ThemeService.border),
+                          ),
+                          child: const Icon(
+                            Icons.sports_esports_rounded,
+                            size: 42,
+                            color: Color(0xFF00FF88),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          emptyTitle,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Active team vs team challenges, submitted match proofs, and match dispute reports will appear here.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 );
               }
@@ -867,11 +992,15 @@ class _AdminTeamMatchesScreenState extends State<AdminTeamMatchesScreen> {
                     margin: const EdgeInsets.only(bottom: 14),
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: match.isDisputed ? const Color(0xFF1F1522) : const Color(0xFF131A29),
+                      color: match.isDisputed
+                          ? const Color(0xFFFF4655).withOpacity(0.1)
+                          : ThemeService.card,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: match.isDisputed ? const Color(0xFFFF4655) : const Color(0xFF2A3447),
-                        width: match.isDisputed ? 1.5 : 1.0,
+                        color: match.isDisputed
+                            ? const Color(0xFFFF4655)
+                            : ThemeService.border,
+                        width: match.isDisputed ? 1.5 : 1.1,
                       ),
                     ),
                     child: Column(
@@ -917,11 +1046,11 @@ class _AdminTeamMatchesScreenState extends State<AdminTeamMatchesScreen> {
                                 children: [
                                   Text(
                                     match.team1Name,
-                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 14),
+                                    style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.w900, fontSize: 14),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
-                                  Text('Leader: ${match.team1LeaderName}', style: const TextStyle(color: Color(0xFF8B949E), fontSize: 11)),
+                                  Text('Leader: ${match.team1LeaderName}', style: TextStyle(color: ThemeService.textSecondary, fontSize: 11, fontWeight: FontWeight.w600)),
                                 ],
                               ),
                             ),
@@ -935,12 +1064,12 @@ class _AdminTeamMatchesScreenState extends State<AdminTeamMatchesScreen> {
                                 children: [
                                   Text(
                                     match.team2Name,
-                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 14),
+                                    style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.w900, fontSize: 14),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.end,
                                   ),
-                                  Text('Leader: ${match.team2LeaderName}', style: const TextStyle(color: Color(0xFF8B949E), fontSize: 11)),
+                                  Text('Leader: ${match.team2LeaderName}', style: TextStyle(color: ThemeService.textSecondary, fontSize: 11, fontWeight: FontWeight.w600)),
                                 ],
                               ),
                             ),
@@ -949,8 +1078,8 @@ class _AdminTeamMatchesScreenState extends State<AdminTeamMatchesScreen> {
                         const SizedBox(height: 8),
 
                         Text(
-                          'Time: ${DateFormat('dd MMM yyyy, hh:mm a').format(match.matchTime)}',
-                          style: const TextStyle(color: Color(0xFF8B949E), fontSize: 11.5),
+                          'Submitted / Match Time: ${DateFormat('dd MMM yyyy • hh:mm a').format(match.matchTime.toLocal())}',
+                          style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 11.5, fontWeight: FontWeight.w800),
                         ),
 
                         if (match.team1Proof != null || match.team2Proof != null) ...[

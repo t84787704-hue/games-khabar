@@ -1574,8 +1574,15 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
     final Uint8List? proofBytes = _uploadedProofBytes[key];
     final bool isProofSelected = _selectedProofKeys.contains(key);
 
-    final DateTime? createdAt = DateTime.tryParse((claim['created_at'] ?? '').toString());
-    final DateTime? deliveredAt = DateTime.tryParse((claim['delivered_at'] ?? '').toString());
+    final DateTime? createdAt = SupabaseService.parseTimestampToLocal(
+      claim['redeemed_at'] ??
+          claim['submitted_at'] ??
+          claim['claimed_at'] ??
+          claim['created_at'] ??
+          claim['updated_at'],
+    );
+    final DateTime? deliveredAt =
+        SupabaseService.parseTimestampToLocal(claim['delivered_at']);
 
     final bool isDelivered = status == 'delivered';
     final bool isRejected = status == 'rejected';
@@ -1822,18 +1829,19 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                       ),
                     if (createdAt != null)
                       Text(
-                        '🕒 Claimed: ${DateFormat('dd MMM yyyy, hh:mm a').format(createdAt.toLocal())}',
-                        style: TextStyle(
-                          color: ThemeService.textSecondary,
-                          fontSize: 11,
+                        '🕒 Submitted: ${DateFormat('dd MMM yyyy • hh:mm a').format(createdAt)}',
+                        style: const TextStyle(
+                          color: Color(0xFF38BDF8),
+                          fontSize: 11.2,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
                     if (deliveredAt != null)
                       Text(
-                        '✅ Delivered: ${DateFormat('dd MMM yyyy, hh:mm a').format(deliveredAt.toLocal())}',
+                        '✅ Delivered: ${DateFormat('dd MMM yyyy • hh:mm a').format(deliveredAt)}',
                         style: const TextStyle(
                           color: Color(0xFF00FF88),
-                          fontSize: 11,
+                          fontSize: 11.2,
                           fontWeight: FontWeight.bold,
                         ),
                       ),

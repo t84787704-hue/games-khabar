@@ -1835,6 +1835,52 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
               fontSize: 11.5,
             ),
           ),
+          const SizedBox(height: 5),
+          Row(
+            children: [
+              const Icon(
+                Icons.schedule_rounded,
+                size: 13.5,
+                color: Color(0xFF38BDF8),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  'Submitted: ${SupabaseService.formatSubmissionDateTime(claim, keys: const ['redeemed_at', 'submitted_at', 'claimed_at', 'created_at', 'updated_at'], fallback: 'Recently')}',
+                  style: const TextStyle(
+                    color: Color(0xFF38BDF8),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11.3,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (isDelivered &&
+              SupabaseService.parseTimestampToLocal(claim['delivered_at']) !=
+                  null) ...[
+            const SizedBox(height: 3),
+            Row(
+              children: [
+                const Icon(
+                  Icons.verified_rounded,
+                  size: 13.5,
+                  color: Color(0xFF10B981),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    'Delivered: ${SupabaseService.formatSubmissionDateTime(claim, keys: const ['delivered_at'])}',
+                    style: const TextStyle(
+                      color: Color(0xFF10B981),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11.3,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 8),
           // Player UID & IGN box with copy button
           Container(

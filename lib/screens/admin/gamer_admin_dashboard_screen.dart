@@ -528,9 +528,16 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
 
       case 11: // Team Matches
         for (final m in SupabaseService.cachedActiveMatches) {
+          if (!SupabaseService.isRealTeamMatchRow(m)) continue;
           final id = (m['id'] ?? m['match_id'] ?? '').toString().trim();
           if (id.isEmpty) continue;
           final status = (m['status'] ?? '').toString().trim().toLowerCase();
+          if (status == 'completed' ||
+              status == 'verified' ||
+              status == 'cancelled' ||
+              status == 'rejected') {
+            continue;
+          }
           final ts = _parseTimestampMs(m, const ['created_at', 'match_time']);
           items.add(
             _AdminTabItemEntry(
@@ -645,8 +652,8 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
 
       case 16: // Proof History Logs
         for (final p in SupabaseService.cachedProofHistory) {
-          final id =
-              (p['id'] ?? '${p['username']}_${p['created_at']}').toString().trim();
+          if (SupabaseService.isProofHistoryLogDeleted(p)) continue;
+          final id = SupabaseService.proofHistoryLogKey(p);
           if (id.isEmpty) continue;
           final ts = _parseTimestampMs(p, const ['created_at']);
           items.add(_AdminTabItemEntry(key: 'proofhist_$id', timestampMs: ts));
