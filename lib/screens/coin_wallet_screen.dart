@@ -1654,10 +1654,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     // 1. Auto-select Tournament Game Tab if user hasn't manually switched it
     if (!_didUserManuallySwitchTournTab) {
       String? resolvedTournTab;
-      if (widget.initialTournamentGameTab != null &&
-          widget.initialTournamentGameTab!.trim().isNotEmpty) {
-        resolvedTournTab =
-            TeamService.displayGameLabel(widget.initialTournamentGameTab);
+      final String? initTournTab = widget.initialTournamentGameTab;
+      if (initTournTab != null && initTournTab.trim().isNotEmpty) {
+        resolvedTournTab = TeamService.displayGameLabel(initTournTab);
       }
       if (resolvedTournTab == null) {
         // Check unclaimed tournament claims for this user or their team
@@ -1702,9 +1701,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     // 2. Auto-select Weekly #1 Game Tab if user hasn't manually switched it
     if (!_didUserManuallySwitchWeeklyTab) {
       String? resolvedWeeklyTab;
-      if (widget.initialGameTab != null &&
-          widget.initialGameTab!.trim().isNotEmpty) {
-        resolvedWeeklyTab = TeamService.displayGameLabel(widget.initialGameTab);
+      final String? initWeeklyTab = widget.initialGameTab;
+      if (initWeeklyTab != null && initWeeklyTab.trim().isNotEmpty) {
+        resolvedWeeklyTab = TeamService.displayGameLabel(initWeeklyTab);
       }
       if (resolvedWeeklyTab == null) {
         for (final c in claims) {
@@ -1750,14 +1749,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     super.initState();
     _currentWalletPage = widget.initialPage.clamp(0, 1);
     _walletPageController = PageController(initialPage: _currentWalletPage);
-    if (widget.initialGameTab != null &&
-        widget.initialGameTab!.trim().isNotEmpty) {
-      _selectedGameTab = TeamService.displayGameLabel(widget.initialGameTab);
+    final String? initWeeklyTab = widget.initialGameTab;
+    if (initWeeklyTab != null && initWeeklyTab.trim().isNotEmpty) {
+      _selectedGameTab = TeamService.displayGameLabel(initWeeklyTab);
     }
-    if (widget.initialTournamentGameTab != null &&
-        widget.initialTournamentGameTab!.trim().isNotEmpty) {
-      _selectedTournamentGameTab =
-          TeamService.displayGameLabel(widget.initialTournamentGameTab);
+    final String? initTournTab = widget.initialTournamentGameTab;
+    if (initTournTab != null && initTournTab.trim().isNotEmpty) {
+      _selectedTournamentGameTab = TeamService.displayGameLabel(initTournTab);
     }
     final uid = _userId;
     final cachedTeams = uid.isNotEmpty ? _teamService.getCachedUserTeams(uid) : null;

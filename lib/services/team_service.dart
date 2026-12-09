@@ -526,25 +526,27 @@ class TeamService {
   }
 
   /// Canonical snake_case game key ('free_fire' or 'pubg_mobile')
-  static String normalizeGameKey(String game) {
-    return TeamModel.normalizeGameKey(game);
+  static String normalizeGameKey(String? game) {
+    return TeamModel.normalizeGameKey((game ?? '').trim());
   }
 
   /// Clean display game label ('Free Fire' or 'PUBG Mobile', never 'BGMI')
-  static String displayGameLabel(String game) {
-    return TeamModel.normalizeDisplayGameName(game);
+  static String displayGameLabel(String? game) {
+    return TeamModel.normalizeDisplayGameName((game ?? '').trim());
   }
 
   /// Normalizes game names so e.g. 'PUBG', 'BGMI', 'pubg_mobile', and 'PUBG Mobile'
   /// or 'Free Fire' and 'free_fire' match accurately.
-  static bool matchesGameName(String teamGame, String targetGame) {
-    final normA = normalizeGame(teamGame, allowEmpty: true);
-    final normB = normalizeGame(targetGame, allowEmpty: true);
+  static bool matchesGameName(String? teamGame, String? targetGame) {
+    final cleanTeamGame = (teamGame ?? '').trim();
+    final cleanTargetGame = (targetGame ?? '').trim();
+    final normA = normalizeGame(cleanTeamGame, allowEmpty: true);
+    final normB = normalizeGame(cleanTargetGame, allowEmpty: true);
     if (normA.isNotEmpty && normB.isNotEmpty) {
       return normA == normB;
     }
-    final a = teamGame.trim().toLowerCase();
-    final b = targetGame.trim().toLowerCase();
+    final a = cleanTeamGame.toLowerCase();
+    final b = cleanTargetGame.toLowerCase();
     if (a.isNotEmpty && a == b) return true;
     if ((a == 'cod' || a == 'cod mobile') && (b == 'cod' || b == 'cod mobile')) {
       return true;
