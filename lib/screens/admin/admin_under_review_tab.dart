@@ -1905,9 +1905,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                       if ((existing?['game_mode'] ?? '').toString().trim().isEmpty &&
                           cGame.isNotEmpty)
                         'game_mode': cGame,
-                      'proof_url': _extractProofImageUrl(existing).isNotEmpty
-                          ? _extractProofImageUrl(existing)
-                          : claimProofUrl,
+                      'proof_url': claimProofUrl.isNotEmpty
+                          ? claimProofUrl
+                          : _extractProofImageUrl(existing),
                       'proof_status': existingProofStatus.isNotEmpty
                           ? existingProofStatus
                           : 'under_review',
@@ -2988,38 +2988,90 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           ),
           const SizedBox(height: 12),
           if (proofUrl.isNotEmpty) ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Row(
+                  children: [
+                    Icon(
+                      Icons.add_photo_alternate_rounded,
+                      color: Color(0xFFFF8A00),
+                      size: 15,
+                    ),
+                    SizedBox(width: 5),
+                    Text(
+                      'Uploaded Win Proof Screenshot:',
+                      style: TextStyle(
+                        color: Color(0xFFFF8A00),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: isBusy
+                      ? null
+                      : () => _confirmAndDeleteWinProofImageOnly(t),
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    size: 14,
+                    color: Color(0xFFFF4655),
+                  ),
+                  label: const Text(
+                    'Delete Image',
+                    style: TextStyle(
+                      color: Color(0xFFFF4655),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
             GestureDetector(
               onTap: () => _showFullScreenImageDialog(
                 imageUrl: proofUrl,
                 title: 'Win Proof • $title',
                 subtitle: 'Team: $teamDisplay (Submitted by $leaderName)',
               ),
-              child: Stack(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: CachedNetworkImage(
-                      imageUrl: proofUrl,
-                      height: 185,
-                      width: double.infinity,
-                      fit: BoxFit.cover,
-                      placeholder: (_, __) => Container(
-                        height: 185,
-                        color: ThemeService.cardSecondary,
-                        child: const Center(
-                          child: CircularProgressIndicator(
-                            color: Color(0xFF00FF88),
+              child: Container(
+                width: double.infinity,
+                height: 185,
+                decoration: BoxDecoration(
+                  color: ThemeService.cardSecondary,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFFFF8A00).withOpacity(0.45),
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CachedNetworkImage(
+                        key: ValueKey('win_proof_${id}_$proofUrl'),
+                        imageUrl: proofUrl,
+                        fit: BoxFit.cover,
+                        placeholder: (_, __) => Container(
+                          color: ThemeService.cardSecondary,
+                          child: const Center(
+                            child: CircularProgressIndicator(
+                              color: Color(0xFF00FF88),
+                            ),
                           ),
                         ),
-                      ),
-                      errorWidget: (_, __, ___) => Image.network(
-                        proofUrl,
-                        height: 185,
-                        width: double.infinity,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Container(
-                          height: 140,
-                          width: double.infinity,
+                        errorWidget: (_, __, ___) => Container(
                           color: ThemeService.cardSecondary,
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -3042,81 +3094,42 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                           ),
                         ),
                       ),
-                    ),
-                  ),
-                  Positioned(
-                    right: 8,
-                    top: 8,
-                    child: InkWell(
-                      onTap: isBusy
-                          ? null
-                          : () => _confirmAndDeleteWinProofImageOnly(t),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFF4655).withOpacity(0.92),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.delete_outline_rounded,
-                              color: Colors.white,
-                              size: 13,
-                            ),
-                            SizedBox(width: 4),
-                            Text(
-                              'Delete Image',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w900,
+                      Positioned(
+                        right: 8,
+                        bottom: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.zoom_out_map_rounded,
+                                color: Color(0xFF00FF88),
+                                size: 13,
                               ),
-                            ),
-                          ],
+                              SizedBox(width: 4),
+                              Text(
+                                'Tap to View Full Screen',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                  Positioned(
-                    right: 8,
-                    bottom: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black87,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.zoom_out_map_rounded,
-                            color: Color(0xFF00FF88),
-                            size: 13,
-                          ),
-                          SizedBox(width: 4),
-                          Text(
-                            'Tap to View Full Screen',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -3252,11 +3265,6 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     final String proofUrl = _uploadedProofUrls[key] ??
         _extractProofImageUrl(claim);
     final Uint8List? proofBytes = _uploadedProofBytes[key];
-    final Map<String, dynamic>? matchedTourn =
-        _findMatchingTournamentForClaim(claim);
-    final String userWinProofUrl = matchedTourn != null
-        ? _extractProofImageUrl(matchedTourn)
-        : '';
 
     final bool isDelivered = status == 'delivered';
     final bool isRejected = status == 'rejected';
@@ -3436,130 +3444,6 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
               ],
             ),
           ),
-          if (userWinProofUrl.isNotEmpty && userWinProofUrl != proofUrl) ...[
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Row(
-                  children: [
-                    Icon(
-                      Icons.emoji_events_rounded,
-                      color: Color(0xFFFFD700),
-                      size: 15,
-                    ),
-                    SizedBox(width: 5),
-                    Text(
-                      'User Tournament Win Proof Screenshot:',
-                      style: TextStyle(
-                        color: Color(0xFFFFD700),
-                        fontWeight: FontWeight.w800,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ],
-                ),
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: isProcessing || matchedTourn == null
-                      ? null
-                      : () => _confirmAndDeleteWinProofImageOnly(matchedTourn),
-                  icon: const Icon(
-                    Icons.delete_outline_rounded,
-                    size: 14,
-                    color: Color(0xFFFF4655),
-                  ),
-                  label: const Text(
-                    'Delete Image',
-                    style: TextStyle(
-                      color: Color(0xFFFF4655),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 5),
-            GestureDetector(
-              onTap: () => _showFullScreenImageDialog(
-                imageUrl: userWinProofUrl,
-                title: 'User Win Proof • $teamName',
-                subtitle: 'Claim: $claimCode • Player UID: $playerUid',
-              ),
-              child: Container(
-                width: double.infinity,
-                height: 120,
-                decoration: BoxDecoration(
-                  color: ThemeService.cardSecondary,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: const Color(0xFFFFD700).withOpacity(0.5),
-                  ),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      CachedNetworkImage(
-                        imageUrl: userWinProofUrl,
-                        fit: BoxFit.cover,
-                        errorWidget: (_, __, ___) => Center(
-                          child: Text(
-                            'Win Proof Screenshot Attached ✓',
-                            style: TextStyle(
-                              color: ThemeService.textPrimary,
-                            ),
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        right: 8,
-                        bottom: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black87,
-                            borderRadius: BorderRadius.circular(7),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.zoom_out_map_rounded,
-                                color: Color(0xFFFFD700),
-                                size: 12,
-                              ),
-                              SizedBox(width: 4),
-                              Text(
-                                'Tap to View Win Proof',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
           if (proofUrl.isNotEmpty || proofBytes != null) ...[
             const SizedBox(height: 10),
             Row(

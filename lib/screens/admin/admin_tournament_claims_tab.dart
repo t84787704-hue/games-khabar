@@ -264,37 +264,6 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
 
     setState(() => _isBatchDeletingProofs = true);
     try {
-      final Set<String> extraWinProofUrls = <String>{};
-      final List<Map<String, dynamic>> matchedTournaments = [];
-      for (final c in targetClaims) {
-        final String winUrl = _resolveUserWinProofForClaim(c);
-        if (winUrl.isNotEmpty) {
-          extraWinProofUrls.add(winUrl);
-        }
-        final String wk = (c['week_key'] ?? '').toString().trim();
-        if (wk.toLowerCase().startsWith('tourn_')) {
-          final String baseWk = TeamService.normalizeBaseTournamentWeekKey(wk);
-          final String tid = baseWk
-              .replaceFirst(RegExp(r'^tourn_', caseSensitive: false), '')
-              .split('_w')
-              .first
-              .trim();
-          if (tid.isNotEmpty) {
-            matchedTournaments.add({'id': tid, 'proof_url': winUrl});
-          }
-        }
-      }
-
-      if (extraWinProofUrls.isNotEmpty) {
-        await SupabaseService.batchDeleteProofImagesFromStorage(
-          extraWinProofUrls,
-        );
-      }
-      if (matchedTournaments.isNotEmpty) {
-        await SupabaseService.batchDeleteTournamentWinProofImagesOnly(
-          matchedTournaments,
-        );
-      }
       await SupabaseService.batchDeleteClaimProofImagesOnly(targetClaims);
 
       for (final c in targetClaims) {
@@ -1786,70 +1755,126 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
           // Delivery Proof Image preview if uploaded
           if (deliveryProofUrl.isNotEmpty) ...[
             const SizedBox(height: 10),
-            InkWell(
-              borderRadius: BorderRadius.circular(10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Row(
+                  children: [
+                    Icon(
+                      Icons.verified_rounded,
+                      color: Color(0xFF10B981),
+                      size: 15,
+                    ),
+                    SizedBox(width: 5),
+                    Text(
+                      'Delivery Proof Screenshot:',
+                      style: TextStyle(
+                        color: Color(0xFF10B981),
+                        fontWeight: FontWeight.w900,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: isBusy
+                      ? null
+                      : () => _confirmAndDeleteClaimProofImage(claim),
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    size: 14,
+                    color: Color(0xFFFF4655),
+                  ),
+                  label: const Text(
+                    'Delete Image',
+                    style: TextStyle(
+                      color: Color(0xFFFF4655),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            GestureDetector(
               onTap: () => _showFullScreenImage(
                 deliveryProofUrl,
                 'Delivery Proof • ${claimCode.isNotEmpty ? claimCode : teamName}',
               ),
               child: Container(
-                padding: const EdgeInsets.all(8),
+                width: double.infinity,
+                height: 145,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withOpacity(0.1),
+                  color: ThemeService.cardSecondary,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: const Color(0xFF10B981).withOpacity(0.45),
                   ),
                 ),
-                child: Row(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.network(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image.network(
                         deliveryProofUrl,
-                        width: 52,
-                        height: 52,
+                        key: ValueKey('claim_proof_${selectionKey}_$deliveryProofUrl'),
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const SizedBox(
-                          width: 52,
-                          height: 52,
-                          child: Icon(
-                            Icons.verified_rounded,
-                            color: Color(0xFF10B981),
+                        errorBuilder: (_, __, ___) => Center(
+                          child: Text(
+                            'Tap to View Delivery Proof',
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Delivery Proof Screenshot Attached ✅',
-                            style: TextStyle(
-                              color: Color(0xFF10B981),
-                              fontWeight: FontWeight.w900,
-                              fontSize: 11.5,
-                            ),
+                      Positioned(
+                        right: 8,
+                        bottom: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Visible to winner in Notification & Profile (Tap to zoom)',
-                            style: TextStyle(
-                              color: ThemeService.textSecondary,
-                              fontSize: 10.5,
-                            ),
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(7),
                           ),
-                        ],
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.open_in_full_rounded,
+                                size: 12,
+                                color: Color(0xFF10B981),
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Tap to View Full Screen',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                    const Icon(
-                      Icons.open_in_full_rounded,
-                      size: 16,
-                      color: Color(0xFF10B981),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1913,29 +1938,6 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   ),
                 ),
               ),
-              if (deliveryProofUrl.isNotEmpty)
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFFF8A00),
-                    side: const BorderSide(color: Color(0xFFFF8A00)),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                  ),
-                  onPressed: isBusy
-                      ? null
-                      : () => _confirmAndDeleteClaimProofImage(claim),
-                  icon: const Icon(Icons.hide_image_outlined, size: 16),
-                  label: const Text(
-                    'Delete Image',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFFF4655),
