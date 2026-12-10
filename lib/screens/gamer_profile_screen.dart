@@ -1723,9 +1723,11 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Row(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 if (icon != null) ...[
                   Icon(icon, size: 15, color: iconColor),
@@ -1737,6 +1739,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                     color: ThemeService.textPrimary,
                     fontWeight: FontWeight.w900,
                     fontSize: 18,
+                    height: 1.15,
                   ),
                 ),
               ],
@@ -1750,6 +1753,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                 color: ThemeService.textSecondary,
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
+                height: 1.15,
               ),
             ),
             if (statusPillText != null && statusPillText.isNotEmpty) ...[
@@ -2871,92 +2875,112 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                           : Row(
                                               mainAxisAlignment:
                                                   MainAxisAlignment.spaceAround,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
                                               children: [
-                                                _buildStatColumn(
-                                                  '$resolvedPostsCount',
-                                                  'posts'.tr(),
-                                                  handlePostsTap,
-                                                  icon: Icons.grid_view_rounded,
-                                                  iconColor:
-                                                      const Color(0xFF1877F2),
-                                                  statusPillText:
-                                                      postsPrivacyStatusPill,
+                                                Expanded(
+                                                  child: _buildStatColumn(
+                                                    '$resolvedPostsCount',
+                                                    'posts'.tr(),
+                                                    handlePostsTap,
+                                                    icon: Icons.grid_view_rounded,
+                                                    iconColor:
+                                                        const Color(0xFF1877F2),
+                                                    statusPillText:
+                                                        postsPrivacyStatusPill,
+                                                  ),
                                                 ),
                                                 if (canShowSquad) ...[
-                                                  Container(
-                                                    height: 28,
-                                                    width: 1,
-                                                    color: ThemeService.border,
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      top: 10,
+                                                    ),
+                                                    child: Container(
+                                                      height: 28,
+                                                      width: 1,
+                                                      color: ThemeService.border,
+                                                    ),
                                                   ),
-                                                  _buildStatColumn(
-                                                    '$liveSquadCount',
-                                                    'squad'.tr(),
-                                                    () async {
-                                                      await Navigator.of(
-                                                              context)
-                                                          .push(
-                                                        MaterialPageRoute(
-                                                          builder: (_) =>
-                                                              SquadAlliesScreen(
-                                                            userId: user.uid,
-                                                            displayName: user
-                                                                .displayName,
-                                                            initialTabIndex: 0,
-                                                            showSquad:
-                                                                canShowSquad,
-                                                            showAllies:
-                                                                canShowAllies,
+                                                  Expanded(
+                                                    child: _buildStatColumn(
+                                                      '$liveSquadCount',
+                                                      'squad'.tr(),
+                                                      () async {
+                                                        await Navigator.of(
+                                                                context)
+                                                            .push(
+                                                          MaterialPageRoute(
+                                                            builder: (_) =>
+                                                                SquadAlliesScreen(
+                                                              userId: user.uid,
+                                                              displayName: user
+                                                                  .displayName,
+                                                              initialTabIndex: 0,
+                                                              showSquad:
+                                                                  canShowSquad,
+                                                              showAllies:
+                                                                  canShowAllies,
+                                                            ),
                                                           ),
-                                                        ),
-                                                      );
-                                                      await _socialController
-                                                          .refresh(
-                                                        currentUid: currentUid,
-                                                      );
-                                                      _refreshSilently();
-                                                    },
-                                                    icon: Icons.groups_rounded,
-                                                    iconColor:
-                                                        const Color(0xFF00E5FF),
+                                                        );
+                                                        await _socialController
+                                                            .refresh(
+                                                          currentUid: currentUid,
+                                                        );
+                                                        _refreshSilently();
+                                                      },
+                                                      icon: Icons.groups_rounded,
+                                                      iconColor:
+                                                          const Color(0xFF00E5FF),
+                                                    ),
                                                   ),
                                                 ],
                                                 if (canShowAllies) ...[
-                                                  Container(
-                                                    height: 28,
-                                                    width: 1,
-                                                    color: ThemeService.border,
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      top: 10,
+                                                    ),
+                                                    child: Container(
+                                                      height: 28,
+                                                      width: 1,
+                                                      color: ThemeService.border,
+                                                    ),
                                                   ),
-                                                  _buildStatColumn(
-                                                    '$liveAlliesCount',
-                                                    'allies'.tr(),
-                                                    () async {
-                                                      await Navigator.of(
-                                                              context)
-                                                          .push(
-                                                        MaterialPageRoute(
-                                                          builder: (_) =>
-                                                              SquadAlliesScreen(
-                                                            userId: user.uid,
-                                                            displayName: user
-                                                                .displayName,
-                                                            initialTabIndex: 1,
-                                                            showSquad:
-                                                                canShowSquad,
-                                                            showAllies:
-                                                                canShowAllies,
+                                                  Expanded(
+                                                    child: _buildStatColumn(
+                                                      '$liveAlliesCount',
+                                                      'allies'.tr(),
+                                                      () async {
+                                                        await Navigator.of(
+                                                                context)
+                                                            .push(
+                                                          MaterialPageRoute(
+                                                            builder: (_) =>
+                                                                SquadAlliesScreen(
+                                                              userId: user.uid,
+                                                              displayName: user
+                                                                  .displayName,
+                                                              initialTabIndex: 1,
+                                                              showSquad:
+                                                                  canShowSquad,
+                                                              showAllies:
+                                                                  canShowAllies,
+                                                            ),
                                                           ),
-                                                        ),
-                                                      );
-                                                      await _socialController
-                                                          .refresh(
-                                                        currentUid: currentUid,
-                                                      );
-                                                      _refreshSilently();
-                                                    },
-                                                    icon:
-                                                        Icons.handshake_rounded,
-                                                    iconColor:
-                                                        const Color(0xFF00FF88),
+                                                        );
+                                                        await _socialController
+                                                            .refresh(
+                                                          currentUid: currentUid,
+                                                        );
+                                                        _refreshSilently();
+                                                      },
+                                                      icon:
+                                                          Icons.handshake_rounded,
+                                                      iconColor:
+                                                          const Color(0xFF00FF88),
+                                                    ),
                                                   ),
                                                 ],
                                               ],

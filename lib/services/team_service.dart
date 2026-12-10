@@ -287,14 +287,25 @@ class TeamService {
   }
 
   /// Returns true when [claim] has already been redeemed/claimed by the user
-  /// (`status` is `'pending'`, `'claimed'`, `'redeemed'`, `'processing'`, or `'delivered'`).
+  /// (`status` is `'pending'`, `'claimed'`, `'redeemed'`, `'processing'`, or `'delivered'`)
+  /// and was NOT deleted by Admin.
   static bool isRedeemedOrSubmittedClaim(Map<String, dynamic>? claim) {
     if (claim == null || isWinProofSubmissionRow(claim)) return false;
+    if (SupabaseService.isRewardClaimDeletedInSession(claim)) return false;
     final String status =
         (claim['status'] ?? '').toString().trim().toLowerCase();
     final String pUid =
         (claim['player_uid'] ?? '').toString().trim().toUpperCase();
-    if (pUid.isEmpty || pUid == 'UNCLAIMED') return false;
+    final String note =
+        (claim['admin_note'] ?? '').toString().trim().toUpperCase();
+    if (pUid.isEmpty ||
+        pUid == 'UNCLAIMED' ||
+        pUid == 'DELETED' ||
+        pUid == 'DELETED_BY_ADMIN' ||
+        status == 'deleted' ||
+        note.contains('DELETED_BY_ADMIN')) {
+      return false;
+    }
     return status == 'pending' ||
         status == 'claimed' ||
         status == 'redeemed' ||

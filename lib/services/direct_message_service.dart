@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/chat_model.dart';
 import '../models/gamer_user_model.dart';
+import 'dm_group_chat_service.dart';
 import 'dm_lock_service.dart';
 import 'gamer_auth_service.dart';
 import 'gamer_social_service.dart';
@@ -59,6 +60,10 @@ class DirectMessageService {
   static final Map<String, Map<String, dynamic>> _presenceStatusCache = {};
   static final Map<String, DateTime> _presenceStatusCacheTime = {};
   static bool? _hasLegacyMessagesTable;
+  static const String _dmPartnerLastReadKey = 'dm_partner_last_read_map_v1';
+  static final Map<String, DateTime> _dmPartnerLastReadUtc = {};
+  static final Set<String> _readDirectMessageIds = {};
+  static bool _dmReadStateLoaded = false;
   DateTime? _lastPresenceUpdateUtc;
   DateTime? _lastUnreadFetchUtc;
 
@@ -70,6 +75,104 @@ class DirectMessageService {
   static const int onlineWindowMinutes = 2;
 
   String? lastSendErrorMessage;
+
+  Future<void> _ensureDmReadStateLoaded() async {
+    if (_dmReadStateLoaded) return;
+    _dmReadStateLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_dmPartnerLastReadKey);
+      if (raw != null && raw.trim().isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            final key = k.toString().trim().toLowerCase();
+            final dt = DateTime.tryParse(v.toString())?.toUtc();
+            if (key.isNotEmpty && dt != null) {
+              final prev = _dmPartnerLastReadUtc[key];
+              if (prev == null || dt.isAfter(prev)) {
+                _dmPartnerLastReadUtc[key] = dt;
+              }
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveDmReadStateToPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final mapToSave = <String, String>{};
+      _dmPartnerLastReadUtc.forEach((key, dt) {
+        if (key.trim().isNotEmpty) {
+          mapToSave[key.trim().toLowerCase()] = dt.toUtc().toIso8601String();
+        }
+      });
+      await prefs.setString(_dmPartnerLastReadKey, jsonEncode(mapToSave));
+    } catch (_) {}
+  }
+
+  bool _isDirectRowUnreadForMe(
+    Map<String, dynamic> row, {
+    required Set<String> myAliases,
+    required Set<String> partnerCandidateIds,
+    DateTime? latestMySentToPartnerUtc,
+  }) {
+    final parsed = ChatMessage.fromMap(row);
+    if (parsed.isGroupMessage || parsed.isSilentGroupSync) return false;
+
+    final sender = (row['sender_id'] ?? '').toString().trim();
+    final receiver = (row['receiver_id'] ?? '').toString().trim();
+    if (sender.isEmpty || receiver.isEmpty) return false;
+
+    final senderLower = sender.toLowerCase();
+    final receiverLower = receiver.toLowerCase();
+    if (senderLower.startsWith('dm_group_') ||
+        senderLower.startsWith('dmgrp_') ||
+        receiverLower.startsWith('dm_group_') ||
+        receiverLower.startsWith('dmgrp_') ||
+        DmGroupChatService.isKnownGroupUuid(senderLower) ||
+        DmGroupChatService.isKnownGroupUuid(receiverLower)) {
+      return false;
+    }
+
+    if (myAliases.any((a) => a.toLowerCase() == senderLower)) return false;
+    if (!myAliases.any((a) => a.toLowerCase() == receiverLower)) return false;
+
+    final seenAtStr = (row['seen_at'] ?? '').toString().trim();
+    final isReadFlag = row['is_read'] == true ||
+        (seenAtStr.isNotEmpty && seenAtStr.toLowerCase() != 'null') ||
+        parsed.isSeen;
+    if (isReadFlag) return false;
+
+    final rowIdLower = (row['id'] ?? parsed.id).toString().trim().toLowerCase();
+    if (rowIdLower.isNotEmpty && _readDirectMessageIds.contains(rowIdLower)) {
+      return false;
+    }
+
+    final msgUtc = parseToUtc(row['created_at']) ?? parsed.createdAt.toUtc();
+    if (latestMySentToPartnerUtc != null &&
+        !msgUtc.isAfter(
+            latestMySentToPartnerUtc.add(const Duration(seconds: 1)))) {
+      return false;
+    }
+
+    final candidateKeys = <String>{
+      senderLower,
+      SupabaseService.toUuid(senderLower).toLowerCase(),
+      ...partnerCandidateIds.map((e) => e.trim().toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+
+    for (final k in candidateKeys) {
+      final lastRead = _dmPartnerLastReadUtc[k];
+      if (lastRead != null &&
+          !msgUtc.isAfter(lastRead.add(const Duration(seconds: 1)))) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   static String _normalizeIdForCache(String raw) {
     final clean = raw.trim();
@@ -3142,17 +3245,31 @@ class DirectMessageService {
           return dtB.compareTo(dtA);
         });
 
+      await _ensureDmReadStateLoaded();
+      await DmGroupChatService().ensureGroupReadStateLoaded();
+
       if (rows.isEmpty) {
-        if (unreadCountNotifier.value != 0) unreadCountNotifier.value = 0;
+        final grpUnread = DmGroupChatService()
+            .getTotalUnreadGroupMessagesCountSync(userId, myAliases);
+        if (unreadCountNotifier.value != grpUnread) {
+          unreadCountNotifier.value = grpUnread;
+        }
         return [];
       }
 
       final Map<String, List<Map<String, dynamic>>> grouped = {};
       for (final row in rows) {
         final parsedCheck = ChatMessage.fromMap(row);
-        if (parsedCheck.isGroupMessage) continue;
-        final sender = (row['sender_id'] ?? '').toString();
-        final receiver = (row['receiver_id'] ?? '').toString();
+        if (parsedCheck.isGroupMessage || parsedCheck.isSilentGroupSync) {
+          continue;
+        }
+        final sender = (row['sender_id'] ?? '').toString().trim();
+        final receiver = (row['receiver_id'] ?? '').toString().trim();
+        if (sender.isEmpty || receiver.isEmpty) continue;
+        if (DmGroupChatService.isKnownGroupUuid(sender) ||
+            DmGroupChatService.isKnownGroupUuid(receiver)) {
+          continue;
+        }
 
         final bool isSenderMe =
             myAliases.any((a) => a.toLowerCase() == sender.toLowerCase());
@@ -3244,18 +3361,21 @@ class DirectMessageService {
           final lastTimeUtc = parseToUtc(lastMsg['created_at']);
           final lastTime = (lastTimeUtc ?? DateTime.now().toUtc()).toLocal();
 
-          int unread = 0;
           DateTime? latestPartnerMsgUtc;
+          DateTime? latestMySentToPartnerUtc;
           for (final m in msgs) {
             final s = (m['sender_id'] ?? '').toString();
             final isFromPartner =
                 !myAliases.any((a) => a.toLowerCase() == s.toLowerCase());
             if (isFromPartner) {
               latestPartnerMsgUtc ??= parseToUtc(m['created_at']);
-              final isReadFlag = m['is_read'] == true ||
-                  (m['seen_at'] != null &&
-                      m['seen_at'].toString().trim().isNotEmpty);
-              if (!isReadFlag) unread++;
+            } else {
+              final mySentUtc = parseToUtc(m['created_at']);
+              if (mySentUtc != null &&
+                  (latestMySentToPartnerUtc == null ||
+                      mySentUtc.isAfter(latestMySentToPartnerUtc))) {
+                latestMySentToPartnerUtc = mySentUtc;
+              }
             }
           }
 
@@ -3433,6 +3553,29 @@ class DirectMessageService {
               .any((a) => a.toLowerCase() == canonicalOtherId.toLowerCase())) {
             return null;
           }
+          if (canonicalOtherId.toLowerCase().startsWith('dm_group_') ||
+              username.toLowerCase().startsWith('dmgrp_') ||
+              DmGroupChatService.isKnownGroupUuid(canonicalOtherId)) {
+            return null;
+          }
+
+          int unread = 0;
+          final partnerCandidateIds = <String>{
+            otherRawId.toLowerCase(),
+            canonicalOtherId.toLowerCase(),
+            SupabaseService.toUuid(otherRawId).toLowerCase(),
+            SupabaseService.toUuid(canonicalOtherId).toLowerCase(),
+          };
+          for (final m in msgs) {
+            if (_isDirectRowUnreadForMe(
+              m,
+              myAliases: myAliases,
+              partnerCandidateIds: partnerCandidateIds,
+              latestMySentToPartnerUtc: latestMySentToPartnerUtc,
+            )) {
+              unread++;
+            }
+          }
 
           final isAudioLast = lastType == 'audio' ||
               (lastMsg['type']?.toString().toLowerCase() == 'audio') ||
@@ -3528,12 +3671,15 @@ class DirectMessageService {
 
       final conversations = deduplicated.values.toList()
         ..sort((a, b) => b.lastMessageTime.compareTo(a.lastMessageTime));
-      final totalUnreadFromList = conversations.fold<int>(
+      final totalDirectUnreadFromList = conversations.fold<int>(
         0,
         (sum, item) => sum + item.unreadCount,
       );
-      if (unreadCountNotifier.value != totalUnreadFromList) {
-        unreadCountNotifier.value = totalUnreadFromList;
+      final totalGroupUnread = DmGroupChatService()
+          .getTotalUnreadGroupMessagesCountSync(userId, myAliases);
+      final totalCombinedUnread = totalDirectUnreadFromList + totalGroupUnread;
+      if (unreadCountNotifier.value != totalCombinedUnread) {
+        unreadCountNotifier.value = totalCombinedUnread;
       }
       return conversations;
     } catch (e) {
@@ -3570,10 +3716,39 @@ class DirectMessageService {
   }) async {
     if (currentUserId.isEmpty || otherUserId.isEmpty) return;
     try {
+      await _ensureDmReadStateLoaded();
       unawaited(updateUserPresence(userId: currentUserId));
+
+      final nowUtc = DateTime.now().toUtc();
+      _dmPartnerLastReadUtc[otherUserId.trim().toLowerCase()] = nowUtc;
+      _dmPartnerLastReadUtc[SupabaseService.toUuid(otherUserId).toLowerCase()] =
+          nowUtc;
+
+      final cachedPairMsgs = getCachedMessages(
+        userId1: currentUserId,
+        userId2: otherUserId,
+      );
+      if (cachedPairMsgs.isNotEmpty) {
+        final markedList = <ChatMessage>[];
+        for (final m in cachedPairMsgs) {
+          if (m.id.trim().isNotEmpty) {
+            _readDirectMessageIds.add(m.id.trim().toLowerCase());
+          }
+          markedList.add(
+            m.isRead ? m : m.copyWith(isRead: true, seenAt: nowUtc.toLocal()),
+          );
+        }
+        cacheMessagesForPair(currentUserId, otherUserId, markedList);
+      }
 
       final myAliases = await getUserAliases(currentUserId);
       final otherAliases = await getUserAliases(otherUserId);
+      for (final a in otherAliases) {
+        final cleanA = a.trim().toLowerCase();
+        if (cleanA.isNotEmpty) {
+          _dmPartnerLastReadUtc[cleanA] = nowUtc;
+        }
+      }
       final myUuids = myAliases.where((a) => _uuidRegex.hasMatch(a)).toSet();
       final otherUuids =
           otherAliases.where((a) => _uuidRegex.hasMatch(a)).toSet();
@@ -3583,15 +3758,19 @@ class DirectMessageService {
       if (myCanonical.isNotEmpty && _uuidRegex.hasMatch(myCanonical)) {
         myUuids.add(myCanonical);
       }
-      if (otherCanonical.isNotEmpty && _uuidRegex.hasMatch(otherCanonical)) {
-        otherUuids.add(otherCanonical);
+      if (otherCanonical.isNotEmpty) {
+        _dmPartnerLastReadUtc[otherCanonical.trim().toLowerCase()] = nowUtc;
+        if (_uuidRegex.hasMatch(otherCanonical)) {
+          otherUuids.add(otherCanonical);
+        }
       }
       if (myUuids.isEmpty) myUuids.add(SupabaseService.toUuid(currentUserId));
       if (otherUuids.isEmpty) {
         otherUuids.add(SupabaseService.toUuid(otherUserId));
       }
+      unawaited(_saveDmReadStateToPrefs());
 
-      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final nowIso = nowUtc.toIso8601String();
       final tableList = <String>[
         'direct_messages',
         if (_hasLegacyMessagesTable == true) 'messages',
@@ -3606,7 +3785,7 @@ class DirectMessageService {
                   .update({'is_read': true, 'seen_at': nowIso})
                   .eq('sender_id', otherId)
                   .eq('receiver_id', myId)
-                  .eq('is_read', false);
+                  .neq('is_read', true);
               updatedWithSeenAt = true;
             } catch (_) {}
 
@@ -3616,8 +3795,7 @@ class DirectMessageService {
                     .from(tableName)
                     .update({'is_read': true})
                     .eq('sender_id', otherId)
-                    .eq('receiver_id', myId)
-                    .eq('is_read', false);
+                    .eq('receiver_id', myId);
               } catch (_) {}
             }
           }
@@ -3632,12 +3810,21 @@ class DirectMessageService {
   Future<int> getTotalUnreadCount(String userId) async {
     if (userId.isEmpty) return 0;
     try {
+      await _ensureDmReadStateLoaded();
+      await DmGroupChatService().ensureGroupReadStateLoaded();
+
       final myAliases = await getUserAliases(userId);
       final myCanonical = await resolveToTableId(userId);
       if (myCanonical.isNotEmpty) {
         myAliases.add(myCanonical);
         myAliases.add(myCanonical.toLowerCase());
       }
+      final currentAuthId = _client.auth.currentUser?.id ?? '';
+      if (currentAuthId.isNotEmpty) {
+        myAliases.add(currentAuthId);
+        myAliases.add(currentAuthId.toLowerCase());
+      }
+
       final myUuids = myAliases.where((a) => _uuidRegex.hasMatch(a)).toSet();
       if (myCanonical.isNotEmpty && _uuidRegex.hasMatch(myCanonical)) {
         myUuids.add(myCanonical);
@@ -3645,25 +3832,34 @@ class DirectMessageService {
       if (myUuids.isEmpty) {
         myUuids.add(SupabaseService.toUuid(userId));
       }
-      final filterList = myUuids.map((a) => 'receiver_id.eq.$a').join(',');
 
-      final unreadIds = <String>{};
-      int unkeyedUnreadCount = 0;
+      final filterParts = <String>[];
+      for (final a in myUuids) {
+        filterParts.add('receiver_id.eq.$a');
+        filterParts.add('sender_id.eq.$a');
+      }
+      final orFilter = filterParts.join(',');
 
-      void collectUnread(List<dynamic> rawRows) {
+      final combinedRowsById = <String, Map<String, dynamic>>{};
+      final unkeyedRows = <Map<String, dynamic>>[];
+
+      void collectRows(List<dynamic> rawRows) {
         for (final r in rawRows) {
           if (r is! Map) continue;
-          final sender = (r['sender_id'] ?? '').toString();
-          if (myAliases.any((a) => a.toLowerCase() == sender.toLowerCase())) {
-            continue;
-          }
-          final seenAt = (r['seen_at'] ?? '').toString().trim();
-          if (r['is_read'] == true || seenAt.isNotEmpty) continue;
-          final id = (r['id'] ?? '').toString().trim().toLowerCase();
+          final map = Map<String, dynamic>.from(r);
+          final id = (map['id'] ?? '').toString().trim().toLowerCase();
           if (id.isNotEmpty) {
-            unreadIds.add(id);
+            final existing = combinedRowsById[id];
+            if (existing == null) {
+              combinedRowsById[id] = map;
+            } else {
+              if (map['is_read'] == true) existing['is_read'] = true;
+              if (existing['seen_at'] == null && map['seen_at'] != null) {
+                existing['seen_at'] = map['seen_at'];
+              }
+            }
           } else {
-            unkeyedUnreadCount++;
+            unkeyedRows.add(map);
           }
         }
       }
@@ -3671,23 +3867,23 @@ class DirectMessageService {
       try {
         final dmRows = await _client
             .from('direct_messages')
-            .select('id, sender_id, is_read')
-            .or(filterList)
-            .eq('is_read', false)
-            .limit(100);
-        collectUnread(dmRows as List);
+            .select()
+            .or(orFilter)
+            .order('created_at', ascending: false)
+            .limit(150);
+        collectRows(dmRows as List);
       } catch (_) {}
 
       if (_hasLegacyMessagesTable != false) {
         try {
           final msgRows = await _client
               .from('messages')
-              .select('id, sender_id, is_read')
-              .or(filterList)
-              .eq('is_read', false)
+              .select()
+              .or(orFilter)
+              .order('created_at', ascending: false)
               .limit(100);
           _hasLegacyMessagesTable = true;
-          collectUnread(msgRows as List);
+          collectRows(msgRows as List);
         } catch (e) {
           final errStr = e.toString().toLowerCase();
           if (errStr.contains('42p01') ||
@@ -3698,7 +3894,126 @@ class DirectMessageService {
         }
       }
 
-      final count = unreadIds.length + unkeyedUnreadCount;
+      final allRows = <Map<String, dynamic>>[
+        ...combinedRowsById.values,
+        ...unkeyedRows,
+      ];
+
+      final Map<String, DateTime> latestMySentUtcByPartner = {};
+      final Map<String, DateTime> latestMySentUtcByGroup = {};
+      final List<String> silentSyncIdsToCleanup = [];
+
+      for (final row in allRows) {
+        final parsed = ChatMessage.fromMap(row);
+        if (parsed.isSilentGroupSync) {
+          final rowId = (row['id'] ?? '').toString().trim();
+          final rec = (row['receiver_id'] ?? '').toString().trim().toLowerCase();
+          if (rowId.isNotEmpty &&
+              row['is_read'] != true &&
+              myAliases.any((a) => a.toLowerCase() == rec)) {
+            silentSyncIdsToCleanup.add(rowId);
+          }
+          continue;
+        }
+
+        final sender = (row['sender_id'] ?? '').toString().trim();
+        final receiver = (row['receiver_id'] ?? '').toString().trim();
+        if (sender.isEmpty) continue;
+        final isSentByMe =
+            myAliases.any((a) => a.toLowerCase() == sender.toLowerCase());
+        if (!isSentByMe) continue;
+
+        final msgUtc = parseToUtc(row['created_at']) ?? parsed.createdAt.toUtc();
+        if (parsed.isGroupMessage) {
+          final gId = (parsed.groupId ?? '').trim();
+          if (gId.isNotEmpty) {
+            final prev = latestMySentUtcByGroup[gId];
+            if (prev == null || msgUtc.isAfter(prev)) {
+              latestMySentUtcByGroup[gId] = msgUtc;
+            }
+          }
+        } else if (receiver.isNotEmpty) {
+          final recLower = receiver.toLowerCase();
+          final recUuidLower = SupabaseService.toUuid(recLower).toLowerCase();
+          for (final k in {recLower, recUuidLower}) {
+            final prev = latestMySentUtcByPartner[k];
+            if (prev == null || msgUtc.isAfter(prev)) {
+              latestMySentUtcByPartner[k] = msgUtc;
+            }
+          }
+        }
+      }
+
+      if (silentSyncIdsToCleanup.isNotEmpty) {
+        unawaited(() async {
+          try {
+            await _client
+                .from('direct_messages')
+                .update({'is_read': true})
+                .inFilter('id', silentSyncIdsToCleanup.take(50).toList());
+          } catch (_) {}
+        }());
+      }
+
+      final unreadDirectIds = <String>{};
+      int unkeyedDirectUnreadCount = 0;
+      final Map<String, Set<String>> unreadGroupKeysByGroup = {};
+
+      for (final row in allRows) {
+        final parsed = ChatMessage.fromMap(row);
+        if (parsed.isSilentGroupSync) continue;
+
+        if (parsed.isGroupMessage) {
+          final gId = (parsed.groupId ?? '').trim();
+          if (gId.isEmpty) continue;
+          if (DmGroupChatService().isGroupMessageUnreadForUser(
+            parsed,
+            userId: userId,
+            myAliases: myAliases,
+            latestMySentInGroupUtc: latestMySentUtcByGroup[gId],
+          )) {
+            unreadGroupKeysByGroup
+                .putIfAbsent(gId, () => <String>{})
+                .add(DmGroupChatService.groupMessageDedupeKey(parsed));
+          }
+          continue;
+        }
+
+        final sender = (row['sender_id'] ?? '').toString().trim();
+        if (sender.isEmpty) continue;
+        final partnerLower = sender.toLowerCase();
+        final partnerUuidLower =
+            SupabaseService.toUuid(partnerLower).toLowerCase();
+        final latestMySent = latestMySentUtcByPartner[partnerLower] ??
+            latestMySentUtcByPartner[partnerUuidLower];
+
+        if (_isDirectRowUnreadForMe(
+          row,
+          myAliases: myAliases,
+          partnerCandidateIds: {partnerLower, partnerUuidLower},
+          latestMySentToPartnerUtc: latestMySent,
+        )) {
+          final id = (row['id'] ?? '').toString().trim().toLowerCase();
+          if (id.isNotEmpty) {
+            unreadDirectIds.add(id);
+          } else {
+            unkeyedDirectUnreadCount++;
+          }
+        }
+      }
+
+      DmGroupChatService().syncGroupUnreadCountsFromMap(
+        unreadGroupKeysByGroup,
+        activeMemberUid: userId,
+        myAliases: myAliases,
+      );
+
+      final totalGroupUnread = unreadGroupKeysByGroup.values.fold<int>(
+        0,
+        (sum, keys) => sum + keys.length,
+      );
+      final count =
+          unreadDirectIds.length + unkeyedDirectUnreadCount + totalGroupUnread;
       if (unreadCountNotifier.value != count) unreadCountNotifier.value = count;
       return count;
     } catch (e) {

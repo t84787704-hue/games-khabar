@@ -256,7 +256,7 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
                               label: 'Messages',
                               isSelected: _currentIndex == 3,
                               isDark: isDark,
-                              showUnreadDot: unreadCount > 0,
+                              unreadCount: unreadCount,
                             );
                           },
                         ),
@@ -304,9 +304,10 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
     required bool isSelected,
     required bool isDark,
     Color activeColor = const Color(0xFF1877F2),
-    bool showUnreadDot = false,
+    int unreadCount = 0,
   }) {
     final unselectedColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF65676B);
+    final badgeText = unreadCount > 99 ? '99+' : '$unreadCount';
 
     return InkWell(
       onTap: () => _onTabTapped(index),
@@ -324,26 +325,43 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
                   size: 21,
                   color: isSelected ? activeColor : unselectedColor,
                 ),
-                if (showUnreadDot)
+                if (unreadCount > 0)
                   Positioned(
-                    top: -2,
-                    right: -4,
+                    top: -6,
+                    right: unreadCount > 9 ? -11 : -8,
                     child: Container(
-                      width: 9,
-                      height: 9,
+                      constraints: const BoxConstraints(
+                        minWidth: 16,
+                        minHeight: 16,
+                      ),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: unreadCount > 9 ? 4.5 : 3.5,
+                        vertical: 1.5,
+                      ),
+                      alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: const Color(0xFFFF4655),
-                        shape: BoxShape.circle,
+                        borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: ThemeService.bottomNavBg,
                           width: 1.5,
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: const Color(0xFFFF4655).withOpacity(0.55),
+                            color: const Color(0xFFFF4655).withOpacity(0.5),
                             blurRadius: 4,
                           ),
                         ],
+                      ),
+                      child: Text(
+                        badgeText,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w900,
+                          height: 1.0,
+                        ),
                       ),
                     ),
                   ),

@@ -188,6 +188,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       );
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
       _initIds();
+      _markAsRead();
     } else {
       final cachedShowOnline =
           _dmService.getCachedShowOnlineLastSeen(_effectiveOtherId);
@@ -341,8 +342,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
       if (!_isGroupChat) {
         _fetchOtherUserStatus();
-        _markAsRead();
       }
+      _markAsRead();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
@@ -603,6 +604,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               );
             }
           });
+          unawaited(_markAsRead());
         }
         return;
       }
@@ -1280,13 +1282,21 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   }
 
   Future<void> _markAsRead() async {
-    if (_isGroupChat) return;
     final myAuthUid = _authService.currentUid ?? '';
     final myGamerUid = _authService.currentGamer?.uid ?? '';
     final myUid = _effectiveMyId.isNotEmpty
         ? _effectiveMyId
         : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
     if (myUid.isEmpty) return;
+    if (_isGroupChat) {
+      if (_activeGroupChat != null) {
+        await _groupService.markGroupAsRead(
+          groupId: _activeGroupChat!.id,
+          currentUserId: myUid,
+        );
+      }
+      return;
+    }
     await _dmService.markAsRead(
       currentUserId: myUid,
       otherUserId:

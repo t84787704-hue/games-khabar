@@ -2583,6 +2583,15 @@ class SupabaseService {
     for (final k in lookupKeys) {
       final lock = _tournamentClaimLocks[k];
       if (lock != null && _isValidLockedClaimRecord(lock)) {
+        final String lStatus =
+            (lock['status'] ?? '').toString().trim().toLowerCase();
+        final String lPuid =
+            (lock['player_uid'] ?? '').toString().trim().toUpperCase();
+        if (lStatus == 'deleted' ||
+            lPuid == 'DELETED' ||
+            lPuid == 'DELETED_BY_ADMIN') {
+          return Map<String, dynamic>.from(lock);
+        }
         final String lGame = _normalizeCanonicalGame(
           (lock['game_name'] ?? lock['reward_label'] ?? '').toString(),
         );
@@ -2595,11 +2604,20 @@ class SupabaseService {
       }
     }
 
-    // If no specific tournamentId/weekKey was passed (or if checking by game), find any matching lock for this user & game
+    // If no specific tournamentId/weekKey was passed (or if checking by game), find any non-deleted matching lock for this user & game
     if ((tournamentId == null || tournamentId.trim().isEmpty) &&
         (weekKey == null || weekKey.trim().isEmpty)) {
       for (final lock in _tournamentClaimLocks.values) {
         if (!_isValidLockedClaimRecord(lock)) continue;
+        final String lStatus =
+            (lock['status'] ?? '').toString().trim().toLowerCase();
+        final String lPuid =
+            (lock['player_uid'] ?? '').toString().trim().toUpperCase();
+        if (lStatus == 'deleted' ||
+            lPuid == 'DELETED' ||
+            lPuid == 'DELETED_BY_ADMIN') {
+          continue;
+        }
         final String lUid = (lock['user_id'] ?? '').toString().trim().toLowerCase();
         final String lUuid = lUid.isNotEmpty ? toUuid(lUid).toLowerCase() : '';
         final bool sameUser =

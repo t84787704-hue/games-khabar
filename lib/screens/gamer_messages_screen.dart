@@ -111,6 +111,33 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     super.dispose();
   }
 
+  void _syncTotalUnreadNotifier({
+    required List<ChatConversation> conversations,
+    required List<DmGroupChat> groups,
+    required String effectiveMyId,
+    required Set<String> myAliases,
+  }) {
+    final directUnread = conversations.fold<int>(
+      0,
+      (sum, item) => sum + (item.unreadCount > 0 ? item.unreadCount : 0),
+    );
+    final groupUnread = groups
+        .where(
+          (g) =>
+              !g.isTeamGroup &&
+              !g.id.startsWith('team_') &&
+              g.isUserMember(effectiveMyId, myAliases),
+        )
+        .fold<int>(
+          0,
+          (sum, g) => sum + (g.unreadCount > 0 ? g.unreadCount : 0),
+        );
+    final totalUnread = directUnread + groupUnread;
+    if (DirectMessageService.unreadCountNotifier.value != totalUnread) {
+      DirectMessageService.unreadCountNotifier.value = totalUnread;
+    }
+  }
+
   Future<void> _loadConversations({bool forceRefresh = true}) async {
     if (_conversations.isEmpty && _allGroups.isEmpty) {
       setState(() => _loading = true);
@@ -145,6 +172,13 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     _cachedAllGroups = List<DmGroupChat>.from(groups);
     _lastConversationsLoadTime = DateTime.now();
 
+    _syncTotalUnreadNotifier(
+      conversations: list,
+      groups: groups,
+      effectiveMyId: resolvedUid,
+      myAliases: aliases,
+    );
+
     if (!mounted) return;
     setState(() {
       _effectiveMyId = resolvedUid;
@@ -169,11 +203,37 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
 
   Future<void> _openGroupChat(DmGroupChat group) async {
     if (!mounted) return;
+    if (group.unreadCount > 0) {
+      setState(() {
+        final idx = _allGroups.indexWhere((g) => g.id == group.id);
+        if (idx != -1) {
+          _allGroups[idx] = _allGroups[idx].copyWith(unreadCount: 0);
+        }
+        _cachedAllGroups = List<DmGroupChat>.from(_allGroups);
+      });
+      _syncTotalUnreadNotifier(
+        conversations: _conversations,
+        groups: _allGroups,
+        effectiveMyId: _effectiveMyId,
+        myAliases: _myAliases,
+      );
+      final myUid = _effectiveMyId.isNotEmpty
+          ? _effectiveMyId
+          : (_authService.currentGamer?.uid ?? _authService.currentUid ?? '');
+      if (myUid.isNotEmpty) {
+        unawaited(
+          _groupService.markGroupAsRead(
+            groupId: group.id,
+            currentUserId: myUid,
+          ),
+        );
+      }
+    }
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => GamerChatScreen(
-          groupChat: group,
+          groupChat: group.copyWith(unreadCount: 0),
           otherUserId: group.groupUuid,
           otherUserName: group.name,
           otherUserPhoto: group.avatarUrl,
@@ -953,7 +1013,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
           color: ThemeService.card,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: ThemeService.border,
+            color: g.unreadCount > 0
+                ? neonBlue.withOpacity(0.5)
+                : ThemeService.border,
             width: 1.2,
           ),
           boxShadow: [
@@ -1017,8 +1079,13 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: ThemeService.textSecondary,
+                            color: g.unreadCount > 0
+                                ? ThemeService.textPrimary
+                                : ThemeService.textSecondary,
                             fontSize: 13,
+                            fontWeight: g.unreadCount > 0
+                                ? FontWeight.w600
+                                : FontWeight.normal,
                           ),
                         ),
                       ],
@@ -1031,10 +1098,40 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                       Text(
                         _formatTime(g.lastMessageTime),
                         style: TextStyle(
-                          color: ThemeService.textSecondary.withOpacity(0.75),
+                          color: g.unreadCount > 0
+                              ? neonCyan
+                              : ThemeService.textSecondary.withOpacity(0.75),
                           fontSize: 11,
+                          fontWeight: g.unreadCount > 0
+                              ? FontWeight.bold
+                              : FontWeight.normal,
                         ),
                       ),
+                      if (g.unreadCount > 0) ...[
+                        const SizedBox(height: 5),
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: neonBlue,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: neonBlue.withOpacity(0.5),
+                                blurRadius: 6,
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            '${g.unreadCount}',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ],
                       if (isGroupAdminOrCreator) ...[
                         const SizedBox(height: 4),
                         InkWell(
@@ -1332,6 +1429,39 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
             onTap: () async {
+              if (c.unreadCount > 0) {
+                setState(() {
+                  final idx = _conversations
+                      .indexWhere((item) => item.otherUserId == c.otherUserId);
+                  if (idx != -1) {
+                    final old = _conversations[idx];
+                    _conversations[idx] = ChatConversation(
+                      id: old.id,
+                      otherUserId: old.otherUserId,
+                      otherUserName: old.otherUserName,
+                      otherUsername: old.otherUsername,
+                      otherUserPhoto: old.otherUserPhoto,
+                      otherUserGame: old.otherUserGame,
+                      otherUserGameId: old.otherUserGameId,
+                      lastMessage: old.lastMessage,
+                      lastMessageType: old.lastMessageType,
+                      lastMessageTime: old.lastMessageTime,
+                      unreadCount: 0,
+                      isVerified: old.isVerified,
+                      isOnline: old.isOnline,
+                      lastSeen: old.lastSeen,
+                    );
+                  }
+                  _cachedConversations =
+                      List<ChatConversation>.from(_conversations);
+                });
+                _syncTotalUnreadNotifier(
+                  conversations: _conversations,
+                  groups: _allGroups,
+                  effectiveMyId: _effectiveMyId,
+                  myAliases: _myAliases,
+                );
+              }
               await Navigator.push(
                 context,
                 MaterialPageRoute(

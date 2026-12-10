@@ -49,16 +49,38 @@ class R2StorageService {
 
       debugPrint('[R2 Storage] Uploading compressed $fileName ($fileLength bytes)...');
 
-      await _minioClient.putObject(
-        _bucketName,
-        fileName,
-        Stream<Uint8List>.value(compressedBytes),
-        size: fileLength,
-        metadata: {
-          'content-type': 'image/jpeg',
-          'cache-control': 'public, max-age=31536000, immutable',
-        },
-      );
+      try {
+        await _minioClient.putObject(
+          _bucketName,
+          fileName,
+          Stream<Uint8List>.value(compressedBytes),
+          size: fileLength,
+          metadata: {
+            'content-type': 'image/jpeg',
+          },
+        );
+      } catch (putErr) {
+        debugPrint(
+          '[R2 Storage] putObject fallback notice ($putErr), trying presigned PUT...',
+        );
+        final presignedUrl = await _minioClient.presignedPutObject(
+          _bucketName,
+          fileName,
+          expires: 900,
+        );
+        final response = await http.put(
+          Uri.parse(presignedUrl),
+          headers: const {
+            'Content-Type': 'image/jpeg',
+          },
+          body: compressedBytes,
+        );
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw Exception(
+            'R2 presigned PUT failed with HTTP ${response.statusCode}: ${response.body}',
+          );
+        }
+      }
 
       final publicUrl = '$_publicBaseUrl/$fileName';
       debugPrint('[R2 Storage] Upload Success! Public URL: $publicUrl');
@@ -146,7 +168,6 @@ class R2StorageService {
       size: rawBytes.length,
       metadata: {
         'content-type': 'audio/mp4',
-        'Content-Type': 'audio/mp4',
       },
     );
 

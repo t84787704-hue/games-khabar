@@ -542,6 +542,9 @@ class DmGroupChatService {
   static const String _groupsRegistryStorageKey = 'dm_groups_registry_v2';
   static const String _groupMessagesKeyPrefix = 'dm_group_msgs_v2_';
   static const String _deletedGroupIdsKey = 'dm_deleted_group_ids_v2';
+  static const String _groupLastReadMapKey = 'dm_group_last_read_map_v1';
+  static const String _groupReadBaselineMigratedKey =
+      'dm_group_read_baseline_migrated_v1';
 
   final _client = SupabaseService.client;
   final _dmService = DirectMessageService();
@@ -555,11 +558,37 @@ class DmGroupChatService {
   static final Set<String> _ensuredGroupVirtualUsers = {};
   static bool? _canUpsertVirtualGroupUsers;
   static final Set<String> _deletedGroupIds = {};
+  static final Map<String, DateTime> _groupLastReadUtc = {};
+  static final Map<String, Set<String>> _readGroupMessageKeys = {};
+  static bool _groupReadStateLoaded = false;
+  static bool _groupReadBaselineMigrated = false;
 
   static final ValueNotifier<int> groupRevisionNotifier = ValueNotifier<int>(0);
 
   void _notifyGroupChanged() {
     groupRevisionNotifier.value = groupRevisionNotifier.value + 1;
+  }
+
+  static bool isKnownGroupUuid(String rawId) {
+    final clean = rawId.trim().toLowerCase();
+    if (clean.isEmpty) return false;
+    if (clean.startsWith('dm_group_') || clean.startsWith('dmgrp_')) {
+      return true;
+    }
+    if (_ensuredGroupVirtualUsers.any((u) => u.toLowerCase() == clean)) {
+      return true;
+    }
+    for (final g in _groupsCache.values) {
+      if (g.groupUuid.toLowerCase() == clean) return true;
+    }
+    return false;
+  }
+
+  bool isGroupDeleted(String groupId) {
+    final clean = groupId.trim();
+    return clean.isEmpty ||
+        clean.startsWith('team_') ||
+        _deletedGroupIds.contains(clean);
   }
 
   static bool _isTemporaryMessageId(String id) {
@@ -578,6 +607,9 @@ class DmGroupChatService {
     }
     return '${msg.senderId.trim().toLowerCase()}_${msg.createdAt.millisecondsSinceEpoch}';
   }
+
+  static String groupMessageDedupeKey(ChatMessage msg) =>
+      _groupMsgDedupeKey(msg);
 
   void _emitToActiveGroupControllers(String groupId, List<ChatMessage> list) {
     final controllers = _activeGroupStreamControllers[groupId.trim()];
@@ -773,6 +805,27 @@ class DmGroupChatService {
     return list != null ? List<ChatMessage>.unmodifiable(list) : const [];
   }
 
+  Future<void> _saveGroupReadStateToPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final mapToSave = <String, String>{};
+      _groupLastReadUtc.forEach((key, dt) {
+        if (key.trim().isNotEmpty) {
+          mapToSave[key.trim()] = dt.toUtc().toIso8601String();
+        }
+      });
+      await prefs.setString(_groupLastReadMapKey, jsonEncode(mapToSave));
+      if (_groupReadBaselineMigrated) {
+        await prefs.setBool(_groupReadBaselineMigratedKey, true);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> ensureGroupReadStateLoaded() async {
+    if (_groupReadStateLoaded && _groupsCache.isNotEmpty) return;
+    await _loadGroupsRegistryFromPrefs();
+  }
+
   Future<void> _saveGroupsRegistryToPrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -784,6 +837,7 @@ class DmGroupChatService {
         }
       });
       await prefs.setString(_groupsRegistryStorageKey, jsonEncode(mapToSave));
+      await _saveGroupReadStateToPrefs();
     } catch (e) {
       debugPrint('[DmGroupChatService] _saveGroupsRegistryToPrefs note: $e');
     }
@@ -794,24 +848,72 @@ class DmGroupChatService {
       final prefs = await SharedPreferences.getInstance();
       final deletedList = prefs.getStringList(_deletedGroupIdsKey);
       if (deletedList != null) {
-        _deletedGroupIds.addAll(deletedList.map((e) => e.trim()).where((e) => e.isNotEmpty));
+        _deletedGroupIds.addAll(
+          deletedList.map((e) => e.trim()).where((e) => e.isNotEmpty),
+        );
       }
+      _groupReadBaselineMigrated =
+          prefs.getBool(_groupReadBaselineMigratedKey) ?? false;
+      final rawReadMap = prefs.getString(_groupLastReadMapKey);
+      if (rawReadMap != null && rawReadMap.trim().isNotEmpty) {
+        try {
+          final decodedRead = jsonDecode(rawReadMap);
+          if (decodedRead is Map) {
+            decodedRead.forEach((k, v) {
+              final dt = DateTime.tryParse(v.toString())?.toUtc();
+              if (k.toString().trim().isNotEmpty && dt != null) {
+                final gKey = k.toString().trim();
+                final prev = _groupLastReadUtc[gKey];
+                if (prev == null || dt.isAfter(prev)) {
+                  _groupLastReadUtc[gKey] = dt;
+                }
+              }
+            });
+          }
+        } catch (_) {}
+      }
+
       _groupsCache.removeWhere((k, g) => !_isAllowedCustomGroup(g));
       final raw = prefs.getString(_groupsRegistryStorageKey);
-      if (raw == null || raw.trim().isEmpty) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        decoded.forEach((k, v) {
-          if (v is Map) {
-            final grp = DmGroupChat.fromMap(Map<String, dynamic>.from(v));
-            if (_isAllowedCustomGroup(grp)) {
-              final existing = _groupsCache[grp.id];
-              _groupsCache[grp.id] = existing != null
-                  ? _mergeGroupStates(existing, grp)
-                  : grp;
+      bool seededBaseline = false;
+      if (raw != null && raw.trim().isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (v is Map) {
+              final grp = DmGroupChat.fromMap(Map<String, dynamic>.from(v));
+              if (_isAllowedCustomGroup(grp)) {
+                final existing = _groupsCache[grp.id];
+                _groupsCache[grp.id] = existing != null
+                    ? _mergeGroupStates(existing, grp)
+                    : grp;
+                if (!_groupLastReadUtc.containsKey(grp.id) &&
+                    grp.unreadCount == 0) {
+                  _groupLastReadUtc[grp.id] = grp.lastMessageTime.toUtc();
+                  seededBaseline = true;
+                }
+              }
             }
+          });
+        }
+      }
+      if (!_groupReadBaselineMigrated) {
+        final nowUtc = DateTime.now().toUtc();
+        for (final grp in _groupsCache.values) {
+          final prev = _groupLastReadUtc[grp.id];
+          final targetUtc = grp.lastMessageTime.toUtc().isAfter(nowUtc)
+              ? grp.lastMessageTime.toUtc()
+              : nowUtc;
+          if (prev == null || targetUtc.isAfter(prev)) {
+            _groupLastReadUtc[grp.id] = targetUtc;
           }
-        });
+        }
+        _groupReadBaselineMigrated = true;
+        seededBaseline = true;
+      }
+      _groupReadStateLoaded = true;
+      if (seededBaseline) {
+        unawaited(_saveGroupReadStateToPrefs());
       }
     } catch (e) {
       debugPrint('[DmGroupChatService] _loadGroupsRegistryFromPrefs note: $e');
@@ -1368,6 +1470,9 @@ class DmGroupChatService {
     } catch (_) {}
 
     // 2. Inspect recent `direct_messages` rows for custom group sync payloads and latest group messages
+    final Map<String, Set<String>> unreadMessageKeysByGroup = {};
+    final Map<String, DateTime> latestMySentUtcByGroup = {};
+    final List<Map<String, dynamic>> fetchedGroupRows = [];
     try {
       final queryUuids = myAliases
           .where((a) => TeamService.isValidUuid(a))
@@ -1393,8 +1498,10 @@ class DmGroupChatService {
 
         for (final r in (rows as List).reversed) {
           if (r is! Map) continue;
-          final msg = ChatMessage.fromMap(Map<String, dynamic>.from(r));
+          final rowMap = Map<String, dynamic>.from(r);
+          final msg = ChatMessage.fromMap(rowMap);
           if (!msg.isGroupMessage) continue;
+          fetchedGroupRows.add(rowMap);
 
           if (msg.groupSyncPayload != null &&
               msg.groupSyncPayload!.isNotEmpty) {
@@ -1425,6 +1532,17 @@ class DmGroupChatService {
               !gId.startsWith('team_') &&
               !_deletedGroupIds.contains(gId) &&
               !msg.isSilentGroupSync) {
+            final sLower = msg.senderId.trim().toLowerCase();
+            final isSentByMe =
+                myAliases.any((a) => a.toLowerCase() == sLower);
+            if (isSentByMe) {
+              final msgUtc = msg.createdAt.toUtc();
+              final prevMyUtc = latestMySentUtcByGroup[gId];
+              if (prevMyUtc == null || msgUtc.isAfter(prevMyUtc)) {
+                latestMySentUtcByGroup[gId] = msgUtc;
+              }
+            }
+
             final existingGrp = _groupsCache[gId];
             if (existingGrp != null &&
                 _isAllowedCustomGroup(existingGrp) &&
@@ -1448,7 +1566,33 @@ class DmGroupChatService {
       debugPrint('[DmGroupChatService] Group messages sync note: $e');
     }
 
+    for (final rowMap in fetchedGroupRows) {
+      final msg = ChatMessage.fromMap(rowMap);
+      final gId = (msg.groupId ?? '').trim();
+      if (gId.isEmpty) continue;
+      if (isGroupMessageUnreadForUser(
+        msg,
+        userId: effectiveUid,
+        myAliases: myAliases,
+        latestMySentInGroupUtc: latestMySentUtcByGroup[gId],
+      )) {
+        unreadMessageKeysByGroup
+            .putIfAbsent(gId, () => <String>{})
+            .add(_groupMsgDedupeKey(msg));
+      }
+    }
+
     _groupsCache.removeWhere((k, g) => !_isAllowedCustomGroup(g));
+    for (final entry in _groupsCache.entries.toList()) {
+      final grp = entry.value;
+      final isMember = grp.isUserMember(effectiveUid, myAliases);
+      final unreadForGrp = isMember
+          ? (unreadMessageKeysByGroup[grp.id]?.length ?? 0)
+          : 0;
+      if (grp.unreadCount != unreadForGrp) {
+        _groupsCache[entry.key] = grp.copyWith(unreadCount: unreadForGrp);
+      }
+    }
 
     final customGroups = _groupsCache.values
         .where((g) =>
@@ -1470,6 +1614,210 @@ class DmGroupChatService {
     await _saveGroupsRegistryToPrefs();
     _lastFetchAllGroupsUtc = DateTime.now().toUtc();
     return hydratedGroups;
+  }
+
+  bool isGroupMessageUnreadForUser(
+    ChatMessage msg, {
+    required String userId,
+    required Set<String> myAliases,
+    DateTime? latestMySentInGroupUtc,
+  }) {
+    if (msg.isSilentGroupSync || !msg.isGroupMessage) return false;
+    final gId = (msg.groupId ?? '').trim();
+    if (gId.isEmpty || gId.startsWith('team_') || _deletedGroupIds.contains(gId)) {
+      return false;
+    }
+
+    DmGroupChat? group = _groupsCache[gId];
+    if (group == null &&
+        msg.groupSyncPayload != null &&
+        msg.groupSyncPayload!.isNotEmpty) {
+      try {
+        if (msg.groupSyncPayload!['is_deleted'] == true) return false;
+        final parsedGrp = DmGroupChat.fromMap(msg.groupSyncPayload!);
+        if (_isAllowedCustomGroup(parsedGrp)) {
+          _groupsCache[parsedGrp.id] = parsedGrp;
+          group = parsedGrp;
+        }
+      } catch (_) {}
+    }
+    if (group == null ||
+        !_isAllowedCustomGroup(group) ||
+        !group.isUserMember(userId, myAliases)) {
+      return false;
+    }
+
+    final senderLower = msg.senderId.trim().toLowerCase();
+    if (senderLower.isEmpty ||
+        myAliases.any((a) => a.toLowerCase() == senderLower)) {
+      return false;
+    }
+
+    final receiverLower = msg.receiverId.trim().toLowerCase();
+    final isReceiverMeOrGroup = receiverLower == group.groupUuid.toLowerCase() ||
+        myAliases.any((a) => a.toLowerCase() == receiverLower);
+    if (!isReceiverMeOrGroup) return false;
+
+    if (msg.isSeen) return false;
+
+    final dedupeKey = _groupMsgDedupeKey(msg);
+    if (_readGroupMessageKeys[gId]?.contains(dedupeKey) == true) {
+      return false;
+    }
+
+    final msgUtc = msg.createdAt.toUtc();
+    final lastReadUtc = _groupLastReadUtc[gId];
+    if (lastReadUtc != null &&
+        !msgUtc.isAfter(lastReadUtc.add(const Duration(seconds: 1)))) {
+      return false;
+    }
+    if (latestMySentInGroupUtc != null &&
+        !msgUtc.isAfter(
+            latestMySentInGroupUtc.add(const Duration(seconds: 1)))) {
+      return false;
+    }
+    return true;
+  }
+
+  int getTotalUnreadGroupMessagesCountSync([
+    String? userId,
+    Set<String>? myAliases,
+  ]) {
+    int total = 0;
+    for (final g in _groupsCache.values) {
+      if (!_isAllowedCustomGroup(g)) continue;
+      if (userId != null &&
+          userId.trim().isNotEmpty &&
+          !g.isUserMember(userId, myAliases)) {
+        continue;
+      }
+      if (g.unreadCount > 0) {
+        total += g.unreadCount;
+      }
+    }
+    return total;
+  }
+
+  void syncGroupUnreadCountsFromMap(
+    Map<String, Set<String>> unreadMessageKeysByGroup, {
+    required String activeMemberUid,
+    required Set<String> myAliases,
+  }) {
+    bool changed = false;
+    for (final entry in _groupsCache.entries.toList()) {
+      final grp = entry.value;
+      if (!_isAllowedCustomGroup(grp)) continue;
+      final isMember = grp.isUserMember(activeMemberUid, myAliases);
+      final nextUnread = isMember
+          ? (unreadMessageKeysByGroup[grp.id]?.length ?? 0)
+          : 0;
+      if (grp.unreadCount != nextUnread) {
+        _groupsCache[entry.key] = grp.copyWith(unreadCount: nextUnread);
+        changed = true;
+      }
+    }
+    if (changed) {
+      unawaited(_saveGroupsRegistryToPrefs());
+      _notifyGroupChanged();
+    }
+  }
+
+  Future<void> markGroupAsRead({
+    required String groupId,
+    required String currentUserId,
+  }) async {
+    final cleanGroupId = groupId.trim();
+    if (cleanGroupId.isEmpty) return;
+
+    final nowUtc = DateTime.now().toUtc();
+    _groupLastReadUtc[cleanGroupId] = nowUtc;
+
+    final cachedMsgs = getCachedGroupMessages(cleanGroupId);
+    final keySet = _readGroupMessageKeys.putIfAbsent(
+      cleanGroupId,
+      () => <String>{},
+    );
+    for (final m in cachedMsgs) {
+      keySet.add(_groupMsgDedupeKey(m));
+    }
+
+    final existingGroup = _groupsCache[cleanGroupId];
+    if (existingGroup != null) {
+      final prevUnread = existingGroup.unreadCount;
+      if (prevUnread > 0) {
+        _groupsCache[cleanGroupId] = existingGroup.copyWith(unreadCount: 0);
+        final currentGlobal = DirectMessageService.unreadCountNotifier.value;
+        final nextGlobal =
+            (currentGlobal - prevUnread) < 0 ? 0 : (currentGlobal - prevUnread);
+        if (DirectMessageService.unreadCountNotifier.value != nextGlobal) {
+          DirectMessageService.unreadCountNotifier.value = nextGlobal;
+        }
+      }
+    }
+
+    unawaited(_saveGroupsRegistryToPrefs());
+    _notifyGroupChanged();
+
+    try {
+      final myAliases = await _dmService.getUserAliases(currentUserId);
+      final myCanonical = await _dmService.resolveToTableId(currentUserId);
+      if (myCanonical.isNotEmpty) {
+        myAliases.add(myCanonical);
+        myAliases.add(myCanonical.toLowerCase());
+      }
+      final receiverUuids = myAliases
+          .where((a) => TeamService.isValidUuid(a))
+          .map((a) => a.toLowerCase())
+          .toSet();
+      if (existingGroup != null) {
+        receiverUuids.add(existingGroup.groupUuid.toLowerCase());
+      }
+
+      if (receiverUuids.isNotEmpty) {
+        final orParts = receiverUuids.map((u) => 'receiver_id.eq.$u').join(',');
+        final unreadIdsToMark = <String>[];
+        try {
+          final rows = await _client
+              .from('direct_messages')
+              .select()
+              .or(orParts)
+              .eq('is_read', false)
+              .limit(120);
+          for (final r in (rows as List)) {
+            if (r is! Map) continue;
+            final map = Map<String, dynamic>.from(r);
+            final parsed = ChatMessage.fromMap(map);
+            final rowId = (map['id'] ?? '').toString().trim();
+            if (rowId.isEmpty) continue;
+            if (parsed.isSilentGroupSync ||
+                (parsed.groupId ?? '').trim() == cleanGroupId ||
+                (existingGroup != null &&
+                    parsed.receiverId.trim().toLowerCase() ==
+                        existingGroup.groupUuid.toLowerCase())) {
+              unreadIdsToMark.add(rowId);
+              keySet.add(_groupMsgDedupeKey(parsed));
+            }
+          }
+        } catch (_) {}
+
+        if (unreadIdsToMark.isNotEmpty) {
+          for (final tableName in [
+            'direct_messages',
+            if (_hasLegacyMessagesTable == true) 'messages',
+          ]) {
+            try {
+              await _client
+                  .from(tableName)
+                  .update({'is_read': true})
+                  .inFilter('id', unreadIdsToMark);
+            } catch (_) {}
+          }
+        }
+      }
+      await _dmService.refreshUnreadCount(currentUserId, true);
+    } catch (e) {
+      debugPrint('[DmGroupChatService] markGroupAsRead note: $e');
+    }
   }
 
   /// Queries `public.users` by member IDs (and UUID forms) and updates each group
