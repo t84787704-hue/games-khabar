@@ -2205,6 +2205,38 @@ class TeamService {
     } catch (_) {}
   }
 
+  static Future<bool> _isTournamentWinnerAlreadyAwarded(
+    String tournamentId,
+    String teamUuid,
+  ) async {
+    await _loadAwardedTournamentWinnersIfNeeded();
+    await SupabaseService.ensurePersistentClaimStateLoaded();
+    final String cleanTId =
+        SupabaseService.extractTournamentIdFromKey(tournamentId).toLowerCase();
+    final String cleanTeam = teamUuid.trim().toLowerCase();
+    if (cleanTId.isEmpty) return false;
+    if (_awardedTournamentWinnerKeys.contains(cleanTId) ||
+        (cleanTeam.isNotEmpty &&
+            _awardedTournamentWinnerKeys.contains('$cleanTId|$cleanTeam'))) {
+      return true;
+    }
+    final String targetBaseWk = 'tourn_$cleanTId';
+    for (final c in SupabaseService.cachedRewardClaims) {
+      final String cWk = (c['week_key'] ?? '').toString().trim();
+      if (!cWk.toLowerCase().startsWith('tourn_')) continue;
+      if (cWk.toLowerCase().startsWith('tourn_proof_') ||
+          (c['player_uid'] ?? '').toString().trim().toUpperCase() ==
+              'WIN_PROOF') {
+        continue;
+      }
+      final String cBase = normalizeBaseTournamentWeekKey(cWk).toLowerCase();
+      if (cBase == targetBaseWk) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static Future<void> _markTournamentWinnerAwarded(
     String tournamentId,
     String teamUuid,
