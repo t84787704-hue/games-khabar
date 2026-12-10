@@ -127,7 +127,11 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     }
     final String pUid =
         (claim['player_uid'] ?? '').toString().trim().toUpperCase();
-    if (pUid.isEmpty || pUid == 'UNCLAIMED' || pUid == 'WIN_PROOF') {
+    if (pUid.isEmpty ||
+        pUid == 'UNCLAIMED' ||
+        pUid == 'WIN_PROOF' ||
+        pUid == 'DELETED' ||
+        pUid == 'DELETED_BY_ADMIN') {
       return false;
     }
     final String status = _normalizeClaimStatus(
@@ -753,6 +757,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
       setState(() => _isLoading = true);
     }
     try {
+      await SupabaseService.ensurePersistentClaimStateLoaded();
       final List<Map<String, dynamic>> rawRows = [];
       try {
         final res = await _client

@@ -3536,9 +3536,17 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         final List<Map<String, dynamic>> myClaimedRewards = [];
         final List<Map<String, dynamic>> myUnclaimedRewards = [];
         final Set<String> redeemedBaseWeekKeys = <String>{};
+        final Set<String> seenUnclaimedBaseKeys = <String>{};
 
         for (final c in allClaims) {
           if (TeamService.isWinProofSubmissionRow(c)) {
+            continue;
+          }
+          final String cWeek = (c['week_key'] ?? '').toString().trim();
+          final String baseW = TeamService.normalizeBaseTournamentWeekKey(cWeek);
+          if (SupabaseService.isRewardClaimDeletedInSession(c)) {
+            if (baseW.isNotEmpty) redeemedBaseWeekKeys.add(baseW.toLowerCase());
+            if (cWeek.isNotEmpty) redeemedBaseWeekKeys.add(cWeek.toLowerCase());
             continue;
           }
           final String cUid = (c['user_id'] ?? '').toString().trim();
@@ -3548,17 +3556,25 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                   SupabaseService.toUuid(cUid).toLowerCase() ==
                       cleanUuidLower);
           if (!isMine) continue;
-          final String cWeek = (c['week_key'] ?? '').toString().trim();
-          final String baseW = TeamService.normalizeBaseTournamentWeekKey(cWeek);
+          final String status =
+              (c['status'] ?? '').toString().trim().toLowerCase();
+          if (status == 'rejected' || status == 'deleted') {
+            if (baseW.isNotEmpty) redeemedBaseWeekKeys.add(baseW.toLowerCase());
+            if (cWeek.isNotEmpty) redeemedBaseWeekKeys.add(cWeek.toLowerCase());
+            continue;
+          }
           if (TeamService.isRedeemedOrSubmittedClaim(c)) {
             myClaimedRewards.add(c);
-            if (baseW.isNotEmpty) redeemedBaseWeekKeys.add(baseW);
-            if (cWeek.isNotEmpty) redeemedBaseWeekKeys.add(cWeek);
+            if (baseW.isNotEmpty) redeemedBaseWeekKeys.add(baseW.toLowerCase());
+            if (cWeek.isNotEmpty) redeemedBaseWeekKeys.add(cWeek.toLowerCase());
           }
         }
 
         for (final c in allClaims) {
           if (TeamService.isWinProofSubmissionRow(c)) {
+            continue;
+          }
+          if (SupabaseService.isRewardClaimDeletedInSession(c)) {
             continue;
           }
           final String cUid = (c['user_id'] ?? '').toString().trim();
@@ -3571,6 +3587,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           if (TeamService.isUnclaimedRewardClaim(c)) {
             final String cWeek = (c['week_key'] ?? '').toString().trim();
             final String baseW = TeamService.normalizeBaseTournamentWeekKey(cWeek);
+            final String baseLower = baseW.toLowerCase();
+            if (baseLower.contains('_w')) continue;
             final String resolvedNormGame =
                 TeamService.resolveClaimOrTournamentGame(
               c,
@@ -3585,8 +3603,10 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
               gameName: gName,
             );
             if (!locked &&
-                !redeemedBaseWeekKeys.contains(baseW) &&
-                !redeemedBaseWeekKeys.contains(cWeek)) {
+                !redeemedBaseWeekKeys.contains(baseLower) &&
+                !redeemedBaseWeekKeys.contains(cWeek.toLowerCase()) &&
+                !seenUnclaimedBaseKeys.contains(baseLower)) {
+              seenUnclaimedBaseKeys.add(baseLower);
               myUnclaimedRewards.add(c);
             }
           }
