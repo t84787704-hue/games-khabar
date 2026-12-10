@@ -555,14 +555,13 @@ class TeamService {
   }
 
   /// Resolves the canonical normalized game ('pubg' or 'free_fire') of a reward claim row
-  /// or tournament row by inspecting:
-  /// 1. Explicit tournament/game fields ('tournament_game', 'game_mode', 'game')
-  /// 2. The associated team's game via 'team_id' or 'team_name' in [userTeams], [team], or TeamService cache
-  ///    (ensuring e.g. team "mtk" playing PUBG Mobile always resolves to 'pubg' even if an older claim row
-  ///    was previously defaulted to 'free_fire')
-  /// 3. Explicit UC currency keyword in 'reward_label'
-  /// 4. 'game_name' column
-  /// 5. Explicit Diamonds keyword in 'reward_label', or 'title' / 'admin_note'
+  /// or tournament row by inspecting the row's own tournament/game/currency fields FIRST
+  /// before falling back to the user's team game:
+  /// 1. Explicit tournament game columns ('tournament_game', 'game_mode', 'game')
+  /// 2. Explicit currency in 'reward_label' ('UC' -> 'pubg', 'Diamonds' -> 'free_fire')
+  /// 3. Explicit game keywords in 'title', 'tournament_title', 'reward_label', 'admin_note'
+  /// 4. Explicit 'game_name' column on the row
+  /// 5. Fallback to the associated team's game via 'team_id' or 'team_name', or [fallback]
   static String resolveClaimOrTournamentGame(
     Map<String, dynamic>? row, {
     TeamModel? team,
@@ -570,11 +569,13 @@ class TeamService {
     String fallback = '',
   }) {
     if (row == null) {
+      final fbNorm = normalizeGame(fallback, allowEmpty: true);
+      if (fbNorm.isNotEmpty) return fbNorm;
       if (team != null) {
         final tg = normalizeGame(team.game, allowEmpty: true);
         if (tg.isNotEmpty) return tg;
       }
-      return normalizeGame(fallback, allowEmpty: true);
+      return '';
     }
 
     // 1. Explicit tournament game columns
@@ -586,7 +587,42 @@ class TeamService {
       }
     }
 
-    // 2. Match against known team by team_id or team_name (authoritative for team wins)
+    // 2. Check if title / tournament_title / admin_note / reward_label explicitly names PUBG/BGMI
+    final String rewardLabelLower =
+        (row['reward_label'] ?? '').toString().trim().toLowerCase();
+    for (final key in const ['title', 'tournament_title', 'reward_label', 'admin_note']) {
+      final text = (row[key] ?? '').toString().trim();
+      if (text.isNotEmpty) {
+        final norm = normalizeGame(text, allowEmpty: true);
+        if (norm == 'pubg') return 'pubg';
+      }
+    }
+
+    // 3. Check if reward_label explicitly names UC or Diamonds currency
+    if (RegExp(r'\buc\b').hasMatch(rewardLabelLower)) {
+      return 'pubg';
+    }
+
+    // 4. Check explicit game_name field on the claim/tournament row
+    final String rawGameName = (row['game_name'] ?? '').toString().trim();
+    if (rawGameName.isNotEmpty) {
+      final norm = normalizeGame(rawGameName, allowEmpty: true);
+      if (norm.isNotEmpty) return norm;
+    }
+
+    // 5. Check reward_label for Diamonds, or title / admin_note for Free Fire
+    if (rewardLabelLower.contains('diamond')) {
+      return 'free_fire';
+    }
+    for (final key in const ['title', 'tournament_title', 'reward_label', 'admin_note']) {
+      final text = (row[key] ?? '').toString().trim();
+      if (text.isNotEmpty) {
+        final norm = normalizeGame(text, allowEmpty: true);
+        if (norm.isNotEmpty) return norm;
+      }
+    }
+
+    // 6. Fallback: match against known team by team_id or team_name when the row has no game fields
     final String rawTid = (row['team_id'] ?? row['winner_team_id'] ?? '').toString().trim();
     final String rawTidLower = rawTid.toLowerCase();
     final String rawTidUuid =
@@ -629,36 +665,13 @@ class TeamService {
       }
     }
 
-    // 3. Check if reward_label explicitly names UC
-    final String rewardLabelLower = (row['reward_label'] ?? '').toString().trim().toLowerCase();
-    if (RegExp(r'\buc\b').hasMatch(rewardLabelLower)) {
-      return 'pubg';
-    }
-
-    // 4. Check game_name field
-    final String rawGameName = (row['game_name'] ?? '').toString().trim();
-    if (rawGameName.isNotEmpty) {
-      final norm = normalizeGame(rawGameName, allowEmpty: true);
-      if (norm.isNotEmpty) return norm;
-    }
-
-    // 5. Check reward_label for Diamonds, or title / admin_note for game name
-    if (rewardLabelLower.contains('diamond')) {
-      return 'free_fire';
-    }
-    for (final key in const ['title', 'tournament_title', 'admin_note']) {
-      final text = (row[key] ?? '').toString().trim();
-      if (text.isNotEmpty) {
-        final norm = normalizeGame(text, allowEmpty: true);
-        if (norm.isNotEmpty) return norm;
-      }
-    }
-
+    final fbNorm = normalizeGame(fallback, allowEmpty: true);
+    if (fbNorm.isNotEmpty) return fbNorm;
     if (team != null) {
       final tg = normalizeGame(team.game, allowEmpty: true);
       if (tg.isNotEmpty) return tg;
     }
-    return normalizeGame(fallback, allowEmpty: true);
+    return '';
   }
 
   /// Privacy & Data Minimization (Play Policy):
@@ -2320,22 +2333,30 @@ class TeamService {
           (teamRow?['leader_id'] ?? teamRow?['leaderId'] ?? cachedTeam?.leaderId ?? '').toString();
       final String teamRawGame =
           (teamRow?['game'] ?? cachedTeam?.game ?? '').toString().trim();
-      final String tournRawGame = (gameName ??
-              tournRow?['game'] ??
-              tournRow?['game_mode'] ??
-              tournRow?['game_name'] ??
-              tournRow?['tournament_game'] ??
-              tournamentTitle)
-          .toString()
-          .trim();
-      // Resolve authoritative game: if the winning team is PUBG or the tournament is PUBG, resolve to 'PUBG Mobile'
+      String tournNorm = '';
+      for (final candidate in [
+        tournRow?['game'],
+        tournRow?['game_mode'],
+        tournRow?['game_name'],
+        tournRow?['tournament_game'],
+        tournRow?['title'],
+        tournamentTitle,
+        gameName,
+      ]) {
+        final norm = normalizeGame((candidate ?? '').toString(), allowEmpty: true);
+        if (norm == 'pubg') {
+          tournNorm = 'pubg';
+          break;
+        }
+        if (tournNorm.isEmpty && norm.isNotEmpty) {
+          tournNorm = norm;
+        }
+      }
+      // Resolve authoritative game: the tournament's own game ALWAYS takes priority over the team's default game
       final String teamNorm = normalizeGame(teamRawGame, allowEmpty: true);
-      final String tournNorm = normalizeGame(tournRawGame, allowEmpty: true);
-      final String resolvedNormGame = (teamNorm == 'pubg' || tournNorm == 'pubg')
-          ? 'pubg'
-          : (teamNorm.isNotEmpty
-              ? teamNorm
-              : (tournNorm.isNotEmpty ? tournNorm : 'free_fire'));
+      final String resolvedNormGame = tournNorm.isNotEmpty
+          ? tournNorm
+          : (teamNorm.isNotEmpty ? teamNorm : 'free_fire');
       final String game =
           resolvedNormGame == 'pubg' ? 'PUBG Mobile' : 'Free Fire';
       final avatar = (teamRow?['logo_url'] ?? teamRow?['avatar'] ?? '').toString();
@@ -2780,20 +2801,26 @@ class TeamService {
             final t = teamTournaments[i];
             final tId = (t['id'] ?? '').toString().trim();
             final tTitle = (t['title'] ?? 'Championship Tournament').toString();
-            final String tournGameRaw = (t['game'] ??
-                    t['game_mode'] ??
-                    t['game_name'] ??
-                    t['tournament_game'] ??
-                    tTitle)
-                .toString()
-                .trim();
-            final String tournNorm = normalizeGame(tournGameRaw, allowEmpty: true);
-            final String resolvedTournGame =
-                (teamNorm == 'pubg' || tournNorm == 'pubg')
-                    ? 'PUBG Mobile'
-                    : (teamNorm.isNotEmpty
-                        ? displayGameLabel(teamNorm)
-                        : (tournNorm.isNotEmpty ? displayGameLabel(tournNorm) : 'Free Fire'));
+            String tournNorm = '';
+            for (final candidate in [
+              t['game'],
+              t['game_mode'],
+              t['game_name'],
+              t['tournament_game'],
+              tTitle,
+            ]) {
+              final norm = normalizeGame((candidate ?? '').toString(), allowEmpty: true);
+              if (norm == 'pubg') {
+                tournNorm = 'pubg';
+                break;
+              }
+              if (tournNorm.isEmpty && norm.isNotEmpty) {
+                tournNorm = norm;
+              }
+            }
+            final String resolvedTournGame = tournNorm.isNotEmpty
+                ? displayGameLabel(tournNorm)
+                : (teamNorm.isNotEmpty ? displayGameLabel(teamNorm) : 'Free Fire');
 
             if (tId.isEmpty) continue;
             await _markTournamentWinnerAwarded(tId, teamUuid);

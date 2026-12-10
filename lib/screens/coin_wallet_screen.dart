@@ -2365,13 +2365,29 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       return;
     }
 
-    // 2. Find user's team strictly matching this game
+    // 2. Find user's team matching this game (or fallback to user's team if an unclaimed claim exists for this game)
     final String requestedNormGame = TeamService.normalizeGame(gameName);
     TeamModel? matchingTeam;
     for (final t in activeTeams) {
       if (TeamService.isSameNormalizedGame(t.game, requestedNormGame)) {
         matchingTeam = t;
         break;
+      }
+    }
+    if (matchingTeam == null && activeTeams.isNotEmpty) {
+      final String cleanUid = _userId.trim().toLowerCase();
+      final bool hasClaimInRequestedGame = SupabaseService.cachedRewardClaims.any((c) {
+        if (TeamService.isWinProofSubmissionRow(c)) return false;
+        final String cUid = (c['user_id'] ?? '').toString().trim().toLowerCase();
+        if (cUid != cleanUid) return false;
+        final String cNorm = TeamService.resolveClaimOrTournamentGame(
+          c,
+          userTeams: activeTeams,
+        );
+        return cNorm == requestedNormGame;
+      });
+      if (hasClaimInRequestedGame) {
+        matchingTeam = activeTeams.first.copyWith(game: gameName);
       }
     }
     if (matchingTeam == null) {
@@ -7369,21 +7385,25 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               }
             }
 
-            // 3. Also discover tournament wins from teammates' `tourn_` rows for the user's team (`effectiveTeam`)
+            // 3. Also discover tournament wins from teammates' `tourn_` rows for any of the user's teams
+            // (even if the team's default `t.game` in `public.teams` was 'Free Fire' when winning a PUBG tournament)
             String? unclaimedTeamTournBaseKey;
-            if (effectiveTeam != null && matchesTeamGame) {
-              final String effTeamIdLower = effectiveTeam.id.trim().toLowerCase();
+            TeamModel? matchedTeamFromTourn = effectiveTeam;
+            final List<TeamModel> candidateTeamsForTourn =
+                effectiveTeam != null ? <TeamModel>[effectiveTeam] : activeTeams;
+            for (final candTeam in candidateTeamsForTourn) {
+              final String effTeamIdLower = candTeam.id.trim().toLowerCase();
               final String effTeamUuidLower =
-                  SupabaseService.toUuid(effectiveTeam.id).toLowerCase();
+                  SupabaseService.toUuid(candTeam.id).toLowerCase();
               final String effTeamNameLower =
-                  effectiveTeam.name.trim().toLowerCase();
+                  candTeam.name.trim().toLowerCase();
               for (final c in allClaims) {
                 if (TeamService.isWinProofSubmissionRow(c)) continue;
                 final String cWeek = (c['week_key'] ?? '').toString().trim();
                 if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
                 final String cNormGame = TeamService.resolveClaimOrTournamentGame(
                   c,
-                  team: effectiveTeam,
+                  team: candTeam,
                   userTeams: activeTeams,
                 );
                 if (cNormGame != targetNormGame) continue;
@@ -7404,6 +7424,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                         (cTeamName == effTeamNameLower ||
                             cTeamName.startsWith('$effTeamNameLower [')));
                 if (!sameTeam) continue;
+                matchedTeamFromTourn ??= candTeam.copyWith(game: targetGame);
                 final String baseW =
                     TeamService.normalizeBaseTournamentWeekKey(cWeek);
                 if (baseW.contains('_w') && userReachedWinQuota) {
@@ -7438,12 +7459,32 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               }
             }
 
-            TeamModel? resolvedTeam = effectiveTeam;
+            TeamModel? resolvedTeam = effectiveTeam ?? matchedTeamFromTourn;
             if (resolvedTeam == null && (unclaimedTourn != null || submittedTourn != null)) {
               final Map<String, dynamic> refClaim = (unclaimedTourn ?? submittedTourn)!;
-              final String cTeamId = (refClaim['team_id'] ?? 'tourn_team').toString().trim();
-              final String cTeamName = (refClaim['team_name'] ?? 'Winning Team').toString().trim();
-              resolvedTeam = TeamModel(
+              final String cTeamId = (refClaim['team_id'] ?? '').toString().trim();
+              final String cTeamIdLower = cTeamId.toLowerCase();
+              final String cTeamUuidLower =
+                  cTeamId.isNotEmpty ? SupabaseService.toUuid(cTeamId).toLowerCase() : '';
+              final String cTeamName = (refClaim['team_name'] ?? '').toString().trim();
+              final String cTeamNameLower = cTeamName.toLowerCase();
+              for (final t in activeTeams) {
+                final String tIdLower = t.id.trim().toLowerCase();
+                final String tUuidLower = SupabaseService.toUuid(t.id).toLowerCase();
+                final String tNameLower = t.name.trim().toLowerCase();
+                if ((cTeamIdLower.isNotEmpty &&
+                        (cTeamIdLower == tIdLower || cTeamUuidLower == tUuidLower)) ||
+                    (tNameLower.isNotEmpty &&
+                        (cTeamNameLower == tNameLower ||
+                            cTeamNameLower.startsWith('$tNameLower [')))) {
+                  resolvedTeam = t.copyWith(game: targetGame);
+                  break;
+                }
+              }
+              if (resolvedTeam == null && activeTeams.length == 1) {
+                resolvedTeam = activeTeams.first.copyWith(game: targetGame);
+              }
+              resolvedTeam ??= TeamModel(
                 id: cTeamId.isNotEmpty ? cTeamId : 'tourn_team',
                 name: cTeamName.isNotEmpty ? cTeamName : 'Winning Team',
                 tag: cTeamName.length >= 3
@@ -7459,29 +7500,103 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               );
             }
 
-            final bool effectiveMatchesGame =
-                matchesTeamGame || unclaimedTourn != null || submittedTourn != null;
-            final int gWins =
+            final int resolvedMemberCount =
+                (resolvedTeam?.memberCount ?? memberCount).clamp(1, TeamModel.maxMembers);
+            final int resolvedEqualPkrShare =
+                TeamService.getEqualPkrShare(resolvedMemberCount);
+            final String resolvedShareLabel =
+                CoinWalletScreen.getConsistentRewardLabelForShare(
+              targetGame,
+              resolvedEqualPkrShare,
+            );
+
+            // Count distinct tournament wins for this user/team that belong to OTHER games
+            // so a PUBG tournament win never inflates synthetic `_w` win slots on the Free Fire tab!
+            final Set<String> otherGameTournBases = <String>{};
+            final String resTeamIdLower = (resolvedTeam?.id ?? '').trim().toLowerCase();
+            final String resTeamUuidLower = resTeamIdLower.isNotEmpty
+                ? SupabaseService.toUuid(resTeamIdLower).toLowerCase()
+                : '';
+            final String resTeamNameLower =
+                (resolvedTeam?.name ?? '').trim().toLowerCase();
+            for (final c in allClaims) {
+              if (TeamService.isWinProofSubmissionRow(c)) continue;
+              final String cWeek = (c['week_key'] ?? '').toString().trim();
+              if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+              final String cStatus =
+                  (c['status'] ?? '').toString().trim().toLowerCase();
+              if (cStatus == 'rejected') continue;
+              final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+                c,
+                team: resolvedTeam,
+                userTeams: activeTeams,
+              );
+              if (cNormGame.isEmpty || cNormGame == targetNormGame) continue;
+              final String cUid = (c['user_id'] ?? '').toString().trim();
+              final bool userMatches = cUid == cleanUid ||
+                  cUid.toLowerCase() == cleanUidLower ||
+                  (cleanUuidLower.isNotEmpty &&
+                      cUid.isNotEmpty &&
+                      SupabaseService.toUuid(cUid).toLowerCase() ==
+                          cleanUuidLower);
+              final String cTeamId =
+                  (c['team_id'] ?? '').toString().trim().toLowerCase();
+              final String cTeamUuid = cTeamId.isNotEmpty
+                  ? SupabaseService.toUuid(cTeamId).toLowerCase()
+                  : '';
+              final String cTeamName =
+                  (c['team_name'] ?? '').toString().trim().toLowerCase();
+              final bool sameTeam = resTeamIdLower.isNotEmpty &&
+                  ((cTeamId.isNotEmpty &&
+                          (cTeamId == resTeamIdLower ||
+                              cTeamUuid == resTeamUuidLower)) ||
+                      (resTeamNameLower.isNotEmpty &&
+                          (cTeamName == resTeamNameLower ||
+                              cTeamName.startsWith('$resTeamNameLower ['))));
+              if (!userMatches && !sameTeam) continue;
+              final String baseW =
+                  TeamService.normalizeBaseTournamentWeekKey(cWeek).toLowerCase();
+              if (baseW.isNotEmpty && !baseW.contains('_w')) {
+                otherGameTournBases.add(baseW);
+              }
+            }
+
+            final bool effectiveMatchesGame = matchesTeamGame ||
+                unclaimedTourn != null ||
+                submittedTourn != null ||
+                unclaimedTournList.isNotEmpty;
+            final int rawTeamWins =
                 effectiveMatchesGame ? (resolvedTeam?.wins ?? 1) : 0;
-            final int gPts = effectiveMatchesGame
+            final int rawTeamPts = effectiveMatchesGame
                 ? ((resolvedTeam?.points ?? 0) > 0
                     ? resolvedTeam!.points
-                    : gWins * 25)
+                    : rawTeamWins * 25)
                 : 0;
+            final int rawWinQuota = rawTeamWins > 0
+                ? rawTeamWins
+                : (rawTeamPts >= 25 ? (rawTeamPts ~/ 25).clamp(1, 99) : 0);
+            final int gWins =
+                (rawWinQuota - otherGameTournBases.length).clamp(0, 99);
+            final int gPts = gWins * 25;
             final int effectiveWinQuota = gWins > 0
                 ? gWins
-                : (gPts >= 25 ? (gPts ~/ 25).clamp(1, 99) : 1);
+                : ((unclaimedTournList.isNotEmpty ||
+                        unclaimedTourn != null ||
+                        submittedTourn != null)
+                    ? 1
+                    : 0);
             final String defaultTournWk =
-                (resolvedTeam != null && effectiveMatchesGame)
+                (resolvedTeam != null && effectiveMatchesGame && effectiveWinQuota > 0)
                     ? 'tourn_${SupabaseService.toUuid(resolvedTeam.id)}_w$effectiveWinQuota'
                     : 'tourn_win';
 
-            // If the team has multiple tournament wins (e.g. 2, 3, 4 wins) and some win slots
+            // If the team has multiple tournament wins in THIS game and some win slots
             // don't have explicit `unclaimed` DB rows yet, add synthetic unclaimed slots up to `effectiveWinQuota`
             // so the user always sees their exact remaining unclaimed win count (`1`, `2`, `3`, `4`...).
             if (resolvedTeam != null &&
                 effectiveMatchesGame &&
                 (gWins > 0 || gPts >= 25) &&
+                effectiveWinQuota > 0 &&
                 (redeemedBaseKeys.length + unclaimedTournList.length) <
                     effectiveWinQuota) {
               for (int winIdx = 1; winIdx <= effectiveWinQuota; winIdx++) {
@@ -7515,8 +7630,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                     'team_name': resolvedTeam.name,
                     'game_name': normalizedKey,
                     'week_key': slotWk,
-                    'reward_label': shareLabel,
-                    'share_amount_pkr': equalPkrShare,
+                    'reward_label': resolvedShareLabel,
+                    'share_amount_pkr': resolvedEqualPkrShare,
                     'status': 'unclaimed',
                   });
                 }
@@ -7538,6 +7653,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             final bool hasUnredeemedTeamWinCount = resolvedTeam != null &&
                 effectiveMatchesGame &&
                 (gWins > 0 || gPts >= 25) &&
+                effectiveWinQuota > 0 &&
                 !hasAnyRedeemedOrLockedTourn &&
                 redeemedBaseKeys.length < effectiveWinQuota &&
                 !redeemedBaseKeys.contains(defaultTournWk.toLowerCase());
@@ -7613,14 +7729,14 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
                 ? (unclaimedTournList.isNotEmpty ? unclaimedTournList.length : 1)
                 : 0;
 
-            if (effectiveTeam != null &&
-                matchesTeamGame &&
-                (effectiveTeam.wins > 0 || unclaimedTeamTournBaseKey != null) &&
+            if (resolvedTeam != null &&
+                effectiveMatchesGame &&
+                (gWins > 0 || unclaimedTeamTournBaseKey != null) &&
                 unclaimedTourn == null &&
                 hasUnclaimedTournamentForMe) {
               unawaited(
                 _teamService.ensureTeamWinUnclaimedRewardForTeam(
-                  effectiveTeam,
+                  resolvedTeam,
                   tournamentId: unclaimedTeamTournBaseKey,
                 ),
               );
@@ -7629,8 +7745,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             return {
               'team': resolvedTeam,
               'matchesTeamGame': effectiveMatchesGame,
-              'shareLabel': shareLabel,
-              'equalPkrShare': equalPkrShare,
+              'shareLabel': resolvedShareLabel,
+              'equalPkrShare': resolvedEqualPkrShare,
               'isClaimed': isClaimed,
               'isDelivered': isDelivered,
               'canClaim': canClaim,
@@ -7783,8 +7899,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             (selectedTournState['unclaimedClaim'] ??
                     selectedTournState['submittedClaim'])
                 as Map<String, dynamic>?;
-        final int claimRowSharePkr =
-            (activeClaimRow?['share_amount_pkr'] as num?)?.toInt() ?? 0;
+        final int claimRowSharePkr = int.tryParse(
+                (activeClaimRow?['share_amount_pkr'] ??
+                        activeClaimRow?['share_pkr'] ??
+                        '')
+                    .toString()) ??
+            0;
         final int activeTournSharePkr = (claimRowSharePkr == 375 ||
                 claimRowSharePkr == 500 ||
                 claimRowSharePkr == 750 ||
