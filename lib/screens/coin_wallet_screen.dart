@@ -7165,19 +7165,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Upper Section: Weekly #1 Team Winner Rewards (Grouped cleanly by Game: Free Fire & PUBG Mobile)
-          _buildRedeemGameCurrencySection(
-            wallet,
-            activeTeams,
-            isLoadingTeams: isLoadingTeams,
-          ),
-          const SizedBox(height: 16),
-
-          // 2. Lower Section: Tournament Winner Rewards (Clearly separated below, grouped cleanly by Game: Free Fire & PUBG Mobile, with per-member share tier enablement)
+          // 1. Upper Section: Tournament Winner Rewards (Grouped cleanly by Game: Free Fire & PUBG Mobile, with per-member share tier enablement)
           _buildTournamentWinRewardsSectionCard(
             wallet: wallet,
             activeTeams: activeTeams,
             isDark: isDark,
+            isLoadingTeams: isLoadingTeams,
+          ),
+          const SizedBox(height: 16),
+
+          // 2. Lower Section: Weekly #1 Team Winner Rewards (Clearly separated below, grouped cleanly by Game: Free Fire & PUBG Mobile)
+          _buildRedeemGameCurrencySection(
+            wallet,
+            activeTeams,
             isLoadingTeams: isLoadingTeams,
           ),
           const SizedBox(height: 16),

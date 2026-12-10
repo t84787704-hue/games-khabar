@@ -1155,6 +1155,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       );
     }
 
+    if (_isRewardSentNotification(notif)) {
+      return const SizedBox.shrink();
+    }
+
     if (notif.type.contains('tournament') || tournamentId != null) {
       return _buildTournamentAction(notif);
     }

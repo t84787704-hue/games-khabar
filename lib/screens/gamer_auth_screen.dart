@@ -200,7 +200,7 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
 
     try {
       final bool signedInOrLaunched = await GamerAuthService().signInWithGoogle().timeout(
-        const Duration(seconds: 15),
+        const Duration(seconds: 90),
         onTimeout: () => throw TimeoutException('Sign in request timed out. Please check your internet connection.'),
       );
       if (!mounted) return;

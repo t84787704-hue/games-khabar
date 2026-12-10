@@ -448,14 +448,15 @@ class GamerAuthService {
   }
 
   /// Google Sign In:
-  /// 1. Tries Native Google Sign-In (via Google Play Services & idToken) using Google Cloud Console SHA-1 & webClientId.
+  /// 1. Uses pure Native Google Sign-In (via Google Play Services & idToken) with `supabase.auth.signInWithIdToken`.
   /// 2. If Native Sign-In is cancelled by user, returns false cleanly without error.
-  /// 3. If Native Sign-In fails or webClientId is absent, falls back to Supabase Web OAuth Flow.
-  /// 4. Protected with explicit timeouts so UI never hangs indefinitely.
+  /// 3. Never opens a duplicate browser OAuth account chooser after the user has already picked an account.
+  /// 4. Only falls back to OAuth browser flow if Native Google Sign-In is genuinely unavailable/unsupported on the device BEFORE account selection.
   Future<bool> signInWithGoogle({String? webClientId}) async {
     final effectiveWebClientId = (webClientId ?? SupabaseService.webClientId).trim();
+    bool userSelectedAccount = false;
 
-    // ─── STEP 1: ATTEMPT NATIVE GOOGLE SIGN-IN (Play Services) ───
+    // ─── STEP 1: NATIVE GOOGLE SIGN-IN (Play Services -> signInWithIdToken) ───
     try {
       debugPrint('[GamerAuthService] Starting Native Google Sign-In (webClientId: "$effectiveWebClientId")');
       final GoogleSignIn googleSignIn = GoogleSignIn(
@@ -463,14 +464,14 @@ class GamerAuthService {
         scopes: const ['email', 'profile'],
       );
 
-      // Sign out first to ensure account chooser dialog appears cleanly
+      // Sign out first to ensure the single native account chooser dialog appears cleanly
       try {
-        await googleSignIn.signOut().timeout(const Duration(seconds: 2));
+        await googleSignIn.signOut().timeout(const Duration(seconds: 3));
       } catch (_) {}
 
       final GoogleSignInAccount? googleUser = await googleSignIn.signIn().timeout(
-        const Duration(seconds: 15),
-        onTimeout: () => throw TimeoutException('Google Sign-In prompt timed out after 15 seconds'),
+        const Duration(seconds: 60),
+        onTimeout: () => throw TimeoutException('Google Sign-In prompt timed out. Please try again.'),
       );
 
       if (googleUser == null) {
@@ -478,59 +479,110 @@ class GamerAuthService {
         return false;
       }
 
-      final GoogleSignInAuthentication googleAuth = await googleUser.authentication.timeout(
-        const Duration(seconds: 8),
-        onTimeout: () => throw TimeoutException('Retrieving Google authentication tokens timed out'),
+      userSelectedAccount = true;
+
+      GoogleSignInAuthentication googleAuth = await googleUser.authentication.timeout(
+        const Duration(seconds: 12),
+        onTimeout: () => throw TimeoutException('Retrieving Google authentication tokens timed out.'),
       );
 
-      final String? idToken = googleAuth.idToken;
-      final String? accessToken = googleAuth.accessToken;
+      String? idToken = googleAuth.idToken;
+      String? accessToken = googleAuth.accessToken;
 
-      if (idToken != null && idToken.isNotEmpty) {
-        debugPrint('[GamerAuthService] Native Google Sign-In succeeded, authenticating with Supabase signInWithIdToken...');
-        await _supabase.auth.signInWithIdToken(
-          provider: OAuthProvider.google,
-          idToken: idToken,
-          accessToken: accessToken,
-        ).timeout(
-          const Duration(seconds: 10),
-          onTimeout: () => throw TimeoutException('Supabase token exchange timed out after 10 seconds'),
-        );
-
-        final user = _supabase.auth.currentUser;
-        if (user != null) {
-          authUserNotifier.value = user;
-          await refreshCurrentGamer().timeout(
-            const Duration(seconds: 5),
-            onTimeout: () => null,
+      // If idToken was null on first read, refresh authentication silently for the chosen account
+      if (idToken == null || idToken.isEmpty) {
+        try {
+          await googleUser.clearAuthCache();
+          googleAuth = await googleUser.authentication.timeout(
+            const Duration(seconds: 10),
           );
-        }
-
-        debugPrint('[GamerAuthService] Supabase signInWithIdToken successfully completed!');
-        return true;
-      } else {
-        debugPrint('[GamerAuthService] idToken is null (serverClientId / Web Client ID missing or misconfigured). Falling back to OAuth...');
+          idToken = googleAuth.idToken;
+          accessToken = googleAuth.accessToken;
+        } catch (_) {}
       }
+
+      if (idToken == null || idToken.isEmpty) {
+        throw AuthException(
+          'Unable to retrieve Google ID token for native sign-in. Please verify Web Client ID configuration.',
+        );
+      }
+
+      debugPrint('[GamerAuthService] Native Google Sign-In succeeded, authenticating with Supabase signInWithIdToken...');
+      final AuthResponse authRes = await _supabase.auth.signInWithIdToken(
+        provider: OAuthProvider.google,
+        idToken: idToken,
+        accessToken: accessToken,
+      ).timeout(
+        const Duration(seconds: 15),
+        onTimeout: () => throw TimeoutException('Supabase token exchange timed out. Please check your internet connection.'),
+      );
+
+      final User? user = authRes.user ?? _supabase.auth.currentUser;
+      if (user != null) {
+        authUserNotifier.value = user;
+        await refreshCurrentGamer().timeout(
+          const Duration(seconds: 6),
+          onTimeout: () => null,
+        );
+      }
+
+      debugPrint('[GamerAuthService] Supabase signInWithIdToken successfully completed!');
+      return true;
     } on PlatformException catch (pe) {
       debugPrint('[GamerAuthService] PlatformException during native GoogleSignIn: code=${pe.code}, msg=${pe.message}');
-      if (pe.code == 'sign_in_canceled') {
+      final String codeLower = pe.code.toLowerCase();
+      final String msgLower = (pe.message ?? '').toLowerCase();
+      if (codeLower == 'sign_in_canceled' ||
+          codeLower == 'canceled' ||
+          msgLower.contains('12501') ||
+          msgLower.contains('canceled') ||
+          msgLower.contains('cancelled')) {
         return false;
       }
-      debugPrint('[GamerAuthService] Attempting Supabase OAuth fallback due to PlatformException (${pe.code})...');
+      if (userSelectedAccount) {
+        rethrow;
+      }
+      // Only fall back to browser OAuth if Google Play Services / Native Sign-In is genuinely unavailable on the device
+      final bool isPlayServicesUnavailable =
+          !kIsWeb && !Platform.isAndroid && !Platform.isIOS ||
+          msgLower.contains('service_missing') ||
+          msgLower.contains('service_disabled') ||
+          msgLower.contains('service_invalid') ||
+          msgLower.contains('play services');
+      if (!isPlayServicesUnavailable) {
+        rethrow;
+      }
+      debugPrint('[GamerAuthService] Native Google Play Services unavailable (${pe.code}), using OAuth fallback...');
+    } on TimeoutException {
+      rethrow;
+    } on AuthException {
+      rethrow;
     } catch (e) {
-      debugPrint('[GamerAuthService] Native GoogleSignIn exception: $e. Falling back to Supabase OAuth...');
+      debugPrint('[GamerAuthService] Native GoogleSignIn exception: $e');
+      if (userSelectedAccount) {
+        rethrow;
+      }
+      final String errLower = e.toString().toLowerCase();
+      if (errLower.contains('cancel') || errLower.contains('12501')) {
+        return false;
+      }
+      if (!errLower.contains('missingPluginException'.toLowerCase()) &&
+          !errLower.contains('unimplemented') &&
+          !errLower.contains('play services')) {
+        rethrow;
+      }
     }
 
-    // ─── STEP 2: FALLBACK TO SUPABASE OAUTH BROWSER FLOW ───
+    // ─── STEP 2: FALLBACK TO SUPABASE OAUTH BROWSER FLOW (ONLY IF NATIVE SIGN-IN IS UNSUPPORTED ON DEVICE) ───
     try {
-      debugPrint('[GamerAuthService] Launching Supabase OAuth Google flow...');
+      debugPrint('[GamerAuthService] Launching Supabase OAuth Google flow (device lacks native Google Sign-In)...');
       final launched = await _supabase.auth.signInWithOAuth(
         OAuthProvider.google,
         redirectTo: 'io.supabase.gameskhabar://login-callback',
         authScreenLaunchMode: LaunchMode.externalApplication,
       ).timeout(
-        const Duration(seconds: 10),
-        onTimeout: () => throw TimeoutException('Browser launch timed out after 10 seconds'),
+        const Duration(seconds: 15),
+        onTimeout: () => throw TimeoutException('Browser launch timed out.'),
       );
       return launched;
     } on AuthException catch (ae) {
@@ -856,8 +908,8 @@ class GamerAuthService {
       // Send welcome notification
       await NotificationService().createNotification(
         userId: userId,
-        title: 'Welcome to Games Khabar!',
-        body: 'Welcome to Games Khabar! Aapko 1000 G-Coins mile hain!',
+        title: 'Welcome to Gamers ID!',
+        body: 'Welcome to Gamers ID! Aapko 1000 G-Coins mile hain!',
         type: 'welcome_bonus',
       );
     } catch (e) {

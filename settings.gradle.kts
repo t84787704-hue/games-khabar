@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Games Khabar"
+rootProject.name = "Gamers ID"
 
 include(":app")
