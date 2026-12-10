@@ -41,6 +41,22 @@ class MainActivity : FlutterActivity() {
         GoogleMobileAdsPlugin.registerNativeAdFactory(flutterEngine, "listTile", factory)
         GoogleMobileAdsPlugin.registerNativeAdFactory(flutterEngine, "list_tile_native_ad", factory)
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.gameskhabar.games_khabar/auth_config")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getDefaultWebClientId" -> {
+                        try {
+                            val resId = resources.getIdentifier("default_web_client_id", "string", packageName)
+                            val webClientId = if (resId != 0) getString(resId).trim() else ""
+                            result.success(webClientId)
+                        } catch (_: Exception) {
+                            result.success("")
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, IMAGE_COMPRESSOR_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
