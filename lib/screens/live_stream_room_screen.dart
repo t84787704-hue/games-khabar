@@ -183,8 +183,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
 
     // Ensure any lingering 'live' row from an earlier crashed session is retired
-    // before the host explicitly taps "Go Live" in preview.
-    unawaited(_liveService.cleanupStaleHostStreams());
+    // BEFORE the host can tap "GO LIVE NOW" (awaited so it can never race with startLiveStream).
+    if (!_isBroadcastLive && _activeStream == null) {
+      await _liveService.cleanupStaleHostStreams();
+    }
+    if (!mounted) return;
 
     setState(() {
       _isCheckingVerification = false;

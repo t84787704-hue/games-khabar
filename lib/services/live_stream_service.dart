@@ -251,18 +251,23 @@ class LiveStreamService {
   /// Cleans up any stale or orphaned `'live'` rows for [explicitHostId] (or the
   /// current user) in `public.live_streams` so a host who is offline or only in
   /// camera preview never appears as falsely live to other users.
-  Future<void> cleanupStaleHostStreams([String? explicitHostId]) async {
+  Future<void> cleanupStaleHostStreams(
+    [String? explicitHostId, String? excludeStreamId,]
+  ) async {
     final rawUid = (explicitHostId != null && explicitHostId.trim().isNotEmpty)
         ? explicitHostId.trim()
         : currentUserId;
     if (rawUid.isEmpty) return;
 
     final hostUuid = SupabaseService.toUuid(rawUid);
-    markStreamEndedLocally('', hostId: hostUuid);
+    final keepId = (excludeStreamId ?? '').trim();
+    if (keepId.isEmpty) {
+      markStreamEndedLocally('', hostId: hostUuid);
+    }
 
     final nowIso = DateTime.now().toUtc().toIso8601String();
     try {
-      await SupabaseService.client
+      var query = SupabaseService.client
           .from('live_streams')
           .update({
             'status': 'ended',
@@ -271,9 +276,13 @@ class LiveStreamService {
           })
           .eq('host_id', hostUuid)
           .eq('status', 'live');
+      if (keepId.isNotEmpty) {
+        query = query.neq('id', keepId);
+      }
+      await query;
     } catch (_) {
       try {
-        await SupabaseService.client
+        var query = SupabaseService.client
             .from('live_streams')
             .update({
               'status': 'ended',
@@ -281,16 +290,22 @@ class LiveStreamService {
             })
             .eq('host_id', hostUuid)
             .eq('status', 'live');
+        if (keepId.isNotEmpty) {
+          query = query.neq('id', keepId);
+        }
+        await query;
       } catch (_) {}
     }
 
-    _updateStreamerProfileLiveFlag(
-      hostUuid: hostUuid,
-      rawUid: rawUid,
-      isLive: false,
-      streamId: null,
-      roomName: null,
-    );
+    if (keepId.isEmpty) {
+      _updateStreamerProfileLiveFlag(
+        hostUuid: hostUuid,
+        rawUid: rawUid,
+        isLive: false,
+        streamId: null,
+        roomName: null,
+      );
+    }
   }
 
   void _updateStreamerProfileLiveFlag({
@@ -359,50 +374,73 @@ class LiveStreamService {
     await cleanupStaleHostStreams(hostUuid);
 
     // 2. Insert new live stream row (viewer_count initialized to 0 so host is not counted)
+    // Match actual `public.live_streams` schema first (game_name, game, category, hearts_count)
+    // so the insert succeeds without dropping `game_name` into a minimal fallback.
     Map<String, dynamic>? inserted;
-    final fullPayload = <String, dynamic>{
+    final schemaPayload = <String, dynamic>{
       'host_id': hostUuid,
       'room_name': roomName,
       'title': cleanTitle,
       'game_name': cleanGame,
-      'host_name': hostName,
-      'host_avatar': hostAvatar,
+      'game': cleanGame,
+      'category': cleanGame,
       'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
       'status': 'live',
       'viewer_count': 0,
-      'likes_count': 0,
+      'hearts_count': 0,
       'started_at': nowUtc.toIso8601String(),
     };
 
     try {
       inserted = await SupabaseService.client
           .from('live_streams')
-          .insert(fullPayload)
+          .insert(schemaPayload)
           .select()
           .maybeSingle();
     } catch (_) {
-      final minimalPayload = <String, dynamic>{
-        'host_id': hostUuid,
-        'room_name': roomName,
-        'title': cleanTitle,
-        'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
-        'status': 'live',
-        'viewer_count': 0,
-        'started_at': nowUtc.toIso8601String(),
-      };
-      inserted = await SupabaseService.client
-          .from('live_streams')
-          .insert(minimalPayload)
-          .select()
-          .maybeSingle();
+      try {
+        final withGamePayload = <String, dynamic>{
+          'host_id': hostUuid,
+          'room_name': roomName,
+          'title': cleanTitle,
+          'game_name': cleanGame,
+          'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
+          'status': 'live',
+          'viewer_count': 0,
+          'started_at': nowUtc.toIso8601String(),
+        };
+        inserted = await SupabaseService.client
+            .from('live_streams')
+            .insert(withGamePayload)
+            .select()
+            .maybeSingle();
+      } catch (_) {
+        final minimalPayload = <String, dynamic>{
+          'host_id': hostUuid,
+          'room_name': roomName,
+          'title': cleanTitle,
+          'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
+          'status': 'live',
+          'viewer_count': 0,
+          'started_at': nowUtc.toIso8601String(),
+        };
+        inserted = await SupabaseService.client
+            .from('live_streams')
+            .insert(minimalPayload)
+            .select()
+            .maybeSingle();
+      }
     }
 
     final streamModel = LiveStreamModel.fromMap(
-      inserted ??
-          {
-            ...fullPayload,
-            'id': 'stream_${nowUtc.millisecondsSinceEpoch}',
-          },
+      {
+        ...schemaPayload,
+        if (inserted != null) ...inserted,
+        if ((inserted?['game_name'] ?? '').toString().trim().isEmpty)
+          'game_name': cleanGame,
+        'id': (inserted?['id'] ?? 'stream_${nowUtc.millisecondsSinceEpoch}')
+            .toString(),
+      },
       hostProfile: {
         'username': hostName,
         'avatar_url': hostAvatar,
@@ -630,26 +668,40 @@ class LiveStreamService {
           .insert({
             'stream_id': cleanStreamId,
             'sender_id': senderUuid,
-            'sender_name': senderName,
-            'sender_avatar': senderAvatar,
-            'message': cleanMsg,
-            'message_type': messageType,
-            'created_at': nowIso,
-          })
-          .select()
-          .maybeSingle();
-    } catch (_) {
-      // Minimal schema fallback if optional sender_name/message_type columns aren't migrated yet
-      inserted = await SupabaseService.client
-          .from('stream_messages')
-          .insert({
-            'stream_id': cleanStreamId,
-            'sender_id': senderUuid,
+            'sender_username': senderName,
             'message': messageType == 'reaction' ? '❤️' : cleanMsg,
             'created_at': nowIso,
           })
           .select()
           .maybeSingle();
+    } catch (_) {
+      try {
+        inserted = await SupabaseService.client
+            .from('stream_messages')
+            .insert({
+              'stream_id': cleanStreamId,
+              'sender_id': senderUuid,
+              'sender_name': senderName,
+              'sender_avatar': senderAvatar,
+              'message': cleanMsg,
+              'message_type': messageType,
+              'created_at': nowIso,
+            })
+            .select()
+            .maybeSingle();
+      } catch (_) {
+        // Minimal schema fallback
+        inserted = await SupabaseService.client
+            .from('stream_messages')
+            .insert({
+              'stream_id': cleanStreamId,
+              'sender_id': senderUuid,
+              'message': messageType == 'reaction' ? '❤️' : cleanMsg,
+              'created_at': nowIso,
+            })
+            .select()
+            .maybeSingle();
+      }
     }
 
     final rowMap = <String, dynamic>{
@@ -789,7 +841,8 @@ class LiveStreamService {
   void ensureRealtimeSubscriptionStarted() {
     if (_liveStreamsRealtimeChannel == null) {
       try {
-        final channel = SupabaseService.client.channel('public:live_streams_feed');
+        final channel =
+            SupabaseService.client.channel('public:live_streams_feed');
         channel
             .onPostgresChanges(
               event: PostgresChangeEvent.all,
@@ -797,10 +850,20 @@ class LiveStreamService {
               table: 'live_streams',
               callback: _handleLiveStreamsPostgresChange,
             )
-            .subscribe();
+            .subscribe((status, [error]) {
+          if (status == RealtimeSubscribeStatus.channelError ||
+              status == RealtimeSubscribeStatus.timedOut ||
+              status == RealtimeSubscribeStatus.closed) {
+            debugPrint(
+              '[LiveStreamService] Realtime channel status=$status err=$error; will recreate on next check',
+            );
+            _liveStreamsRealtimeChannel = null;
+          }
+        });
         _liveStreamsRealtimeChannel = channel;
       } catch (e) {
         debugPrint('[LiveStreamService] Realtime channel subscribe error: $e');
+        _liveStreamsRealtimeChannel = null;
       }
     }
 
@@ -809,8 +872,9 @@ class LiveStreamService {
         _sharedTableStreamSub = SupabaseService.client
             .from('live_streams')
             .stream(primaryKey: ['id'])
+            .eq('status', 'live')
             .order('started_at', ascending: false)
-            .limit(60)
+            .limit(40)
             .asyncMap((rows) async {
           final List<Map<String, dynamic>> liveRows = <Map<String, dynamic>>[];
 
@@ -827,8 +891,9 @@ class LiveStreamService {
               }
               continue;
             }
-            final startedAt =
-                DateTime.tryParse((r['started_at'] ?? '').toString());
+            final startedAt = DateTime.tryParse(
+              (r['started_at'] ?? r['created_at'] ?? '').toString(),
+            );
             if (startedAt != null &&
                 DateTime.now().toUtc().difference(startedAt.toUtc()) >=
                     LiveStreamModel.maxBroadcastTtl) {
@@ -862,10 +927,15 @@ class LiveStreamService {
           (_) {},
           onError: (Object err) {
             debugPrint('[LiveStreamService] sharedTableStream error: $err');
+            _sharedTableStreamSub = null;
+          },
+          onDone: () {
+            _sharedTableStreamSub = null;
           },
         );
       } catch (e) {
         debugPrint('[LiveStreamService] sharedTableStream attach error: $e');
+        _sharedTableStreamSub = null;
       }
     }
   }
@@ -959,9 +1029,10 @@ class LiveStreamService {
       _activeStreamWatcherCount++;
       if (_reconcileTimer == null || !_reconcileTimer!.isActive) {
         _reconcileTimer = Timer.periodic(
-          const Duration(seconds: 15),
+          const Duration(seconds: 5),
           (_) {
             if (_activeStreamWatcherCount > 0) {
+              ensureRealtimeSubscriptionStarted();
               unawaited(fetchActiveLiveStreams());
             }
           },
@@ -1094,7 +1165,7 @@ class LiveStreamService {
     try {
       final rows = await SupabaseService.client
           .from('users')
-          .select('id, uid, username, display_name, avatar_url, photo_url')
+          .select('id, uid, username, display_name, avatar_url')
           .inFilter('id', missing);
 
       for (final r in rows) {
@@ -1104,7 +1175,27 @@ class LiveStreamService {
         if (id.isNotEmpty) _profileCache[id] = map;
         if (uid.isNotEmpty) _profileCache[uid] = map;
       }
-    } catch (_) {}
+
+      // Fallback lookup by `uid` for any remaining unresolved IDs
+      final stillMissing = missing
+          .where((id) => !_profileCache.containsKey(id))
+          .toList();
+      if (stillMissing.isNotEmpty) {
+        final uidRows = await SupabaseService.client
+            .from('users')
+            .select('id, uid, username, display_name, avatar_url')
+            .inFilter('uid', stillMissing);
+        for (final r in uidRows) {
+          final map = Map<String, dynamic>.from(r);
+          final id = (map['id'] ?? '').toString().trim();
+          final uid = (map['uid'] ?? '').toString().trim();
+          if (id.isNotEmpty) _profileCache[id] = map;
+          if (uid.isNotEmpty) _profileCache[uid] = map;
+        }
+      }
+    } catch (e) {
+      debugPrint('[LiveStreamService] _hydrateProfilesForIds error: $e');
+    }
   }
 
   /// Sends push & in-app notifications to followers (Squad), allies (Following),

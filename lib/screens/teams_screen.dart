@@ -51,9 +51,10 @@ class TeamsScreen extends StatefulWidget {
 }
 
 class _TeamsScreenState extends State<TeamsScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final TeamService _teamService = TeamService();
   final LiveStreamService _liveStreamService = LiveStreamService();
+  late final Stream<List<LiveStreamModel>> _activeLiveStreamsStream;
   final TextEditingController _searchController = TextEditingController();
   late TabController _tabController;
 
@@ -107,7 +108,12 @@ class _TeamsScreenState extends State<TeamsScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(length: 2, vsync: this);
+    _tabController.addListener(_onTabChanged);
+    _liveStreamService.ensureRealtimeSubscriptionStarted();
+    _activeLiveStreamsStream = _liveStreamService.watchActiveLiveStreams();
+    unawaited(_liveStreamService.fetchActiveLiveStreams());
     _teamsScrollController.addListener(_onTeamsScroll);
     _cachedTeams = _teamService.getCachedAllTeams(
       gameFilter: _selectedGameFilter,
@@ -116,6 +122,21 @@ class _TeamsScreenState extends State<TeamsScreen>
     _ensureTeamsStream();
     _loadLastReadTimes();
     _loadMyMembershipsAndTargetTeam();
+  }
+
+  void _onTabChanged() {
+    if (_tabController.index == 1 && !_tabController.indexIsChanging) {
+      _liveStreamService.ensureRealtimeSubscriptionStarted();
+      unawaited(_liveStreamService.fetchActiveLiveStreams());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _liveStreamService.ensureRealtimeSubscriptionStarted();
+      unawaited(_liveStreamService.fetchActiveLiveStreams());
+    }
   }
 
   void _onTeamsScroll() {
@@ -316,6 +337,8 @@ class _TeamsScreenState extends State<TeamsScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _tabController.removeListener(_onTabChanged);
     _teamsScrollController.dispose();
     _tabController.dispose();
     _searchController.dispose();
@@ -686,7 +709,7 @@ class _TeamsScreenState extends State<TeamsScreen>
                       myTeamUuid,
                     );
                     return StreamBuilder<List<LiveStreamModel>>(
-                      stream: _liveStreamService.watchActiveLiveStreams(),
+                      stream: _activeLiveStreamsStream,
                       initialData: _liveStreamService
                           .sanitizeAndDeduplicateLiveStreams(
                         _liveStreamService.activeStreamsNotifier.value,
@@ -1537,6 +1560,13 @@ class _TeamsScreenState extends State<TeamsScreen>
               itemBuilder: (context, idx) {
                 final cat = liveFilters[idx];
                 final isSelected = cat == _selectedLiveStreamGameFilter;
+                final int catLiveCount = cat == 'All'
+                    ? strictlyLiveStreams.length
+                    : strictlyLiveStreams
+                        .where(
+                          (s) => s.gameName.toLowerCase() == cat.toLowerCase(),
+                        )
+                        .length;
                 return GestureDetector(
                   onTap: () =>
                       setState(() => _selectedLiveStreamGameFilter = cat),
@@ -1553,19 +1583,37 @@ class _TeamsScreenState extends State<TeamsScreen>
                       border: Border.all(
                         color: isSelected
                             ? const Color(0xFFFF2D55)
-                            : ThemeService.border,
+                            : (catLiveCount > 0
+                                ? const Color(0xFFFF2D55).withOpacity(0.55)
+                                : ThemeService.border),
                       ),
                     ),
                     alignment: Alignment.center,
-                    child: Text(
-                      cat,
-                      style: TextStyle(
-                        color: isSelected
-                            ? Colors.white
-                            : ThemeService.textPrimary,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 12,
-                      ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (catLiveCount > 0 && !isSelected) ...[
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFFF2D55),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        Text(
+                          catLiveCount > 0 ? '$cat ($catLiveCount)' : cat,
+                          style: TextStyle(
+                            color: isSelected
+                                ? Colors.white
+                                : ThemeService.textPrimary,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 );
@@ -1574,7 +1622,7 @@ class _TeamsScreenState extends State<TeamsScreen>
           ),
           const SizedBox(height: 14),
 
-          // 4. Active Live Streams Grid or Empty Live State
+          // 4. Active Live Streams List/Cards or Empty Live State
           if (filteredStreams.isEmpty)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 32),
@@ -1612,7 +1660,9 @@ class _TeamsScreenState extends State<TeamsScreen>
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Verified (Blue Tick) gamers can tap "Go Live" to broadcast real-time gameplay and notify their Squad & Allies.',
+                    strictlyLiveStreams.isNotEmpty
+                        ? '${strictlyLiveStreams.length} live ${strictlyLiveStreams.length == 1 ? 'stream is' : 'streams are'} active right now in other games. Tap below to watch!'
+                        : 'Verified (Blue Tick) gamers can tap "Go Live" to broadcast real-time gameplay and notify their Squad & Allies.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: ThemeService.textSecondary,
@@ -1621,44 +1671,92 @@ class _TeamsScreenState extends State<TeamsScreen>
                     ),
                   ),
                   const SizedBox(height: 16),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFF2D55),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 11,
+                  if (strictlyLiveStreams.isNotEmpty)
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFFF2D55),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 11,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                      onPressed: () =>
+                          setState(() => _selectedLiveStreamGameFilter = 'All'),
+                      icon: const Icon(Icons.live_tv_rounded, size: 18),
+                      label: Text(
+                        'Show All Live Streams (${strictlyLiveStreams.length})',
+                        style: const TextStyle(fontWeight: FontWeight.w900),
+                      ),
+                    )
+                  else
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFFF2D55),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 11,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: () => openVerifiedGoLiveStudio(context),
+                      icon: const Icon(Icons.videocam_rounded, size: 18),
+                      label: const Text(
+                        'Start Live Stream',
+                        style: TextStyle(fontWeight: FontWeight.w900),
                       ),
                     ),
-                    onPressed: () => openVerifiedGoLiveStudio(context),
-                    icon: const Icon(Icons.videocam_rounded, size: 18),
-                    label: const Text(
-                      'Start Live Stream',
-                      style: TextStyle(fontWeight: FontWeight.w900),
+                ],
+              ),
+            )
+          else ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFF2D55),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Text(
+                    'LIVE NOW (${filteredStreams.length})',
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    'Tap to watch',
+                    style: TextStyle(
+                      color: ThemeService.textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
               ),
-            )
-          else
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 12,
-                crossAxisSpacing: 12,
-                childAspectRatio: 0.72,
-              ),
-              itemCount: filteredStreams.length,
-              itemBuilder: (context, index) {
-                final stream = filteredStreams[index];
-                return _buildLiveTabStreamCard(stream);
-              },
             ),
+            ...filteredStreams.map(
+              (stream) => Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _buildLiveTabStreamCard(stream),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1668,203 +1766,345 @@ class _TeamsScreenState extends State<TeamsScreen>
     final thumb = stream.thumbnailUrl.isNotEmpty
         ? stream.thumbnailUrl
         : stream.hostAvatar;
+    final bool hasNetworkThumb =
+        thumb.isNotEmpty &&
+        (thumb.startsWith('https://') || thumb.startsWith('http://'));
+    final currentUid = _liveStreamService.currentUserId;
+    final bool isOwnStream =
+        currentUid.isNotEmpty && currentUid == stream.hostId;
 
-    return GestureDetector(
+    return Material(
       key: ValueKey('live_tab_stream_${stream.id}'),
-      onTap: () => _openWatchLiveStream(stream),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (thumb.isNotEmpty && thumb.startsWith('https://'))
-              CachedNetworkImage(
-                imageUrl: thumb,
-                fit: BoxFit.cover,
-                errorWidget: (_, __, ___) => _buildLiveStreamFallbackBg(),
-              )
-            else
-              _buildLiveStreamFallbackBg(),
-            Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.black.withOpacity(0.55),
-                    Colors.transparent,
-                    Colors.black.withOpacity(0.88),
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _openWatchLiveStream(stream),
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          decoration: BoxDecoration(
+            color: ThemeService.card,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: const Color(0xFFFF2D55).withOpacity(0.65),
+              width: 1.4,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFFFF2D55).withOpacity(0.14),
+                blurRadius: 14,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Top Live Visual Banner (16:9 feel, compact height)
+              SizedBox(
+                height: 158,
+                width: double.infinity,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (hasNetworkThumb)
+                      CachedNetworkImage(
+                        imageUrl: thumb,
+                        fit: BoxFit.cover,
+                        errorWidget: (_, __, ___) =>
+                            _buildLiveStreamFallbackBg(stream),
+                      )
+                    else
+                      _buildLiveStreamFallbackBg(stream),
+                    Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withOpacity(0.55),
+                            Colors.black.withOpacity(0.15),
+                            Colors.black.withOpacity(0.85),
+                          ],
+                          stops: const [0.0, 0.42, 1.0],
+                        ),
+                      ),
+                    ),
+                    // Top Row: LIVE badge + Game badge + Viewer Count
+                    Positioned(
+                      top: 12,
+                      left: 12,
+                      right: 12,
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFF2D55),
+                              borderRadius: BorderRadius.circular(8),
+                              boxShadow: [
+                                BoxShadow(
+                                  color:
+                                      const Color(0xFFFF2D55).withOpacity(0.5),
+                                  blurRadius: 8,
+                                ),
+                              ],
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.sensors_rounded,
+                                  color: Colors.white,
+                                  size: 13,
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  'LIVE',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacity(0.62),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: const Color(0xFF00FF88).withOpacity(0.7),
+                                width: 0.9,
+                              ),
+                            ),
+                            child: Text(
+                              stream.gameName,
+                              style: const TextStyle(
+                                color: Color(0xFF00FF88),
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacity(0.65),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.remove_red_eye_rounded,
+                                  color: Colors.white,
+                                  size: 12.5,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '${stream.viewerCount} watching',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // Center Play Icon Accent
+                    Center(
+                      child: Container(
+                        width: 50,
+                        height: 50,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFF2D55).withOpacity(0.9),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white.withOpacity(0.85),
+                            width: 2,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withOpacity(0.45),
+                              blurRadius: 12,
+                            ),
+                          ],
+                        ),
+                        child: const Icon(
+                          Icons.play_arrow_rounded,
+                          color: Colors.white,
+                          size: 30,
+                        ),
+                      ),
+                    ),
+                    // Bottom Title on Preview
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 10,
+                      child: Text(
+                        stream.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 14.5,
+                          shadows: [
+                            Shadow(
+                              color: Colors.black87,
+                              blurRadius: 6,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ],
-                  stops: const [0.0, 0.45, 1.0],
                 ),
               ),
-            ),
-            Positioned(
-              top: 10,
-              left: 10,
-              right: 10,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFF2D55),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.sensors_rounded,
-                          color: Colors.white,
-                          size: 11,
+              // Bottom Host Row + Prominent Watch Live CTA Button
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: const Color(0xFFFF2D55),
+                          width: 2,
                         ),
-                        SizedBox(width: 3),
-                        Text(
-                          'LIVE',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.remove_red_eye_rounded,
-                          color: Colors.white,
-                          size: 11,
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          '${stream.viewerCount}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Positioned(
-              left: 10,
-              right: 10,
-              bottom: 10,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF00FF88).withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: const Color(0xFF00FF88).withOpacity(0.6),
-                        width: 0.7,
                       ),
-                    ),
-                    child: Text(
-                      stream.gameName,
-                      style: const TextStyle(
-                        color: Color(0xFF00FF88),
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    stream.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 12.5,
-                      height: 1.25,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      GamerAvatar(
+                      child: GamerAvatar(
                         photoUrl: stream.hostAvatar,
                         displayName: stream.hostName,
-                        radius: 12,
+                        radius: 18,
                       ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          stream.hostName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  stream.hostName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(
+                                Icons.verified_rounded,
+                                color: Color(0xFF1877F2),
+                                size: 15,
+                              ),
+                            ],
                           ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Streaming ${stream.gameName} • Live now',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFFF2D55),
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        minimumSize: const Size(0, 38),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      const SizedBox(width: 3),
-                      const Icon(
-                        Icons.verified_rounded,
-                        color: Color(0xFF1877F2),
-                        size: 13,
+                      onPressed: () => _openWatchLiveStream(stream),
+                      icon: const Icon(Icons.play_circle_fill_rounded, size: 17),
+                      label: Text(
+                        isOwnStream ? 'Open Studio' : 'Watch Live',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12.5,
+                        ),
                       ),
-                    ],
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildLiveStreamFallbackBg() {
+  Widget _buildLiveStreamFallbackBg([LiveStreamModel? stream]) {
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            Color(0xFF1E293B),
-            Color(0xFF0F172A),
+            Color(0xFF1F2937),
+            Color(0xFF111827),
+            Color(0xFF311023),
           ],
         ),
       ),
-      child: const Center(
-        child: Icon(
-          Icons.live_tv_rounded,
-          color: Colors.white24,
-          size: 44,
-        ),
+      child: Center(
+        child: stream != null
+            ? Opacity(
+                opacity: 0.25,
+                child: GamerAvatar(
+                  photoUrl: stream.hostAvatar,
+                  displayName: stream.hostName,
+                  radius: 42,
+                ),
+              )
+            : const Icon(
+                Icons.live_tv_rounded,
+                color: Colors.white24,
+                size: 44,
+              ),
       ),
     );
   }

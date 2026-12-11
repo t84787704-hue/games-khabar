@@ -53,7 +53,7 @@ class LiveStreamModel {
     final String rawHostName = (map['host_name'] ??
             hostProfile?['username'] ??
             hostProfile?['display_name'] ??
-            'Gamer')
+            '')
         .toString()
         .trim();
     final String rawHostAvatar = (map['host_avatar'] ??
@@ -62,24 +62,55 @@ class LiveStreamModel {
             '')
         .toString()
         .trim();
+    final String rawTitle =
+        (map['title'] ?? 'Live Gaming Stream').toString().trim();
+
+    String resolvedGame =
+        (map['game_name'] ?? map['game'] ?? map['category'] ?? '')
+            .toString()
+            .trim();
+    if (resolvedGame.isEmpty && rawTitle.contains('•')) {
+      final afterBullet = rawTitle.split('•').last.trim();
+      if (afterBullet.isNotEmpty && afterBullet.length <= 32) {
+        resolvedGame = afterBullet;
+      }
+    }
+    if (resolvedGame.isEmpty) {
+      resolvedGame = 'Free Fire';
+    }
+
+    String resolvedHostName = rawHostName;
+    if (resolvedHostName.isEmpty && rawTitle.contains(' Live')) {
+      final prefix = rawTitle.split(' Live').first.trim();
+      if (prefix.isNotEmpty && prefix.length <= 32) {
+        resolvedHostName = prefix;
+      }
+    }
+    if (resolvedHostName.isEmpty) {
+      resolvedHostName = 'Gamer';
+    }
+
+    final dynamic rawLikes = map['likes_count'] ?? map['hearts_count'] ?? 0;
 
     return LiveStreamModel(
       id: (map['id'] ?? '').toString().trim(),
       hostId: (map['host_id'] ?? '').toString().trim(),
       roomName: (map['room_name'] ?? '').toString().trim(),
-      title: (map['title'] ?? 'Live Gaming Stream').toString().trim(),
-      gameName: (map['game_name'] ?? 'Free Fire').toString().trim(),
-      hostName: rawHostName.isNotEmpty ? rawHostName : 'Gamer',
+      title: rawTitle.isNotEmpty ? rawTitle : 'Live Gaming Stream',
+      gameName: resolvedGame,
+      hostName: resolvedHostName,
       hostAvatar: rawHostAvatar,
       thumbnailUrl: (map['thumbnail_url'] ?? '').toString().trim(),
       status: (map['status'] ?? 'live').toString().trim().toLowerCase(),
       viewerCount: (map['viewer_count'] is num)
           ? (map['viewer_count'] as num).toInt()
           : int.tryParse((map['viewer_count'] ?? '0').toString()) ?? 0,
-      likesCount: (map['likes_count'] is num)
-          ? (map['likes_count'] as num).toInt()
-          : int.tryParse((map['likes_count'] ?? '0').toString()) ?? 0,
-      startedAt: DateTime.tryParse((map['started_at'] ?? '').toString()) ??
+      likesCount: (rawLikes is num)
+          ? rawLikes.toInt()
+          : int.tryParse(rawLikes.toString()) ?? 0,
+      startedAt: DateTime.tryParse(
+            (map['started_at'] ?? map['created_at'] ?? '').toString(),
+          ) ??
           DateTime.now().toUtc(),
       endedAt: map['ended_at'] != null
           ? DateTime.tryParse(map['ended_at'].toString())
@@ -168,6 +199,7 @@ class StreamMessageModel {
     Map<String, dynamic>? senderProfile,
   }) {
     final String rawName = (map['sender_name'] ??
+            map['sender_username'] ??
             senderProfile?['username'] ??
             senderProfile?['display_name'] ??
             'Gamer')

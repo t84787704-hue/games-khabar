@@ -123,8 +123,23 @@ Future<void> openVerifiedGoLiveStudio(BuildContext context) async {
   );
 }
 
-class LiveStreamsFeedBanner extends StatelessWidget {
+class LiveStreamsFeedBanner extends StatefulWidget {
   const LiveStreamsFeedBanner({super.key});
+
+  @override
+  State<LiveStreamsFeedBanner> createState() => _LiveStreamsFeedBannerState();
+}
+
+class _LiveStreamsFeedBannerState extends State<LiveStreamsFeedBanner> {
+  final LiveStreamService _liveService = LiveStreamService();
+  late final Stream<List<LiveStreamModel>> _activeStreamsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _liveService.ensureRealtimeSubscriptionStarted();
+    _activeStreamsStream = _liveService.watchActiveLiveStreams();
+  }
 
   void _openGoLive(BuildContext context) {
     openVerifiedGoLiveStudio(context);
@@ -134,14 +149,13 @@ class LiveStreamsFeedBanner extends StatelessWidget {
     BuildContext context,
     LiveStreamModel stream,
   ) async {
-    final liveService = LiveStreamService();
     if (!stream.isLive ||
         stream.status.trim().toLowerCase() != 'live' ||
-        liveService.isStreamEnded(stream.id)) {
-      liveService.markStreamEndedLocally(stream.id);
+        _liveService.isStreamEnded(stream.id)) {
+      _liveService.markStreamEndedLocally(stream.id);
       return;
     }
-    final currentUid = liveService.currentUserId;
+    final currentUid = _liveService.currentUserId;
     final isOwnStream =
         currentUid.isNotEmpty && currentUid == stream.hostId;
     await Navigator.of(context).push(
@@ -152,7 +166,7 @@ class LiveStreamsFeedBanner extends StatelessWidget {
         ),
       ),
     );
-    await liveService.fetchActiveLiveStreams();
+    await _liveService.fetchActiveLiveStreams();
   }
 
   void _openDiscoveryScreen(BuildContext context) {
@@ -166,18 +180,17 @@ class LiveStreamsFeedBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = ThemeService.isDarkMode;
-    final liveService = LiveStreamService();
 
     return StreamBuilder<List<LiveStreamModel>>(
-      stream: liveService.watchActiveLiveStreams(),
-      initialData: liveService.sanitizeAndDeduplicateLiveStreams(
-        liveService.activeStreamsNotifier.value,
+      stream: _activeStreamsStream,
+      initialData: _liveService.sanitizeAndDeduplicateLiveStreams(
+        _liveService.activeStreamsNotifier.value,
       ),
       builder: (context, snapshot) {
         final rawStreams =
-            snapshot.data ?? liveService.activeStreamsNotifier.value;
+            snapshot.data ?? _liveService.activeStreamsNotifier.value;
         final streams =
-            liveService.sanitizeAndDeduplicateLiveStreams(rawStreams);
+            _liveService.sanitizeAndDeduplicateLiveStreams(rawStreams);
 
         return Container(
           margin: const EdgeInsets.fromLTRB(8, 8, 8, 4),

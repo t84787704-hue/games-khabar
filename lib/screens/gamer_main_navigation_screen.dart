@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import '../constants/gamer_theme.dart';
 import '../services/direct_message_service.dart';
+import '../services/live_stream_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
@@ -292,7 +293,11 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
     if (_currentIndex != index) {
       setState(() => _currentIndex = index);
     }
-    if (index == 3) {
+    if (index == 2) {
+      final liveService = LiveStreamService();
+      liveService.ensureRealtimeSubscriptionStarted();
+      unawaited(liveService.fetchActiveLiveStreams());
+    } else if (index == 3) {
       DirectMessageService().refreshUnreadCount();
     }
   }
