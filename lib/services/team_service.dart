@@ -277,6 +277,23 @@ class TeamService {
         pIgn.startsWith('https://');
   }
 
+  /// Returns true when [claim] represents a tournament victory reward claim (not a weekly
+  /// leaderboard reward). Keeps tournament reward eligibility strictly separate from weekly rewards.
+  static bool isTournamentRewardClaimRow(Map<String, dynamic>? claim) {
+    if (claim == null) return false;
+    if (isWinProofSubmissionRow(claim)) return false;
+    final String wk = (claim['week_key'] ?? '').toString().trim().toLowerCase();
+    final String code =
+        (claim['claim_code'] ?? '').toString().trim().toUpperCase();
+    final String id = (claim['id'] ?? '').toString().trim().toLowerCase();
+    final String label =
+        (claim['reward_label'] ?? '').toString().trim().toLowerCase();
+    return wk.startsWith('tourn_') ||
+        code.startsWith('#TRW-') ||
+        id.startsWith('tourn_win_') ||
+        label.contains('tournament');
+  }
+
   /// Returns true when [claim] represents an earned Rank #1 team reward that has NOT yet
   /// been redeemed by the user (`status == 'unclaimed'` and `redeemed_at` is null/empty).
   static bool isUnclaimedRewardClaim(Map<String, dynamic>? claim) {
@@ -387,6 +404,7 @@ class TeamService {
 
     final List<Map<String, dynamic>> teamClaims = [];
     for (final c in allClaims) {
+      if (isWinProofSubmissionRow(c) || isTournamentRewardClaimRow(c)) continue;
       final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
       if (status == 'rejected') continue;
 
@@ -396,12 +414,11 @@ class TeamService {
       }
 
       final String cWeek = (c['week_key'] ?? '').toString().trim();
-      if (cWeek.toLowerCase().startsWith('tourn_')) {
+      if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) {
         continue;
       }
       final String concludedWk = getConcludedWeekKey();
-      final bool matchesTargetOrConcluded = cWeek.isEmpty ||
-          cWeek == targetWeekKey ||
+      final bool matchesTargetOrConcluded = cWeek == targetWeekKey ||
           cWeek.startsWith(targetWeekKey) ||
           (concludedWk.isNotEmpty &&
               (cWeek == concludedWk || cWeek.startsWith(concludedWk)));
@@ -4104,6 +4121,7 @@ class TeamService {
           concludedLeaderboard = await getGameWeeklyLeaderboard(
             normalizedGameDisplay,
             forDate: getConcludedWeekSampleDate(),
+            sortByWeeklyCoinsFirst: true,
           );
           _gameLeaderboardCache[concludedCacheKey] = concludedLeaderboard;
         }
@@ -4180,11 +4198,15 @@ class TeamService {
           for (final r in rows) {
             final map = Map<String, dynamic>.from(r);
             SupabaseService.upsertCachedRewardClaim(map);
-            gameClaims.add(map);
+            if (!isWinProofSubmissionRow(map) && !isTournamentRewardClaimRow(map)) {
+              gameClaims.add(map);
+            }
           }
         } catch (_) {}
         for (final c in SupabaseService.cachedRewardClaims) {
-          gameClaims.add(Map<String, dynamic>.from(c));
+          if (!isWinProofSubmissionRow(c) && !isTournamentRewardClaimRow(c)) {
+            gameClaims.add(Map<String, dynamic>.from(c));
+          }
         }
 
         final cycleEval = evaluateTeamRewardCycleReset(
@@ -4361,6 +4383,7 @@ class TeamService {
   Future<List<Map<String, dynamic>>> getGameWeeklyLeaderboard(
     String game, {
     DateTime? forDate,
+    bool sortByWeeklyCoinsFirst = false,
   }) async {
     try {
       final String? filterArg = (game.isEmpty || game == 'All') ? null : game;
@@ -4488,8 +4511,21 @@ class TeamService {
         });
       }
 
-      // Sort in descending order by points (highest points at the top), then wins descending, then weeklyCoins descending
+      // For concluded weekly cycles or explicit weekly-coin ranking, strictly rank by weeklyCoins
+      // descending first so tournament win points (+25 pts / +1 win) can never promote a team
+      // to concluded weekly #1 or unlock weekly rewards.
+      final bool rankByWeeklyCoinsFirst = sortByWeeklyCoinsFirst || forDate != null;
       entries.sort((a, b) {
+        if (rankByWeeklyCoinsFirst) {
+          final coinComp = ((b['weeklyCoins'] as int?) ?? 0)
+              .compareTo((a['weeklyCoins'] as int?) ?? 0);
+          if (coinComp != 0) return coinComp;
+          final ptComp = ((b['points'] as int?) ?? 0)
+              .compareTo((a['points'] as int?) ?? 0);
+          if (ptComp != 0) return ptComp;
+          return ((b['wins'] as int?) ?? 0)
+              .compareTo((a['wins'] as int?) ?? 0);
+        }
         final ptComp = ((b['points'] as int?) ?? 0)
             .compareTo((a['points'] as int?) ?? 0);
         if (ptComp != 0) return ptComp;
@@ -4597,6 +4633,7 @@ class TeamService {
         final prevGameLeaderboard = await getGameWeeklyLeaderboard(
           game,
           forDate: previousWeekDate,
+          sortByWeeklyCoinsFirst: true,
         );
         if (prevGameLeaderboard.isEmpty) continue;
 
@@ -4815,19 +4852,24 @@ class TeamService {
       for (final r in rows) {
         final map = Map<String, dynamic>.from(r);
         SupabaseService.upsertCachedRewardClaim(map);
-        candidateClaims.add(map);
+        if (!isWinProofSubmissionRow(map) && !isTournamentRewardClaimRow(map)) {
+          candidateClaims.add(map);
+        }
       }
     } catch (_) {}
 
     for (final cached in SupabaseService.cachedRewardClaims) {
-      if (isUnclaimedRewardClaim(cached)) {
+      if (isUnclaimedRewardClaim(cached) && !isTournamentRewardClaimRow(cached)) {
         candidateClaims.add(Map<String, dynamic>.from(cached));
       }
     }
 
-    // Also filter out any week where the same user already has a redeemed/submitted claim
+    // Also filter out any week where the same user already has a redeemed/submitted weekly claim
     final Set<String> redeemedUserWeekKeys = {};
     for (final cached in SupabaseService.cachedRewardClaims) {
+      if (isTournamentRewardClaimRow(cached) || isWinProofSubmissionRow(cached)) {
+        continue;
+      }
       if (isRedeemedOrSubmittedClaim(cached)) {
         final String u = (cached['user_id'] ?? '').toString().trim();
         final String g = normalizeGameKey((cached['game_name'] ?? '').toString());
@@ -4842,6 +4884,7 @@ class TeamService {
     final Set<String> seenKeys = {};
 
     for (final row in candidateClaims) {
+      if (isWinProofSubmissionRow(row) || isTournamentRewardClaimRow(row)) continue;
       if (!isUnclaimedRewardClaim(row)) continue;
       final String rGame = normalizeGameKey((row['game_name'] ?? '').toString());
       if (rGame.isNotEmpty && rGame != normalizedGame) continue;
@@ -4862,6 +4905,7 @@ class TeamService {
       if (!matchesUser && !matchesTeam) continue;
 
       final String rWeek = (row['week_key'] ?? '').toString().trim().split('_r').first;
+      if (rWeek.isEmpty || rWeek.toLowerCase().startsWith('tourn_')) continue;
       final String dedupKey = '$rUuidLower|$normalizedGame|$rWeek';
       if (redeemedUserWeekKeys.contains(dedupKey)) continue;
       if (seenKeys.add(dedupKey)) {
@@ -4905,6 +4949,7 @@ class TeamService {
     }
 
     for (final row in rowsToCheck) {
+      if (isWinProofSubmissionRow(row) || isTournamentRewardClaimRow(row)) continue;
       final String rUid = (row['user_id'] ?? '').toString().trim();
       if (rUid.isEmpty) continue;
       final bool sameUser = rUid.toLowerCase() == cleanUid.toLowerCase() ||

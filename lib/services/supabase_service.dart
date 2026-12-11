@@ -3061,6 +3061,20 @@ class SupabaseService {
           : DateTime.now().toUtc().toIso8601String();
     } else if (status == 'pending' || status == 'unclaimed') {
       normalizedClaim['delivered_at'] = null;
+      if (!isWinProofRecord) {
+        final String incomingProof =
+            (normalizedClaim['proof_image_url'] ?? '').toString().trim();
+        if (status == 'unclaimed' || incomingProof.isEmpty) {
+          normalizedClaim['proof_image_url'] = null;
+          normalizedClaim['delivery_proof_url'] = null;
+        }
+      }
+    }
+    if (!isWinProofRecord &&
+        normalizedClaim.containsKey('proof_image_url') &&
+        (normalizedClaim['proof_image_url'] ?? '').toString().trim().isEmpty) {
+      normalizedClaim['proof_image_url'] = null;
+      normalizedClaim['delivery_proof_url'] = null;
     }
 
     if (idx >= 0) {

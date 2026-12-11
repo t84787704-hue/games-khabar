@@ -3477,8 +3477,14 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               cLower == cleanMLower ||
                               (cleanMUuidLower.isNotEmpty && cUuidLower == cleanMUuidLower);
                           if (!userMatches) continue;
+                          if (TeamService.isWinProofSubmissionRow(c) ||
+                              TeamService.isTournamentRewardClaimRow(c)) {
+                            continue;
+                          }
                           final cWeek = (c['week_key'] ?? '').toString().trim();
-                          if (cWeek.toLowerCase().startsWith('tourn_')) continue;
+                          if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) {
+                            continue;
+                          }
                           final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
                           if (cGame.isNotEmpty && cGame != normalizedTeamGameKey) continue;
                           final String status =

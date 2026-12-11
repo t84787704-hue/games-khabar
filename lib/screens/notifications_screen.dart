@@ -161,7 +161,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final String claimId =
         (data['claim_id'] ?? data['claimId'] ?? '').toString().trim();
     final String claimCode = _extractRewardClaimCode(notif).trim();
-    final String gameUid = _extractRewardGameUid(notif).trim();
+
+    // Never guess or fall back to another historical claim's proof image
+    if (claimId.isEmpty && claimCode.isEmpty) {
+      return '';
+    }
 
     final List<Map<String, dynamic>> pool = [
       ...?extraClaims,
@@ -169,24 +173,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     ];
 
     for (final row in pool) {
-      if (SupabaseService.isProofImageExpired24h(row)) continue;
       final String rowId = (row['id'] ?? '').toString().trim();
       final String rowCode = (row['claim_code'] ?? '').toString().trim();
-      final String rowUid = (row['player_uid'] ?? '').toString().trim();
-      final String rowUserId = (row['user_id'] ?? '').toString().trim();
-      final String rowStatus =
-          (row['status'] ?? '').toString().trim().toLowerCase();
 
       final bool matchedById = claimId.isNotEmpty && rowId == claimId;
       final bool matchedByCode =
           claimCode.isNotEmpty && rowCode.toLowerCase() == claimCode.toLowerCase();
-      final bool matchedByUserAndUid = rowUserId == _currentUid &&
-          rowStatus == 'delivered' &&
-          (gameUid.isEmpty || rowUid == gameUid);
 
-      if (matchedById || matchedByCode || matchedByUserAndUid) {
-        final String url = SupabaseService.extractProofImageUrlFromRow(row);
-        if (url.isNotEmpty) return url;
+      if (matchedById || matchedByCode) {
+        if (SupabaseService.isProofImageExpired24h(row)) {
+          return '';
+        }
+        return SupabaseService.extractProofImageUrlFromRow(row);
       }
     }
     return '';

@@ -980,7 +980,10 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     final String nowIso = DateTime.now().toUtc().toIso8601String();
     final Map<String, dynamic> payload = {
       'status': normalizedTargetStatus,
-      if (cleanProofUrl.isNotEmpty) 'proof_image_url': cleanProofUrl,
+      if (normalizedTargetStatus == 'delivered')
+        'proof_image_url': cleanProofUrl.isNotEmpty ? cleanProofUrl : null
+      else if (cleanProofUrl.isNotEmpty)
+        'proof_image_url': cleanProofUrl,
       if (normalizedTargetStatus == 'delivered') 'delivered_at': nowIso,
     };
 
@@ -988,9 +991,14 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     final Map<String, dynamic> updatedClaimForCache = {
       ...claim,
       'status': normalizedTargetStatus,
-      if (cleanProofUrl.isNotEmpty) 'proof_image_url': cleanProofUrl,
-      if (cleanProofUrl.isNotEmpty) 'delivery_proof_url': cleanProofUrl,
-      if (normalizedTargetStatus == 'delivered') 'delivered_at': nowIso,
+      if (normalizedTargetStatus == 'delivered') ...{
+        'proof_image_url': cleanProofUrl.isNotEmpty ? cleanProofUrl : null,
+        'delivery_proof_url': cleanProofUrl.isNotEmpty ? cleanProofUrl : null,
+        'delivered_at': nowIso,
+      } else if (cleanProofUrl.isNotEmpty) ...{
+        'proof_image_url': cleanProofUrl,
+        'delivery_proof_url': cleanProofUrl,
+      },
     };
     _localStatusOverrides[selKey] = normalizedTargetStatus;
     SupabaseService.upsertCachedRewardClaim(updatedClaimForCache);
@@ -1064,9 +1072,8 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     }
 
     if (userId.isNotEmpty && normalizedTargetStatus == 'delivered') {
-      final String effectiveProofUrl = cleanProofUrl.isNotEmpty
-          ? cleanProofUrl
-          : _resolveProofImageUrl(claim);
+      // Only attach a proof URL if explicitly uploaded for this delivery — never fall back to previous/history images.
+      final String effectiveProofUrl = cleanProofUrl;
       final String playerUid = (claim['player_uid'] ?? '').toString().trim();
       final String rewardLblLower = rewardLabel.toLowerCase();
       final bool isTournClaim = (weekKey.toLowerCase().startsWith('tourn_') ||
@@ -1138,8 +1145,9 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
   }
 
   Future<void> _openMarkDeliveredDialog(Map<String, dynamic> claim) async {
-    final String existingProof = _resolveProofImageUrl(claim);
-    String uploadedProofUrl = existingProof;
+    // Always start with a clean, empty delivery proof state for every delivery dialog
+    // so previous/history/stale images are never attached unless explicitly uploaded now.
+    String uploadedProofUrl = '';
     bool isUploadingProof = false;
     bool isSaving = false;
 
@@ -1239,20 +1247,48 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                     ),
                     const SizedBox(height: 8),
                     if (uploadedProofUrl.isNotEmpty) ...[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.network(
-                          uploadedProofUrl,
-                          height: 150,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(
-                            height: 90,
-                            alignment: Alignment.center,
-                            color: Colors.black12,
-                            child: const Text('Delivery proof uploaded ✅'),
+                      Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.network(
+                              uploadedProofUrl,
+                              height: 150,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Container(
+                                height: 90,
+                                alignment: Alignment.center,
+                                color: Colors.black12,
+                                child: const Text('Delivery proof uploaded ✅'),
+                              ),
+                            ),
                           ),
-                        ),
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: InkWell(
+                              onTap: isSaving
+                                  ? null
+                                  : () => setDialogState(
+                                        () => uploadedProofUrl = '',
+                                      ),
+                              borderRadius: BorderRadius.circular(20),
+                              child: Container(
+                                padding: const EdgeInsets.all(5),
+                                decoration: const BoxDecoration(
+                                  color: Colors.black87,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.close_rounded,
+                                  color: Colors.white,
+                                  size: 16,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 8),
                     ],
@@ -1338,7 +1374,9 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                           await _applyClaimStatusAndProof(
                             claim: claim,
                             newStatus: 'delivered',
-                            proofUrl: uploadedProofUrl,
+                            proofUrl: uploadedProofUrl.isNotEmpty
+                                ? uploadedProofUrl
+                                : null,
                           );
                         },
                   icon: const Icon(Icons.check_circle_rounded, size: 17),

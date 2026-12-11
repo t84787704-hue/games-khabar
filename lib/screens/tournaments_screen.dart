@@ -958,18 +958,21 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
                           return InkWell(
                             borderRadius: BorderRadius.circular(16),
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => TournamentDetailScreen(
-                                    tournament: item,
-                                    isRegistered: isRegistered,
-                                    selectedGameName: widget.gameName,
-                                  ),
-                                ),
-                              ).then((_) => _fetchTournaments(forceRefresh: true));
-                            },
+                            onTap: isRegistered
+                                ? () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => TournamentDetailScreen(
+                                          tournament: item,
+                                          isRegistered: true,
+                                          selectedGameName: widget.gameName,
+                                        ),
+                                      ),
+                                    ).then((_) =>
+                                        _fetchTournaments(forceRefresh: true));
+                                  }
+                                : null,
                             child: Container(
                               margin: const EdgeInsets.only(bottom: 16),
                               padding: const EdgeInsets.all(16),
@@ -1166,41 +1169,42 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                           ),
                                         ),
                                       ),
-                                      InkWell(
-                                        onTap: () {
-                                          Navigator.push(
-                                            context,
-                                            MaterialPageRoute(
-                                              builder: (_) =>
-                                                  TournamentDetailScreen(
-                                                tournament: item,
-                                                isRegistered: isRegistered,
-                                                selectedGameName:
-                                                    widget.gameName,
+                                      if (isRegistered)
+                                        InkWell(
+                                          onTap: () {
+                                            Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (_) =>
+                                                    TournamentDetailScreen(
+                                                  tournament: item,
+                                                  isRegistered: true,
+                                                  selectedGameName:
+                                                      widget.gameName,
+                                                ),
                                               ),
-                                            ),
-                                          ).then((_) => _fetchTournaments(
-                                              forceRefresh: true));
-                                        },
-                                        child: const Row(
-                                          children: [
-                                            Text(
-                                              'View Details',
-                                              style: TextStyle(
+                                            ).then((_) => _fetchTournaments(
+                                                forceRefresh: true));
+                                          },
+                                          child: const Row(
+                                            children: [
+                                              Text(
+                                                'View Details',
+                                                style: TextStyle(
+                                                  color: Color(0xFF38BDF8),
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                              SizedBox(width: 2),
+                                              Icon(
+                                                Icons.arrow_forward_ios_rounded,
                                                 color: Color(0xFF38BDF8),
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.bold,
+                                                size: 10,
                                               ),
-                                            ),
-                                            SizedBox(width: 2),
-                                            Icon(
-                                              Icons.arrow_forward_ios_rounded,
-                                              color: Color(0xFF38BDF8),
-                                              size: 10,
-                                            ),
-                                          ],
+                                            ],
+                                          ),
                                         ),
-                                      ),
                                     ],
                                   ),
                                   const SizedBox(height: 14),

@@ -1196,6 +1196,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   Future<String?> _pickAndUploadClaimDeliveryProof(
     Map<String, dynamic> claim, {
     void Function(void Function())? setDialogState,
+    bool persistImmediately = true,
+    void Function(String url, Uint8List bytes)? onUploaded,
   }) async {
     final String key = _claimKey(claim);
     final String claimId = (claim['id'] ?? '').toString().trim();
@@ -1243,28 +1245,31 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           .from('reward-proofs')
           .getPublicUrl(storagePath);
 
-      if (mounted) {
-        setState(() {
-          _uploadedProofUrls[key] = publicUrl;
-          _uploadedProofBytes[key] = bytes;
-          _upsertLocalClaim({...claim, 'proof_image_url': publicUrl});
-        });
+      onUploaded?.call(publicUrl, bytes);
+
+      if (persistImmediately) {
+        if (mounted) {
+          setState(() {
+            _uploadedProofUrls[key] = publicUrl;
+            _uploadedProofBytes[key] = bytes;
+            _upsertLocalClaim({...claim, 'proof_image_url': publicUrl});
+          });
+        }
+        // Persist proof_image_url on the claim record only when uploaded directly from the card
+        try {
+          if (claimId.isNotEmpty) {
+            await SupabaseService.client
+                .from('reward_claims')
+                .update({'proof_image_url': publicUrl}).eq('id', claimId);
+          } else if (claimCode.isNotEmpty) {
+            await SupabaseService.client
+                .from('reward_claims')
+                .update({'proof_image_url': publicUrl}).eq(
+                    'claim_code', claimCode);
+          }
+        } catch (_) {}
       }
       setDialogState?.call(() {});
-
-      // Immediately persist proof_image_url on the claim record in public.reward_claims
-      try {
-        if (claimId.isNotEmpty) {
-          await SupabaseService.client
-              .from('reward_claims')
-              .update({'proof_image_url': publicUrl}).eq('id', claimId);
-        } else if (claimCode.isNotEmpty) {
-          await SupabaseService.client
-              .from('reward_claims')
-              .update({'proof_image_url': publicUrl}).eq(
-                  'claim_code', claimCode);
-        }
-      } catch (_) {}
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1320,14 +1325,16 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     final noteController = TextEditingController(text: existingNote);
     final bool isDelivering = newStatus == 'delivered';
     bool isConfirming = false;
+    // Keep proof selection strictly scoped to this delivery — never fall back to previous/history/stale images.
+    String dialogProofUrl = (_uploadedProofUrls[key] ?? '').trim();
+    Uint8List? dialogProofBytes = _uploadedProofBytes[key];
 
     final String? adminNote = await showDialog<String>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
-          final String currentProofUrl = _uploadedProofUrls[key] ??
-              (claim['proof_image_url'] ?? '').toString().trim();
-          final Uint8List? currentProofBytes = _uploadedProofBytes[key];
+          final String currentProofUrl = dialogProofUrl;
+          final Uint8List? currentProofBytes = dialogProofBytes;
           final bool isUploadingProof = _uploadingProofIds.contains(key);
 
           return AlertDialog(
@@ -1468,34 +1475,61 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                                 Positioned(
                                   top: 8,
                                   right: 8,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black87,
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: const Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.check_circle_rounded,
-                                          color: Color(0xFF00FF88),
-                                          size: 13,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
                                         ),
-                                        SizedBox(width: 4),
-                                        Text(
-                                          'Proof Attached',
-                                          style: TextStyle(
-                                            color: Color(0xFF00FF88),
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.bold,
+                                        decoration: BoxDecoration(
+                                          color: Colors.black87,
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.check_circle_rounded,
+                                              color: Color(0xFF00FF88),
+                                              size: 13,
+                                            ),
+                                            SizedBox(width: 4),
+                                            Text(
+                                              'Proof Attached',
+                                              style: TextStyle(
+                                                color: Color(0xFF00FF88),
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      InkWell(
+                                        onTap: () {
+                                          setDialogState(() {
+                                            dialogProofUrl = '';
+                                            dialogProofBytes = null;
+                                          });
+                                        },
+                                        borderRadius: BorderRadius.circular(14),
+                                        child: Container(
+                                          padding: const EdgeInsets.all(4),
+                                          decoration: const BoxDecoration(
+                                            color: Colors.black87,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(
+                                            Icons.close_rounded,
+                                            color: Colors.white,
+                                            size: 14,
                                           ),
                                         ),
-                                      ],
-                                    ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
@@ -1513,6 +1547,11 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                             : () => _pickAndUploadClaimDeliveryProof(
                                   claim,
                                   setDialogState: setDialogState,
+                                  persistImmediately: false,
+                                  onUploaded: (url, bytes) {
+                                    dialogProofUrl = url;
+                                    dialogProofBytes = bytes;
+                                  },
                                 ),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: const Color(0xFF38BDF8),
@@ -1627,8 +1666,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     if (adminNote == null) return;
     if (_processingIds.contains(key)) return;
 
-    final String finalProofUrl = _uploadedProofUrls[key] ??
-        (claim['proof_image_url'] ?? '').toString().trim();
+    // Only attach a proof image if explicitly uploaded for this delivery; otherwise keep it null/empty.
+    final String finalProofUrl = isDelivering ? dialogProofUrl.trim() : '';
 
     setState(() => _processingIds.add(key));
     try {
@@ -1637,7 +1676,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         'status': newStatus,
         if (isDelivering) 'delivered_at': nowIso,
         if (adminNote.isNotEmpty) 'admin_note': adminNote,
-        if (finalProofUrl.isNotEmpty) 'proof_image_url': finalProofUrl,
+        if (isDelivering)
+          'proof_image_url': finalProofUrl.isNotEmpty ? finalProofUrl : null
+        else if (finalProofUrl.isNotEmpty)
+          'proof_image_url': finalProofUrl,
       };
 
       if (claimId.isNotEmpty) {
@@ -1652,7 +1694,12 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             .eq('claim_code', claimCode);
       }
 
-      _upsertLocalClaim({...claim, ...updatePayload});
+      _upsertLocalClaim({
+        ...claim,
+        ...updatePayload,
+        if (isDelivering)
+          'delivery_proof_url': finalProofUrl.isNotEmpty ? finalProofUrl : null,
+      });
       if (isDelivering) {
         TeamService().invalidateWeeklyCaches();
         if (userId.isNotEmpty &&
@@ -1728,6 +1775,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         );
       }
     } finally {
+      // Reset image picker state between deliveries so no previous proof leaks into future actions
+      _uploadedProofUrls.remove(key);
+      _uploadedProofBytes.remove(key);
       if (mounted) {
         setState(() => _processingIds.remove(key));
       }
