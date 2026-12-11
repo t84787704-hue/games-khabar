@@ -1649,22 +1649,19 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           ),
                         ),
                       ],
-                      if (isGroupAdminOrCreator) ...[
-                        const SizedBox(height: 4),
-                        InkWell(
-                          onTap: () => _confirmAndDeleteGroup(g),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              Icons.delete_outline_rounded,
-                              size: 18,
-                              color:
-                                  const Color(0xFFFF4655).withOpacity(0.85),
-                            ),
+                      const SizedBox(height: 4),
+                      InkWell(
+                        onTap: () => _confirmAndDeleteGroup(g),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.delete_outline_rounded,
+                            size: 18,
+                            color: const Color(0xFFFF4655).withOpacity(0.85),
                           ),
                         ),
-                      ],
+                      ),
                     ],
                   ),
                 ],

@@ -957,7 +957,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           participant.identity.trim().toLowerCase() == hostIdLower;
       for (final pub in participant.videoTrackPublications) {
         final track = pub.track;
-        if (track is VideoTrack && !pub.muted && !track.muted) {
+        if (track != null && !pub.muted && !track.muted) {
           if (isHostParticipant) {
             preferredHostTrack = track;
             break;

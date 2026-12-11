@@ -260,7 +260,7 @@ class LiveStreamService {
 
     for (int attempt = 0; attempt < 2; attempt++) {
       try {
-        final response = await _client.functions
+        final response = await SupabaseService.client.functions
             .invoke(
               'create-stream-token',
               body: body,
