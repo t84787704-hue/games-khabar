@@ -1209,12 +1209,14 @@ class DmGroupChatService {
             message: textToSend,
             messageType: 'text',
             groupId: group.id,
+            groupName: group.name,
             groupMessageId: groupMsgId,
             senderName: sName,
             senderAvatar: currentGamer?.photoUrl,
             groupSyncPayload: syncMap,
             isSystemMessage: isSystemMsg,
-            suppressPushNotification: !isSystemMsg,
+            suppressPushNotification: !isSystemMsg ||
+                cleanTarget.toLowerCase() == group.groupUuid.toLowerCase(),
           ),
         );
       }
@@ -2829,10 +2831,11 @@ class DmGroupChatService {
       replyToSenderId: replyToSenderId,
       replyToSenderName: replyToSenderName,
       replyToImageUrl: replyToImageUrl,
-      receiverDisplayName: group.name,
-      receiverPhotoUrl: group.avatarUrl,
+      receiverDisplayName: currentGroup.name,
+      receiverPhotoUrl: currentGroup.avatarUrl,
       clientCreatedAt: now,
       groupId: group.id,
+      groupName: currentGroup.name,
       groupMessageId: uniqueGroupMsgId,
       senderName: senderName,
       senderAvatar: senderAvatar,
@@ -2938,11 +2941,13 @@ class DmGroupChatService {
                 replyToImageUrl: replyToImageUrl,
                 clientCreatedAt: now,
                 groupId: group.id,
+                groupName: currentGroup.name,
                 groupMessageId: uniqueGroupMsgId,
                 senderName: senderName,
                 senderAvatar: senderAvatar,
                 suppressPushNotification:
-                    memberId.toLowerCase() == group.groupUuid.toLowerCase(),
+                    memberId.toLowerCase() == group.groupUuid.toLowerCase() ||
+                        senderAliasesLower.contains(memberId.toLowerCase()),
               ),
             );
           }

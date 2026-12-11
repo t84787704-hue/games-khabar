@@ -2083,6 +2083,7 @@ class DirectMessageService {
     String? receiverPhotoUrl,
     DateTime? clientCreatedAt,
     String? groupId,
+    String? groupName,
     String? groupMessageId,
     String? senderName,
     String? senderAvatar,
@@ -2528,25 +2529,75 @@ class DirectMessageService {
       }
 
       unawaited(updateUserPresence(userId: senderUuid, force: true));
-      if (!suppressPushNotification) {
+      final bool isSilentSyncRow = groupSyncPayload != null &&
+          groupSyncPayload.isNotEmpty &&
+          cleanMessage == '[[DM_GROUP_SYNC]]';
+      if (!suppressPushNotification && !isSilentSyncRow) {
         final currentGamer = GamerAuthService().currentGamer;
-        unawaited(
-          NotificationService().sendDirectMessagePushNotification(
-            receiverId: receiverUuid,
-            senderId: senderUuid,
-            senderName: (currentGamer != null &&
+        final resolvedSenderName = (senderName != null &&
+                senderName.trim().isNotEmpty)
+            ? senderName.trim()
+            : ((currentGamer != null &&
                     currentGamer.displayName.trim().isNotEmpty)
                 ? currentGamer.displayName.trim()
-                : (currentGamer?.username ?? 'Gamer'),
-            senderAvatar: currentGamer?.photoUrl,
-            messagePreview: cleanAudioUrl.isNotEmpty
-                ? '🎤 Voice message'
-                : (cleanImageUrl.isNotEmpty && cleanMessage.isEmpty
-                    ? '📷 Sent a photo'
-                    : displayOrFallbackText),
-            messageId: insertedRow?['id']?.toString(),
-          ),
+                : (currentGamer?.username ?? 'Gamer'));
+        final resolvedSenderAvatar = (senderAvatar != null &&
+                senderAvatar.trim().isNotEmpty)
+            ? senderAvatar.trim()
+            : currentGamer?.photoUrl;
+        final decodedPreview = ChatMessage.decodeEmbeddedMetadata(
+          displayOrFallbackText,
         );
+        final cleanPreviewText =
+            (decodedPreview['cleanMessage'] ?? displayOrFallbackText)
+                .toString()
+                .trim();
+        final String pushPreview = cleanAudioUrl.isNotEmpty
+            ? '🎤 Voice message'
+            : (cleanImageUrl.isNotEmpty
+                ? (cleanPreviewText.isEmpty ||
+                        cleanPreviewText == '📷 Photo' ||
+                        cleanPreviewText.startsWith('http://') ||
+                        cleanPreviewText.startsWith('https://')
+                    ? '📷 Photo'
+                    : '📷 $cleanPreviewText')
+                : (cleanPreviewText.isNotEmpty
+                    ? cleanPreviewText
+                    : 'Sent you a message'));
+        final cleanGroupId = (groupId ?? '').trim();
+        if (cleanGroupId.isNotEmpty) {
+          final cleanGroupName = (groupName != null && groupName.trim().isNotEmpty)
+              ? groupName.trim()
+              : ((receiverDisplayName != null &&
+                      receiverDisplayName.trim().isNotEmpty)
+                  ? receiverDisplayName.trim()
+                  : 'Group Chat');
+          unawaited(
+            NotificationService().sendGroupMessagePushNotification(
+              receiverId: receiverUuid,
+              senderId: senderUuid,
+              senderName: resolvedSenderName,
+              senderAvatar: resolvedSenderAvatar,
+              groupId: cleanGroupId,
+              groupName: cleanGroupName,
+              messagePreview: pushPreview,
+              messageId: insertedRow?['id']?.toString(),
+              groupMessageId: groupMessageId,
+              isSystemMessage: isSystemMessage,
+            ),
+          );
+        } else {
+          unawaited(
+            NotificationService().sendDirectMessagePushNotification(
+              receiverId: receiverUuid,
+              senderId: senderUuid,
+              senderName: resolvedSenderName,
+              senderAvatar: resolvedSenderAvatar,
+              messagePreview: pushPreview,
+              messageId: insertedRow?['id']?.toString(),
+            ),
+          );
+        }
       }
 
       if (insertedRow != null) {

@@ -10,6 +10,7 @@ import '../constants/gamer_theme.dart';
 import '../services/direct_message_service.dart';
 import '../services/live_stream_service.dart';
 import '../services/gamer_auth_service.dart';
+import '../services/notification_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../services/language_service.dart';
@@ -27,6 +28,26 @@ import 'admin/gamer_admin_dashboard_screen.dart';
 import 'games_screen.dart'; 
 
 class GamerMainNavigationScreen extends StatefulWidget {
+  static const int tabFeed = 0;
+  static const int tabGames = 1;
+  static const int tabTeams = 2;
+  static const int tabMessages = 3;
+  static const int tabProfile = 4;
+  static const int tabAdmin = 5;
+
+  /// Allows NotificationService or deep links to switch the active bottom tab cleanly.
+  static final ValueNotifier<int?> requestedTabNotifier =
+      ValueNotifier<int?>(null);
+
+  static void switchToTab(int index) {
+    requestedTabNotifier.value = index;
+  }
+
+  static void switchToMessagesTab({bool preferGroups = false}) {
+    GamerMessagesScreen.selectSection(preferGroups ? 'groups' : 'direct');
+    requestedTabNotifier.value = tabMessages;
+  }
+
   final int initialIndex;
 
   const GamerMainNavigationScreen({super.key, this.initialIndex = 0});
@@ -36,7 +57,8 @@ class GamerMainNavigationScreen extends StatefulWidget {
       _GamerMainNavigationScreenState();
 }
 
-class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
+class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
+    with WidgetsBindingObserver {
   late int _currentIndex;
   bool _isAdmin = false;
   StreamSubscription? _adminSub;
@@ -45,12 +67,49 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
   @override
   void initState() {
     super.initState();
-    _currentIndex = widget.initialIndex;
+    WidgetsBinding.instance.addObserver(this);
+    NotificationService().setAppForegroundState(true);
+    final pendingTab = GamerMainNavigationScreen.requestedTabNotifier.value;
+    if (pendingTab != null && pendingTab >= 0 && pendingTab <= 5) {
+      _currentIndex = pendingTab;
+      GamerMainNavigationScreen.requestedTabNotifier.value = null;
+    } else {
+      _currentIndex = widget.initialIndex;
+    }
+    GamerMainNavigationScreen.requestedTabNotifier
+        .addListener(_onRequestedTabChanged);
     _checkUsernameSetup();
     _checkAdminStatus();
     _checkDailyLoginStreak();
     _initActiveStayTracker();
     _initUnreadMessagesWatcher();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        NotificationService().markMainShellReady(true);
+      }
+    });
+  }
+
+  void _onRequestedTabChanged() {
+    final requested = GamerMainNavigationScreen.requestedTabNotifier.value;
+    if (requested == null) return;
+    GamerMainNavigationScreen.requestedTabNotifier.value = null;
+    if (!mounted) return;
+    final maxIdx = _isAdmin ? 5 : 4;
+    final safeIndex = requested.clamp(0, maxIdx);
+    _onTabTapped(safeIndex);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      NotificationService().setAppForegroundState(true);
+      DirectMessageService().refreshUnreadCount();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      NotificationService().setAppForegroundState(false);
+    }
   }
 
   void _initUnreadMessagesWatcher() {
@@ -142,6 +201,10 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen> {
 
   @override
   void dispose() {
+    NotificationService().markMainShellReady(false);
+    GamerMainNavigationScreen.requestedTabNotifier
+        .removeListener(_onRequestedTabChanged);
+    WidgetsBinding.instance.removeObserver(this);
     _adminSub?.cancel();
     _unreadMessagesPollTimer?.cancel();
     super.dispose();

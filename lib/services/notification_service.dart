@@ -8,8 +8,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../models/chat_model.dart';
 import '../models/news_model.dart';
 import '../models/notification_model.dart';
+import 'direct_message_service.dart';
+import 'dm_group_chat_service.dart';
 import 'supabase_store_service.dart';
 import 'supabase_service.dart';
 import 'gamer_auth_service.dart';
@@ -17,10 +21,9 @@ import '../screens/news_detail_screen.dart';
 import '../screens/notifications_screen.dart';
 import '../screens/coin_wallet_screen.dart';
 import '../screens/gamer_chat_screen.dart';
-import '../screens/gamer_messages_screen.dart';
+import '../screens/gamer_main_navigation_screen.dart';
 import '../screens/live_stream_room_screen.dart';
 import '../screens/live_streams_discovery_screen.dart';
-import '../screens/teams_screen.dart';
 
 class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
@@ -39,10 +42,14 @@ class NotificationService {
 
   static const String topicName = 'all_news';
   static const String channelId = 'high_importance_channel';
+  static const String chatChannelId = 'chat_messages_channel';
   static const String legacyChannelId = 'gamers_id_loud_alerts_v3';
   static const String channelName = 'High Importance Notifications';
+  static const String chatChannelName = 'Chat & Group Messages';
   static const String channelDescription =
       'Instant match challenges, tournaments, squad alerts, chats and rewards';
+  static const String chatChannelDescription =
+      'Instant WhatsApp-style alerts for Direct and Group chat messages';
   static const String _kLastSavedFcmTokenPrefKey = 'last_saved_fcm_token_v1';
 
   /// Fixed notification ID for general gaming news alerts so updates replace
@@ -63,6 +70,21 @@ class NotificationService {
     vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
     enableLights: true,
     ledColor: const Color(0xFF00FF88),
+    showBadge: true,
+  );
+
+  final AndroidNotificationChannel _chatAndroidChannel =
+      AndroidNotificationChannel(
+    chatChannelId,
+    chatChannelName,
+    description: chatChannelDescription,
+    importance: Importance.max,
+    playSound: true,
+    enableVibration: true,
+    vibrationPattern: Int64List.fromList([0, 250, 120, 250]),
+    enableLights: true,
+    ledColor: const Color(0xFF00E5FF),
+    showBadge: true,
   );
 
   final AndroidNotificationChannel _legacyAndroidChannel = AndroidNotificationChannel(
@@ -75,13 +97,27 @@ class NotificationService {
     vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
     enableLights: true,
     ledColor: const Color(0xFF00FF88),
+    showBadge: true,
   );
 
   bool _isInitialized = false;
   bool _fcmListenersAttached = false;
+  bool _isAppInForeground = true;
+  bool _isMainShellReady = false;
+  Map<String, dynamic>? _pendingTapPayload;
+  String? _lastHandledTapSignature;
+  DateTime? _lastHandledTapTime;
+
+  /// Tracks the currently visible Direct or Group chat so alerts are suppressed
+  /// ONLY while the user is actively viewing that exact conversation in foreground.
+  String? _activeDirectPartnerId;
+  String? _activeDirectPartnerUuid;
+  String? _activeGroupChatId;
 
   final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
   StreamSubscription? _realtimeNotifSub;
+  RealtimeChannel? _incomingDirectMessagesChannel;
+  String? _subscribedDirectMessagesUserId;
   StreamSubscription? _newsDocsSub;
   StreamSubscription? _inAppAuthSub;
   StreamSubscription? _squadAuthSub;
@@ -90,15 +126,249 @@ class NotificationService {
   StreamSubscription<RemoteMessage>? _onMessageOpenedSub;
   Timer? _backgroundPollingTimer;
   String? _subscribedUserId;
+  DateTime? _lastSavedFcmTokenAt;
   final Set<String> _seenNotificationIds = {};
   final Set<String> _seenNewsDocumentIds = {};
   final Set<String> _inFlightNotificationKeys = <String>{};
   final Set<String> _recentRewardNotificationKeys = <String>{};
   final Set<String> _shownLiveStreamAlertIds = <String>{};
+  final Map<String, DateTime> _recentChatAlertKeys = <String, DateTime>{};
+  final Map<String, Map<String, String>> _senderProfileCache =
+      <String, Map<String, String>>{};
   final Map<String, List<String>> _collapsedDuplicateIdsByPrimaryId =
       <String, List<String>>{};
   DateTime? _lastGamingNewsAlertTime;
   bool _isProcessingNewsAlert = false;
+
+  /// Updates app foreground/background state so active-chat suppression only applies
+  /// while the app is visible, and ensures FCM token syncs when returning to the app.
+  void setAppForegroundState(bool isForeground) {
+    _isAppInForeground = isForeground;
+    if (isForeground) {
+      unawaited(ensureFcmTokenSynced());
+    }
+  }
+
+  /// Called by `GamerMainNavigationScreen` once the authenticated tab shell is
+  /// mounted so any cold-start/terminated notification tap executes cleanly.
+  void markMainShellReady(bool ready) {
+    _isMainShellReady = ready;
+    if (ready && _pendingTapPayload != null) {
+      final payload = _pendingTapPayload!;
+      _pendingTapPayload = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _handleMessageTap(payload);
+      });
+    }
+  }
+
+  void _queueOrHandleMessageTap(Map<String, dynamic> data) {
+    if (data.isEmpty) return;
+    final cleanMap = Map<String, dynamic>.from(data);
+
+    // Deduplicate identical tap events fired across getInitialMessage + local launch details
+    final tapSig = [
+      (cleanMap['type'] ?? '').toString().trim().toLowerCase(),
+      (cleanMap['message_id'] ?? cleanMap['notification_id'] ?? cleanMap['id'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase(),
+      (cleanMap['group_id'] ?? cleanMap['groupId'] ?? '').toString().trim().toLowerCase(),
+      (cleanMap['sender_id'] ?? cleanMap['senderId'] ?? '').toString().trim().toLowerCase(),
+      (cleanMap['stream_id'] ?? cleanMap['streamId'] ?? '').toString().trim().toLowerCase(),
+    ].join('|');
+    final now = DateTime.now();
+    if (_lastHandledTapSignature == tapSig &&
+        _lastHandledTapTime != null &&
+        now.difference(_lastHandledTapTime!).inMilliseconds < 2500) {
+      return;
+    }
+    _lastHandledTapSignature = tapSig;
+    _lastHandledTapTime = now;
+
+    if (!_isMainShellReady || navigatorKey.currentState == null) {
+      _pendingTapPayload = cleanMap;
+      return;
+    }
+    _handleMessageTap(cleanMap);
+  }
+
+  /// Registers the currently open Direct or Group chat screen and clears its
+  /// existing Android status-bar notification (WhatsApp-style).
+  void setActiveChat({String? partnerId, String? groupId}) {
+    final cleanGroup = (groupId ?? '').trim();
+    final cleanPartner = (partnerId ?? '').trim();
+    if (cleanGroup.isNotEmpty) {
+      _activeGroupChatId = cleanGroup;
+      _activeDirectPartnerId = null;
+      _activeDirectPartnerUuid = null;
+      unawaited(cancelChatNotification(groupId: cleanGroup));
+    } else if (cleanPartner.isNotEmpty) {
+      _activeDirectPartnerId = cleanPartner.toLowerCase();
+      _activeDirectPartnerUuid =
+          SupabaseService.toUuid(cleanPartner).toLowerCase();
+      _activeGroupChatId = null;
+      unawaited(cancelChatNotification(partnerId: cleanPartner));
+    }
+  }
+
+  /// Clears active chat tracking when leaving `GamerChatScreen` or backgrounding the app.
+  void clearActiveChat({String? partnerId, String? groupId}) {
+    final cleanGroup = (groupId ?? '').trim();
+    final cleanPartner = (partnerId ?? '').trim();
+    if (cleanGroup.isNotEmpty) {
+      if (_activeGroupChatId == cleanGroup) {
+        _activeGroupChatId = null;
+      }
+      return;
+    }
+    if (cleanPartner.isNotEmpty) {
+      final lower = cleanPartner.toLowerCase();
+      final uuidLower = SupabaseService.toUuid(cleanPartner).toLowerCase();
+      if (_activeDirectPartnerId == lower ||
+          _activeDirectPartnerUuid == uuidLower) {
+        _activeDirectPartnerId = null;
+        _activeDirectPartnerUuid = null;
+      }
+      return;
+    }
+    _activeGroupChatId = null;
+    _activeDirectPartnerId = null;
+    _activeDirectPartnerUuid = null;
+  }
+
+  /// Deterministic Android notification ID per conversation/group so repeated
+  /// messages in the same chat update cleanly while distinct chats stack separately.
+  static int chatNotificationIdFor({String? senderId, String? groupId}) {
+    final cleanGroup = (groupId ?? '').trim().toLowerCase();
+    final cleanSender = (senderId ?? '').trim().toLowerCase();
+    final key = cleanGroup.isNotEmpty
+        ? 'group:$cleanGroup'
+        : (cleanSender.isNotEmpty
+            ? 'dm:${SupabaseService.toUuid(cleanSender).toLowerCase()}'
+            : 'chat:general');
+    int hash = 2166136261;
+    for (final unit in key.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+    return 200000 + (hash % 90000);
+  }
+
+  Future<void> cancelChatNotification({String? partnerId, String? groupId}) async {
+    try {
+      final id = chatNotificationIdFor(senderId: partnerId, groupId: groupId);
+      await _localNotifications.cancel(id);
+    } catch (_) {}
+  }
+
+  static bool _isChatNotificationType(
+    String type,
+    Map<String, dynamic>? data,
+  ) {
+    final lower = type.trim().toLowerCase();
+    if (lower == 'direct_message' ||
+        lower == 'group_message' ||
+        lower == 'chat' ||
+        lower == 'message' ||
+        lower == 'dm') {
+      return true;
+    }
+    if (data != null) {
+      final gId = (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
+      final mId = (data['message_id'] ?? data['messageId'] ?? '').toString().trim();
+      final cId = (data['chat_id'] ?? data['chatId'] ?? '').toString().trim();
+      if (gId.isNotEmpty || mId.isNotEmpty || cId.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  bool _isMessageForActiveOpenChat({String? senderId, String? groupId}) {
+    if (!_isAppInForeground) return false;
+    final cleanGroup = (groupId ?? '').trim();
+    if (cleanGroup.isNotEmpty) {
+      return _activeGroupChatId != null &&
+          _activeGroupChatId!.trim().toLowerCase() == cleanGroup.toLowerCase();
+    }
+    final cleanSender = (senderId ?? '').trim();
+    if (cleanSender.isNotEmpty &&
+        (_activeDirectPartnerId != null || _activeDirectPartnerUuid != null)) {
+      final lower = cleanSender.toLowerCase();
+      final uuidLower = SupabaseService.toUuid(cleanSender).toLowerCase();
+      return _activeDirectPartnerId == lower ||
+          _activeDirectPartnerUuid == lower ||
+          _activeDirectPartnerId == uuidLower ||
+          _activeDirectPartnerUuid == uuidLower;
+    }
+    return false;
+  }
+
+  /// Deduplicates incoming chat notifications between FCM pushes and Supabase
+  /// Realtime `direct_messages` INSERT events (plus Group fan-out rows).
+  bool _shouldSuppressDuplicateChatAlert({
+    String? messageId,
+    String? groupMessageId,
+    String? senderId,
+    String? groupId,
+    String? preview,
+  }) {
+    final now = DateTime.now();
+    _recentChatAlertKeys.removeWhere(
+      (_, ts) => now.difference(ts).inSeconds > 120,
+    );
+
+    final keys = <String>[];
+    final cleanMsgId = (messageId ?? '').trim().toLowerCase();
+    if (cleanMsgId.isNotEmpty) {
+      keys.add('msg:$cleanMsgId');
+    }
+    final cleanGroupMsgId = (groupMessageId ?? '').trim().toLowerCase();
+    if (cleanGroupMsgId.isNotEmpty) {
+      keys.add('gmsg:$cleanGroupMsgId');
+    }
+
+    final cleanSender = (senderId ?? '').trim().isNotEmpty
+        ? SupabaseService.toUuid(senderId!.trim()).toLowerCase()
+        : '';
+    final cleanGroup = (groupId ?? '').trim().toLowerCase();
+    final cleanPreview = (preview ?? '').trim().toLowerCase();
+    final fingerprintKey =
+        'fp:${cleanGroup.isNotEmpty ? cleanGroup : 'dm'}|$cleanSender|$cleanPreview';
+
+    for (final k in keys) {
+      if (_recentChatAlertKeys.containsKey(k)) {
+        return true;
+      }
+    }
+    final prevFp = _recentChatAlertKeys[fingerprintKey];
+    if (prevFp != null && now.difference(prevFp).inSeconds <= 8) {
+      return true;
+    }
+
+    for (final k in keys) {
+      _recentChatAlertKeys[k] = now;
+    }
+    if (cleanSender.isNotEmpty || cleanGroup.isNotEmpty) {
+      _recentChatAlertKeys[fingerprintKey] = now;
+    }
+    return false;
+  }
+
+  /// Ensures the current user's FCM token is synced to Supabase (e.g. on resume
+  /// or right after permission grant), throttled to avoid redundant DB writes.
+  Future<void> ensureFcmTokenSynced({bool force = false}) async {
+    final uid = (SupabaseService.client.auth.currentUser?.id ??
+            GamerAuthService().currentUid ??
+            '')
+        .trim();
+    if (uid.isEmpty) return;
+    if (!force &&
+        _lastSavedFcmTokenAt != null &&
+        DateTime.now().difference(_lastSavedFcmTokenAt!).inMinutes < 15) {
+      return;
+    }
+    await saveUserFcmToken(explicitUid: uid);
+  }
 
   static final RegExp _claimCodeRegex = RegExp(r'#RW-[0-9A-Za-z_-]+');
   static final RegExp _gameUidRegex = RegExp(r'Game UID:\s*([^\)\s•,]+)', caseSensitive: false);
@@ -318,6 +588,19 @@ class NotificationService {
       final String title = (data['title'] ?? 'Gamers ID').toString().trim();
       final String body = (data['body'] ?? data['message'] ?? '').toString().trim();
       if (title.isEmpty && body.isEmpty) return;
+      if (body == '[[DM_GROUP_SYNC]]' || body.contains('[[DM_GROUP_SYNC]]')) {
+        return;
+      }
+
+      final String type = (data['type'] ?? '').toString().trim().toLowerCase();
+      final bool isChat = _isChatNotificationType(type, data);
+      final String targetChannelId = isChat ? chatChannelId : channelId;
+      final String targetChannelName = isChat ? chatChannelName : channelName;
+      final String targetChannelDesc =
+          isChat ? chatChannelDescription : channelDescription;
+      final Int64List vibration = isChat
+          ? Int64List.fromList([0, 250, 120, 250])
+          : Int64List.fromList([0, 500, 250, 500]);
 
       final FlutterLocalNotificationsPlugin bgPlugin =
           FlutterLocalNotificationsPlugin();
@@ -328,37 +611,48 @@ class NotificationService {
       );
 
       final bgChannel = AndroidNotificationChannel(
-        channelId,
-        channelName,
-        description: channelDescription,
+        targetChannelId,
+        targetChannelName,
+        description: targetChannelDesc,
         importance: Importance.max,
         playSound: true,
         enableVibration: true,
-        vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
+        vibrationPattern: vibration,
         enableLights: true,
-        ledColor: const Color(0xFF00FF88),
+        ledColor: isChat ? const Color(0xFF00E5FF) : const Color(0xFF00FF88),
+        showBadge: true,
       );
 
       final androidImpl = bgPlugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       await androidImpl?.createNotificationChannel(bgChannel);
 
+      final String groupId =
+          (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
+      final String senderId =
+          (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
+
       final androidDetails = AndroidNotificationDetails(
-        channelId,
-        channelName,
-        channelDescription: channelDescription,
+        targetChannelId,
+        targetChannelName,
+        channelDescription: targetChannelDesc,
         importance: Importance.max,
         priority: Priority.max,
         playSound: true,
         enableVibration: true,
-        vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
+        vibrationPattern: vibration,
         icon: '@mipmap/ic_launcher',
-        color: const Color(0xFF00FF88),
+        color: isChat ? const Color(0xFF00E5FF) : const Color(0xFF00FF88),
         category: AndroidNotificationCategory.message,
         visibility: NotificationVisibility.public,
+        autoCancel: true,
+        groupKey: isChat ? 'com.gameskhabar.gamers_id.CHAT_MESSAGES' : null,
         styleInformation: BigTextStyleInformation(
           body,
           contentTitle: title,
+          summaryText: isChat
+              ? (groupId.isNotEmpty ? 'Group Chat' : 'Direct Message')
+              : null,
         ),
       );
 
@@ -368,8 +662,9 @@ class NotificationService {
         presentSound: true,
       );
 
-      final int notifId =
-          DateTime.now().millisecondsSinceEpoch.remainder(100000);
+      final int notifId = isChat
+          ? chatNotificationIdFor(senderId: senderId, groupId: groupId)
+          : DateTime.now().millisecondsSinceEpoch.remainder(100000);
       await bgPlugin.show(
         notifId,
         title,
@@ -435,6 +730,7 @@ class NotificationService {
           FirebaseMessaging.onMessage.listen((RemoteMessage message) {
         final Map<String, dynamic> data = message.data;
         final String notifId = (data['notification_id'] ??
+                data['message_id'] ??
                 data['id'] ??
                 message.messageId ??
                 '')
@@ -456,21 +752,69 @@ class NotificationService {
                 .toString()
                 .trim();
         if (title.isEmpty && body.isEmpty) return;
+        if (body == '[[DM_GROUP_SYNC]]' || body.contains('[[DM_GROUP_SYNC]]')) {
+          return;
+        }
 
-        final String type = (data['type'] ?? 'general').toString();
+        final String type = (data['type'] ?? 'general').toString().trim();
         final String currentUid =
-            SupabaseService.client.auth.currentUser?.id ??
-                GamerAuthService().currentUid ??
-                '';
+            (SupabaseService.client.auth.currentUser?.id ??
+                    GamerAuthService().currentUid ??
+                    '')
+                .trim();
+        final String senderId =
+            (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
+        final String groupId =
+            (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
+        final String messageId =
+            (data['message_id'] ?? data['messageId'] ?? '').toString().trim();
+        final String groupMessageId =
+            (data['group_message_id'] ?? data['groupMessageId'] ?? '')
+                .toString()
+                .trim();
+
+        final bool isChatMsg = _isChatNotificationType(type, data);
+        if (isChatMsg) {
+          // Never alert the sender themselves
+          if (currentUid.isNotEmpty && senderId.isNotEmpty) {
+            final curUuid = SupabaseService.toUuid(currentUid).toLowerCase();
+            final sndUuid = SupabaseService.toUuid(senderId).toLowerCase();
+            if (curUuid == sndUuid ||
+                currentUid.toLowerCase() == senderId.toLowerCase()) {
+              return;
+            }
+          }
+          // Refresh the Messages tab unread badge immediately
+          unawaited(DirectMessageService().refreshUnreadCount());
+
+          // Suppress popup if the user is currently viewing this exact chat/group
+          if (_isMessageForActiveOpenChat(
+            senderId: senderId,
+            groupId: groupId,
+          )) {
+            return;
+          }
+          // Deduplicate against our Realtime direct_messages listener
+          if (_shouldSuppressDuplicateChatAlert(
+            messageId: messageId.isNotEmpty ? messageId : notifId,
+            groupMessageId: groupMessageId,
+            senderId: senderId,
+            groupId: groupId,
+            preview: body,
+          )) {
+            return;
+          }
+        }
 
         final inAppNotif = InAppNotification(
           id: notifId.isNotEmpty
               ? notifId
               : 'fcm_${DateTime.now().millisecondsSinceEpoch}',
           userId: (data['user_id'] ?? currentUid).toString(),
-          senderId: data['sender_id']?.toString(),
-          senderName: data['sender_name']?.toString(),
-          senderAvatar: data['sender_avatar']?.toString(),
+          senderId: senderId.isNotEmpty ? senderId : null,
+          senderName: (data['sender_name'] ?? data['senderName'])?.toString(),
+          senderAvatar:
+              (data['sender_avatar'] ?? data['senderAvatar'])?.toString(),
           type: type,
           title: title,
           body: body,
@@ -489,7 +833,7 @@ class NotificationService {
       _onMessageOpenedSub?.cancel();
       _onMessageOpenedSub =
           FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-        _handleMessageTap(_buildTapPayloadFromRemoteMessage(message));
+        _queueOrHandleMessageTap(_buildTapPayloadFromRemoteMessage(message));
       });
     } catch (e) {
       debugPrint('[NotificationService] onMessageOpenedApp error: $e');
@@ -500,10 +844,9 @@ class NotificationService {
       final RemoteMessage? initialMessage =
           await FirebaseMessaging.instance.getInitialMessage();
       if (initialMessage != null) {
-        final payload = _buildTapPayloadFromRemoteMessage(initialMessage);
-        Future.delayed(const Duration(milliseconds: 900), () {
-          _handleMessageTap(payload);
-        });
+        _queueOrHandleMessageTap(
+          _buildTapPayloadFromRemoteMessage(initialMessage),
+        );
       }
     } catch (e) {
       debugPrint('[NotificationService] getInitialMessage error: $e');
@@ -610,9 +953,11 @@ class NotificationService {
             _subscribedUserId = null;
             _realtimeNotifSub?.cancel();
             _realtimeNotifSub = null;
+            _unsubscribeIncomingDirectMessages();
             _backgroundPollingTimer?.cancel();
             _backgroundPollingTimer = null;
             _seenNotificationIds.clear();
+            _recentChatAlertKeys.clear();
             return;
           }
           _subscribeToUserNotifications(user.id);
@@ -662,6 +1007,7 @@ class NotificationService {
     if (userId.isEmpty) return;
     refreshUnreadCount(userId);
     unawaited(saveUserFcmToken(explicitUid: userId));
+    _subscribeToIncomingDirectMessages(userId);
 
     // Avoid tearing down and resetting isFirst when already subscribed to the same user
     if (_subscribedUserId == userId && _realtimeNotifSub != null) {
@@ -758,6 +1104,298 @@ class NotificationService {
         }
       } catch (_) {}
     });
+  }
+
+  void _unsubscribeIncomingDirectMessages() {
+    _subscribedDirectMessagesUserId = null;
+    final ch = _incomingDirectMessagesChannel;
+    _incomingDirectMessagesChannel = null;
+    if (ch != null) {
+      try {
+        unawaited(SupabaseService.client.removeChannel(ch));
+      } catch (_) {}
+    }
+  }
+
+  /// Subscribes globally to `public.direct_messages` INSERT events for the
+  /// signed-in user so incoming Direct and Group messages immediately trigger
+  /// WhatsApp-style notifications and refresh the Messages tab unread badge.
+  void _subscribeToIncomingDirectMessages(String userId) {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return;
+    final userUuid = SupabaseService.toUuid(cleanUid).toLowerCase();
+    if (_subscribedDirectMessagesUserId == userUuid &&
+        _incomingDirectMessagesChannel != null) {
+      return;
+    }
+
+    _unsubscribeIncomingDirectMessages();
+    _subscribedDirectMessagesUserId = userUuid;
+
+    try {
+      final channelName =
+          'global_incoming_dm_${userUuid}_${DateTime.now().microsecondsSinceEpoch}';
+      _incomingDirectMessagesChannel = SupabaseService.client
+          .channel(channelName)
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'direct_messages',
+            callback: (PostgresChangePayload payload) {
+              final raw = payload.newRecord;
+              if (raw.isEmpty) return;
+              unawaited(
+                _handleRealtimeIncomingDirectMessage(
+                  Map<String, dynamic>.from(raw),
+                  currentUserId: cleanUid,
+                ),
+              );
+            },
+          )
+          .subscribe();
+    } catch (e) {
+      debugPrint(
+        '[NotificationService] _subscribeToIncomingDirectMessages error: $e',
+      );
+    }
+  }
+
+  Future<Map<String, String>> _resolveSenderProfileQuick(
+    String senderId, {
+    String? fallbackName,
+    String? fallbackAvatar,
+  }) async {
+    final cleanSender = senderId.trim();
+    final cleanFallbackName = (fallbackName ?? '').trim();
+    final cleanFallbackAvatar = (fallbackAvatar ?? '').trim();
+    if (cleanSender.isEmpty) {
+      return {
+        'name': cleanFallbackName.isNotEmpty ? cleanFallbackName : 'Gamer',
+        'avatar': cleanFallbackAvatar,
+      };
+    }
+
+    final cacheKey = SupabaseService.toUuid(cleanSender).toLowerCase();
+    final cached = _senderProfileCache[cacheKey];
+    if (cached != null && (cached['name'] ?? '').isNotEmpty) {
+      return {
+        'name': cleanFallbackName.isNotEmpty
+            ? cleanFallbackName
+            : (cached['name'] ?? 'Gamer'),
+        'avatar': cleanFallbackAvatar.isNotEmpty
+            ? cleanFallbackAvatar
+            : (cached['avatar'] ?? ''),
+      };
+    }
+
+    if (cleanFallbackName.isNotEmpty) {
+      _senderProfileCache[cacheKey] = {
+        'name': cleanFallbackName,
+        'avatar': cleanFallbackAvatar,
+      };
+      return {'name': cleanFallbackName, 'avatar': cleanFallbackAvatar};
+    }
+
+    try {
+      final row = await SupabaseService.client
+          .from('users')
+          .select('display_name, username, avatar_url')
+          .or('id.eq.$cacheKey,uid.eq.$cleanSender')
+          .maybeSingle()
+          .timeout(const Duration(seconds: 3));
+      if (row != null) {
+        final dName = (row['display_name'] ?? '').toString().trim();
+        final uName = (row['username'] ?? '').toString().trim();
+        final resolvedName = dName.isNotEmpty
+            ? dName
+            : (uName.isNotEmpty ? uName : 'Gamer');
+        final resolvedAvatar = (row['avatar_url'] ?? '').toString().trim();
+        final result = {'name': resolvedName, 'avatar': resolvedAvatar};
+        _senderProfileCache[cacheKey] = result;
+        return result;
+      }
+    } catch (_) {}
+
+    return {
+      'name': 'Gamer',
+      'avatar': cleanFallbackAvatar,
+    };
+  }
+
+  static String _formatIncomingChatPreview(ChatMessage parsed) {
+    if (parsed.hasAudio) {
+      return '🎤 Voice message';
+    }
+    final cleanText = parsed.message.trim();
+    if (parsed.hasImage) {
+      if (cleanText.isEmpty ||
+          cleanText == '📷 Photo' ||
+          cleanText.startsWith('http://') ||
+          cleanText.startsWith('https://')) {
+        return '📷 Photo';
+      }
+      return '📷 $cleanText';
+    }
+    if (cleanText.isEmpty) {
+      return 'Sent you a message';
+    }
+    return cleanText.length > 140
+        ? '${cleanText.substring(0, 137)}...'
+        : cleanText;
+  }
+
+  Future<void> _handleRealtimeIncomingDirectMessage(
+    Map<String, dynamic> rawRow, {
+    required String currentUserId,
+  }) async {
+    try {
+      final authUid =
+          (SupabaseService.client.auth.currentUser?.id ?? '').trim();
+      final gamerUid = (GamerAuthService().currentGamer?.uid ?? '').trim();
+      final myAliasesLower = <String>{
+        currentUserId.trim().toLowerCase(),
+        SupabaseService.toUuid(currentUserId.trim()).toLowerCase(),
+        if (authUid.isNotEmpty) authUid.toLowerCase(),
+        if (authUid.isNotEmpty) SupabaseService.toUuid(authUid).toLowerCase(),
+        if (gamerUid.isNotEmpty) gamerUid.toLowerCase(),
+        if (gamerUid.isNotEmpty) SupabaseService.toUuid(gamerUid).toLowerCase(),
+      }..removeWhere((s) => s.isEmpty);
+
+      final rawReceiver = (rawRow['receiver_id'] ?? '').toString().trim();
+      final rawSender = (rawRow['sender_id'] ?? '').toString().trim();
+      if (rawReceiver.isEmpty || rawSender.isEmpty) return;
+
+      final receiverLower = rawReceiver.toLowerCase();
+      final receiverUuidLower =
+          SupabaseService.toUuid(rawReceiver).toLowerCase();
+      final senderLower = rawSender.toLowerCase();
+      final senderUuidLower = SupabaseService.toUuid(rawSender).toLowerCase();
+
+      // Must be addressed to the logged-in user
+      final isForMe = myAliasesLower.contains(receiverLower) ||
+          myAliasesLower.contains(receiverUuidLower);
+      if (!isForMe) return;
+
+      // Never notify the sender themselves
+      final isFromMe = myAliasesLower.contains(senderLower) ||
+          myAliasesLower.contains(senderUuidLower);
+      if (isFromMe) return;
+
+      final parsed = ChatMessage.fromMap(rawRow);
+      // Silent group sync metadata rows must NEVER trigger alerts
+      if (parsed.isSilentGroupSync ||
+          parsed.message.trim() == '[[DM_GROUP_SYNC]]') {
+        return;
+      }
+
+      // Immediately refresh unread Messages badge across Direct + Group chats
+      unawaited(DirectMessageService().refreshUnreadCount());
+
+      final bool isGroup = parsed.isGroupMessage &&
+          (parsed.groupId ?? '').trim().isNotEmpty;
+      final String groupId = isGroup ? parsed.groupId!.trim() : '';
+
+      // Suppress popup when the user is already inside this exact chat/group
+      if (_isMessageForActiveOpenChat(
+        senderId: rawSender,
+        groupId: groupId,
+      )) {
+        return;
+      }
+
+      final preview = _formatIncomingChatPreview(parsed);
+      final senderInfo = await _resolveSenderProfileQuick(
+        rawSender,
+        fallbackName: parsed.senderName,
+        fallbackAvatar: parsed.senderAvatar,
+      );
+      final senderName = senderInfo['name'] ?? 'Gamer';
+      final senderAvatar = senderInfo['avatar'] ?? '';
+
+      String title;
+      String body;
+      String groupName = '';
+
+      if (isGroup) {
+        final groupService = DmGroupChatService();
+        DmGroupChat? group = groupService.getCachedGroup(groupId);
+        if (group == null) {
+          final syncName =
+              (parsed.groupSyncPayload?['name'] ?? '').toString().trim();
+          if (syncName.isNotEmpty) {
+            groupName = syncName;
+          } else {
+            try {
+              final allGroups = await groupService
+                  .fetchAllGroupsForUser(currentUserId)
+                  .timeout(const Duration(seconds: 3));
+              for (final g in allGroups) {
+                if (g.id == groupId) {
+                  group = g;
+                  break;
+                }
+              }
+            } catch (_) {}
+          }
+        }
+        if (group != null && group.name.trim().isNotEmpty) {
+          groupName = group.name.trim();
+        }
+        if (groupName.isEmpty) {
+          groupName = 'Group Chat';
+        }
+        title = groupName;
+        body = parsed.isSystemMessage ? preview : '$senderName: $preview';
+      } else {
+        title = senderName;
+        body = preview;
+      }
+
+      // Deduplicate against foreground FCM and group fan-out rows
+      if (_shouldSuppressDuplicateChatAlert(
+        messageId: parsed.id,
+        groupMessageId: parsed.groupMessageId,
+        senderId: rawSender,
+        groupId: groupId,
+        preview: body,
+      )) {
+        return;
+      }
+
+      final notif = InAppNotification(
+        id: parsed.id.isNotEmpty
+            ? 'chat_${parsed.id}'
+            : 'chat_${DateTime.now().millisecondsSinceEpoch}',
+        userId: currentUserId,
+        senderId: rawSender,
+        senderName: senderName,
+        senderAvatar: senderAvatar.isNotEmpty ? senderAvatar : null,
+        type: isGroup ? 'group_message' : 'direct_message',
+        title: title,
+        body: body,
+        isRead: false,
+        createdAt: DateTime.now(),
+        data: {
+          'type': isGroup ? 'group_message' : 'direct_message',
+          'sender_id': SupabaseService.toUuid(rawSender),
+          'sender_name': senderName,
+          if (senderAvatar.isNotEmpty) 'sender_avatar': senderAvatar,
+          if (parsed.id.isNotEmpty) 'message_id': parsed.id,
+          if (isGroup) 'group_id': groupId,
+          if (isGroup) 'group_name': groupName,
+          if (isGroup &&
+              parsed.groupMessageId != null &&
+              parsed.groupMessageId!.isNotEmpty)
+            'group_message_id': parsed.groupMessageId,
+        },
+      );
+
+      await showInAppLocalNotification(notif);
+    } catch (e) {
+      debugPrint(
+        '[NotificationService] _handleRealtimeIncomingDirectMessage error: $e',
+      );
+    }
   }
 
   /// Fresh exact unread count directly from database
@@ -878,6 +1516,33 @@ class NotificationService {
         }
       }
 
+      final isChatNotif = _isChatNotificationType(lowerType, notif.data);
+      final String chatSenderId = (notif.senderId ??
+              notif.data?['sender_id'] ??
+              notif.data?['senderId'] ??
+              '')
+          .toString()
+          .trim();
+      final String chatGroupId =
+          (notif.data?['group_id'] ?? notif.data?['groupId'] ?? '')
+              .toString()
+              .trim();
+      final bool isGroupChatNotif =
+          lowerType == 'group_message' || chatGroupId.isNotEmpty;
+
+      if (isChatNotif) {
+        if (notif.body.trim() == '[[DM_GROUP_SYNC]]' ||
+            notif.body.contains('[[DM_GROUP_SYNC]]')) {
+          return;
+        }
+        if (_isMessageForActiveOpenChat(
+          senderId: chatSenderId,
+          groupId: chatGroupId,
+        )) {
+          return;
+        }
+      }
+
       final isNewsNotif = lowerType == 'news' ||
           (notif.data != null && notif.data!.containsKey('newsId'));
 
@@ -896,38 +1561,54 @@ class NotificationService {
       // 1. Trigger physical device haptic vibration
       try {
         HapticFeedback.vibrate();
-        Future.delayed(const Duration(milliseconds: 250), () {
+        Future.delayed(const Duration(milliseconds: 220), () {
           HapticFeedback.heavyImpact();
         });
       } catch (_) {}
 
-      final payloadData = {
+      final payloadData = <String, dynamic>{
         'id': notif.id,
         'type': notif.type,
         'title': notif.title,
         'body': notif.body,
+        if (notif.senderId != null && notif.senderId!.isNotEmpty)
+          'sender_id': notif.senderId,
+        if (notif.senderName != null && notif.senderName!.isNotEmpty)
+          'sender_name': notif.senderName,
+        if (notif.senderAvatar != null && notif.senderAvatar!.isNotEmpty)
+          'sender_avatar': notif.senderAvatar,
         if (notif.data != null) ...notif.data!,
         'click_action': 'FLUTTER_NOTIFICATION_CLICK',
       };
 
+      final AndroidNotificationChannel targetChannel =
+          isChatNotif ? _chatAndroidChannel : _androidChannel;
+
       final androidDetails = AndroidNotificationDetails(
-        _androidChannel.id,
-        _androidChannel.name,
-        channelDescription: _androidChannel.description,
+        targetChannel.id,
+        targetChannel.name,
+        channelDescription: targetChannel.description,
         importance: Importance.max,
         priority: Priority.max,
         playSound: true,
         enableVibration: true,
-        vibrationPattern: Int64List.fromList([0, 500, 250, 500]),
+        vibrationPattern: isChatNotif
+            ? Int64List.fromList([0, 250, 120, 250])
+            : Int64List.fromList([0, 500, 250, 500]),
         icon: '@mipmap/ic_launcher',
-        color: const Color(0xFF00FF88),
+        color: isChatNotif ? const Color(0xFF00E5FF) : const Color(0xFF00FF88),
         category: AndroidNotificationCategory.message,
         visibility: NotificationVisibility.public,
-        ticker: notif.title,
+        autoCancel: true,
+        groupKey:
+            isChatNotif ? 'com.gameskhabar.gamers_id.CHAT_MESSAGES' : null,
+        ticker: '${notif.title}: ${notif.body}',
         styleInformation: BigTextStyleInformation(
           notif.body,
           contentTitle: notif.title,
-          summaryText: notif.categoryTag,
+          summaryText: isChatNotif
+              ? (isGroupChatNotif ? 'Group Chat' : 'Direct Message')
+              : notif.categoryTag,
         ),
       );
 
@@ -939,7 +1620,12 @@ class NotificationService {
 
       final notifId = isNewsNotif
           ? _kGamingNewsNotificationId
-          : DateTime.now().millisecondsSinceEpoch.remainder(100000);
+          : (isChatNotif
+              ? chatNotificationIdFor(
+                  senderId: chatSenderId,
+                  groupId: chatGroupId,
+                )
+              : DateTime.now().millisecondsSinceEpoch.remainder(100000));
       await _localNotifications.show(
         notifId,
         notif.title,
@@ -948,68 +1634,116 @@ class NotificationService {
         payload: jsonEncode(payloadData),
       );
 
-      // 2. In-app floating popup banner if app is currently in foreground
+      // 2. Tappable WhatsApp-style in-app floating popup banner when app is in foreground
       final context = navigatorKey.currentContext;
       if (context != null && context.mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: const Color(0xFF1E293B),
-            elevation: 8,
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: const BorderSide(color: Color(0xFF00FF88), width: 1.5),
-            ),
-            duration: const Duration(seconds: 4),
-            content: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF00FF88).withOpacity(0.18),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.notifications_active,
-                    color: Color(0xFF00FF88),
-                    size: 22,
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        if (messenger != null) {
+          final accentColor =
+              isChatNotif ? const Color(0xFF00E5FF) : const Color(0xFF00FF88);
+          final bannerIcon = isChatNotif
+              ? (isGroupChatNotif
+                  ? Icons.groups_rounded
+                  : Icons.chat_bubble_rounded)
+              : Icons.notifications_active;
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: const Color(0xFF1E293B),
+              elevation: 10,
+              margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+              padding: EdgeInsets.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: accentColor, width: 1.5),
+              ),
+              duration: const Duration(seconds: 4),
+              content: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () {
+                    messenger.hideCurrentSnackBar();
+                    _queueOrHandleMessageTap(payloadData);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: accentColor.withOpacity(0.18),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            bannerIcon,
+                            color: accentColor,
+                            size: 21,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                notif.title,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                notif.body,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12.5,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isChatNotif) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accentColor.withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              'Open',
+                              style: TextStyle(
+                                color: accentColor,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        notif.title,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        notif.body,
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        );
+          );
+        }
       }
     } catch (e) {
       debugPrint('showInAppLocalNotification error: $e');
@@ -1297,7 +2031,7 @@ class NotificationService {
     }
   }
 
-  /// Sends a background FCM push notification when a direct chat/voice/image message is sent.
+  /// Sends a background FCM push notification when a Direct or Group chat/voice/image message is sent.
   Future<void> sendDirectMessagePushNotification({
     required String receiverId,
     required String senderId,
@@ -1305,6 +2039,10 @@ class NotificationService {
     String? senderAvatar,
     required String messagePreview,
     String? messageId,
+    String? groupId,
+    String? groupName,
+    String? groupMessageId,
+    bool isSystemMessage = false,
   }) async {
     if (receiverId.trim().isEmpty ||
         senderId.trim().isEmpty ||
@@ -1316,42 +2054,114 @@ class NotificationService {
     if (recipientUuid.toLowerCase() == cleanSenderUuid.toLowerCase()) {
       return;
     }
+
+    // Strip any accidental embedded metadata and skip silent group sync rows
+    final decoded = ChatMessage.decodeEmbeddedMetadata(messagePreview);
+    final rawClean = (decoded['cleanMessage'] ?? messagePreview).toString().trim();
+    if (rawClean == '[[DM_GROUP_SYNC]]' || rawClean.contains('[[DM_GROUP_SYNC]]')) {
+      return;
+    }
+
     final cleanSenderName =
         senderName.trim().isNotEmpty ? senderName.trim() : 'Gamer';
-    final cleanPreview = messagePreview.trim().isNotEmpty
-        ? messagePreview.trim()
-        : 'Sent you a message';
+    final cleanPreview = rawClean.isNotEmpty ? rawClean : 'Sent you a message';
+    final cleanGroupId = (groupId ?? '').trim();
+    final bool isGroup = cleanGroupId.isNotEmpty;
+    final cleanGroupName = (groupName ?? '').trim().isNotEmpty
+        ? groupName!.trim()
+        : 'Group Chat';
+
+    final String notifType = isGroup ? 'group_message' : 'direct_message';
+    final String notifTitle = isGroup ? cleanGroupName : cleanSenderName;
+    final String notifBody = isGroup
+        ? (isSystemMessage ? cleanPreview : '$cleanSenderName: $cleanPreview')
+        : cleanPreview;
+    final String recordId = (messageId != null && messageId.trim().isNotEmpty)
+        ? messageId.trim()
+        : (isGroup && groupMessageId != null && groupMessageId.trim().isNotEmpty
+            ? '${groupMessageId.trim()}_$recipientUuid'
+            : 'dm_${DateTime.now().millisecondsSinceEpoch}');
+
+    final Map<String, dynamic> chatData = {
+      'type': notifType,
+      'sender_id': cleanSenderUuid,
+      'sender_name': cleanSenderName,
+      if (senderAvatar != null && senderAvatar.isNotEmpty)
+        'sender_avatar': senderAvatar,
+      'message_id': recordId,
+      if (isGroup) 'group_id': cleanGroupId,
+      if (isGroup) 'group_name': cleanGroupName,
+      if (isGroup && groupMessageId != null && groupMessageId.trim().isNotEmpty)
+        'group_message_id': groupMessageId.trim(),
+    };
+
+    final Map<String, dynamic> recordPayload = {
+      'id': recordId,
+      'user_id': recipientUuid,
+      'receiver_id': recipientUuid,
+      'sender_id': cleanSenderUuid,
+      'sender_name': cleanSenderName,
+      if (senderAvatar != null && senderAvatar.isNotEmpty)
+        'sender_avatar': senderAvatar,
+      'type': notifType,
+      'title': notifTitle,
+      'body': notifBody,
+      if (isGroup) 'group_id': cleanGroupId,
+      if (isGroup) 'group_name': cleanGroupName,
+      'data': chatData,
+    };
 
     try {
+      // Include BOTH top-level fields and `record` so this works with any
+      // deployed revision of the `send-push-notification` Edge Function.
       await SupabaseService.client.functions.invoke(
         'send-push-notification',
         body: {
           'type': 'INSERT',
           'table': 'direct_messages',
-          'record': {
-            'id': messageId ?? 'dm_${DateTime.now().millisecondsSinceEpoch}',
-            'user_id': recipientUuid,
-            'receiver_id': recipientUuid,
-            'sender_id': cleanSenderUuid,
-            'sender_name': cleanSenderName,
-            if (senderAvatar != null && senderAvatar.isNotEmpty)
-              'sender_avatar': senderAvatar,
-            'type': 'direct_message',
-            'title': 'New Message from $cleanSenderName',
-            'body': cleanPreview,
-            'data': {
-              'type': 'direct_message',
-              'sender_id': cleanSenderUuid,
-              'sender_name': cleanSenderName,
-              if (senderAvatar != null && senderAvatar.isNotEmpty)
-                'sender_avatar': senderAvatar,
-              if (messageId != null && messageId.isNotEmpty)
-                'message_id': messageId,
-            },
-          },
+          'user_id': recipientUuid,
+          'receiver_id': recipientUuid,
+          'sender_id': cleanSenderUuid,
+          'sender_name': cleanSenderName,
+          'title': notifTitle,
+          'body': notifBody,
+          'notification_type': notifType,
+          'data': chatData,
+          'record': recordPayload,
         },
       );
-    } catch (_) {}
+    } catch (e) {
+      debugPrint(
+        '[NotificationService] sendDirectMessagePushNotification error: $e',
+      );
+    }
+  }
+
+  /// Convenience wrapper for sending WhatsApp-style Group chat push notifications.
+  Future<void> sendGroupMessagePushNotification({
+    required String receiverId,
+    required String senderId,
+    required String senderName,
+    String? senderAvatar,
+    required String groupId,
+    required String groupName,
+    required String messagePreview,
+    String? messageId,
+    String? groupMessageId,
+    bool isSystemMessage = false,
+  }) {
+    return sendDirectMessagePushNotification(
+      receiverId: receiverId,
+      senderId: senderId,
+      senderName: senderName,
+      senderAvatar: senderAvatar,
+      messagePreview: messagePreview,
+      messageId: messageId,
+      groupId: groupId,
+      groupName: groupName,
+      groupMessageId: groupMessageId,
+      isSystemMessage: isSystemMessage,
+    );
   }
 
   Future<void> sendSquadJoinNotification({
@@ -1628,6 +2438,13 @@ class NotificationService {
         } catch (e) {
           debugPrint('[NotificationService] FirebaseMessaging.getToken error: $e');
         }
+        if (token.isEmpty) {
+          // One brief retry in case Firebase Messaging finishes initializing right after app start
+          await Future.delayed(const Duration(seconds: 2));
+          try {
+            token = ((await FirebaseMessaging.instance.getToken()) ?? '').trim();
+          } catch (_) {}
+        }
       }
       if (token.isEmpty) return;
 
@@ -1689,27 +2506,70 @@ class NotificationService {
         debugPrint('[NotificationService] Saved FCM token for user_id=$userUuid in public.user_fcm_tokens');
       }
 
-      // 2. Also update `fcm_token` column on `users` table
+      // 2. Also update `fcm_token` + `fcm_updated_at` on `users` table
+      // Try exact `.eq('id', userUuid)` first (most RLS-friendly), then `.or(...)` fallback.
+      bool usersUpdated = false;
       try {
         await SupabaseService.client
             .from('users')
             .update({
               'fcm_token': token,
+              'fcm_updated_at': nowIso,
               'updated_at': nowIso,
             })
-            .or('id.eq.$userUuid,uid.eq.$rawUid');
-      } catch (_) {}
+            .eq('id', userUuid);
+        usersUpdated = true;
+      } catch (_) {
+        try {
+          await SupabaseService.client
+              .from('users')
+              .update({
+                'fcm_token': token,
+                'fcm_updated_at': nowIso,
+              })
+              .or('id.eq.$userUuid,uid.eq.$rawUid');
+          usersUpdated = true;
+        } catch (_) {
+          try {
+            await SupabaseService.client
+                .from('users')
+                .update({'fcm_token': token})
+                .eq('id', userUuid);
+            usersUpdated = true;
+          } catch (e) {
+            debugPrint('[NotificationService] users.fcm_token update note: $e');
+          }
+        }
+      }
 
-      // 3. Also update `fcm_token` column on `profiles` table
+      // 3. Also update `fcm_token` + `fcm_updated_at` on `profiles` table
+      // NOTE: `public.profiles` has `fcm_updated_at` (NOT `updated_at`), so using
+      // `updated_at` previously threw PostgREST 400 and silently failed!
+      bool profilesUpdated = false;
       try {
         await SupabaseService.client
             .from('profiles')
             .update({
               'fcm_token': token,
-              'updated_at': nowIso,
+              'fcm_updated_at': nowIso,
             })
             .eq('id', userUuid);
-      } catch (_) {}
+        profilesUpdated = true;
+      } catch (_) {
+        try {
+          await SupabaseService.client
+              .from('profiles')
+              .update({'fcm_token': token})
+              .eq('id', userUuid);
+          profilesUpdated = true;
+        } catch (e) {
+          debugPrint('[NotificationService] profiles.fcm_token update note: $e');
+        }
+      }
+
+      if (upserted || usersUpdated || profilesUpdated) {
+        _lastSavedFcmTokenAt = DateTime.now();
+      }
 
       // Subscribe to general topic if gaming news alerts are enabled
       try {
@@ -2100,6 +2960,7 @@ class NotificationService {
           AndroidFlutterLocalNotificationsPlugin>();
       if (androidPlugin != null) {
         await androidPlugin.createNotificationChannel(_androidChannel);
+        await androidPlugin.createNotificationChannel(_chatAndroidChannel);
         await androidPlugin.createNotificationChannel(_legacyAndroidChannel);
         await androidPlugin.requestNotificationsPermission();
       }
@@ -2118,6 +2979,9 @@ class NotificationService {
     } catch (e) {
       debugPrint('[NotificationService] FCM requestPermission error: $e');
     }
+
+    // Re-sync FCM token right after permissions are resolved
+    unawaited(ensureFcmTokenSynced(force: true));
   }
 
   Future<void> subscribeToAllNewsTopic() async {
@@ -2142,118 +3006,151 @@ class NotificationService {
     await _localNotifications.initialize(
       initSettings,
       onDidReceiveNotificationResponse: (NotificationResponse response) {
-        if (response.payload != null && response.payload!.isNotEmpty) {
+        final rawPayload = response.payload;
+        if (rawPayload != null && rawPayload.isNotEmpty) {
           try {
-            final Map<String, dynamic> data = jsonDecode(response.payload!);
-            _handleMessageTap(data);
-          } catch (_) {
-            _navigateToNewsDetail(response.payload!);
-          }
+            final decoded = jsonDecode(rawPayload);
+            if (decoded is Map) {
+              _queueOrHandleMessageTap(Map<String, dynamic>.from(decoded));
+              return;
+            }
+          } catch (_) {}
+          _queueOrHandleMessageTap({'type': 'news', 'newsId': rawPayload});
         }
       },
     );
+
+    // Check if app was cold-launched by tapping a local notification while terminated
+    try {
+      final launchDetails =
+          await _localNotifications.getNotificationAppLaunchDetails();
+      if (launchDetails != null && launchDetails.didNotificationLaunchApp) {
+        final rawPayload = launchDetails.notificationResponse?.payload;
+        if (rawPayload != null && rawPayload.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(rawPayload);
+            if (decoded is Map) {
+              _queueOrHandleMessageTap(Map<String, dynamic>.from(decoded));
+            }
+          } catch (_) {
+            _queueOrHandleMessageTap({'type': 'news', 'newsId': rawPayload});
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[NotificationService] getNotificationAppLaunchDetails error: $e');
+    }
 
     try {
       final androidPlugin = _localNotifications.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       if (androidPlugin != null) {
         await androidPlugin.createNotificationChannel(_androidChannel);
+        await androidPlugin.createNotificationChannel(_chatAndroidChannel);
         await androidPlugin.createNotificationChannel(_legacyAndroidChannel);
       }
     } catch (_) {}
   }
 
   void _handleMessageTap(Map<String, dynamic> data) {
-    final context = navigatorKey.currentContext;
-    final type = (data['type'] ?? '').toString().trim().toLowerCase();
+    final navigator = navigatorKey.currentState;
+    if (!_isMainShellReady || navigator == null) {
+      _pendingTapPayload = Map<String, dynamic>.from(data);
+      return;
+    }
+
+    final type = (data['type'] ?? data['notification_type'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
     final titleStr = (data['title'] ?? '').toString();
 
-    // 1. Live Stream notifications -> open LiveStreamRoomScreen (viewer) or LiveStreamsDiscoveryScreen
+    // Return to the root tab shell first so we don't stack duplicate screens
+    navigator.popUntil((route) => route.isFirst);
+
+    // 1. Live Stream notifications -> switch to Teams tab & open stream or Live discovery
     final bool isLiveStreamNotif = type == 'live_stream_started' ||
         type.startsWith('live_stream') ||
         data.containsKey('stream_id') ||
         data.containsKey('streamId');
     if (isLiveStreamNotif) {
-      if (context != null) {
-        final String streamId =
-            (data['stream_id'] ?? data['streamId'] ?? '').toString().trim();
-        if (streamId.isNotEmpty) {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => LiveStreamRoomScreen(
-                isHost: false,
-                streamId: streamId,
-              ),
+      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabTeams);
+      final String streamId =
+          (data['stream_id'] ?? data['streamId'] ?? '').toString().trim();
+      if (streamId.isNotEmpty) {
+        navigator.push(
+          MaterialPageRoute(
+            builder: (_) => LiveStreamRoomScreen(
+              isHost: false,
+              streamId: streamId,
             ),
-          );
-        } else {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => const LiveStreamsDiscoveryScreen(),
-            ),
-          );
-        }
+          ),
+        );
+      } else {
+        navigator.push(
+          MaterialPageRoute(
+            builder: (_) => const LiveStreamsDiscoveryScreen(),
+          ),
+        );
       }
       return;
     }
 
-    // 2. Direct Message / Chat notifications -> open GamerChatScreen or GamerMessagesScreen
-    final bool isChatNotif = type == 'direct_message' ||
+    // 2. Direct & Group Message notifications -> switch to Messages tab & open exact chat
+    final String groupId =
+        (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
+    final bool isGroupChatNotif =
+        type == 'group_message' || groupId.isNotEmpty;
+    final bool isChatNotif = isGroupChatNotif ||
+        type == 'direct_message' ||
         type == 'chat' ||
         type == 'message' ||
         type == 'dm' ||
         data.containsKey('chat_id') ||
         data.containsKey('message_id');
     if (isChatNotif) {
-      if (context != null) {
-        final String senderId =
-            (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
-        final String senderName =
-            (data['sender_name'] ?? data['senderName'] ?? 'Gamer')
-                .toString()
-                .trim();
-        final String senderAvatar =
-            (data['sender_avatar'] ?? data['senderAvatar'] ?? '')
-                .toString()
-                .trim();
-        if (senderId.isNotEmpty) {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => GamerChatScreen(
-                otherUserId: senderId,
-                otherUserName: senderName.isNotEmpty ? senderName : 'Gamer',
-                otherUserPhoto: senderAvatar,
-              ),
-            ),
-          );
-        } else {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const GamerMessagesScreen()),
-          );
-        }
-      }
-      return;
-    }
+      GamerMainNavigationScreen.switchToMessagesTab(
+        preferGroups: isGroupChatNotif,
+      );
+      unawaited(DirectMessageService().refreshUnreadCount());
 
-    // 2. Team notifications -> open TeamsScreen
-    final bool isTeamNotif = type.startsWith('team_') ||
-        data.containsKey('team_id') ||
-        data.containsKey('teamId');
-    if (isTeamNotif && type != 'weekly_team_reward') {
-      if (context != null) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const TeamsScreen()),
+      if (isGroupChatNotif && groupId.isNotEmpty) {
+        unawaited(_openGroupChatFromNotification(groupId));
+        return;
+      }
+
+      final String senderId =
+          (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
+      final String senderName =
+          (data['sender_name'] ?? data['senderName'] ?? '')
+              .toString()
+              .trim();
+      final String senderAvatar =
+          (data['sender_avatar'] ?? data['senderAvatar'] ?? '')
+              .toString()
+              .trim();
+      if (senderId.isNotEmpty) {
+        unawaited(
+          _openDirectChatFromNotification(
+            senderId: senderId,
+            senderName: senderName,
+            senderAvatar: senderAvatar,
+          ),
         );
       }
       return;
     }
 
-    // 3. Weekly Team Rewards / Coin Rewards -> open CoinWalletScreen
+    // 3. Team notifications -> switch directly to Teams tab
+    final bool isTeamNotif = type.startsWith('team_') ||
+        data.containsKey('team_id') ||
+        data.containsKey('teamId');
+    if (isTeamNotif && type != 'weekly_team_reward') {
+      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabTeams);
+      return;
+    }
+
+    // 4. Weekly Team Rewards / Coin Rewards -> switch to Profile tab & open CoinWalletScreen
     final isRewardOrTeamNotif = type == 'weekly_team_reward' ||
         type.startsWith('reward_claim_') ||
         type == 'coin_reward' ||
@@ -2264,21 +3161,38 @@ class NotificationService {
         titleStr.contains('ہفتہ وار #1 ٹیم');
 
     if (isRewardOrTeamNotif) {
-      if (context != null) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const CoinWalletScreen()),
-        );
-      }
+      GamerMainNavigationScreen.switchToTab(
+        GamerMainNavigationScreen.tabProfile,
+      );
+      navigator.push(
+        MaterialPageRoute(builder: (_) => const CoinWalletScreen()),
+      );
       return;
     }
 
-    // 4. Only open NewsDetailScreen if it is explicitly a news notification with a newsId
+    // 5. Tournament / Challenge / Proof updates -> switch to Games tab & open NotificationsScreen
+    final bool isGameOrTournamentNotif = type == 'tournament_update' ||
+        type.startsWith('proof_') ||
+        type.startsWith('challenge_') ||
+        data.containsKey('room_id') ||
+        data.containsKey('roomId') ||
+        data.containsKey('challenge_id') ||
+        data.containsKey('challengeId');
+    if (isGameOrTournamentNotif) {
+      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabGames);
+      navigator.push(
+        MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+      );
+      return;
+    }
+
+    // 6. News notifications -> switch to Feed tab & open NewsDetailScreen
     final explicitNewsId = data['newsId']?.toString().trim() ?? '';
     final isNewsNotification = (type == 'news' || data.containsKey('newsId')) &&
         explicitNewsId.isNotEmpty;
 
     if (isNewsNotification) {
+      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabFeed);
       _navigateToNewsDetail(
         explicitNewsId,
         fallbackTitle: data['title']?.toString(),
@@ -2289,13 +3203,88 @@ class NotificationService {
       return;
     }
 
-    // 5. For all other in-app notifications (squad, challenges, likes, comments, etc.), open NotificationsScreen
-    if (context != null) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+    // 7. All other in-app notifications (squad, follows, likes, comments, announcements) -> Feed tab + NotificationsScreen
+    GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabFeed);
+    navigator.push(
+      MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+    );
+  }
+
+  Future<void> _openDirectChatFromNotification({
+    required String senderId,
+    required String senderName,
+    required String senderAvatar,
+  }) async {
+    final cleanSenderId = senderId.trim();
+    if (cleanSenderId.isEmpty) return;
+
+    String resolvedName = senderName.trim();
+    String resolvedAvatar = senderAvatar.trim();
+    if (resolvedName.isEmpty ||
+        resolvedName.toLowerCase() == 'gamer' ||
+        resolvedAvatar.isEmpty) {
+      final profile = await _resolveSenderProfileQuick(
+        cleanSenderId,
+        fallbackName: resolvedName.toLowerCase() == 'gamer' ? '' : resolvedName,
+        fallbackAvatar: resolvedAvatar,
+      );
+      if ((profile['name'] ?? '').trim().isNotEmpty) {
+        resolvedName = profile['name']!.trim();
+      }
+      if (resolvedAvatar.isEmpty && (profile['avatar'] ?? '').trim().isNotEmpty) {
+        resolvedAvatar = profile['avatar']!.trim();
+      }
+    }
+
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+    navigator.push(
+      MaterialPageRoute(
+        builder: (_) => GamerChatScreen(
+          otherUserId: cleanSenderId,
+          otherUserName: resolvedName.isNotEmpty ? resolvedName : 'Gamer',
+          otherUserPhoto: resolvedAvatar,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openGroupChatFromNotification(String groupId) async {
+    final cleanGroupId = groupId.trim();
+    if (cleanGroupId.isEmpty) return;
+
+    final groupService = DmGroupChatService();
+    DmGroupChat? group = groupService.getCachedGroup(cleanGroupId);
+    if (group == null) {
+      final uid = (SupabaseService.client.auth.currentUser?.id ??
+              GamerAuthService().currentUid ??
+              '')
+          .trim();
+      if (uid.isNotEmpty) {
+        try {
+          final groups = await groupService
+              .fetchAllGroupsForUser(uid, forceRefresh: true)
+              .timeout(const Duration(seconds: 5));
+          for (final g in groups) {
+            if (g.id == cleanGroupId) {
+              group = g;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+    if (group != null) {
+      navigator.push(
+        MaterialPageRoute(
+          builder: (_) => GamerChatScreen(groupChat: group),
+        ),
       );
     }
+    // If group could not be found, user is already cleanly positioned on the Messages -> Groups tab.
   }
 
   Future<void> _navigateToNewsDetail(

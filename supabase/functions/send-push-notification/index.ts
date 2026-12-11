@@ -279,23 +279,73 @@ serve(async (req: Request) => {
     }
 
     // 2. Build notification title, body, and data payload
+    const senderId = (
+      record.sender_id ??
+      payload.sender_id ??
+      ""
+    )
+      .toString()
+      .trim();
+    if (senderId && senderId.toLowerCase() === targetUserId.toLowerCase()) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          skipped: true,
+          reason: "Sender equals target recipient",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
     const isDirectMessageTable =
       table === "direct_messages" || table === "messages";
+    const extraData =
+      record.data && typeof record.data === "object"
+        ? (record.data as Record<string, unknown>)
+        : (payload.data && typeof payload.data === "object"
+          ? (payload.data as Record<string, unknown>)
+          : {});
+
+    const groupId = (
+      record.group_id ??
+      extraData.group_id ??
+      extraData.groupId ??
+      ""
+    )
+      .toString()
+      .trim();
+    const groupName = (
+      record.group_name ??
+      extraData.group_name ??
+      extraData.groupName ??
+      ""
+    )
+      .toString()
+      .trim();
+    const isGroupChat = groupId.length > 0;
+
     const notifType = (
-      record.type ?? (isDirectMessageTable ? "direct_message" : "general")
+      record.type ??
+      payload.notification_type ??
+      (isGroupChat
+        ? "group_message"
+        : (isDirectMessageTable ? "direct_message" : "general"))
     )
       .toString()
       .trim();
 
-    const senderName = (record.sender_name ?? "Gamer").toString().trim();
-    const title = (
-      record.title ??
-      (isDirectMessageTable ? `New Message from ${senderName}` : "Gamers ID")
+    const senderName = (
+      record.sender_name ??
+      payload.sender_name ??
+      extraData.sender_name ??
+      "Gamer"
     )
       .toString()
       .trim();
-    const body = (
+
+    const rawBody = (
       record.body ??
+      payload.body ??
       record.message ??
       record.text ??
       record.content ??
@@ -304,24 +354,54 @@ serve(async (req: Request) => {
       .toString()
       .trim();
 
-    const extraData =
-      record.data && typeof record.data === "object"
-        ? (record.data as Record<string, unknown>)
-        : {};
+    if (
+      rawBody === "[[DM_GROUP_SYNC]]" ||
+      rawBody.includes("[[DM_GROUP_SYNC]]")
+    ) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          skipped: true,
+          reason: "Silent group sync packet skipped",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    const title = (
+      record.title ??
+      payload.title ??
+      (isGroupChat
+        ? (groupName || "Group Chat")
+        : (isDirectMessageTable ? senderName : "Gamers ID"))
+    )
+      .toString()
+      .trim();
+    const body = rawBody;
 
     const dataPayload = stringifyDataMap({
       ...extraData,
       id: recordId,
       notification_id: recordId,
       user_id: targetUserId,
-      sender_id: record.sender_id ?? extraData.sender_id ?? "",
-      sender_name: record.sender_name ?? extraData.sender_name ?? "",
+      sender_id: senderId || extraData.sender_id || "",
+      sender_name: senderName,
       sender_avatar: record.sender_avatar ?? extraData.sender_avatar ?? "",
+      ...(isGroupChat ? { group_id: groupId, group_name: groupName || title } : {}),
       type: notifType,
       title,
       body,
       click_action: "FLUTTER_NOTIFICATION_CLICK",
     });
+
+    const isChatAlert =
+      isDirectMessageTable ||
+      isGroupChat ||
+      notifType === "direct_message" ||
+      notifType === "group_message";
+    const androidTag = isGroupChat
+      ? `group_${groupId}`
+      : (isChatAlert && senderId ? `dm_${senderId}` : undefined);
 
     // 3. Authenticate with Firebase Cloud Messaging HTTP v1 API
     const serviceAccount = loadServiceAccount();
@@ -344,7 +424,10 @@ serve(async (req: Request) => {
           android: {
             priority: "HIGH",
             notification: {
-              channel_id: "high_importance_channel",
+              channel_id: isChatAlert
+                ? "chat_messages_channel"
+                : "high_importance_channel",
+              ...(androidTag ? { tag: androidTag } : {}),
               sound: "default",
               default_vibrate_timings: true,
               default_light_settings: true,

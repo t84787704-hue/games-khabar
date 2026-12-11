@@ -20,6 +20,7 @@ import '../services/direct_message_service.dart';
 import '../services/dm_group_chat_service.dart';
 import '../services/dm_lock_service.dart';
 import '../services/gamer_auth_service.dart';
+import '../services/notification_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import 'dm_group_sheets.dart';
@@ -187,6 +188,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         currentUserId: _effectiveMyId,
       );
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
+      NotificationService().setActiveChat(groupId: _activeGroupChat!.id);
       _initIds();
       _markAsRead();
     } else {
@@ -214,6 +216,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         userId2: _effectiveOtherId,
       );
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
+      NotificationService().setActiveChat(partnerId: _effectiveOtherId);
       _initIds();
       _loadDmLockState();
       _fetchOtherUserStatus();
@@ -339,6 +342,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      NotificationService().setAppForegroundState(true);
+      if (_isGroupChat && _activeGroupChat != null) {
+        NotificationService().setActiveChat(groupId: _activeGroupChat!.id);
+      } else if (_effectiveOtherId.isNotEmpty) {
+        NotificationService().setActiveChat(partnerId: _effectiveOtherId);
+      }
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
       if (!_isGroupChat) {
         _fetchOtherUserStatus();
@@ -347,6 +356,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
+      NotificationService().setAppForegroundState(false);
+      if (_isGroupChat && _activeGroupChat != null) {
+        NotificationService().clearActiveChat(groupId: _activeGroupChat!.id);
+      } else if (_effectiveOtherId.isNotEmpty) {
+        NotificationService().clearActiveChat(partnerId: _effectiveOtherId);
+      }
       _dmService.setUserOffline(userId: _effectiveMyId);
       if (_isAudioPlaying) {
         _activeAudioController?.pause();
@@ -649,6 +664,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                   prevMyId.toLowerCase() ||
               _effectiveOtherId.toLowerCase() != prevOtherId.toLowerCase();
           if (idsChanged) {
+            NotificationService().setActiveChat(partnerId: _effectiveOtherId);
             _chatStream = _dmService.getMessagesStream(
               userId1: _effectiveMyId,
               userId2: _effectiveOtherId,
@@ -674,6 +690,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   @override
   void dispose() {
+    if (_isGroupChat && _activeGroupChat != null) {
+      NotificationService().clearActiveChat(groupId: _activeGroupChat!.id);
+    } else if (_effectiveOtherId.isNotEmpty) {
+      NotificationService().clearActiveChat(partnerId: _effectiveOtherId);
+    }
     WidgetsBinding.instance.removeObserver(this);
     DmGroupChatService.groupRevisionNotifier
         .removeListener(_onGroupRevisionChanged);

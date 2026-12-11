@@ -23,6 +23,17 @@ import 'gamer_chat_screen.dart';
 class GamerMessagesScreen extends StatefulWidget {
   const GamerMessagesScreen({super.key});
 
+  /// Allows NotificationService / main navigation to pre-select 'groups' or 'direct'.
+  static final ValueNotifier<String?> requestedSectionNotifier =
+      ValueNotifier<String?>(null);
+
+  static void selectSection(String section) {
+    final normalized = section.trim().toLowerCase();
+    if (normalized == 'groups' || normalized == 'direct') {
+      requestedSectionNotifier.value = normalized;
+    }
+  }
+
   @override
   State<GamerMessagesScreen> createState() => _GamerMessagesScreenState();
 }
@@ -63,6 +74,13 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     WidgetsBinding.instance.addObserver(this);
     DmGroupChatService.groupRevisionNotifier
         .addListener(_onGroupRegistryUpdated);
+    final pendingSection = GamerMessagesScreen.requestedSectionNotifier.value;
+    if (pendingSection == 'groups' || pendingSection == 'direct') {
+      _selectedTab = pendingSection!;
+      GamerMessagesScreen.requestedSectionNotifier.value = null;
+    }
+    GamerMessagesScreen.requestedSectionNotifier
+        .addListener(_onRequestedSectionChanged);
     if (_cachedConversations != null || _cachedAllGroups != null) {
       _conversations = List<ChatConversation>.from(
         _cachedConversations ?? const [],
@@ -81,6 +99,17 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     _presenceTimer = Timer.periodic(const Duration(seconds: 90), (_) {
       _dmService.updateUserPresence();
     });
+  }
+
+  void _onRequestedSectionChanged() {
+    final requested = GamerMessagesScreen.requestedSectionNotifier.value;
+    if (requested == null) return;
+    GamerMessagesScreen.requestedSectionNotifier.value = null;
+    if (!mounted) return;
+    if ((requested == 'groups' || requested == 'direct') &&
+        _selectedTab != requested) {
+      setState(() => _selectedTab = requested);
+    }
   }
 
   void _onGroupRegistryUpdated() {
@@ -102,6 +131,8 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
 
   @override
   void dispose() {
+    GamerMessagesScreen.requestedSectionNotifier
+        .removeListener(_onRequestedSectionChanged);
     WidgetsBinding.instance.removeObserver(this);
     DmGroupChatService.groupRevisionNotifier
         .removeListener(_onGroupRegistryUpdated);
