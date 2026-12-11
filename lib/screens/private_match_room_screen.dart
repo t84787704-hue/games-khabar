@@ -8,6 +8,7 @@ import "package:shared_preferences/shared_preferences.dart";
 import "package:cached_network_image/cached_network_image.dart";
 import "package:easy_localization/easy_localization.dart";
 import "../services/supabase_service.dart";
+import "../services/direct_message_service.dart";
 import "../models/team_model.dart";
 import "../services/team_service.dart";
 import "../widgets/end_match_dialog.dart";
@@ -50,6 +51,8 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
   Map<String, dynamic>? _roomInfo;
   bool _isRoomInfoLoading = true;
   String? _errorMessage;
+  DateTime? _clearedBeforeUtc;
+  final Set<String> _hiddenMessageIds = {};
 
   @override
   void initState() {
@@ -64,6 +67,7 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
       return;
     }
 
+    _loadPerUserVisibilityState();
     _resolveTeamNames();
     _markAsRead();
     _fetchMessages(initial: true);
@@ -81,6 +85,41 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
     _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (mounted) _fetchMessages(silent: true);
     });
+  }
+
+  Future<void> _loadPerUserVisibilityState() async {
+    final key = 'match:${widget.matchId.trim()}';
+    final cleared = await DirectMessageService().getConversationClearedBefore(key);
+    final hidden = await DirectMessageService().getHiddenMessageIdsForConversation(key);
+    if (!mounted) return;
+    setState(() {
+      _clearedBeforeUtc = cleared;
+      _hiddenMessageIds.addAll(hidden);
+      _messages.removeWhere((m) => _isMessageHiddenForMe(m));
+    });
+  }
+
+  bool _isMessageHiddenForMe(Map<String, dynamic> m) {
+    final id = (m["id"] ?? "").toString().trim();
+    if (id.isNotEmpty &&
+        (_hiddenMessageIds.contains(id) ||
+            _hiddenMessageIds.contains(id.toLowerCase()))) {
+      return true;
+    }
+    final myAuthUid = (SupabaseService.client.auth.currentUser?.id ?? '').trim().toLowerCase();
+    final deletedFor = m["deleted_for"];
+    if (deletedFor is List &&
+        myAuthUid.isNotEmpty &&
+        deletedFor.any((e) => e.toString().trim().toLowerCase() == myAuthUid)) {
+      return true;
+    }
+    if (_clearedBeforeUtc != null) {
+      final createdUtc = DirectMessageService.parseToUtc(m["created_at"]);
+      if (createdUtc != null && !createdUtc.isAfter(_clearedBeforeUtc!)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _subscribeToRoomInfo() {
@@ -274,6 +313,7 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
     }
 
     for (final m in incoming) {
+      if (_isMessageHiddenForMe(m)) continue;
       final id = m["id"]?.toString() ?? "";
       if (id.isNotEmpty) {
         map.removeWhere((k, v) =>
@@ -613,12 +653,18 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
 
   Future<void> _deleteMessage(String id) async {
     if (id.isEmpty) return;
+    final lowerId = id.trim().toLowerCase();
     setState(() {
+      _hiddenMessageIds.add(id);
+      _hiddenMessageIds.add(lowerId);
       _messages.removeWhere((m) => m["id"]?.toString() == id);
     });
     try {
-      await SupabaseService.client.from("match_messages").delete().eq("id", id);
-      _fetchMessages(silent: true);
+      // Strictly per-user soft hide — never hard-delete shared match_messages rows
+      await DirectMessageService().hideGenericMessageForMe(
+        conversationKey: 'match:${widget.matchId.trim()}',
+        messageId: id,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -627,7 +673,7 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
         );
       }
     } catch (e) {
-      debugPrint("[PrivateMatchRoom] Error deleting msg: $e");
+      debugPrint("[PrivateMatchRoom] Error hiding msg for user: $e");
     }
   }
 
@@ -649,9 +695,9 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
                     fontSize: 16)),
           ],
         ),
-        content: Text(
-          'clear_chat_confirm_desc'.tr(),
-          style: const TextStyle(color: Color(0xFF8B949E), fontSize: 13),
+        content: const Text(
+          'This clears the chat from your view only. Other participants will still keep their messages.',
+          style: TextStyle(color: Color(0xFF8B949E), fontSize: 13),
         ),
         actions: [
           TextButton(
@@ -663,14 +709,17 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
             onPressed: () async {
               Navigator.pop(ctx);
               final cleanId = widget.matchId.trim();
+              final nowUtc = DateTime.now().toUtc();
               setState(() {
+                _clearedBeforeUtc = nowUtc.add(const Duration(seconds: 2));
                 _messages.clear();
               });
               try {
-                await SupabaseService.client
-                    .from("match_messages")
-                    .delete()
-                    .eq("match_id", cleanId);
+                // Strictly per-user soft clear — never hard-delete shared match_messages rows
+                await DirectMessageService().clearGenericConversationForMe(
+                  conversationKey: 'match:$cleanId',
+                  beforeUtc: nowUtc,
+                );
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
@@ -679,7 +728,7 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
                   );
                 }
               } catch (e) {
-                debugPrint("[PrivateMatchRoom] Error clearing chat: $e");
+                debugPrint("[PrivateMatchRoom] Error clearing chat for user: $e");
               }
             },
             style: ElevatedButton.styleFrom(

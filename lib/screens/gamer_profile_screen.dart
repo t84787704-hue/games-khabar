@@ -7,14 +7,17 @@
 
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/gamer_theme.dart';
 import '../models/challenge_model.dart';
 import '../models/gamer_user_model.dart';
 import '../services/challenge_service.dart';
+import '../services/network_resilience_service.dart';
 import '../services/theme_service.dart';
 import '../controllers/social_profile_controller.dart';
 import '../services/gamer_auth_service.dart';
@@ -97,6 +100,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
   GamerUser? _cachedUser;
   bool _initialFetchDone = false;
+  bool _profileNetworkError = false;
   Timer? _refreshTimer;
 
   int _matchesPlayed = 0;
@@ -162,13 +166,24 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         _cachedUser = cached;
         _initialFetchDone = true;
       }
+    } else if (_isOwnProfile && _authService.currentGamer != null) {
+      // Seed immediately from GamerAuthService so own profile never blanks out on slow internet
+      _cachedUser = _authService.currentGamer;
+      _initialFetchDone = true;
     }
     _checkBlockStatus();
     _prefetchCurrentUser();
 
     GamerAuthService().currentGamerNotifier.addListener(_onGamerChanged);
     WalletRepository.instance.gCoinsBalance.addListener(_onWalletBalanceChanged);
+    NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     WalletRepository.instance.refreshForCurrentUser();
+  }
+
+  void _onGlobalRetry() {
+    if (mounted) {
+      unawaited(_prefetchCurrentUser());
+    }
   }
 
   @override
@@ -267,6 +282,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
   @override
   void dispose() {
+    NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     GamerAuthService().currentGamerNotifier.removeListener(_onGamerChanged);
     WalletRepository.instance.gCoinsBalance.removeListener(_onWalletBalanceChanged);
     _refreshTimer?.cancel();
@@ -409,6 +425,49 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     }
   }
 
+  Future<GamerUser?> _loadProfileFromDisk(String uid) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('cached_profile_user_v1_${uid.toLowerCase()}');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          return GamerUser.fromMap(map, (map['uid'] ?? map['id'] ?? uid).toString());
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _saveProfileToDisk(String uid, GamerUser user) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'cached_profile_user_v1_${uid.toLowerCase()}',
+        jsonEncode(user.toMap()),
+      );
+    } catch (_) {}
+  }
+
+  Future<Map<String, int>?> _loadStatsFromDisk(String uid) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('cached_profile_stats_v1_${uid.toLowerCase()}');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          return {
+            'played': (decoded['played'] as num?)?.toInt() ?? 0,
+            'won': (decoded['won'] as num?)?.toInt() ?? 0,
+            'tourneys': (decoded['tourneys'] as num?)?.toInt() ?? 0,
+          };
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<void> _prefetchCurrentUser() async {
     final currentUid = _authService.currentUid ?? '';
     final fallbackTarget = widget.initialUser != null
@@ -424,12 +483,15 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       return;
     }
 
-    final memoryCached = _getCachedUserFromMemory(uid);
+    // 1. Hydrate from memory or disk cache immediately so UI renders even on slow/offline start
+    final memoryCached = _getCachedUserFromMemory(uid) ??
+        (_isOwnProfile ? _authService.currentGamer : null);
     if (memoryCached != null && mounted) {
       final cachedStats = _memoryStatsCache[uid.toLowerCase()] ??
           _memoryStatsCache[memoryCached.uid.toLowerCase()];
       setState(() {
         _cachedUser = memoryCached;
+        _profileNetworkError = false;
         if (cachedStats != null) {
           _matchesPlayed = cachedStats['played'] ?? 0;
           _matchesWon = cachedStats['won'] ?? 0;
@@ -449,18 +511,50 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         );
         return;
       }
+    } else if (_cachedUser == null) {
+      final diskUser = await _loadProfileFromDisk(uid);
+      final diskStats = await _loadStatsFromDisk(uid);
+      if (diskUser != null && mounted) {
+        _cacheUserInMemory(diskUser);
+        setState(() {
+          _cachedUser = diskUser;
+          _profileNetworkError = false;
+          if (diskStats != null) {
+            _matchesPlayed = diskStats['played'] ?? 0;
+            _matchesWon = diskStats['won'] ?? 0;
+            _tournamentsJoined = diskStats['tourneys'] ?? 0;
+          }
+          _initialFetchDone = true;
+        });
+      }
     }
 
-    final fetchedUser = await _fetchGamerFromSupabase(uid)
-        .timeout(const Duration(seconds: 10), onTimeout: () => _cachedUser);
-    final user = fetchedUser ?? _cachedUser ?? widget.initialUser;
+    // 2. Refresh from Supabase with retry + timeout; never wipe _cachedUser on error
+    GamerUser? fetchedUser;
+    bool networkFailed = false;
+    try {
+      fetchedUser = await NetworkResilienceService.instance.runWithRetry<GamerUser?>(
+        () => _fetchGamerFromSupabase(uid),
+        timeout: const Duration(seconds: 10),
+        maxAttempts: 3,
+      );
+    } catch (e) {
+      networkFailed = true;
+      debugPrint('[GamerProfile] _prefetchCurrentUser network error: $e');
+    }
+
+    final user = fetchedUser ??
+        _cachedUser ??
+        widget.initialUser ??
+        (_isOwnProfile ? _authService.currentGamer : null);
     if (fetchedUser != null) {
       _cacheUserInMemory(fetchedUser);
+      unawaited(_saveProfileToDisk(uid, fetchedUser));
     }
-    bool inSquad = false;
+    bool inSquad = _isViewerInOwnerSquad;
     if (user != null && !_isOwnProfile && currentUid.isNotEmpty) {
       inSquad = await _checkViewerInOwnerSquad(currentUid, user.uid)
-          .timeout(const Duration(seconds: 5), onTimeout: () => false);
+          .timeout(const Duration(seconds: 5), onTimeout: () => _isViewerInOwnerSquad);
       unawaited(
         _refreshDmAccessState(
           currentUid: currentUid,
@@ -470,7 +564,12 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     }
     if (!mounted) return;
     setState(() {
-      _cachedUser = user;
+      if (user != null) {
+        _cachedUser = user;
+        _profileNetworkError = false;
+      } else {
+        _profileNetworkError = networkFailed;
+      }
       _isViewerInOwnerSquad = inSquad;
       _initialFetchDone = true;
     });
@@ -608,6 +707,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       }
     } catch (_) {}
 
+    // Avoid overwriting already-loaded stats with zeros when offline
+    if (played == 0 &&
+        won == 0 &&
+        tourneysJoined == 0 &&
+        (_matchesPlayed > 0 || _matchesWon > 0 || _tournamentsJoined > 0)) {
+      return;
+    }
+
     final statsPayload = {
       'played': played,
       'won': won,
@@ -617,6 +724,15 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     if (uuidStatsKey.isNotEmpty) {
       _memoryStatsCache[uuidStatsKey] = statsPayload;
     }
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'cached_profile_stats_v1_$statsKey',
+          jsonEncode(statsPayload),
+        );
+      } catch (_) {}
+    }());
 
     if (!mounted) return;
     setState(() {
@@ -2327,18 +2443,51 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                 body: Center(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 28),
-                    child: isMe
-                        ? ElevatedButton(
-                            onPressed: () {
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => const CreateGamerIdScreen(),
+                    child: _profileNetworkError
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.wifi_off_rounded,
+                                size: 48,
+                                color: Color(0xFFFFCA28),
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                'Could not load profile on slow connection.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: ThemeService.textPrimary,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
                                 ),
-                              );
-                            },
-                            child: Text('btn_create_gamer_id'.tr()),
+                              ),
+                              const SizedBox(height: 14),
+                              ElevatedButton.icon(
+                                onPressed: () {
+                                  setState(() {
+                                    _initialFetchDone = false;
+                                    _profileNetworkError = false;
+                                  });
+                                  unawaited(_prefetchCurrentUser());
+                                },
+                                icon: const Icon(Icons.refresh_rounded, size: 18),
+                                label: const Text('Retry'),
+                              ),
+                            ],
                           )
-                        : Container(
+                        : isMe
+                            ? ElevatedButton(
+                                onPressed: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => const CreateGamerIdScreen(),
+                                    ),
+                                  );
+                                },
+                                child: Text('btn_create_gamer_id'.tr()),
+                              )
+                            : Container(
                             padding: const EdgeInsets.all(24),
                             decoration: BoxDecoration(
                               color: ThemeService.card,

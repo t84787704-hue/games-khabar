@@ -45,10 +45,10 @@ class _GamerAppRootState extends State<GamerAppRoot> {
       await _authService.init();
 
       // Universally synchronize all teams' tournament wins, points (+25), leaderboard and match history
-      TeamService().syncAllTeamsTournamentWins();
+      unawaited(TeamService().syncAllTeamsTournamentWins().catchError((_) {}));
 
-      // Check for Google Play Immediate In-App Update (Force Update)
-      await _checkForUpdate();
+      // Check for Google Play Immediate In-App Update without blocking startup on slow networks
+      unawaited(_checkForUpdate());
     } catch (e) {
       debugPrint('[AppRoot] Init error: $e');
     } finally {

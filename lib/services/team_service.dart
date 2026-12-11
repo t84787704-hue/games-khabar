@@ -1689,44 +1689,68 @@ class TeamService {
     }
   }
 
-  /// Get stream of all teams with optional game filter and search query
+  /// Get stream of all teams with optional game filter and search query.
+  /// Uses Stream.multi so every listener (including after tab switches or widget
+  /// rebuilds) immediately receives the latest cached teams and continues
+  /// receiving periodic refreshes without ever stalling on a dead broadcast stream.
   Stream<List<TeamModel>> getTeamsStream({
     String? gameFilter,
     String? searchQuery,
   }) {
-    return _getTeamsStreamInternal(
-      gameFilter: gameFilter,
-      searchQuery: searchQuery,
-    ).asBroadcastStream();
-  }
+    return Stream<List<TeamModel>>.multi((controller) {
+      bool isCancelled = false;
+      Timer? refreshTimer;
 
-  Stream<List<TeamModel>> _getTeamsStreamInternal({
-    String? gameFilter,
-    String? searchQuery,
-  }) async* {
-    final cached = getCachedAllTeams(
-      gameFilter: gameFilter,
-      searchQuery: searchQuery,
-    );
-    if (cached != null && cached.isNotEmpty) {
-      yield cached;
-      if (_allTeamsCacheTime != null &&
-          DateTime.now().difference(_allTeamsCacheTime!) < _allTeamsCacheTtl) {
-        await Future.delayed(const Duration(seconds: 120));
+      controller.onCancel = () {
+        isCancelled = true;
+        refreshTimer?.cancel();
+      };
+
+      Future<void> emitFresh() async {
+        if (isCancelled || controller.isClosed) return;
+        try {
+          final list = await _fetchAllTeamsEnriched(
+            gameFilter: gameFilter,
+            searchQuery: searchQuery,
+          );
+          if (!isCancelled && !controller.isClosed) {
+            controller.add(list);
+          }
+        } catch (e) {
+          debugPrint("[TeamService] getTeamsStream error: $e");
+          // Keep existing cached data visible on transient failures
+          final fallback = getCachedAllTeams(
+            gameFilter: gameFilter,
+            searchQuery: searchQuery,
+          );
+          if (!isCancelled && !controller.isClosed && fallback != null) {
+            controller.add(fallback);
+          }
+        }
       }
-    }
-    while (true) {
-      try {
-        final list = await _fetchAllTeamsEnriched(
-          gameFilter: gameFilter,
-          searchQuery: searchQuery,
-        );
-        yield list;
-      } catch (e) {
-        debugPrint("[TeamService] getTeamsStream error: $e");
+
+      final cached = getCachedAllTeams(
+        gameFilter: gameFilter,
+        searchQuery: searchQuery,
+      );
+      final bool cacheFresh = cached != null &&
+          cached.isNotEmpty &&
+          _allTeamsCacheTime != null &&
+          DateTime.now().difference(_allTeamsCacheTime!) < _allTeamsCacheTtl;
+
+      if (cached != null && cached.isNotEmpty && !controller.isClosed) {
+        controller.add(List<TeamModel>.from(cached));
       }
-      await Future.delayed(const Duration(seconds: 120));
-    }
+
+      if (!cacheFresh) {
+        unawaited(emitFresh());
+      }
+
+      refreshTimer = Timer.periodic(
+        const Duration(seconds: 120),
+        (_) => unawaited(emitFresh()),
+      );
+    }, isBroadcast: true);
   }
 
   /// Create a new team

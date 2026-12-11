@@ -85,6 +85,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   VideoTrack? _remoteHostVideoTrack;
   CameraPosition _cameraPosition = CameraPosition.front;
   int _cameraRenderKeyVersion = 0;
+  int _remoteVideoRenderKeyVersion = 0;
+  bool _isConnectingLiveKit = false;
 
   bool _isMicMuted = false;
   bool _isCameraOff = false;
@@ -487,11 +489,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         _cameraRenderKeyVersion++;
       });
 
-      if (!_isMicMuted && _room != null) {
-        try {
-          await _publishOrEnableLocalAudioOnRoom(_room!);
-        } catch (_) {}
-      }
+      // Connect host to LiveKit room and publish camera video & microphone audio
+      // so viewers immediately receive the live camera feed.
+      unawaited(_connectHostToLiveKitRoom(createdStream));
 
       _startElapsedTimer();
       _maybeShowMicOffPromptDialog();
@@ -580,6 +580,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         await Hardware.instance.setSpeakerphoneOn(true);
       } catch (_) {}
 
+      // Connect viewer to LiveKit room and subscribe to host's live camera video & audio
+      await _connectViewerToLiveKitRoom(stream);
+
       if (!mounted) return;
 
       setState(() {
@@ -599,17 +602,289 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
   }
 
+  /// Connects the host to the LiveKit room and publishes the active local camera
+  /// video track and microphone audio track so viewers receive live video/audio.
+  Future<void> _connectHostToLiveKitRoom(
+    LiveStreamModel stream, {
+    int attempt = 0,
+  }) async {
+    if (!mounted || _hasCleanedUp || _isStreamEnded || _isConnectingLiveKit) {
+      return;
+    }
+    _isConnectingLiveKit = true;
+    try {
+      final creds = await _liveService.fetchStreamToken(
+        roomName: stream.roomName,
+        streamId: stream.id,
+        isHost: true,
+      );
+      if (creds == null) {
+        debugPrint(
+          '[LiveStreamRoomScreen] Host LiveKit token unavailable (attempt ${attempt + 1})',
+        );
+        if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
+          _isConnectingLiveKit = false;
+          await Future.delayed(const Duration(seconds: 2));
+          unawaited(_connectHostToLiveKitRoom(stream, attempt: 1));
+        }
+        return;
+      }
+
+      if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+
+      final previousRoom = _room;
+      if (previousRoom != null) {
+        try {
+          await previousRoom.disconnect();
+          await previousRoom.dispose();
+        } catch (_) {}
+        _room = null;
+      }
+
+      final room = Room(
+        roomOptions: RoomOptions(
+          adaptiveStream: true,
+          dynacast: true,
+          defaultCameraCaptureOptions: CameraCaptureOptions(
+            cameraPosition: _cameraPosition,
+            params: VideoParametersPresets.h720_169,
+          ),
+          defaultVideoPublishOptions: const VideoPublishOptions(
+            simulcast: true,
+          ),
+        ),
+      );
+      _attachRoomListeners(room);
+
+      await room
+          .connect(
+            creds.wsUrl,
+            creds.token,
+            connectOptions: const ConnectOptions(autoSubscribe: true),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (!mounted || _hasCleanedUp || _isStreamEnded) {
+        try {
+          await room.disconnect();
+          await room.dispose();
+        } catch (_) {}
+        return;
+      }
+
+      _room = room;
+
+      if (!_isCameraOff) {
+        await _publishOrEnableLocalVideoOnRoom(room);
+      }
+      if (!_isMicMuted) {
+        await _publishOrEnableLocalAudioOnRoom(room);
+      }
+      debugPrint(
+        '[LiveStreamRoomScreen] Host connected to LiveKit room=${creds.roomName} videoPublished=${room.localParticipant?.videoTrackPublications.length ?? 0}',
+      );
+    } catch (e) {
+      debugPrint('[LiveStreamRoomScreen] Host LiveKit connect error: $e');
+      if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
+        _isConnectingLiveKit = false;
+        await Future.delayed(const Duration(seconds: 2));
+        unawaited(_connectHostToLiveKitRoom(stream, attempt: 1));
+        return;
+      }
+    } finally {
+      _isConnectingLiveKit = false;
+    }
+  }
+
+  /// Ensures the host's local camera track is created, unmuted, and published to [room].
+  Future<void> _publishOrEnableLocalVideoOnRoom(Room room) async {
+    final localParticipant = room.localParticipant;
+    if (localParticipant == null || _isCameraOff) return;
+
+    try {
+      // Reuse existing active local video publication if present
+      if (localParticipant.videoTrackPublications.isNotEmpty) {
+        for (final pub in List<LocalTrackPublication>.from(
+          localParticipant.videoTrackPublications,
+        )) {
+          final track = pub.track;
+          if (track is LocalVideoTrack) {
+            try {
+              await track.unmute(stopOnMute: false);
+              _localVideoTrack = track;
+              return;
+            } catch (_) {
+              try {
+                await localParticipant.removePublishedTrack(pub.sid);
+              } catch (_) {}
+            }
+          }
+        }
+      }
+
+      // Ensure we have a valid LocalVideoTrack capturing from the active camera
+      if (_localVideoTrack == null) {
+        await _ensureLocalCameraTrack();
+      }
+
+      if (_localVideoTrack != null) {
+        try {
+          await _localVideoTrack!.unmute(stopOnMute: false);
+        } catch (_) {}
+        await localParticipant.publishVideoTrack(
+          _localVideoTrack!,
+          publishOptions: const VideoPublishOptions(simulcast: true),
+        );
+        if (mounted) {
+          setState(() => _cameraRenderKeyVersion++);
+        }
+      } else {
+        await localParticipant.setCameraEnabled(true);
+      }
+    } catch (e) {
+      debugPrint('[LiveStreamRoomScreen] Host video publish retry: $e');
+      try {
+        await localParticipant.setCameraEnabled(true);
+        for (final pub in localParticipant.videoTrackPublications) {
+          if (pub.track is LocalVideoTrack) {
+            _localVideoTrack = pub.track as LocalVideoTrack;
+            if (mounted) {
+              setState(() => _cameraRenderKeyVersion++);
+            }
+            break;
+          }
+        }
+      } catch (fallbackErr) {
+        debugPrint(
+          '[LiveStreamRoomScreen] Host video fallback publish error: $fallbackErr',
+        );
+      }
+    }
+  }
+
+  /// Connects a viewer to the LiveKit room and subscribes to the host's video/audio tracks.
+  Future<void> _connectViewerToLiveKitRoom(
+    LiveStreamModel stream, {
+    int attempt = 0,
+  }) async {
+    if (!mounted || _hasCleanedUp || _isStreamEnded || _isConnectingLiveKit) {
+      return;
+    }
+    _isConnectingLiveKit = true;
+    try {
+      final creds = await _liveService.fetchStreamToken(
+        roomName: stream.roomName,
+        streamId: stream.id,
+        isHost: false,
+      );
+      if (creds == null) {
+        debugPrint(
+          '[LiveStreamRoomScreen] Viewer LiveKit token unavailable (attempt ${attempt + 1})',
+        );
+        if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
+          _isConnectingLiveKit = false;
+          await Future.delayed(const Duration(seconds: 2));
+          unawaited(_connectViewerToLiveKitRoom(stream, attempt: 1));
+        }
+        return;
+      }
+
+      if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+
+      final previousRoom = _room;
+      if (previousRoom != null) {
+        try {
+          await previousRoom.disconnect();
+          await previousRoom.dispose();
+        } catch (_) {}
+        _room = null;
+      }
+
+      final room = Room(
+        roomOptions: const RoomOptions(
+          adaptiveStream: true,
+          dynacast: true,
+        ),
+      );
+      _attachRoomListeners(room);
+
+      await room
+          .connect(
+            creds.wsUrl,
+            creds.token,
+            connectOptions: const ConnectOptions(autoSubscribe: true),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (!mounted || _hasCleanedUp || _isStreamEnded) {
+        try {
+          await room.disconnect();
+          await room.dispose();
+        } catch (_) {}
+        return;
+      }
+
+      _room = room;
+      await _subscribeAndRefreshRemoteHostVideo(room);
+      debugPrint(
+        '[LiveStreamRoomScreen] Viewer connected to LiveKit room=${creds.roomName} remoteParticipants=${room.remoteParticipants.length} hasVideo=${_remoteHostVideoTrack != null}',
+      );
+    } catch (e) {
+      debugPrint('[LiveStreamRoomScreen] Viewer LiveKit connect error: $e');
+      if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
+        _isConnectingLiveKit = false;
+        await Future.delayed(const Duration(seconds: 2));
+        unawaited(_connectViewerToLiveKitRoom(stream, attempt: 1));
+        return;
+      }
+    } finally {
+      _isConnectingLiveKit = false;
+    }
+  }
+
+  /// Ensures all remote video publications in [room] are subscribed and binds the
+  /// host's live VideoTrack to `_remoteHostVideoTrack`.
+  Future<void> _subscribeAndRefreshRemoteHostVideo(Room room) async {
+    for (final participant in room.remoteParticipants.values) {
+      for (final pub in participant.videoTrackPublications) {
+        if (!pub.subscribed) {
+          try {
+            await pub.subscribe();
+          } catch (_) {}
+        }
+      }
+      for (final pub in participant.audioTrackPublications) {
+        if (!pub.subscribed) {
+          try {
+            await pub.subscribe();
+          } catch (_) {}
+        }
+      }
+    }
+    _refreshRemoteHostVideoTrack(room);
+  }
+
   void _attachRoomListeners(Room room) {
     _roomListener?.dispose();
     final listener = room.createListener();
     _roomListener = listener;
 
     listener
+      ..on<TrackPublishedEvent>((event) {
+        if (!widget.isHost && event.publication.kind == TrackType.VIDEO) {
+          unawaited(() async {
+            try {
+              if (!event.publication.subscribed) {
+                await event.publication.subscribe();
+              }
+            } catch (_) {}
+            if (mounted) _refreshRemoteHostVideoTrack(room);
+          }());
+        }
+      })
       ..on<TrackSubscribedEvent>((event) {
         if (event.track is VideoTrack && mounted) {
-          setState(() {
-            _remoteHostVideoTrack = event.track as VideoTrack;
-          });
+          _refreshRemoteHostVideoTrack(room);
         }
       })
       ..on<TrackUnsubscribedEvent>((event) {
@@ -617,15 +892,50 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           _refreshRemoteHostVideoTrack(room);
         }
       })
+      ..on<TrackUnpublishedEvent>((event) {
+        if (mounted) {
+          _refreshRemoteHostVideoTrack(room);
+        }
+      })
+      ..on<TrackMutedEvent>((event) {
+        if (event.publication.kind == TrackType.VIDEO && mounted) {
+          _refreshRemoteHostVideoTrack(room);
+        }
+      })
+      ..on<TrackUnmutedEvent>((event) {
+        if (event.publication.kind == TrackType.VIDEO && mounted) {
+          _refreshRemoteHostVideoTrack(room);
+        }
+      })
+      ..on<ParticipantConnectedEvent>((_) {
+        if (!widget.isHost && mounted) {
+          unawaited(_subscribeAndRefreshRemoteHostVideo(room));
+        }
+      })
       ..on<ParticipantDisconnectedEvent>((event) {
-        final hostId = _activeStream?.hostId ?? '';
+        final hostId = (_activeStream?.hostId ?? '').trim().toLowerCase();
         if (!widget.isHost &&
             hostId.isNotEmpty &&
-            event.participant.identity == hostId &&
+            event.participant.identity.trim().toLowerCase() == hostId &&
             mounted) {
           setState(() {
-            _isStreamEnded = true;
+            _remoteHostVideoTrack = null;
           });
+        } else if (!widget.isHost && mounted) {
+          _refreshRemoteHostVideoTrack(room);
+        }
+      })
+      ..on<RoomReconnectedEvent>((_) {
+        if (!mounted) return;
+        if (widget.isHost) {
+          if (!_isCameraOff) {
+            unawaited(_publishOrEnableLocalVideoOnRoom(room));
+          }
+          if (!_isMicMuted) {
+            unawaited(_publishOrEnableLocalAudioOnRoom(room));
+          }
+        } else {
+          unawaited(_subscribeAndRefreshRemoteHostVideo(room));
         }
       })
       ..on<RoomDisconnectedEvent>((_) {
@@ -638,20 +948,33 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   void _refreshRemoteHostVideoTrack(Room room) {
-    VideoTrack? found;
+    final hostIdLower = (_activeStream?.hostId ?? '').trim().toLowerCase();
+    VideoTrack? preferredHostTrack;
+    VideoTrack? fallbackTrack;
+
     for (final participant in room.remoteParticipants.values) {
+      final isHostParticipant = hostIdLower.isNotEmpty &&
+          participant.identity.trim().toLowerCase() == hostIdLower;
       for (final pub in participant.videoTrackPublications) {
         final track = pub.track;
-        if (track != null) {
-          found = track;
-          break;
+        if (track is VideoTrack && !pub.muted && !track.muted) {
+          if (isHostParticipant) {
+            preferredHostTrack = track;
+            break;
+          }
+          fallbackTrack ??= track;
         }
       }
-      if (found != null) break;
+      if (preferredHostTrack != null) break;
     }
-    if (mounted) {
+
+    final VideoTrack? resolved = preferredHostTrack ?? fallbackTrack;
+    if (mounted &&
+        (_remoteHostVideoTrack != resolved ||
+            (resolved != null && resolved.muted != _remoteHostVideoTrack?.muted))) {
       setState(() {
-        _remoteHostVideoTrack = found;
+        _remoteHostVideoTrack = resolved;
+        _remoteVideoRenderKeyVersion++;
       });
     }
   }
@@ -979,6 +1302,16 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         }
 
         if (!switchedInPlace) {
+          final localParticipant = _room?.localParticipant;
+          if (localParticipant != null) {
+            for (final pub in List<LocalTrackPublication>.from(
+              localParticipant.videoTrackPublications,
+            )) {
+              try {
+                await localParticipant.removePublishedTrack(pub.sid);
+              } catch (_) {}
+            }
+          }
           try {
             await oldTrack.stop();
             await oldTrack.dispose();
@@ -990,12 +1323,15 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
               params: VideoParametersPresets.h720_169,
             ),
           );
+          _localVideoTrack = newTrack;
           if (!_isCameraOff) {
             try {
-              await _room?.localParticipant?.publishVideoTrack(newTrack);
+              await _room?.localParticipant?.publishVideoTrack(
+                newTrack,
+                publishOptions: const VideoPublishOptions(simulcast: true),
+              );
             } catch (_) {}
           }
-          _localVideoTrack = newTrack;
         }
       } else {
         // In Go Live Studio Preview mode (before broadcast starts):
@@ -1469,14 +1805,20 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         try {
           await _localVideoTrack?.mute(stopOnMute: false);
         } catch (_) {}
-        try {
-          await _room?.localParticipant?.setCameraEnabled(false);
-        } catch (_) {}
+        final localParticipant = _room?.localParticipant;
+        if (localParticipant != null) {
+          for (final pub in localParticipant.videoTrackPublications) {
+            try {
+              await pub.track?.mute(stopOnMute: false);
+            } catch (_) {}
+          }
+        }
       } else {
         await _ensureLocalCameraTrack();
-        try {
-          await _room?.localParticipant?.setCameraEnabled(true);
-        } catch (_) {}
+        if (_room != null) {
+          _isCameraOff = false;
+          await _publishOrEnableLocalVideoOnRoom(_room!);
+        }
       }
     } catch (_) {}
     if (mounted) {
@@ -1876,12 +2218,15 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
     }
 
-    // Viewer mode
-    if (_remoteHostVideoTrack != null) {
+    // Viewer mode: render live host video whenever an unmuted remote track is available,
+    // falling back to host name/profile placeholder only when camera is off or unavailable.
+    if (_remoteHostVideoTrack != null && !_remoteHostVideoTrack!.muted) {
       return SizedBox.expand(
         child: VideoTrackRenderer(
           _remoteHostVideoTrack!,
-          key: ValueKey('remote_host_${_remoteHostVideoTrack.hashCode}'),
+          key: ValueKey(
+            'remote_host_${_remoteHostVideoTrack.hashCode}_$_remoteVideoRenderKeyVersion',
+          ),
         ),
       );
     }

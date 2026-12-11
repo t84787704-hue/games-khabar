@@ -1391,6 +1391,239 @@ class GamerSocialService {
     }
   }
 
+  static final RegExp _commentPlaceholderNameRegex = RegExp(
+    r'^(user|gamer|player)[_\-\s]?[a-f0-9]{4,}$',
+    caseSensitive: false,
+  );
+  static final RegExp _commentUuidRegex = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static bool isPlaceholderUsername(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return true;
+    final lower = s.toLowerCase();
+    if (lower == 'null' ||
+        lower == 'undefined' ||
+        lower == 'gamer' ||
+        lower == 'player' ||
+        lower == 'user' ||
+        lower == 'unknown' ||
+        lower == 'anonymous' ||
+        lower == 'a gamer') {
+      return true;
+    }
+    if (_commentUuidRegex.hasMatch(s)) return true;
+    if (_commentPlaceholderNameRegex.hasMatch(s)) return true;
+    return false;
+  }
+
+  final Map<String, Map<String, String>> _commentAuthorCache = {};
+
+  List<PostComment>? getCachedComments(String postId) => _commentsCache[postId];
+
+  String _pickRealCommentField(List<dynamic> candidates, {String fallback = ''}) {
+    for (final c in candidates) {
+      final s = (c ?? '').toString().trim();
+      if (!isPlaceholderUsername(s)) return s;
+    }
+    for (final c in candidates) {
+      final s = (c ?? '').toString().trim();
+      if (s.isNotEmpty && s.toLowerCase() != 'null') return s;
+    }
+    return fallback;
+  }
+
+  Future<List<PostComment>> _enrichCommentsWithAuthorProfiles(
+      List<PostComment> rawComments) async {
+    if (rawComments.isEmpty) return rawComments;
+
+    final userIds = rawComments
+        .map((c) => c.userId.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+
+    final idsToFetch = userIds.where((id) {
+      final cached = _commentAuthorCache[id.toLowerCase()];
+      if (cached == null) return true;
+      return isPlaceholderUsername(cached['displayName']);
+    }).toList();
+
+    if (idsToFetch.isNotEmpty) {
+      final uuidIds = idsToFetch.where((id) => _commentUuidRegex.hasMatch(id)).toList();
+
+      void mergeAuthorRow(Map<String, dynamic> row, {required bool isPrimaryProfile}) {
+        final keys = <String>{
+          (row['id'] ?? '').toString().trim().toLowerCase(),
+          (row['uid'] ?? '').toString().trim().toLowerCase(),
+        }..removeWhere((k) => k.isEmpty);
+        if (keys.isEmpty) return;
+
+        final rowUsername = (row['username'] ?? row['tag'] ?? '').toString().trim();
+        final rowDisplay = _pickRealCommentField([
+          row['display_name'],
+          row['displayName'],
+          row['full_name'],
+          row['name'],
+          row['in_game_name'],
+          rowUsername,
+        ]);
+        final rowAvatar = (row['avatar_url'] ??
+                row['photo_url'] ??
+                row['photoUrl'] ??
+                row['user_avatar'] ??
+                '')
+            .toString()
+            .trim();
+
+        for (final key in keys) {
+          final existing = Map<String, String>.from(_commentAuthorCache[key] ?? {});
+          final prevDisplay = existing['displayName'] ?? '';
+          final prevUsername = existing['username'] ?? '';
+          final prevAvatar = existing['avatar'] ?? '';
+
+          if (rowDisplay.isNotEmpty &&
+              !isPlaceholderUsername(rowDisplay) &&
+              (isPrimaryProfile || isPlaceholderUsername(prevDisplay))) {
+            existing['displayName'] = rowDisplay;
+          } else if (prevDisplay.isEmpty && rowDisplay.isNotEmpty) {
+            existing['displayName'] = rowDisplay;
+          }
+
+          if (rowUsername.isNotEmpty &&
+              !isPlaceholderUsername(rowUsername) &&
+              (isPrimaryProfile || isPlaceholderUsername(prevUsername))) {
+            existing['username'] = rowUsername;
+          } else if (prevUsername.isEmpty && rowUsername.isNotEmpty) {
+            existing['username'] = rowUsername;
+          }
+
+          if (rowAvatar.isNotEmpty && (isPrimaryProfile || prevAvatar.isEmpty)) {
+            existing['avatar'] = rowAvatar;
+          }
+          _commentAuthorCache[key] = existing;
+        }
+      }
+
+      // Query public.profiles FIRST (authoritative real usernames), and public.users in parallel
+      final List<Future<void>> lookups = [];
+      if (uuidIds.isNotEmpty) {
+        lookups.add(() async {
+          try {
+            final res = await _supabase
+                .from('profiles')
+                .select('id, username, display_name, full_name, avatar_url')
+                .inFilter('id', uuidIds)
+                .timeout(const Duration(seconds: 5));
+            for (final r in (res as List)) {
+              if (r is Map) {
+                mergeAuthorRow(Map<String, dynamic>.from(r), isPrimaryProfile: true);
+              }
+            }
+          } catch (_) {
+            try {
+              final res = await _supabase
+                  .from('profiles')
+                  .select('id, username, display_name, avatar_url')
+                  .inFilter('id', uuidIds)
+                  .timeout(const Duration(seconds: 5));
+              for (final r in (res as List)) {
+                if (r is Map) {
+                  mergeAuthorRow(Map<String, dynamic>.from(r), isPrimaryProfile: true);
+                }
+              }
+            } catch (_) {}
+          }
+        }());
+
+        lookups.add(() async {
+          try {
+            final res = await _supabase
+                .from('users')
+                .select('id, uid, username, display_name, avatar_url, photo_url')
+                .inFilter('id', uuidIds)
+                .timeout(const Duration(seconds: 5));
+            for (final r in (res as List)) {
+              if (r is Map) {
+                mergeAuthorRow(Map<String, dynamic>.from(r), isPrimaryProfile: false);
+              }
+            }
+          } catch (_) {}
+        }());
+      }
+
+      final nonUuidIds = idsToFetch.where((id) => !_commentUuidRegex.hasMatch(id)).toList();
+      if (nonUuidIds.isNotEmpty) {
+        lookups.add(() async {
+          try {
+            final res = await _supabase
+                .from('users')
+                .select('id, uid, username, display_name, avatar_url, photo_url')
+                .inFilter('uid', nonUuidIds)
+                .timeout(const Duration(seconds: 5));
+            for (final r in (res as List)) {
+              if (r is Map) {
+                mergeAuthorRow(Map<String, dynamic>.from(r), isPrimaryProfile: false);
+              }
+            }
+          } catch (_) {}
+        }());
+      }
+
+      if (lookups.isNotEmpty) {
+        await Future.wait(lookups);
+      }
+    }
+
+    final currentGamer = GamerAuthService().currentGamer;
+    final currentAuthUid = (_supabase.auth.currentUser?.id ?? '').trim().toLowerCase();
+
+    return rawComments.map((c) {
+      final uidKey = c.userId.trim().toLowerCase();
+      final cached = _commentAuthorCache[uidKey];
+      final isMe = uidKey.isNotEmpty &&
+          (uidKey == currentAuthUid ||
+              (currentGamer != null &&
+                  uidKey == currentGamer.uid.trim().toLowerCase()));
+
+      final resolvedDisplay = _pickRealCommentField(
+        [
+          cached?['displayName'],
+          if (isMe) currentGamer?.displayName,
+          if (isMe) currentGamer?.username,
+          c.displayName,
+          c.username,
+        ],
+        fallback: 'Gamer',
+      );
+      final resolvedUsername = _pickRealCommentField(
+        [
+          cached?['username'],
+          if (isMe) currentGamer?.username,
+          c.username,
+          resolvedDisplay,
+        ],
+        fallback: '',
+      );
+      final resolvedPhoto = (cached?['avatar']?.isNotEmpty == true)
+          ? cached!['avatar']!
+          : (c.userPhoto.isNotEmpty
+              ? c.userPhoto
+              : (isMe ? (currentGamer?.photoUrl ?? '') : ''));
+
+      return PostComment(
+        commentId: c.commentId,
+        userId: c.userId,
+        username: resolvedUsername,
+        displayName: resolvedDisplay,
+        userPhoto: resolvedPhoto,
+        text: c.text,
+        createdAt: c.createdAt,
+      );
+    }).toList();
+  }
+
   Stream<List<PostComment>> getCommentsStream(String postId) =>
       _getCommentsStreamInternal(postId)
           .asBroadcastStream(onCancel: (sub) => sub.cancel());
@@ -1412,18 +1645,24 @@ class GamerSocialService {
             .select('id, post_id, user_id, username, content, created_at')
             .eq('post_id', postId)
             .order('created_at', ascending: true)
-            .range(0, 14);
+            .range(0, 49)
+            .timeout(const Duration(seconds: 8));
       } catch (_) {
         data = await _supabase
             .from('comments')
             .select()
             .eq('post_id', postId)
             .order('created_at', ascending: true)
-            .range(0, 14);
+            .range(0, 49)
+            .timeout(const Duration(seconds: 8));
       }
-      final list = data.map((map) => PostComment.fromMap(map)).toList();
-      _commentsCache[postId] = list;
-      return list;
+      final parsed = data
+          .whereType<Map>()
+          .map((map) => PostComment.fromMap(Map<String, dynamic>.from(map)))
+          .toList();
+      final enriched = await _enrichCommentsWithAuthorProfiles(parsed);
+      _commentsCache[postId] = enriched;
+      return enriched;
     }
 
     try {
@@ -1454,12 +1693,71 @@ class GamerSocialService {
     String? userPhoto,
   }) async {
     try {
+      final currentGamer = GamerAuthService().currentGamer;
+      final authMeta = _supabase.auth.currentUser?.userMetadata;
+
+      String resolvedUsername = _pickRealCommentField([
+        username,
+        displayName,
+        currentGamer?.username,
+        currentGamer?.displayName,
+        authMeta?['username'],
+        authMeta?['display_name'],
+        authMeta?['full_name'],
+        authMeta?['name'],
+      ]);
+      String resolvedDisplayName = _pickRealCommentField([
+        displayName,
+        currentGamer?.displayName,
+        username,
+        currentGamer?.username,
+        authMeta?['display_name'],
+        authMeta?['full_name'],
+        authMeta?['name'],
+        authMeta?['username'],
+      ]);
+
+      // If still placeholder (e.g. cold cache), look up authoritative profiles row once
+      if (isPlaceholderUsername(resolvedUsername) ||
+          isPlaceholderUsername(resolvedDisplayName)) {
+        try {
+          final lookupId = _commentUuidRegex.hasMatch(userId.trim())
+              ? userId.trim()
+              : (_supabase.auth.currentUser?.id ?? '').trim();
+          if (lookupId.isNotEmpty) {
+            final prof = await _supabase
+                .from('profiles')
+                .select('username, display_name, full_name, avatar_url')
+                .eq('id', lookupId)
+                .maybeSingle()
+                .timeout(const Duration(seconds: 4));
+            if (prof != null) {
+              resolvedUsername = _pickRealCommentField([
+                prof['username'],
+                prof['display_name'],
+                prof['full_name'],
+                resolvedUsername,
+              ], fallback: 'Gamer');
+              resolvedDisplayName = _pickRealCommentField([
+                prof['display_name'],
+                prof['full_name'],
+                prof['username'],
+                resolvedDisplayName,
+              ], fallback: 'Gamer');
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (resolvedUsername.isEmpty) resolvedUsername = 'Gamer';
+      if (resolvedDisplayName.isEmpty) resolvedDisplayName = resolvedUsername;
+
       bool inserted = false;
       try {
         await _supabase.from('comments').insert({
           'post_id': postId,
           'user_id': userId,
-          'username': username,
+          'username': resolvedUsername,
           'content': text,
         });
         inserted = true;
@@ -1494,10 +1792,10 @@ class GamerSocialService {
           NotificationService().sendCommentNotification(
             targetUserId: postAuthorId,
             commenterId: userId,
-            commenterName: displayName ?? username,
+            commenterName: resolvedDisplayName,
             postId: postId,
             commentText: text,
-            commenterAvatar: userPhoto,
+            commenterAvatar: userPhoto ?? currentGamer?.photoUrl,
           );
         } catch (_) {}
       }

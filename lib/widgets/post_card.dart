@@ -1501,12 +1501,13 @@ class _CommentsSheetState extends State<_CommentsSheet> {
             Expanded(
               child: StreamBuilder<List<PostComment>>(
                 stream: _commentsStream,
+                initialData: _socialService.getCachedComments(widget.postId),
                 builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
+                  final comments = snapshot.data ?? [];
+                  if (comments.isEmpty &&
+                      snapshot.connectionState == ConnectionState.waiting) {
                     return const Center(child: CircularProgressIndicator(color: GamerTheme.accentBlue));
                   }
-
-                  final comments = snapshot.data ?? [];
                   if (snapshot.hasData && widget.onCommentsCountChanged != null) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       widget.onCommentsCountChanged?.call(comments.length);
@@ -1532,6 +1533,13 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     itemBuilder: (context, index) {
                       final c = comments[index];
+                      final cleanDisplay = c.displayName.trim().isNotEmpty
+                          ? c.displayName.trim()
+                          : (c.username.trim().isNotEmpty ? c.username.trim() : 'Gamer');
+                      final cleanHandle = c.username.trim();
+                      final showHandle = cleanHandle.isNotEmpty &&
+                          !GamerSocialService.isPlaceholderUsername(cleanHandle) &&
+                          cleanHandle.toLowerCase() != cleanDisplay.toLowerCase();
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 6),
                         child: Row(
@@ -1539,7 +1547,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                           children: [
                             GamerAvatar(
                               photoUrl: c.userPhoto,
-                              displayName: c.displayName,
+                              displayName: cleanDisplay,
                               radius: 16,
                               onTap: () {
                                 Navigator.of(context).push(
@@ -1563,24 +1571,32 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                                   children: [
                                     Row(
                                       children: [
-                                        Text(
-                                          c.displayName,
-                                          style: const TextStyle(
-                                            color: GamerTheme.textWhite,
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 12.5,
+                                        Flexible(
+                                          child: Text(
+                                            cleanDisplay,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: GamerTheme.textWhite,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 12.5,
+                                            ),
                                           ),
                                         ),
                                         UserBlueTickBadge(userId: c.userId, size: 13),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          '@${c.username}',
-                                          style: const TextStyle(
-                                            color: GamerTheme.accentOrange,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.bold,
+                                        if (showHandle) ...[
+                                          const SizedBox(width: 6),
+                                          Flexible(
+                                            child: Text(
+                                              '@$cleanHandle',
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: GamerTheme.accentOrange,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
                                           ),
-                                        ),
+                                        ],
                                       ],
                                     ),
                                     const SizedBox(height: 4),

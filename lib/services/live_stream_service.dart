@@ -14,6 +14,7 @@
 // ============================================================================
 
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/live_stream_model.dart';
@@ -237,14 +238,95 @@ class LiveStreamService {
     return 'wss://$trimmed';
   }
 
-  /// Returns local stream room credentials directly without calling an
-  /// undeployed Supabase Edge Function (`create-stream-token`), avoiding
-  /// `FunctionException(status: 404, NOT_FOUND)` errors.
+  /// Fetches a short-lived LiveKit room JWT and WebSocket URL from the
+  /// `create-stream-token` Supabase Edge Function so hosts publish real camera/audio
+  /// tracks and viewers subscribe to the live video feed.
   Future<StreamTokenCredentials?> fetchStreamToken({
     required String roomName,
     String? streamId,
     required bool isHost,
   }) async {
+    final cleanRoom = roomName.trim();
+    if (cleanRoom.isEmpty) return null;
+
+    final body = <String, dynamic>{
+      'roomName': cleanRoom,
+      if (streamId != null && streamId.trim().isNotEmpty)
+        'streamId': streamId.trim(),
+      'isHost': isHost,
+      'participantName': currentUsername,
+      if (currentUserAvatar.isNotEmpty) 'avatarUrl': currentUserAvatar,
+    };
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        final response = await _client.functions
+            .invoke(
+              'create-stream-token',
+              body: body,
+            )
+            .timeout(const Duration(seconds: 12));
+
+        final dynamic rawData = response.data;
+        Map<String, dynamic>? map;
+        if (rawData is Map) {
+          map = Map<String, dynamic>.from(rawData);
+        } else if (rawData is String && rawData.trim().isNotEmpty) {
+          try {
+            final decoded = jsonDecode(rawData);
+            if (decoded is Map) {
+              map = Map<String, dynamic>.from(decoded);
+            }
+          } catch (_) {}
+        }
+
+        if (map == null) {
+          debugPrint(
+            '[LiveStreamService] create-stream-token returned empty response (status ${response.status})',
+          );
+          if (attempt == 0) {
+            await Future.delayed(const Duration(milliseconds: 900));
+            continue;
+          }
+          return null;
+        }
+
+        final token = (map['token'] ?? '').toString().trim();
+        final wsUrl = ensureSecureWssUrl(
+          (map['wsUrl'] ?? map['url'] ?? '').toString(),
+        );
+        final resolvedRoom =
+            (map['roomName'] ?? cleanRoom).toString().trim();
+        final identity = (map['identity'] ?? currentUserId).toString().trim();
+
+        if (token.isEmpty || wsUrl.isEmpty) {
+          debugPrint(
+            '[LiveStreamService] create-stream-token missing token/wsUrl: ${map['error'] ?? map}',
+          );
+          if (attempt == 0) {
+            await Future.delayed(const Duration(milliseconds: 900));
+            continue;
+          }
+          return null;
+        }
+
+        return StreamTokenCredentials(
+          token: token,
+          wsUrl: wsUrl,
+          roomName: resolvedRoom.isNotEmpty ? resolvedRoom : cleanRoom,
+          identity: identity.isNotEmpty ? identity : currentUserId,
+          isHost: isHost,
+        );
+      } catch (e) {
+        debugPrint(
+          '[LiveStreamService] fetchStreamToken attempt ${attempt + 1} error: $e',
+        );
+        if (attempt == 0) {
+          await Future.delayed(const Duration(milliseconds: 1000));
+          continue;
+        }
+      }
+    }
     return null;
   }
 

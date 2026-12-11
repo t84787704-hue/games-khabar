@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import '../services/supabase_service.dart';
+import '../services/direct_message_service.dart';
 import '../services/team_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../models/team_model.dart';
@@ -38,9 +39,10 @@ class _MatchChatScreenState extends State<MatchChatScreen> {
   String _resolvedTeam2Name = '';
   String _resolvedMyTeamId = '';
 
-  // Local optimistic cache to render sent messages instantly (0ms latency)
+  // Local optimistic cache & per-user soft-hide state
   final List<Map<String, dynamic>> _optimisticMessages = [];
   final Set<String> _locallyDeletedMessageIds = {};
+  DateTime? _clearedBeforeUtc;
 
   // Design Theme Palette
   static const Color darkBg = Color(0xFF0A0F1D);
@@ -56,7 +58,19 @@ class _MatchChatScreenState extends State<MatchChatScreen> {
     _resolvedTeam1Name = widget.team1Name ?? 'Team 1';
     _resolvedTeam2Name = widget.team2Name ?? 'Team 2';
     _resolvedMyTeamId = widget.myTeamId ?? '';
+    _loadPerUserVisibilityState();
     _loadMatchDetails();
+  }
+
+  Future<void> _loadPerUserVisibilityState() async {
+    final key = 'match:${widget.matchId.trim()}';
+    final cleared = await DirectMessageService().getConversationClearedBefore(key);
+    final hidden = await DirectMessageService().getHiddenMessageIdsForConversation(key);
+    if (!mounted) return;
+    setState(() {
+      _clearedBeforeUtc = cleared;
+      _locallyDeletedMessageIds.addAll(hidden);
+    });
   }
 
   @override
@@ -160,31 +174,32 @@ class _MatchChatScreenState extends State<MatchChatScreen> {
 
   Future<void> _deleteSingleMessage(String msgId) async {
     if (msgId.isEmpty) return;
+    final lowerId = msgId.trim().toLowerCase();
 
     setState(() {
       _locallyDeletedMessageIds.add(msgId);
+      _locallyDeletedMessageIds.add(lowerId);
       _optimisticMessages.removeWhere((m) => m['id']?.toString() == msgId);
     });
 
     try {
-      try {
-        await SupabaseService.client.from('match_messages').delete().eq('id', msgId);
-      } catch (_) {}
-      try {
-        await SupabaseService.client.from('match_chat').delete().eq('id', msgId);
-      } catch (_) {}
+      // Strictly per-user soft hide — never hard-delete shared match messages for opponents
+      await DirectMessageService().hideGenericMessageForMe(
+        conversationKey: 'match:${widget.matchId.trim()}',
+        messageId: msgId,
+      );
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Message deleted'),
+            content: Text('Message removed for you'),
             backgroundColor: Color(0xFF2E7D32),
             duration: Duration(seconds: 2),
           ),
         );
       }
     } catch (e) {
-      debugPrint('[MatchChat] Error deleting message: $e');
+      debugPrint('[MatchChat] Error hiding message: $e');
     }
   }
 
@@ -202,13 +217,13 @@ class _MatchChatScreenState extends State<MatchChatScreen> {
             Icon(Icons.delete_sweep_rounded, color: Color(0xFFFF4655), size: 24),
             SizedBox(width: 8),
             Text(
-              'Clear Match Chat?',
+              'Clear Match Chat for You?',
               style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
             ),
           ],
         ),
         content: const Text(
-          'Are you sure you want to permanently delete all messages in this match chat?',
+          'This clears the match chat from your view only. Other participants will still keep their messages.',
           style: TextStyle(color: Colors.white70, fontSize: 13),
         ),
         actions: [
@@ -223,7 +238,7 @@ class _MatchChatScreenState extends State<MatchChatScreen> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Clear All', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text('Clear for Me', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -231,29 +246,30 @@ class _MatchChatScreenState extends State<MatchChatScreen> {
 
     if (confirm != true) return;
 
+    final nowUtc = DateTime.now().toUtc();
     setState(() {
       _optimisticMessages.clear();
+      _clearedBeforeUtc = nowUtc.add(const Duration(seconds: 2));
     });
 
     try {
-      try {
-        await SupabaseService.client.from('match_messages').delete().eq('match_id', widget.matchId);
-      } catch (_) {}
-      try {
-        await SupabaseService.client.from('match_chat').delete().eq('match_id', widget.matchId);
-      } catch (_) {}
+      // Strictly per-user soft clear — never hard-delete shared match_messages or match_chat rows
+      await DirectMessageService().clearGenericConversationForMe(
+        conversationKey: 'match:${widget.matchId.trim()}',
+        beforeUtc: nowUtc,
+      );
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Match chat cleared'),
+            content: Text('Match chat cleared for you'),
             backgroundColor: Color(0xFF2E7D32),
             duration: Duration(seconds: 2),
           ),
         );
       }
     } catch (e) {
-      debugPrint('[MatchChat] Error clearing chat: $e');
+      debugPrint('[MatchChat] Error clearing chat for user: $e');
     }
   }
 
@@ -324,16 +340,34 @@ class _MatchChatScreenState extends State<MatchChatScreen> {
 
   /// Merges stream data with optimistic items to eliminate duplicates
   List<Map<String, dynamic>> _mergeMessages(List<Map<String, dynamic>> streamMessages) {
+    final myAuthUid = (SupabaseService.client.auth.currentUser?.id ?? '').trim().toLowerCase();
     final filteredStream = streamMessages.where((sm) {
       final id = sm['id']?.toString() ?? '';
-      return !_locallyDeletedMessageIds.contains(id);
+      if (_locallyDeletedMessageIds.contains(id) ||
+          _locallyDeletedMessageIds.contains(id.toLowerCase())) {
+        return false;
+      }
+      final deletedFor = sm['deleted_for'];
+      if (deletedFor is List &&
+          myAuthUid.isNotEmpty &&
+          deletedFor.any((e) => e.toString().trim().toLowerCase() == myAuthUid)) {
+        return false;
+      }
+      if (_clearedBeforeUtc != null) {
+        final createdUtc = DirectMessageService.parseToUtc(sm['created_at']);
+        if (createdUtc != null && !createdUtc.isAfter(_clearedBeforeUtc!)) {
+          return false;
+        }
+      }
+      return true;
     }).toList();
 
     final merged = List<Map<String, dynamic>>.from(filteredStream);
 
     for (final opt in _optimisticMessages) {
       final optId = opt['id']?.toString() ?? '';
-      if (_locallyDeletedMessageIds.contains(optId)) continue;
+      if (_locallyDeletedMessageIds.contains(optId) ||
+          _locallyDeletedMessageIds.contains(optId.toLowerCase())) continue;
 
       final alreadyPresent = filteredStream.any((sm) {
         final sameMsg = (sm['message'] ?? '') == opt['message'];

@@ -9,12 +9,14 @@ import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:intl/intl.dart';
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chat_model.dart';
 import '../models/gamer_user_model.dart';
 import '../services/direct_message_service.dart';
 import '../services/dm_group_chat_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/gamer_social_service.dart';
+import '../services/network_resilience_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import 'dm_group_sheets.dart';
@@ -49,6 +51,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   static List<DmGroupChat>? _cachedAllGroups;
   static Set<String>? _cachedMyAliases;
   static String? _cachedEffectiveMyId;
+  static String? _cachedAuthUserId;
   static DateTime? _lastConversationsLoadTime;
 
   List<ChatConversation> _conversations = [];
@@ -74,6 +77,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     WidgetsBinding.instance.addObserver(this);
     DmGroupChatService.groupRevisionNotifier
         .addListener(_onGroupRegistryUpdated);
+    DirectMessageService.conversationsRefreshNotifier
+        .addListener(_onExternalConversationsRefresh);
+    DirectMessageService.directPartnerReadEventNotifier
+        .addListener(_onPartnerMarkedRead);
+    DirectMessageService.unreadCountNotifier
+        .addListener(_onGlobalUnreadChanged);
     final pendingSection = GamerMessagesScreen.requestedSectionNotifier.value;
     if (pendingSection == 'groups' || pendingSection == 'direct') {
       _selectedTab = pendingSection!;
@@ -81,7 +90,20 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     }
     GamerMessagesScreen.requestedSectionNotifier
         .addListener(_onRequestedSectionChanged);
-    if (_cachedConversations != null || _cachedAllGroups != null) {
+    final activeAccountKey = _diskCacheUid();
+    final bool accountChanged =
+        activeAccountKey.isNotEmpty && _cachedAuthUserId != activeAccountKey;
+    if (accountChanged) {
+      _cachedAuthUserId = activeAccountKey;
+      _cachedConversations = null;
+      _cachedAllGroups = null;
+      _cachedMyAliases = null;
+      _cachedEffectiveMyId = null;
+      _lastConversationsLoadTime = null;
+    }
+
+    if (!accountChanged &&
+        (_cachedConversations != null || _cachedAllGroups != null)) {
       _conversations = List<ChatConversation>.from(
         _cachedConversations ?? const [],
       );
@@ -89,16 +111,172 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       _myAliases = Set<String>.from(_cachedMyAliases ?? const {});
       _effectiveMyId = _cachedEffectiveMyId ?? '';
       _loading = false;
+    } else {
+      unawaited(_loadCachedMessagesFromDisk());
     }
+    NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     _dmService.updateUserPresence();
-    final isFresh = _lastConversationsLoadTime != null &&
+    final isFresh = !accountChanged &&
+        _lastConversationsLoadTime != null &&
         DateTime.now().difference(_lastConversationsLoadTime!).inSeconds < 45;
     if (!isFresh) {
-      _loadConversations(forceRefresh: false);
+      _loadConversations(forceRefresh: accountChanged);
     }
     _presenceTimer = Timer.periodic(const Duration(seconds: 90), (_) {
       _dmService.updateUserPresence();
     });
+  }
+
+  void _onGlobalRetry() {
+    if (mounted) unawaited(_loadConversations(forceRefresh: true));
+  }
+
+  String _diskCacheUid() {
+    final gUid = _authService.currentGamer?.uid ?? '';
+    final aUid = _authService.currentUid ?? '';
+    return gUid.isNotEmpty ? gUid : aUid;
+  }
+
+  Future<void> _loadCachedMessagesFromDisk() async {
+    try {
+      final uid = _diskCacheUid();
+      if (uid.isEmpty) return;
+      final prefs = await SharedPreferences.getInstance();
+      List<ChatConversation> diskConvs = [];
+      List<DmGroupChat> diskGroups = [];
+
+      final rawConvs = prefs.getString('cached_dm_conversations_v1_$uid');
+      if (rawConvs != null && rawConvs.isNotEmpty) {
+        final decoded = jsonDecode(rawConvs);
+        if (decoded is List) {
+          diskConvs = decoded
+              .whereType<Map>()
+              .map((e) => ChatConversation.fromMap(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+      }
+      final rawGroups = prefs.getString('cached_dm_groups_v1_$uid');
+      if (rawGroups != null && rawGroups.isNotEmpty) {
+        final decoded = jsonDecode(rawGroups);
+        if (decoded is List) {
+          diskGroups = decoded
+              .whereType<Map>()
+              .map((e) => DmGroupChat.fromMap(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+      }
+
+      if ((diskConvs.isNotEmpty || diskGroups.isNotEmpty) &&
+          mounted &&
+          _conversations.isEmpty &&
+          _allGroups.isEmpty) {
+        final baseAliases = <String>{
+          uid,
+          uid.toLowerCase(),
+          SupabaseService.toUuid(uid).toLowerCase(),
+        };
+        setState(() {
+          if (_effectiveMyId.isEmpty) _effectiveMyId = uid;
+          if (_myAliases.isEmpty) _myAliases = baseAliases;
+          _conversations = diskConvs;
+          _allGroups = diskGroups;
+          _loading = false;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveMessagesToDisk(
+    String uid,
+    List<ChatConversation> convs,
+    List<DmGroupChat> groups,
+  ) async {
+    if (uid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'cached_dm_conversations_v1_$uid',
+        jsonEncode(convs.take(50).map((c) => c.toMap()).toList()),
+      );
+      await prefs.setString(
+        'cached_dm_groups_v1_$uid',
+        jsonEncode(groups.take(40).map((g) => g.toMap()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  bool _isRefreshingFromGlobalUnread = false;
+
+  void _onExternalConversationsRefresh() {
+    if (!mounted) return;
+    unawaited(_loadConversations(forceRefresh: true));
+  }
+
+  void _onGlobalUnreadChanged() {
+    if (!mounted || _isRefreshingFromGlobalUnread) return;
+    final localDirect = _computeDirectUnreadCount(_conversations);
+    final localGroups = _computeGroupsUnreadCount(
+      _allGroups,
+      _effectiveMyId,
+      _myAliases,
+    );
+    final localTotal = localDirect + localGroups;
+    if (DirectMessageService.unreadCountNotifier.value != localTotal) {
+      _isRefreshingFromGlobalUnread = true;
+      unawaited(
+        _loadConversations(forceRefresh: true).whenComplete(() {
+          _isRefreshingFromGlobalUnread = false;
+        }),
+      );
+    }
+  }
+
+  void _onPartnerMarkedRead() {
+    final rawEvent = DirectMessageService.directPartnerReadEventNotifier.value;
+    if (!mounted || rawEvent == null || rawEvent.trim().isEmpty) return;
+    final partnerKey = rawEvent.split('|').first.trim().toLowerCase();
+    if (partnerKey.isEmpty) return;
+    final partnerUuid = SupabaseService.toUuid(partnerKey).toLowerCase();
+    bool changed = false;
+    final updated = _conversations.map((item) {
+      if (item.unreadCount <= 0) return item;
+      final itemIdLower = item.otherUserId.trim().toLowerCase();
+      final itemUuidLower = SupabaseService.toUuid(item.otherUserId).toLowerCase();
+      if (itemIdLower == partnerKey ||
+          itemUuidLower == partnerKey ||
+          itemIdLower == partnerUuid ||
+          itemUuidLower == partnerUuid) {
+        changed = true;
+        return ChatConversation(
+          id: item.id,
+          otherUserId: item.otherUserId,
+          otherUserName: item.otherUserName,
+          otherUsername: item.otherUsername,
+          otherUserPhoto: item.otherUserPhoto,
+          otherUserGame: item.otherUserGame,
+          otherUserGameId: item.otherUserGameId,
+          lastMessage: item.lastMessage,
+          lastMessageType: item.lastMessageType,
+          lastMessageTime: item.lastMessageTime,
+          unreadCount: 0,
+          isVerified: item.isVerified,
+          isOnline: item.isOnline,
+          lastSeen: item.lastSeen,
+        );
+      }
+      return item;
+    }).toList();
+    if (!changed) return;
+    setState(() {
+      _conversations = updated;
+      _cachedConversations = List<ChatConversation>.from(updated);
+    });
+    _syncTotalUnreadNotifier(
+      conversations: _conversations,
+      groups: _allGroups,
+      effectiveMyId: _effectiveMyId,
+      myAliases: _myAliases,
+    );
   }
 
   void _onRequestedSectionChanged() {
@@ -120,19 +298,33 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
           .toList();
       _cachedAllGroups = List<DmGroupChat>.from(_allGroups);
     });
+    _syncTotalUnreadNotifier(
+      conversations: _conversations,
+      groups: _allGroups,
+      effectiveMyId: _effectiveMyId,
+      myAliases: _myAliases,
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _dmService.updateUserPresence();
+      unawaited(_loadConversations(forceRefresh: true));
     }
   }
 
   @override
   void dispose() {
+    NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     GamerMessagesScreen.requestedSectionNotifier
         .removeListener(_onRequestedSectionChanged);
+    DirectMessageService.conversationsRefreshNotifier
+        .removeListener(_onExternalConversationsRefresh);
+    DirectMessageService.directPartnerReadEventNotifier
+        .removeListener(_onPartnerMarkedRead);
+    DirectMessageService.unreadCountNotifier
+        .removeListener(_onGlobalUnreadChanged);
     WidgetsBinding.instance.removeObserver(this);
     DmGroupChatService.groupRevisionNotifier
         .removeListener(_onGroupRegistryUpdated);
@@ -142,17 +334,19 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     super.dispose();
   }
 
-  void _syncTotalUnreadNotifier({
-    required List<ChatConversation> conversations,
-    required List<DmGroupChat> groups,
-    required String effectiveMyId,
-    required Set<String> myAliases,
-  }) {
-    final directUnread = conversations.fold<int>(
+  int _computeDirectUnreadCount(List<ChatConversation> conversations) {
+    return conversations.fold<int>(
       0,
       (sum, item) => sum + (item.unreadCount > 0 ? item.unreadCount : 0),
     );
-    final groupUnread = groups
+  }
+
+  int _computeGroupsUnreadCount(
+    List<DmGroupChat> groups,
+    String effectiveMyId,
+    Set<String> myAliases,
+  ) {
+    return groups
         .where(
           (g) =>
               !g.isTeamGroup &&
@@ -163,14 +357,28 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
           0,
           (sum, g) => sum + (g.unreadCount > 0 ? g.unreadCount : 0),
         );
-    final totalUnread = directUnread + groupUnread;
-    if (DirectMessageService.unreadCountNotifier.value != totalUnread) {
-      DirectMessageService.unreadCountNotifier.value = totalUnread;
-    }
+  }
+
+  void _syncTotalUnreadNotifier({
+    required List<ChatConversation> conversations,
+    required List<DmGroupChat> groups,
+    required String effectiveMyId,
+    required Set<String> myAliases,
+  }) {
+    final directUnread = _computeDirectUnreadCount(conversations);
+    final groupUnread = _computeGroupsUnreadCount(
+      groups,
+      effectiveMyId,
+      myAliases,
+    );
+    DirectMessageService.syncUnreadCounts(
+      directUnread: directUnread,
+      groupUnread: groupUnread,
+    );
   }
 
   Future<void> _loadConversations({bool forceRefresh = true}) async {
-    if (_conversations.isEmpty && _allGroups.isEmpty) {
+    if (_conversations.isEmpty && _allGroups.isEmpty && mounted) {
       setState(() => _loading = true);
     }
     final myAuthUid = _authService.currentUid ?? '';
@@ -178,46 +386,119 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     final effectiveUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
     unawaited(_dmService.updateUserPresence(userId: effectiveUid));
 
-    final results = await Future.wait<dynamic>([
-      _dmService.resolveToTableId(effectiveUid),
-      _dmService.getUserAliases(effectiveUid),
-      _groupService.fetchAllGroupsForUser(
-        effectiveUid,
-        forceRefresh: forceRefresh,
-      ),
-    ]);
+    try {
+      String canonicalId = _effectiveMyId.isNotEmpty ? _effectiveMyId : effectiveUid;
+      Set<String> aliases = Set<String>.from(_myAliases);
+      List<DmGroupChat> groups = List<DmGroupChat>.from(_allGroups);
+      List<ChatConversation> list = List<ChatConversation>.from(_conversations);
+      bool groupsSucceeded = false;
+      bool convsSucceeded = false;
 
-    final canonicalId = (results[0] as String).trim();
-    final aliases = results[1] as Set<String>;
-    final groups = results[2] as List<DmGroupChat>;
-    final resolvedUid = canonicalId.isNotEmpty ? canonicalId : effectiveUid;
-    if (resolvedUid.isNotEmpty) {
-      aliases.add(resolvedUid);
-      aliases.add(resolvedUid.toLowerCase());
+      final results = await Future.wait<dynamic>([
+        NetworkResilienceService.instance
+            .runWithRetry<String>(
+              () => _dmService.resolveToTableId(effectiveUid),
+              timeout: const Duration(seconds: 8),
+              maxAttempts: 2,
+              updateBannerState: false,
+            )
+            .catchError((_) => canonicalId),
+        NetworkResilienceService.instance
+            .runWithRetry<Set<String>>(
+              () => _dmService.getUserAliases(effectiveUid),
+              timeout: const Duration(seconds: 8),
+              maxAttempts: 2,
+              updateBannerState: false,
+            )
+            .catchError((_) => aliases),
+        NetworkResilienceService.instance
+            .runWithRetry<List<DmGroupChat>>(
+              () => _groupService.fetchAllGroupsForUser(
+                effectiveUid,
+                forceRefresh: forceRefresh,
+              ),
+              timeout: const Duration(seconds: 12),
+              maxAttempts: 2,
+              updateBannerState: false,
+            )
+            .then((val) {
+              groupsSucceeded = true;
+              return val;
+            })
+            .catchError((e) {
+              debugPrint('[GamerMessagesScreen] groups fetch failed: $e');
+              return groups;
+            }),
+      ]);
+
+      canonicalId = (results[0] as String).trim();
+      aliases = Set<String>.from(results[1] as Set<String>);
+      groups = results[2] as List<DmGroupChat>;
+      final resolvedUid = canonicalId.isNotEmpty ? canonicalId : effectiveUid;
+      if (resolvedUid.isNotEmpty) {
+        aliases.add(resolvedUid);
+        aliases.add(resolvedUid.toLowerCase());
+      }
+
+      try {
+        list = await NetworkResilienceService.instance.runWithRetry<List<ChatConversation>>(
+          () => _dmService.getConversations(resolvedUid),
+          timeout: const Duration(seconds: 12),
+          maxAttempts: 3,
+        );
+        convsSucceeded = true;
+      } catch (e) {
+        debugPrint('[GamerMessagesScreen] direct conversations fetch failed: $e');
+        if (NetworkResilienceService.isTransientNetworkError(e)) {
+          NetworkResilienceService.instance.reportTransientFailure(e);
+        }
+      }
+
+      if (!groupsSucceeded && !convsSucceeded) {
+        // Keep last-known data intact on total network failure
+        if (mounted) setState(() => _loading = false);
+        return;
+      }
+
+      // Guard against partial transient empty snapshots overwriting populated lists
+      final nextConversations =
+          convsSucceeded ? list : _conversations;
+      final nextGroups =
+          groupsSucceeded ? groups : _allGroups;
+
+      _cachedAuthUserId = effectiveUid;
+      _cachedEffectiveMyId = resolvedUid;
+      _cachedMyAliases = Set<String>.from(aliases);
+      _cachedConversations = List<ChatConversation>.from(nextConversations);
+      _cachedAllGroups = List<DmGroupChat>.from(nextGroups);
+      _lastConversationsLoadTime = DateTime.now();
+
+      unawaited(_saveMessagesToDisk(effectiveUid, nextConversations, nextGroups));
+
+      _syncTotalUnreadNotifier(
+        conversations: nextConversations,
+        groups: nextGroups,
+        effectiveMyId: resolvedUid,
+        myAliases: aliases,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _effectiveMyId = resolvedUid;
+        _myAliases = aliases;
+        _conversations = nextConversations;
+        _allGroups = nextGroups;
+        _loading = false;
+      });
+    } catch (e) {
+      debugPrint('[GamerMessagesScreen] _loadConversations error: $e');
+      if (NetworkResilienceService.isTransientNetworkError(e)) {
+        NetworkResilienceService.instance.reportTransientFailure(e);
+      }
+      if (mounted) {
+        setState(() => _loading = false);
+      }
     }
-
-    final list = await _dmService.getConversations(resolvedUid);
-    _cachedEffectiveMyId = resolvedUid;
-    _cachedMyAliases = Set<String>.from(aliases);
-    _cachedConversations = List<ChatConversation>.from(list);
-    _cachedAllGroups = List<DmGroupChat>.from(groups);
-    _lastConversationsLoadTime = DateTime.now();
-
-    _syncTotalUnreadNotifier(
-      conversations: list,
-      groups: groups,
-      effectiveMyId: resolvedUid,
-      myAliases: aliases,
-    );
-
-    if (!mounted) return;
-    setState(() {
-      _effectiveMyId = resolvedUid;
-      _myAliases = aliases;
-      _conversations = list;
-      _allGroups = groups;
-      _loading = false;
-    });
   }
 
   Future<void> _openCreateGroupSheet() async {
@@ -376,6 +657,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     }
 
     if (!mounted) return;
+    _clearDirectConversationUnreadImmediately(finalOtherId);
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -392,6 +674,71 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     _loadConversations();
   }
 
+  void _clearDirectConversationUnreadImmediately(String otherUserId) {
+    final cleanOther = otherUserId.trim();
+    if (cleanOther.isEmpty) return;
+    final cleanOtherLower = cleanOther.toLowerCase();
+    final cleanOtherUuid = SupabaseService.toUuid(cleanOther).toLowerCase();
+
+    _dmService.markPartnerReadOptimistically(cleanOther);
+
+    bool changed = false;
+    final updated = _conversations.map((item) {
+      if (item.unreadCount <= 0) return item;
+      final itemIdLower = item.otherUserId.trim().toLowerCase();
+      final itemUuidLower =
+          SupabaseService.toUuid(item.otherUserId).toLowerCase();
+      if (itemIdLower == cleanOtherLower ||
+          itemUuidLower == cleanOtherLower ||
+          itemIdLower == cleanOtherUuid ||
+          itemUuidLower == cleanOtherUuid) {
+        changed = true;
+        return ChatConversation(
+          id: item.id,
+          otherUserId: item.otherUserId,
+          otherUserName: item.otherUserName,
+          otherUsername: item.otherUsername,
+          otherUserPhoto: item.otherUserPhoto,
+          otherUserGame: item.otherUserGame,
+          otherUserGameId: item.otherUserGameId,
+          lastMessage: item.lastMessage,
+          lastMessageType: item.lastMessageType,
+          lastMessageTime: item.lastMessageTime,
+          unreadCount: 0,
+          isVerified: item.isVerified,
+          isOnline: item.isOnline,
+          lastSeen: item.lastSeen,
+        );
+      }
+      return item;
+    }).toList();
+
+    if (changed && mounted) {
+      setState(() {
+        _conversations = updated;
+        _cachedConversations = List<ChatConversation>.from(updated);
+      });
+    }
+    _syncTotalUnreadNotifier(
+      conversations: changed ? updated : _conversations,
+      groups: _allGroups,
+      effectiveMyId: _effectiveMyId,
+      myAliases: _myAliases,
+    );
+
+    final myUid = _effectiveMyId.isNotEmpty
+        ? _effectiveMyId
+        : (_authService.currentGamer?.uid ?? _authService.currentUid ?? '');
+    if (myUid.isNotEmpty) {
+      unawaited(
+        _dmService.markAsRead(
+          currentUserId: myUid,
+          otherUserId: cleanOther,
+        ),
+      );
+    }
+  }
+
   Future<void> _deleteConversation(ChatConversation c) async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -400,10 +747,10 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
-            const Icon(Icons.delete_forever_rounded, color: Color(0xFFFF4655)),
+            const Icon(Icons.delete_outline_rounded, color: Color(0xFFFF4655)),
             const SizedBox(width: 8),
             Text(
-              'Delete Conversation?',
+              'Delete Chat for You?',
               style: TextStyle(
                 color: ThemeService.textPrimary,
                 fontWeight: FontWeight.bold,
@@ -413,7 +760,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
           ],
         ),
         content: Text(
-          'Are you sure you want to delete all messages with ${c.otherUserName}?',
+          'This removes the conversation with ${c.otherUserName} from your view only. ${c.otherUserName} will still keep their messages.',
           style: TextStyle(color: ThemeService.textSecondary, fontSize: 13),
         ),
         actions: [
@@ -427,7 +774,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text('Delete for Me', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -439,51 +786,29 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       final myAuthUid = _authService.currentUid ?? '';
       final myGamerUid = _authService.currentGamer?.uid ?? '';
       final effectiveUid = myGamerUid.isNotEmpty ? myGamerUid : myAuthUid;
-      final myTableId = await _dmService.resolveToTableId(effectiveUid);
-      final otherTableId = await _dmService.resolveToTableId(c.otherUserId);
 
-      final myAliases = await _dmService.getUserAliases(effectiveUid);
-      final otherAliases = await _dmService.getUserAliases(c.otherUserId);
-
-      final Set<String> allMyIds = {
-        ...myAliases,
-        effectiveUid,
-        myAuthUid,
-        myGamerUid,
-        myTableId,
-      }..removeWhere((id) => id.isEmpty);
-
-      final Set<String> allOtherIds = {
-        ...otherAliases,
-        c.otherUserId,
-        otherTableId,
-      }..removeWhere((id) => id.isEmpty);
-
-      for (final mId in allMyIds) {
-        for (final oId in allOtherIds) {
-          await SupabaseService.client
-              .from('direct_messages')
-              .delete()
-              .eq('sender_id', mId)
-              .eq('receiver_id', oId);
-
-          await SupabaseService.client
-              .from('direct_messages')
-              .delete()
-              .eq('sender_id', oId)
-              .eq('receiver_id', mId);
-        }
-      }
+      await _dmService.deleteConversationForMe(
+        myUserId: effectiveUid,
+        otherUserId: c.otherUserId,
+      );
 
       setState(() {
         _conversations.removeWhere((item) => item.otherUserId == c.otherUserId);
+        _cachedConversations = List<ChatConversation>.from(_conversations);
       });
-      unawaited(_dmService.refreshUnreadCount());
+      unawaited(_saveMessagesToDisk(effectiveUid, _conversations, _allGroups));
+      _syncTotalUnreadNotifier(
+        conversations: _conversations,
+        groups: _allGroups,
+        effectiveMyId: _effectiveMyId,
+        myAliases: _myAliases,
+      );
+      unawaited(_dmService.refreshUnreadCount(null, true));
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Conversation with ${c.otherUserName} deleted'),
+            content: Text('Conversation with ${c.otherUserName} deleted for you'),
             backgroundColor: const Color(0xFFFF4655),
             duration: const Duration(seconds: 2),
           ),
@@ -493,7 +818,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       debugPrint('[GamerMessagesScreen] Error deleting conversation: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error deleting chat: $e')),
+          const SnackBar(
+            content: Text('Could not remove this conversation right now. Please try again.'),
+          ),
         );
       }
     }
@@ -725,36 +1052,60 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                 ),
               ),
 
-              // Filter Tabs: Groups | Direct
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                child: Row(
-                  children: [
-                    _buildFilterTabChip(
-                      id: 'groups',
-                      label: 'Groups',
-                      icon: Icons.groups_rounded,
-                      count: myGroups.length,
+              // Filter Tabs: Groups | Direct (with live unread count badges)
+              Builder(
+                builder: (_) {
+                  final groupsUnreadCount = _computeGroupsUnreadCount(
+                    _allGroups,
+                    _effectiveMyId,
+                    _myAliases,
+                  );
+                  final directUnreadCount =
+                      _computeDirectUnreadCount(_conversations);
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Row(
+                      children: [
+                        _buildFilterTabChip(
+                          id: 'groups',
+                          label: 'Groups',
+                          icon: Icons.groups_rounded,
+                          count: myGroups.length,
+                          unreadCount: groupsUnreadCount,
+                        ),
+                        const SizedBox(width: 8),
+                        _buildFilterTabChip(
+                          id: 'direct',
+                          label: 'Direct',
+                          icon: Icons.person_outline_rounded,
+                          count: filteredConversations.length,
+                          unreadCount: directUnreadCount,
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    _buildFilterTabChip(
-                      id: 'direct',
-                      label: 'Direct',
-                      icon: Icons.person_outline_rounded,
-                      count: filteredConversations.length,
-                    ),
-                  ],
-                ),
+                  );
+                },
               ),
 
               // Conversation & Group List
               Expanded(
-                child: _loading
+                child: _loading && _conversations.isEmpty && _allGroups.isEmpty
                     ? const Center(
                         child: CircularProgressIndicator(color: neonCyan),
                       )
                     : isCompletelyEmpty
-                        ? _buildEmptyState()
+                        ? RefreshIndicator(
+                            color: neonCyan,
+                            backgroundColor: ThemeService.card,
+                            onRefresh: () => _loadConversations(forceRefresh: true),
+                            child: SingleChildScrollView(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              child: SizedBox(
+                                height: MediaQuery.of(context).size.height * 0.55,
+                                child: _buildEmptyState(),
+                              ),
+                            ),
+                          )
                         : RefreshIndicator(
                             color: neonCyan,
                             backgroundColor: ThemeService.card,
@@ -846,8 +1197,13 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     required String label,
     required IconData icon,
     required int count,
+    int unreadCount = 0,
   }) {
     final isSelected = _selectedTab == id;
+    final hasUnread = unreadCount > 0;
+    final badgeText = unreadCount > 99 ? '99+' : '$unreadCount';
+    const unreadBadgeRed = Color(0xFFFF4655);
+
     return Expanded(
       child: InkWell(
         onTap: () => setState(() => _selectedTab = id),
@@ -855,12 +1211,21 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
           decoration: BoxDecoration(
-            color:
-                isSelected ? neonBlue.withOpacity(0.2) : ThemeService.card,
+            color: isSelected
+                ? neonBlue.withOpacity(0.2)
+                : (hasUnread
+                    ? unreadBadgeRed.withOpacity(
+                        ThemeService.isDarkMode ? 0.14 : 0.06,
+                      )
+                    : ThemeService.card),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: isSelected ? neonCyan : ThemeService.border,
-              width: isSelected ? 1.3 : 1,
+              color: isSelected
+                  ? neonCyan
+                  : (hasUnread
+                      ? unreadBadgeRed.withOpacity(0.65)
+                      : ThemeService.border),
+              width: (isSelected || hasUnread) ? 1.4 : 1,
             ),
           ),
           child: Row(
@@ -869,7 +1234,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
               Icon(
                 icon,
                 size: 15,
-                color: isSelected ? neonCyan : ThemeService.textSecondary,
+                color: isSelected
+                    ? neonCyan
+                    : (hasUnread ? unreadBadgeRed : ThemeService.textSecondary),
               ),
               const SizedBox(width: 5),
               Flexible(
@@ -878,15 +1245,51 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: isSelected
+                    color: (isSelected || hasUnread)
                         ? ThemeService.textPrimary
                         : ThemeService.textSecondary,
                     fontSize: 11.5,
-                    fontWeight:
-                        isSelected ? FontWeight.w900 : FontWeight.w700,
+                    fontWeight: (isSelected || hasUnread)
+                        ? FontWeight.w900
+                        : FontWeight.w700,
                   ),
                 ),
               ),
+              if (hasUnread) ...[
+                const SizedBox(width: 6),
+                Container(
+                  constraints: const BoxConstraints(
+                    minWidth: 19,
+                    minHeight: 19,
+                  ),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: unreadCount > 9 ? 5.5 : 4.5,
+                    vertical: 2,
+                  ),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: unreadBadgeRed,
+                    borderRadius: BorderRadius.circular(10),
+                    boxShadow: [
+                      BoxShadow(
+                        color: unreadBadgeRed.withOpacity(0.45),
+                        blurRadius: 5,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    badgeText,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      height: 1.0,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -945,25 +1348,29 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   }
 
   Future<bool> _confirmAndDeleteGroup(DmGroupChat g) async {
-    final bool isGroupAdminOrCreator =
-        g.isGroupAdminOrCreator(_effectiveMyId, _myAliases);
-    if (!isGroupAdminOrCreator) {
-      return false;
-    }
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: ThemeService.card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Delete Group?',
-          style: TextStyle(
-            color: ThemeService.textPrimary,
-            fontWeight: FontWeight.bold,
-          ),
+        title: Row(
+          children: [
+            const Icon(Icons.delete_outline_rounded, color: Color(0xFFFF4655)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Delete Chat for You?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+          ],
         ),
         content: Text(
-          'Are you sure you want to delete "${g.name}"?',
+          'This clears and hides "${g.name}" from your view only. You will stay in the group, other members will keep their messages, and new messages will show up again.',
           style: TextStyle(color: ThemeService.textSecondary, fontSize: 13.5),
         ),
         actions: [
@@ -980,21 +1387,61 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
+            child: const Text(
+              'Delete for Me',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
     );
     if (confirm != true) return false;
 
-    final deleted = await _groupService.deleteGroup(g.id, _effectiveMyId);
-    if (!deleted) return false;
-    if (mounted) {
-      setState(() {
-        _allGroups.removeWhere((item) => item.id == g.id);
-      });
+    try {
+      final myAuthUid = _authService.currentUid ?? '';
+      final myGamerUid = _authService.currentGamer?.uid ?? '';
+      final effectiveUid = _effectiveMyId.isNotEmpty
+          ? _effectiveMyId
+          : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
+
+      final cleared = await _groupService.clearGroupChatForMe(
+        groupId: g.id,
+        currentUserId: effectiveUid,
+      );
+      if (!cleared) return false;
+      if (mounted) {
+        setState(() {
+          _allGroups.removeWhere((item) => item.id == g.id);
+          _cachedAllGroups = List<DmGroupChat>.from(_allGroups);
+        });
+        unawaited(_saveMessagesToDisk(effectiveUid, _conversations, _allGroups));
+        _syncTotalUnreadNotifier(
+          conversations: _conversations,
+          groups: _allGroups,
+          effectiveMyId: _effectiveMyId,
+          myAliases: _myAliases,
+        );
+        unawaited(_dmService.refreshUnreadCount(null, true));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Group chat "${g.name}" removed for you'),
+            backgroundColor: const Color(0xFFFF4655),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      debugPrint('[GamerMessagesScreen] Clear group chat error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not remove this group chat right now. Please try again.'),
+          ),
+        );
+      }
+      return false;
     }
-    return true;
   }
 
   Widget _buildGroupConversationCard(DmGroupChat g) {
@@ -1005,14 +1452,10 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     final previewText = g.lastMessage.trim().isNotEmpty
         ? '$previewPrefix${g.lastMessage.trim()}'
         : 'Tap to open group chat';
-    final isGroupAdminOrCreator =
-        g.isGroupAdminOrCreator(_effectiveMyId, _myAliases);
 
     return Dismissible(
       key: ValueKey('dm_group_card_${g.id}'),
-      direction: isGroupAdminOrCreator
-          ? DismissDirection.endToStart
-          : DismissDirection.none,
+      direction: DismissDirection.endToStart,
       confirmDismiss: (_) => _confirmAndDeleteGroup(g),
       background: Container(
         margin: const EdgeInsets.only(bottom: 10),
@@ -1041,18 +1484,22 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
         decoration: BoxDecoration(
-          color: ThemeService.card,
+          color: g.unreadCount > 0
+              ? (isDark ? const Color(0xFF10233D) : const Color(0xFFEFF6FF))
+              : ThemeService.card,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: g.unreadCount > 0
-                ? neonBlue.withOpacity(0.5)
+                ? neonBlue.withOpacity(isDark ? 0.8 : 0.7)
                 : ThemeService.border,
-            width: 1.2,
+            width: g.unreadCount > 0 ? 1.6 : 1.2,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(isDark ? 0.25 : 0.04),
-              blurRadius: 6,
+              color: g.unreadCount > 0
+                  ? neonBlue.withOpacity(isDark ? 0.22 : 0.14)
+                  : Colors.black.withOpacity(isDark ? 0.25 : 0.04),
+              blurRadius: g.unreadCount > 0 ? 10 : 6,
               offset: const Offset(0, 2),
             ),
           ],
@@ -1068,26 +1515,52 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
               padding: const EdgeInsets.all(12),
               child: Row(
                 children: [
-                  Container(
-                    width: 50,
-                    height: 50,
-                    decoration: BoxDecoration(
-                      color: ThemeService.cardSecondary,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: ThemeService.border,
-                        width: 1.4,
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        width: 50,
+                        height: 50,
+                        decoration: BoxDecoration(
+                          color: ThemeService.cardSecondary,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: g.unreadCount > 0
+                                ? neonBlue
+                                : ThemeService.border,
+                            width: g.unreadCount > 0 ? 2.0 : 1.4,
+                          ),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: DmGroupAvatarWidget(
+                            rawPhotoUrl: g.avatarUrl,
+                            name: g.name,
+                            size: 50,
+                            isTeamGroup: g.isTeamGroup,
+                          ),
+                        ),
                       ),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: DmGroupAvatarWidget(
-                        rawPhotoUrl: g.avatarUrl,
-                        name: g.name,
-                        size: 50,
-                        isTeamGroup: g.isTeamGroup,
-                      ),
-                    ),
+                      if (g.unreadCount > 0)
+                        Positioned(
+                          top: -3,
+                          right: -3,
+                          child: Container(
+                            width: 11,
+                            height: 11,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFF4655),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: isDark
+                                    ? const Color(0xFF10233D)
+                                    : const Color(0xFFEFF6FF),
+                                width: 1.8,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1101,7 +1574,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           style: TextStyle(
                             color: ThemeService.textPrimary,
                             fontSize: 15,
-                            fontWeight: FontWeight.bold,
+                            fontWeight: g.unreadCount > 0
+                                ? FontWeight.w900
+                                : FontWeight.w700,
                           ),
                         ),
                         const SizedBox(height: 4),
@@ -1115,7 +1590,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                                 : ThemeService.textSecondary,
                             fontSize: 13,
                             fontWeight: g.unreadCount > 0
-                                ? FontWeight.w600
+                                ? FontWeight.w700
                                 : FontWeight.normal,
                           ),
                         ),
@@ -1130,35 +1605,46 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                         _formatTime(g.lastMessageTime),
                         style: TextStyle(
                           color: g.unreadCount > 0
-                              ? neonCyan
+                              ? (isDark ? neonCyan : neonBlue)
                               : ThemeService.textSecondary.withOpacity(0.75),
                           fontSize: 11,
                           fontWeight: g.unreadCount > 0
-                              ? FontWeight.bold
+                              ? FontWeight.w800
                               : FontWeight.normal,
                         ),
                       ),
                       if (g.unreadCount > 0) ...[
                         const SizedBox(height: 5),
                         Container(
-                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(
+                            minWidth: 22,
+                            minHeight: 22,
+                          ),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: g.unreadCount > 9 ? 6 : 5,
+                            vertical: 3,
+                          ),
+                          alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: neonBlue,
-                            shape: BoxShape.circle,
+                            color: const Color(0xFFFF4655),
+                            borderRadius: BorderRadius.circular(11),
                             boxShadow: [
                               BoxShadow(
-                                color: neonBlue.withOpacity(0.5),
+                                color:
+                                    const Color(0xFFFF4655).withOpacity(0.45),
                                 blurRadius: 6,
+                                offset: const Offset(0, 1),
                               ),
                             ],
                           ),
                           child: Text(
-                            '${g.unreadCount}',
+                            g.unreadCount > 99 ? '99+' : '${g.unreadCount}',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 10,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w900,
+                              height: 1.0,
                             ),
                           ),
                         ),
@@ -1440,16 +1926,22 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
         decoration: BoxDecoration(
-          color: ThemeService.card,
+          color: c.unreadCount > 0
+              ? (isDark ? const Color(0xFF10233D) : const Color(0xFFEFF6FF))
+              : ThemeService.card,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: c.unreadCount > 0 ? neonBlue.withOpacity(0.5) : ThemeService.border,
-            width: 1.2,
+            color: c.unreadCount > 0
+                ? neonBlue.withOpacity(isDark ? 0.8 : 0.7)
+                : ThemeService.border,
+            width: c.unreadCount > 0 ? 1.6 : 1.2,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(isDark ? 0.25 : 0.04),
-              blurRadius: 6,
+              color: c.unreadCount > 0
+                  ? neonBlue.withOpacity(isDark ? 0.22 : 0.14)
+                  : Colors.black.withOpacity(isDark ? 0.25 : 0.04),
+              blurRadius: c.unreadCount > 0 ? 10 : 6,
               offset: const Offset(0, 2),
             ),
           ],
@@ -1461,37 +1953,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
             borderRadius: BorderRadius.circular(16),
             onTap: () async {
               if (c.unreadCount > 0) {
-                setState(() {
-                  final idx = _conversations
-                      .indexWhere((item) => item.otherUserId == c.otherUserId);
-                  if (idx != -1) {
-                    final old = _conversations[idx];
-                    _conversations[idx] = ChatConversation(
-                      id: old.id,
-                      otherUserId: old.otherUserId,
-                      otherUserName: old.otherUserName,
-                      otherUsername: old.otherUsername,
-                      otherUserPhoto: old.otherUserPhoto,
-                      otherUserGame: old.otherUserGame,
-                      otherUserGameId: old.otherUserGameId,
-                      lastMessage: old.lastMessage,
-                      lastMessageType: old.lastMessageType,
-                      lastMessageTime: old.lastMessageTime,
-                      unreadCount: 0,
-                      isVerified: old.isVerified,
-                      isOnline: old.isOnline,
-                      lastSeen: old.lastSeen,
-                    );
-                  }
-                  _cachedConversations =
-                      List<ChatConversation>.from(_conversations);
-                });
-                _syncTotalUnreadNotifier(
-                  conversations: _conversations,
-                  groups: _allGroups,
-                  effectiveMyId: _effectiveMyId,
-                  myAliases: _myAliases,
-                );
+                _clearDirectConversationUnreadImmediately(c.otherUserId);
               }
               await Navigator.push(
                 context,
@@ -1512,6 +1974,7 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
               child: Row(
                 children: [
                   Stack(
+                    clipBehavior: Clip.none,
                     children: [
                       Container(
                         width: 50,
@@ -1519,7 +1982,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                         decoration: BoxDecoration(
                           color: ThemeService.cardSecondary,
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: ThemeService.border, width: 1.5),
+                          border: Border.all(
+                            color: c.unreadCount > 0
+                                ? neonBlue
+                                : ThemeService.border,
+                            width: c.unreadCount > 0 ? 2.0 : 1.5,
+                          ),
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(12),
@@ -1530,6 +1998,25 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           ),
                         ),
                       ),
+                      if (c.unreadCount > 0)
+                        Positioned(
+                          top: -3,
+                          right: -3,
+                          child: Container(
+                            width: 11,
+                            height: 11,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFF4655),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: isDark
+                                    ? const Color(0xFF10233D)
+                                    : const Color(0xFFEFF6FF),
+                                width: 1.8,
+                              ),
+                            ),
+                          ),
+                        ),
                       if (c.isOnline)
                         Positioned(
                           bottom: 0,
@@ -1540,7 +2027,14 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                             decoration: BoxDecoration(
                               color: neonGreen,
                               shape: BoxShape.circle,
-                              border: Border.all(color: ThemeService.card, width: 2),
+                              border: Border.all(
+                                color: c.unreadCount > 0
+                                    ? (isDark
+                                        ? const Color(0xFF10233D)
+                                        : const Color(0xFFEFF6FF))
+                                    : ThemeService.card,
+                                width: 2,
+                              ),
                               boxShadow: [
                                 BoxShadow(
                                   color: neonGreen.withOpacity(0.6),
@@ -1566,14 +2060,17 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                                 style: TextStyle(
                                   color: ThemeService.textPrimary,
                                   fontSize: 15,
-                                  fontWeight: FontWeight.bold,
+                                  fontWeight: c.unreadCount > 0
+                                      ? FontWeight.w900
+                                      : FontWeight.w700,
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             const SizedBox(width: 6),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
                                 color: gameColor.withOpacity(0.18),
                                 borderRadius: BorderRadius.circular(4),
@@ -1592,7 +2089,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          c.lastMessage.isNotEmpty ? c.lastMessage : 'Tap to chat',
+                          c.lastMessage.isNotEmpty
+                              ? c.lastMessage
+                              : 'Tap to chat',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1600,14 +2099,16 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                                 ? ThemeService.textPrimary
                                 : ThemeService.textSecondary,
                             fontSize: 13,
-                            fontWeight:
-                                c.unreadCount > 0 ? FontWeight.w600 : FontWeight.normal,
+                            fontWeight: c.unreadCount > 0
+                                ? FontWeight.w700
+                                : FontWeight.normal,
                           ),
                         ),
                       ],
                     ),
                   ),
 
+                  const SizedBox(width: 8),
                   Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -1616,34 +2117,46 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                         _formatTime(c.lastMessageTime),
                         style: TextStyle(
                           color: c.unreadCount > 0
-                              ? neonCyan
+                              ? (isDark ? neonCyan : neonBlue)
                               : ThemeService.textSecondary.withOpacity(0.7),
                           fontSize: 11,
-                          fontWeight:
-                              c.unreadCount > 0 ? FontWeight.bold : FontWeight.normal,
+                          fontWeight: c.unreadCount > 0
+                              ? FontWeight.w800
+                              : FontWeight.normal,
                         ),
                       ),
                       if (c.unreadCount > 0) ...[
                         const SizedBox(height: 5),
                         Container(
-                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(
+                            minWidth: 22,
+                            minHeight: 22,
+                          ),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: c.unreadCount > 9 ? 6 : 5,
+                            vertical: 3,
+                          ),
+                          alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: neonBlue,
-                            shape: BoxShape.circle,
+                            color: const Color(0xFFFF4655),
+                            borderRadius: BorderRadius.circular(11),
                             boxShadow: [
                               BoxShadow(
-                                color: neonBlue.withOpacity(0.5),
+                                color:
+                                    const Color(0xFFFF4655).withOpacity(0.45),
                                 blurRadius: 6,
+                                offset: const Offset(0, 1),
                               ),
                             ],
                           ),
                           child: Text(
-                            '${c.unreadCount}',
+                            c.unreadCount > 99 ? '99+' : '${c.unreadCount}',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 10,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w900,
+                              height: 1.0,
                             ),
                           ),
                         ),

@@ -344,6 +344,22 @@ class TeamModel {
     };
   }
 
+  /// Full serialization for local SharedPreferences cache (restorable via TeamModel.fromSupabase).
+  Map<String, dynamic> toCacheMap() {
+    return {
+      ...toSupabase(),
+      'leader_name': leaderName,
+      'leader_avatar': leaderAvatar,
+      'members': members,
+      'member_names': memberNames,
+      'memberDetails': memberDetails,
+      'pending_join_requests': pendingJoinRequests,
+      'weekly_coins': weeklyCoins,
+      'weekly_rank': weeklyRank,
+      'member_weekly_coins': memberWeeklyCoins,
+    };
+  }
+
   TeamModel copyWith({
     String? name,
     String? tag,

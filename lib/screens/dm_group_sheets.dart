@@ -1346,33 +1346,30 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
     widget.onLeftGroup?.call();
   }
 
-  Future<void> _deleteGroup() async {
-    if (!_isGroupAdminOrCreator) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Only the group creator or admin can delete this group.'),
-            backgroundColor: Color(0xFFFF4655),
-          ),
-        );
-      }
-      return;
-    }
-
+  Future<void> _clearGroupChatForMe() async {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: ThemeService.card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Delete Group?',
-          style: TextStyle(
-            color: ThemeService.textPrimary,
-            fontWeight: FontWeight.bold,
-          ),
+        title: Row(
+          children: [
+            const Icon(Icons.delete_outline_rounded, color: Color(0xFFFF4655)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Delete Chat for You?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+          ],
         ),
         content: Text(
-          'Are you sure you want to permanently delete "${_group.name}" and all its messages?',
+          'This clears and hides "${_group.name}" from your view only. You will stay in the group, other members will keep their messages, and new messages will show up again.',
           style: TextStyle(color: ThemeService.textSecondary, fontSize: 13.5),
         ),
         actions: [
@@ -1389,20 +1386,34 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete Group'),
+            child: const Text(
+              'Delete for Me',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
     );
     if (confirm != true) return;
 
-    final deleted = await _groupService.deleteGroup(
-      _group.id,
-      widget.currentUserId,
-    );
-    if (!mounted || !deleted) return;
-    Navigator.pop(context);
-    widget.onLeftGroup?.call();
+    try {
+      final cleared = await _groupService.clearGroupChatForMe(
+        groupId: _group.id,
+        currentUserId: widget.currentUserId,
+      );
+      if (!mounted || !cleared) return;
+      Navigator.pop(context);
+      widget.onLeftGroup?.call();
+    } catch (e) {
+      debugPrint('[DmGroupInfoSheet] Clear group chat error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not clear this chat right now. Please try again.'),
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -1643,6 +1654,28 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                 if (isMember) ...[
                   const SizedBox(height: 14),
                   OutlinedButton.icon(
+                    onPressed: _clearGroupChatForMe,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: ThemeService.textPrimary,
+                      side: BorderSide(
+                        color: ThemeService.border,
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                    label: const Text(
+                      'Delete Chat for Me',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
                     onPressed: _leaveGroup,
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFFFF4655),
@@ -1657,29 +1690,6 @@ class _DmGroupInfoSheetState extends State<DmGroupInfoSheet> {
                     icon: const Icon(Icons.exit_to_app_rounded, size: 19),
                     label: const Text(
                       'Leave Group',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13.5,
-                      ),
-                    ),
-                  ),
-                ],
-                if (isGroupAdminOrCreator) ...[
-                  const SizedBox(height: 10),
-                  ElevatedButton.icon(
-                    onPressed: _deleteGroup,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFF4655),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      elevation: 0,
-                    ),
-                    icon: const Icon(Icons.delete_forever_rounded, size: 20),
-                    label: const Text(
-                      'Delete Group',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
                         fontSize: 13.5,

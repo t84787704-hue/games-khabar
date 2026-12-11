@@ -24,8 +24,9 @@ class _DirectMessagesScreenState extends State<DirectMessagesScreen> {
   bool _searchingUsers = false;
   Timer? _searchDebounce;
 
-  // Local cache for instantly hiding deleted conversations
+  // Per-user cleared/hidden conversation state (strictly scoped to current user)
   final Set<String> _deletedChatIds = {};
+  final Map<String, DateTime> _clearedChatCutoffsUtc = {};
 
   // Futuristic Gaming Colors
   static const Color darkBg = Color(0xFF0A0F1D);
@@ -39,6 +40,13 @@ class _DirectMessagesScreenState extends State<DirectMessagesScreen> {
   void initState() {
     super.initState();
     _dmService.updateUserPresence(force: true);
+    _loadClearedChatState();
+  }
+
+  Future<void> _loadClearedChatState() async {
+    // Hydrate per-user deletion state from local storage + Supabase user_conversation_state
+    await _dmService.getConversationClearedBefore('chat:__init__');
+    if (mounted) setState(() {});
   }
 
   @override
@@ -128,7 +136,7 @@ class _DirectMessagesScreenState extends State<DirectMessagesScreen> {
             Icon(Icons.delete_sweep_rounded, color: Color(0xFFFF4655), size: 24),
             SizedBox(width: 8),
             Text(
-              'Delete Conversation?',
+              'Delete Conversation for You?',
               style: TextStyle(
                 color: Colors.white,
                 fontWeight: FontWeight.bold,
@@ -138,7 +146,7 @@ class _DirectMessagesScreenState extends State<DirectMessagesScreen> {
           ],
         ),
         content: Text(
-          'Are you sure you want to delete your conversation with "$title"? All messages in this chat will be permanently removed.',
+          'This removes your conversation with "$title" from your view only. The other participant will still keep their messages.',
           style: const TextStyle(color: Colors.white70, fontSize: 13),
         ),
         actions: [
@@ -153,7 +161,7 @@ class _DirectMessagesScreenState extends State<DirectMessagesScreen> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text('Delete for Me', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -161,42 +169,39 @@ class _DirectMessagesScreenState extends State<DirectMessagesScreen> {
 
     if (confirm != true) return;
 
+    final nowUtc = DateTime.now().toUtc();
     setState(() {
       _deletedChatIds.add(chatId);
+      _clearedChatCutoffsUtc[chatId] = nowUtc.add(const Duration(seconds: 2));
     });
 
     try {
-      try {
-        await SupabaseService.client
-            .from('messages')
-            .delete()
-            .eq('chat_id', chatId);
-      } catch (_) {}
-
-      await SupabaseService.client
-          .from('chats')
-          .delete()
-          .eq('id', chatId);
+      // Strictly per-user soft deletion — NEVER hard-delete shared `messages` or `chats` rows!
+      await _dmService.clearGenericConversationForMe(
+        conversationKey: 'chat:$chatId',
+        beforeUtc: nowUtc,
+      );
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Conversation deleted'),
+            content: Text('Conversation removed for you'),
             backgroundColor: Color(0xFF2E7D32),
             duration: Duration(seconds: 2),
           ),
         );
       }
     } catch (e) {
-      debugPrint('[DirectMessages] Error deleting chat: $e');
+      debugPrint('[DirectMessages] Error hiding chat for user: $e');
       if (mounted) {
         setState(() {
           _deletedChatIds.remove(chatId);
+          _clearedChatCutoffsUtc.remove(chatId);
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to delete chat: $e'),
-            backgroundColor: const Color(0xFFFF4655),
+          const SnackBar(
+            content: Text('Could not remove this conversation right now. Please try again.'),
+            backgroundColor: Color(0xFFFF4655),
           ),
         );
       }
@@ -376,7 +381,27 @@ class _DirectMessagesScreenState extends State<DirectMessagesScreen> {
                 final rawChats = snapshot.data ?? [];
                 final userChats = rawChats.where((chat) {
                   final chatId = chat['id']?.toString() ?? '';
-                  if (_deletedChatIds.contains(chatId)) return false;
+                  if (chatId.isEmpty) return false;
+                  final updatedAt = DirectMessageService.parseToUtc(
+                    chat['updatedAt'] ?? chat['updated_at'],
+                  );
+                  final localCutoff = _clearedChatCutoffsUtc[chatId] ??
+                      _dmService.getCachedGenericClearedBefore('chat:$chatId');
+                  if (localCutoff != null &&
+                      (updatedAt == null || !updatedAt.isAfter(localCutoff))) {
+                    return false;
+                  }
+                  if (_deletedChatIds.contains(chatId) && localCutoff == null) {
+                    return false;
+                  }
+                  final deletedFor = chat['deleted_for'];
+                  if (deletedFor is List &&
+                      currentUid.isNotEmpty &&
+                      deletedFor.any((e) =>
+                          e.toString().trim().toLowerCase() ==
+                          currentUid.trim().toLowerCase())) {
+                    return false;
+                  }
 
                   final members = List<dynamic>.from(chat['members'] ?? []);
                   if (currentUid.isNotEmpty && !members.contains(currentUid)) {

@@ -3,6 +3,7 @@
 // File: lib/screens/teams_screen.dart
 // ===============================================================================
 
+import "dart:convert";
 import "dart:io";
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import "dart:async";
@@ -14,6 +15,7 @@ import "package:shared_preferences/shared_preferences.dart";
 import "package:cached_network_image/cached_network_image.dart";
 import "../services/supabase_service.dart";
 import "../services/gamer_auth_service.dart";
+import "../services/network_resilience_service.dart";
 import "../models/team_model.dart";
 import "../models/coin_wallet_model.dart";
 import "../models/live_stream_model.dart";
@@ -80,7 +82,13 @@ class _TeamsScreenState extends State<TeamsScreen>
   int _visibleTeamsCount = 15;
   final ScrollController _teamsScrollController = ScrollController();
   List<TeamModel>? _cachedTeams;
+  List<TeamModel> _lastKnownUserTeams = const [];
+  List<Map<String, dynamic>> _lastKnownActiveMatches = const [];
+  List<Map<String, dynamic>> _lastKnownChallenges = const [];
+  List<LiveStreamModel> _lastKnownLiveStreams = const [];
   TeamModel? _highlightedTargetTeam;
+  int _lastSavedAllTeamsCount = -1;
+  int _lastSavedUserTeamsCount = -1;
 
   Stream<List<TeamModel>>? _userTeamsStream;
   String? _userTeamsStreamUid;
@@ -119,15 +127,117 @@ class _TeamsScreenState extends State<TeamsScreen>
       gameFilter: _selectedGameFilter,
       searchQuery: _searchQuery,
     );
+    final uid = _currentUid;
+    if (uid.isNotEmpty) {
+      final memUserTeams = _teamService.getCachedUserTeams(uid);
+      if (memUserTeams != null && memUserTeams.isNotEmpty) {
+        _lastKnownUserTeams = List<TeamModel>.from(memUserTeams);
+      }
+    }
+    unawaited(_loadCachedTeamsFromDisk());
+    NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     _ensureTeamsStream();
     _loadLastReadTimes();
     _loadMyMembershipsAndTargetTeam();
   }
 
+  void _onGlobalRetry() {
+    if (mounted) {
+      _handleTeamsRefresh();
+      unawaited(_liveStreamService.fetchActiveLiveStreams());
+    }
+  }
+
+  Future<void> _loadCachedTeamsFromDisk() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = _currentUid;
+      if (uid.isNotEmpty && _lastKnownUserTeams.isEmpty) {
+        final rawUser = prefs.getString('cached_user_teams_v1_$uid');
+        if (rawUser != null && rawUser.isNotEmpty) {
+          final decoded = jsonDecode(rawUser);
+          if (decoded is List) {
+            final parsed = decoded
+                .whereType<Map>()
+                .map((e) => TeamModel.fromSupabase(Map<String, dynamic>.from(e)))
+                .toList();
+            if (parsed.isNotEmpty && mounted) {
+              setState(() => _lastKnownUserTeams = parsed);
+            }
+          }
+        }
+      }
+      if (_cachedTeams == null || _cachedTeams!.isEmpty) {
+        final rawAll = prefs.getString('cached_all_teams_v1');
+        if (rawAll != null && rawAll.isNotEmpty) {
+          final decoded = jsonDecode(rawAll);
+          if (decoded is List) {
+            final parsed = decoded
+                .whereType<Map>()
+                .map((e) => TeamModel.fromSupabase(Map<String, dynamic>.from(e)))
+                .toList();
+            if (parsed.isNotEmpty && mounted) {
+              setState(() => _cachedTeams = parsed);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _scheduleSaveAllTeamsToDisk(List<TeamModel> teams) {
+    if (teams.isEmpty || _selectedGameFilter != "All" || _searchQuery.trim().isNotEmpty) {
+      return;
+    }
+    if (teams.length == _lastSavedAllTeamsCount) return;
+    _lastSavedAllTeamsCount = teams.length;
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final capped = teams.take(40).map((t) => t.toCacheMap()).toList();
+        await prefs.setString('cached_all_teams_v1', jsonEncode(capped));
+      } catch (_) {}
+    }());
+  }
+
+  void _scheduleSaveUserTeamsToDisk(String uid, List<TeamModel> teams) {
+    if (uid.isEmpty || teams.isEmpty) return;
+    if (teams.length == _lastSavedUserTeamsCount) return;
+    _lastSavedUserTeamsCount = teams.length;
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'cached_user_teams_v1_$uid',
+          jsonEncode(teams.map((t) => t.toCacheMap()).toList()),
+        );
+      } catch (_) {}
+    }());
+  }
+
   void _onTabChanged() {
-    if (_tabController.index == 1 && !_tabController.indexIsChanging) {
+    if (_tabController.indexIsChanging) return;
+    if (_tabController.index == 1) {
       _liveStreamService.ensureRealtimeSubscriptionStarted();
       unawaited(_liveStreamService.fetchActiveLiveStreams());
+    } else if (_tabController.index == 0 && mounted) {
+      // Ensure the Teams stream and cached list remain alive & freshly rendered
+      // whenever returning from the Live tab.
+      final memCached = _teamService.getCachedAllTeams(
+        gameFilter: _selectedGameFilter,
+        searchQuery: _searchQuery,
+      );
+      if (memCached != null && memCached.isNotEmpty) {
+        _cachedTeams = memCached;
+      }
+      if (_teamsStream == null ||
+          (_cachedTeams == null || _cachedTeams!.isEmpty)) {
+        _teamsStream = _teamService.getTeamsStream(
+          gameFilter: _selectedGameFilter,
+          searchQuery: _searchQuery,
+        );
+      }
+      setState(() {});
     }
   }
 
@@ -140,7 +250,10 @@ class _TeamsScreenState extends State<TeamsScreen>
   }
 
   void _onTeamsScroll() {
-    if (!_teamsScrollController.hasClients) return;
+    if (!_teamsScrollController.hasClients ||
+        _teamsScrollController.positions.length != 1) {
+      return;
+    }
     final pos = _teamsScrollController.position;
     if (pos.pixels >= pos.maxScrollExtent - 250) {
       setState(() {
@@ -219,7 +332,8 @@ class _TeamsScreenState extends State<TeamsScreen>
         final memRows = await SupabaseService.client
             .from("team_members")
             .select("team_id")
-            .or("user_id.eq.$userUuid,user_id.eq.$uid");
+            .or("user_id.eq.$userUuid,user_id.eq.$uid")
+            .timeout(const Duration(seconds: 8));
         for (final r in memRows) {
           final tid = (r["team_id"] ?? "").toString().trim();
           if (tid.isNotEmpty) {
@@ -234,7 +348,8 @@ class _TeamsScreenState extends State<TeamsScreen>
           final squadRows = await SupabaseService.client
               .from("squad_members")
               .select("team_id, squad_id")
-              .or("user_id.eq.$userUuid,user_id.eq.$uid");
+              .or("user_id.eq.$userUuid,user_id.eq.$uid")
+              .timeout(const Duration(seconds: 8));
           for (final r in squadRows) {
             final tid = (r["team_id"] ?? r["squad_id"] ?? "").toString().trim();
             if (tid.isNotEmpty) {
@@ -262,7 +377,9 @@ class _TeamsScreenState extends State<TeamsScreen>
     final targetId = (widget.highlightTeamId ?? "").trim();
     if (targetId.isNotEmpty) {
       try {
-        final t = await _teamService.getTeam(targetId);
+        final t = await _teamService
+            .getTeam(targetId)
+            .timeout(const Duration(seconds: 8));
         if (mounted && t != null) {
           setState(() {
             _highlightedTargetTeam = t;
@@ -337,6 +454,7 @@ class _TeamsScreenState extends State<TeamsScreen>
 
   @override
   void dispose() {
+    NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     WidgetsBinding.instance.removeObserver(this);
     _tabController.removeListener(_onTabChanged);
     _teamsScrollController.dispose();
@@ -666,14 +784,27 @@ class _TeamsScreenState extends State<TeamsScreen>
         return StreamBuilder<List<TeamModel>>(
           stream: _userTeamsStream,
           initialData: currentUid.isNotEmpty
-              ? _teamService.getCachedUserTeams(currentUid)
+              ? (_teamService.getCachedUserTeams(currentUid) ??
+                  (_lastKnownUserTeams.isNotEmpty ? _lastKnownUserTeams : null))
               : const <TeamModel>[],
           builder: (context, userTeamsSnap) {
-            final userTeams = userTeamsSnap.data ??
-                (currentUid.isNotEmpty
-                    ? (_teamService.getCachedUserTeams(currentUid) ??
-                        const <TeamModel>[])
-                    : const <TeamModel>[]);
+            if (userTeamsSnap.hasData &&
+                userTeamsSnap.data != null &&
+                userTeamsSnap.data!.isNotEmpty) {
+              _lastKnownUserTeams = userTeamsSnap.data!;
+              _scheduleSaveUserTeamsToDisk(currentUid, userTeamsSnap.data!);
+            }
+            final List<TeamModel> userTeams;
+            if (userTeamsSnap.hasData &&
+                userTeamsSnap.data != null &&
+                (userTeamsSnap.data!.isNotEmpty || _lastKnownUserTeams.isEmpty)) {
+              userTeams = userTeamsSnap.data!;
+            } else if (currentUid.isNotEmpty) {
+              userTeams = _teamService.getCachedUserTeams(currentUid) ??
+                  _lastKnownUserTeams;
+            } else {
+              userTeams = const <TeamModel>[];
+            }
             final myLeaderTeams =
                 userTeams.where((t) => t.isLeader(currentUid)).toList();
             final myTeam = myLeaderTeams.isNotEmpty
@@ -702,7 +833,12 @@ class _TeamsScreenState extends State<TeamsScreen>
                 return StreamBuilder<List<Map<String, dynamic>>>(
                   stream: _activeMatchesStream,
                   builder: (context, matchSnap) {
-                    final rawMatches = matchSnap.data ?? [];
+                    if (matchSnap.hasData && matchSnap.data != null) {
+                      _lastKnownActiveMatches = matchSnap.data!;
+                    }
+                    final rawMatches = matchSnap.hasError
+                        ? _lastKnownActiveMatches
+                        : (matchSnap.data ?? _lastKnownActiveMatches);
                     final myActiveMatches = _filterMyActiveMatches(
                       rawMatches,
                       myTeamId,
@@ -715,8 +851,17 @@ class _TeamsScreenState extends State<TeamsScreen>
                         _liveStreamService.activeStreamsNotifier.value,
                       ),
                       builder: (context, liveStreamsSnap) {
-                        final rawLiveStreams = liveStreamsSnap.data ??
-                            _liveStreamService.activeStreamsNotifier.value;
+                        if (liveStreamsSnap.hasData &&
+                            liveStreamsSnap.data != null) {
+                          _lastKnownLiveStreams = liveStreamsSnap.data!;
+                        }
+                        final rawLiveStreams = liveStreamsSnap.hasError
+                            ? _lastKnownLiveStreams
+                            : (liveStreamsSnap.data ??
+                                (_lastKnownLiveStreams.isNotEmpty
+                                    ? _lastKnownLiveStreams
+                                    : _liveStreamService
+                                        .activeStreamsNotifier.value));
                         final activeLiveStreams = _liveStreamService
                             .sanitizeAndDeduplicateLiveStreams(rawLiveStreams);
                         final liveCount =
@@ -793,19 +938,25 @@ class _TeamsScreenState extends State<TeamsScreen>
                           body: TabBarView(
                             controller: _tabController,
                             children: [
-                              _buildTeamsTab(
-                                userTeams: userTeams,
-                                myTeamId: myTeamId,
-                                myTeamUuid: myTeamUuid,
-                                myTeamName: myTeamName,
-                                isMyTeamFrozen: isMyTeamFrozen,
+                              _KeepAliveTabPage(
+                                key: const ValueKey('teams_tab_keep_alive'),
+                                child: _buildTeamsTab(
+                                  userTeams: userTeams,
+                                  myTeamId: myTeamId,
+                                  myTeamUuid: myTeamUuid,
+                                  myTeamName: myTeamName,
+                                  isMyTeamFrozen: isMyTeamFrozen,
+                                ),
                               ),
-                              _buildLiveMatchesTab(
-                                myActiveMatches: myActiveMatches,
-                                activeLiveStreams: activeLiveStreams,
-                                myTeamId: myTeamId,
-                                myTeamUuid: myTeamUuid,
-                                myTeamName: myTeamName,
+                              _KeepAliveTabPage(
+                                key: const ValueKey('live_tab_keep_alive'),
+                                child: _buildLiveMatchesTab(
+                                  myActiveMatches: myActiveMatches,
+                                  activeLiveStreams: activeLiveStreams,
+                                  myTeamId: myTeamId,
+                                  myTeamUuid: myTeamUuid,
+                                  myTeamName: myTeamName,
+                                ),
                               ),
                             ],
                           ),
@@ -1060,8 +1211,14 @@ class _TeamsScreenState extends State<TeamsScreen>
 
               return StreamBuilder<List<Map<String, dynamic>>>(
                 stream: _challengesStream,
+                initialData: _lastKnownChallenges,
                 builder: (context, challengesSnap) {
-                  final allChallenges = challengesSnap.data ?? [];
+                  if (challengesSnap.hasData && challengesSnap.data != null) {
+                    _lastKnownChallenges = challengesSnap.data!;
+                  }
+                  final allChallenges = challengesSnap.hasError
+                      ? _lastKnownChallenges
+                      : (challengesSnap.data ?? _lastKnownChallenges);
 
                   return StreamBuilder<List<TeamModel>>(
                     stream: _teamsStream,
@@ -1071,16 +1228,24 @@ class _TeamsScreenState extends State<TeamsScreen>
                         ) ??
                         _cachedTeams,
                     builder: (context, snapshot) {
-                      if (snapshot.hasData && snapshot.data != null) {
+                      if (snapshot.hasData &&
+                          snapshot.data != null &&
+                          (snapshot.data!.isNotEmpty ||
+                              (_cachedTeams == null || _cachedTeams!.isEmpty))) {
                         _cachedTeams = snapshot.data;
+                        _scheduleSaveAllTeamsToDisk(snapshot.data!);
                       }
 
-                      final teams = snapshot.data ??
-                          _teamService.getCachedAllTeams(
-                            gameFilter: _selectedGameFilter,
-                            searchQuery: _searchQuery,
-                          ) ??
-                          _cachedTeams;
+                      final teams = (snapshot.hasData &&
+                              snapshot.data != null &&
+                              snapshot.data!.isNotEmpty)
+                          ? snapshot.data
+                          : (_teamService.getCachedAllTeams(
+                                gameFilter: _selectedGameFilter,
+                                searchQuery: _searchQuery,
+                              ) ??
+                              _cachedTeams ??
+                              snapshot.data);
 
                       if (teams == null &&
                           userTeams.isEmpty &&
@@ -1226,6 +1391,7 @@ class _TeamsScreenState extends State<TeamsScreen>
                     color: neonCyan,
                     backgroundColor: ThemeService.card,
                     child: ListView.builder(
+                      key: const PageStorageKey<String>('teams_tab_list_view'),
                       controller: _teamsScrollController,
                       physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.symmetric(
@@ -2267,3 +2433,31 @@ class _ActiveMatchBothTeamsBannerState
     );
   }
 }
+
+/// Preserves tab subtree state, ScrollController attachment, and StreamBuilder
+/// subscriptions across TabBarView switches (Teams <-> Live) so returning to
+/// the Teams tab never tears down or blanks out the teams list.
+class _KeepAliveTabPage extends StatefulWidget {
+  final Widget child;
+
+  const _KeepAliveTabPage({
+    super.key,
+    required this.child,
+  });
+
+  @override
+  State<_KeepAliveTabPage> createState() => _KeepAliveTabPageState();
+}
+
+class _KeepAliveTabPageState extends State<_KeepAliveTabPage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+

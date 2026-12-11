@@ -4,11 +4,13 @@
 // ===============================================================================
 
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/coin_wallet_service.dart';
+import '../services/network_resilience_service.dart';
 import '../services/theme_service.dart';
 import 'tournament_detail_screen.dart';
 
@@ -34,6 +36,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   static final Map<String, DateTime> _lastFetchByKey = {};
   static Set<String> _cachedRegisteredIds = {};
   static String? _cachedMyTeamId;
+  static String? _cachedRegUserId;
 
   final ScrollController _scrollController = ScrollController();
 
@@ -256,6 +259,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     _initLoad();
     _countdownRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted && _tournaments.isNotEmpty) {
@@ -265,8 +269,13 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     });
   }
 
+  void _onGlobalRetry() {
+    if (mounted) _fetchTournaments(forceRefresh: true);
+  }
+
   @override
   void dispose() {
+    NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     _countdownRefreshTimer?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
@@ -283,14 +292,73 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     }
   }
 
+  Future<void> _loadCachedTournamentsFromDisk() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = _supabase.auth.currentUser?.id ?? '';
+      if (uid.isNotEmpty) {
+        final savedTeamId = prefs.getString('cached_my_team_id_v1_$uid');
+        if (savedTeamId != null && savedTeamId.isNotEmpty && _myTeamId == null) {
+          _myTeamId = savedTeamId;
+          _cachedMyTeamId = savedTeamId;
+        }
+        final savedRegs = prefs.getStringList('cached_reg_tournaments_v1_$uid');
+        if (savedRegs != null && savedRegs.isNotEmpty && _registeredTournamentIds.isEmpty) {
+          _registeredTournamentIds.addAll(savedRegs);
+          _cachedRegisteredIds = Set<String>.from(_registeredTournamentIds);
+        }
+      }
+      final raw = prefs.getString('cached_tournaments_v1_$_cacheKey');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List && decoded.isNotEmpty) {
+          final parsed = decoded
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          if (parsed.isNotEmpty && mounted && _tournaments.isEmpty) {
+            setState(() {
+              _tournaments = parsed;
+              _isLoading = false;
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveCachedTournamentsToDisk(List<Map<String, dynamic>> list) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('cached_tournaments_v1_$_cacheKey', jsonEncode(list));
+      final uid = _supabase.auth.currentUser?.id ?? '';
+      if (uid.isNotEmpty) {
+        if (_myTeamId != null && _myTeamId!.isNotEmpty) {
+          await prefs.setString('cached_my_team_id_v1_$uid', _myTeamId!);
+        }
+        await prefs.setStringList(
+          'cached_reg_tournaments_v1_$uid',
+          _registeredTournamentIds.toList(),
+        );
+      }
+    } catch (_) {}
+  }
+
   Future<void> _initLoad() async {
     final key = _cacheKey;
     final lastFetch = _lastFetchByKey[key];
     final cached = _cachedTournamentsByKey[key];
-    if (cached != null &&
-        cached.isNotEmpty &&
-        lastFetch != null &&
-        DateTime.now().difference(lastFetch) < _cacheTtl) {
+    final currentUid = _supabase.auth.currentUser?.id;
+    final bool accountChanged = currentUid != _cachedRegUserId;
+    // Never leak another account's registration cache (which could falsely show View Details >)
+    if (accountChanged) {
+      _cachedRegUserId = currentUid;
+      _cachedRegisteredIds = {};
+      _cachedMyTeamId = null;
+      _registeredTournamentIds.clear();
+      _myTeamId = null;
+    }
+    if (cached != null && cached.isNotEmpty) {
       _myTeamId = _cachedMyTeamId;
       _registeredTournamentIds
         ..clear()
@@ -299,15 +367,24 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         _tournaments = List<Map<String, dynamic>>.from(cached);
         _isLoading = false;
       });
-      return;
+      if (!accountChanged &&
+          lastFetch != null &&
+          DateTime.now().difference(lastFetch) < _cacheTtl) {
+        return;
+      }
+    } else {
+      await _loadCachedTournamentsFromDisk();
     }
     await _fetchTournaments(forceRefresh: true);
   }
 
   Future<void> _fetchTournaments({bool forceRefresh = true}) async {
+    // Only show blocking spinner when we have no cached data to display yet
     if (mounted) {
       setState(() {
-        _isLoading = true;
+        if (_tournaments.isEmpty) {
+          _isLoading = true;
+        }
         _hasMore = true;
         _rawDbOffset = 0;
       });
@@ -315,24 +392,65 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     final user = _supabase.auth.currentUser;
 
     try {
-      if (user != null) {
+      if (user == null) {
+        _cachedRegUserId = null;
+        _cachedMyTeamId = null;
+        _cachedRegisteredIds = {};
+        _myTeamId = null;
+        _registeredTournamentIds.clear();
+      } else {
+        if (_cachedRegUserId != user.id) {
+          _cachedRegUserId = user.id;
+          _cachedMyTeamId = null;
+          _cachedRegisteredIds = {};
+          _myTeamId = null;
+          _registeredTournamentIds.clear();
+        }
         try {
-          final leaderTeamRes = await _supabase
-              .from('teams')
-              .select('id')
-              .eq('leader_id', user.id)
-              .maybeSingle();
+          final Set<String> myTeamIds = {};
+          String? resolvedTeamId;
 
-          _myTeamId = leaderTeamRes?['id']?.toString();
+          try {
+            final leaderTeamsRes = await NetworkResilienceService.instance.runWithRetry(
+              () => _supabase
+                  .from('teams')
+                  .select('id')
+                  .eq('leader_id', user.id),
+              timeout: const Duration(seconds: 8),
+              maxAttempts: 2,
+              updateBannerState: false,
+            );
+            if (leaderTeamsRes is Iterable) {
+              for (final row in leaderTeamsRes) {
+                if (row is Map) {
+                  final tid = (row['id'] ?? '').toString().trim();
+                  if (tid.isNotEmpty) {
+                    myTeamIds.add(tid);
+                    resolvedTeamId ??= tid;
+                  }
+                }
+              }
+            }
+          } catch (_) {}
 
-          if (_myTeamId == null && _hasTeamsCaptainIdColumn) {
+          if (_hasTeamsCaptainIdColumn) {
             try {
               final capRes = await _supabase
                   .from('teams')
                   .select('id')
                   .eq('captain_id', user.id)
-                  .maybeSingle();
-              _myTeamId = capRes?['id']?.toString();
+                  .timeout(const Duration(seconds: 6));
+              if (capRes is Iterable) {
+                for (final row in capRes) {
+                  if (row is Map) {
+                    final tid = (row['id'] ?? '').toString().trim();
+                    if (tid.isNotEmpty) {
+                      myTeamIds.add(tid);
+                      resolvedTeamId ??= tid;
+                    }
+                  }
+                }
+              }
             } catch (e) {
               final err = e.toString().toLowerCase();
               if (err.contains('42703') ||
@@ -343,48 +461,73 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
             }
           }
 
-          if (_myTeamId == null) {
-            try {
-              final memberRes = await _supabase
-                  .from('team_members')
-                  .select('team_id')
-                  .eq('user_id', user.id)
-                  .maybeSingle();
-              _myTeamId = memberRes?['team_id']?.toString();
-            } catch (_) {}
-          }
+          try {
+            final memberRes = await _supabase
+                .from('team_members')
+                .select('team_id')
+                .eq('user_id', user.id)
+                .timeout(const Duration(seconds: 6));
+            if (memberRes is Iterable) {
+              for (final row in memberRes) {
+                if (row is Map) {
+                  final tid = (row['team_id'] ?? '').toString().trim();
+                  if (tid.isNotEmpty) {
+                    myTeamIds.add(tid);
+                    resolvedTeamId ??= tid;
+                  }
+                }
+              }
+            }
+          } catch (_) {}
 
+          _myTeamId = resolvedTeamId;
           _cachedMyTeamId = _myTeamId;
-          _registeredTournamentIds.clear();
+          _cachedRegUserId = user.id;
+
+          // Build into a temporary set first so a network error never wipes known registrations
           try {
             final List regRes = [];
 
-            if (_myTeamId != null && _myTeamId!.isNotEmpty) {
-              final rawRes = await _supabase
+            final leaderRegs = await NetworkResilienceService.instance.runWithRetry(
+              () => _supabase
                   .from('tournament_registrations')
                   .select('tournament_id')
-                  .or('team_id.eq.$_myTeamId,leader_id.eq.${user.id}');
-              if (rawRes is Iterable) {
-                regRes.addAll(rawRes);
-              }
-            } else {
-              final rawRes = await _supabase
-                  .from('tournament_registrations')
-                  .select('tournament_id')
-                  .eq('leader_id', user.id);
-              if (rawRes is Iterable) {
-                regRes.addAll(rawRes);
+                  .eq('leader_id', user.id),
+              timeout: const Duration(seconds: 8),
+              maxAttempts: 2,
+              updateBannerState: false,
+            );
+            if (leaderRegs is Iterable) {
+              regRes.addAll(leaderRegs);
+            }
+
+            if (myTeamIds.isNotEmpty) {
+              final teamRegs = await NetworkResilienceService.instance.runWithRetry(
+                () => _supabase
+                    .from('tournament_registrations')
+                    .select('tournament_id')
+                    .inFilter('team_id', myTeamIds.toList()),
+                timeout: const Duration(seconds: 8),
+                maxAttempts: 2,
+                updateBannerState: false,
+              );
+              if (teamRegs is Iterable) {
+                regRes.addAll(teamRegs);
               }
             }
 
+            final nextRegistered = <String>{};
             for (var r in regRes) {
               if (r is Map) {
                 final tId = r['tournament_id']?.toString();
                 if (tId != null && tId.isNotEmpty) {
-                  _registeredTournamentIds.add(tId);
+                  nextRegistered.add(tId);
                 }
               }
             }
+            _registeredTournamentIds
+              ..clear()
+              ..addAll(nextRegistered);
             _cachedRegisteredIds = Set<String>.from(_registeredTournamentIds);
           } catch (e) {
             debugPrint('Registration check error: $e');
@@ -392,11 +535,15 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         } catch (_) {}
       }
 
-      final res = await _supabase
-          .from('tournaments')
-          .select()
-          .order('created_at', ascending: false)
-          .range(0, _pageSize - 1);
+      final res = await NetworkResilienceService.instance.runWithRetry(
+        () => _supabase
+            .from('tournaments')
+            .select()
+            .order('created_at', ascending: false)
+            .range(0, _pageSize - 1),
+        timeout: const Duration(seconds: 10),
+        maxAttempts: 3,
+      );
 
       final List rawList = res is Iterable ? res.toList() : [];
       _rawDbOffset = rawList.length;
@@ -412,6 +559,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       _cachedTournamentsByKey[_cacheKey] =
           List<Map<String, dynamic>>.from(resolvedTournaments);
       _lastFetchByKey[_cacheKey] = DateTime.now();
+      unawaited(_saveCachedTournamentsToDisk(resolvedTournaments));
 
       if (mounted) {
         setState(() {
@@ -832,45 +980,63 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
             onRefresh: () => _fetchTournaments(forceRefresh: true),
             color: const Color(0xFF00FF88),
             backgroundColor: ThemeService.card,
-            child: _isLoading
+            child: _isLoading && _tournaments.isEmpty
                 ? const Center(
                     child: CircularProgressIndicator(color: Color(0xFF00FF88)),
                   )
                 : _tournaments.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.emoji_events_outlined,
-                                size: 64,
-                                color: ThemeService.textSecondary
-                                    .withOpacity(0.4),
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                'No ${widget.gameName ?? ''} Tournaments Yet',
-                                style: TextStyle(
-                                  color: ThemeService.textPrimary,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          SizedBox(
+                            height: MediaQuery.of(context).size.height * 0.6,
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 24),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.emoji_events_outlined,
+                                      size: 64,
+                                      color: ThemeService.textSecondary
+                                          .withOpacity(0.4),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'No ${widget.gameName ?? ''} Tournaments Yet',
+                                      style: TextStyle(
+                                        color: ThemeService.textPrimary,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Tournaments created for ${widget.gameName ?? 'this game'} will appear here.',
+                                      style: TextStyle(
+                                        color: ThemeService.textSecondary,
+                                        fontSize: 12.5,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    const SizedBox(height: 16),
+                                    OutlinedButton.icon(
+                                      onPressed: () => _fetchTournaments(forceRefresh: true),
+                                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                                      label: const Text('Retry'),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: const Color(0xFF00FF88),
+                                        side: const BorderSide(color: Color(0xFF00FF88)),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                textAlign: TextAlign.center,
                               ),
-                              const SizedBox(height: 6),
-                              Text(
-                                'Tournaments created for ${widget.gameName ?? 'this game'} will appear here.',
-                                style: TextStyle(
-                                  color: ThemeService.textSecondary,
-                                  fontSize: 12.5,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
+                        ],
                       )
                     : ListView.builder(
                         controller: _scrollController,

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:easy_localization/easy_localization.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/chat_model.dart';
@@ -102,8 +103,10 @@ class NotificationService {
 
   bool _isInitialized = false;
   bool _fcmListenersAttached = false;
+  bool _initialFcmMessageChecked = false;
   bool _isAppInForeground = true;
   bool _isMainShellReady = false;
+  String? _pendingRefreshedFcmToken;
   Map<String, dynamic>? _pendingTapPayload;
   String? _lastHandledTapSignature;
   DateTime? _lastHandledTapTime;
@@ -112,6 +115,7 @@ class NotificationService {
   /// ONLY while the user is actively viewing that exact conversation in foreground.
   String? _activeDirectPartnerId;
   String? _activeDirectPartnerUuid;
+  final Set<String> _activeDirectPartnerAliases = <String>{};
   String? _activeGroupChatId;
 
   final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
@@ -153,12 +157,36 @@ class NotificationService {
   /// mounted so any cold-start/terminated notification tap executes cleanly.
   void markMainShellReady(bool ready) {
     _isMainShellReady = ready;
-    if (ready && _pendingTapPayload != null) {
+    if (!ready) return;
+
+    if (_pendingTapPayload != null) {
       final payload = _pendingTapPayload!;
       _pendingTapPayload = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _handleMessageTap(payload);
       });
+      return;
+    }
+
+    // Fallback check in case getInitialMessage was not yet consumed during cold start
+    if (!_initialFcmMessageChecked) {
+      unawaited(_checkInitialFcmMessage());
+    }
+  }
+
+  Future<void> _checkInitialFcmMessage() async {
+    if (_initialFcmMessageChecked) return;
+    _initialFcmMessageChecked = true;
+    try {
+      final RemoteMessage? initialMessage =
+          await FirebaseMessaging.instance.getInitialMessage();
+      if (initialMessage != null) {
+        _queueOrHandleMessageTap(
+          _buildTapPayloadFromRemoteMessage(initialMessage),
+        );
+      }
+    } catch (e) {
+      debugPrint('[NotificationService] getInitialMessage error: $e');
     }
   }
 
@@ -195,18 +223,34 @@ class NotificationService {
 
   /// Registers the currently open Direct or Group chat screen and clears its
   /// existing Android status-bar notification (WhatsApp-style).
-  void setActiveChat({String? partnerId, String? groupId}) {
+  void setActiveChat({
+    String? partnerId,
+    List<String> partnerAliases = const <String>[],
+    String? groupId,
+  }) {
     final cleanGroup = (groupId ?? '').trim();
     final cleanPartner = (partnerId ?? '').trim();
     if (cleanGroup.isNotEmpty) {
       _activeGroupChatId = cleanGroup;
       _activeDirectPartnerId = null;
       _activeDirectPartnerUuid = null;
+      _activeDirectPartnerAliases.clear();
       unawaited(cancelChatNotification(groupId: cleanGroup));
     } else if (cleanPartner.isNotEmpty) {
       _activeDirectPartnerId = cleanPartner.toLowerCase();
       _activeDirectPartnerUuid =
           SupabaseService.toUuid(cleanPartner).toLowerCase();
+      _activeDirectPartnerAliases
+        ..clear()
+        ..add(cleanPartner.toLowerCase())
+        ..add(SupabaseService.toUuid(cleanPartner).toLowerCase());
+      for (final alias in partnerAliases) {
+        final a = alias.trim();
+        if (a.isNotEmpty) {
+          _activeDirectPartnerAliases.add(a.toLowerCase());
+          _activeDirectPartnerAliases.add(SupabaseService.toUuid(a).toLowerCase());
+        }
+      }
       _activeGroupChatId = null;
       unawaited(cancelChatNotification(partnerId: cleanPartner));
     }
@@ -226,15 +270,19 @@ class NotificationService {
       final lower = cleanPartner.toLowerCase();
       final uuidLower = SupabaseService.toUuid(cleanPartner).toLowerCase();
       if (_activeDirectPartnerId == lower ||
-          _activeDirectPartnerUuid == uuidLower) {
+          _activeDirectPartnerUuid == uuidLower ||
+          _activeDirectPartnerAliases.contains(lower) ||
+          _activeDirectPartnerAliases.contains(uuidLower)) {
         _activeDirectPartnerId = null;
         _activeDirectPartnerUuid = null;
+        _activeDirectPartnerAliases.clear();
       }
       return;
     }
     _activeGroupChatId = null;
     _activeDirectPartnerId = null;
     _activeDirectPartnerUuid = null;
+    _activeDirectPartnerAliases.clear();
   }
 
   /// Deterministic Android notification ID per conversation/group so repeated
@@ -278,7 +326,14 @@ class NotificationService {
       final gId = (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
       final mId = (data['message_id'] ?? data['messageId'] ?? '').toString().trim();
       final cId = (data['chat_id'] ?? data['chatId'] ?? '').toString().trim();
-      if (gId.isNotEmpty || mId.isNotEmpty || cId.isNotEmpty) return true;
+      final sId = (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
+      final rId = (data['receiver_id'] ?? data['receiverId'] ?? '').toString().trim();
+      if (gId.isNotEmpty ||
+          mId.isNotEmpty ||
+          cId.isNotEmpty ||
+          (sId.isNotEmpty && rId.isNotEmpty)) {
+        return true;
+      }
     }
     return false;
   }
@@ -292,13 +347,17 @@ class NotificationService {
     }
     final cleanSender = (senderId ?? '').trim();
     if (cleanSender.isNotEmpty &&
-        (_activeDirectPartnerId != null || _activeDirectPartnerUuid != null)) {
+        (_activeDirectPartnerId != null ||
+            _activeDirectPartnerUuid != null ||
+            _activeDirectPartnerAliases.isNotEmpty)) {
       final lower = cleanSender.toLowerCase();
       final uuidLower = SupabaseService.toUuid(cleanSender).toLowerCase();
       return _activeDirectPartnerId == lower ||
           _activeDirectPartnerUuid == lower ||
           _activeDirectPartnerId == uuidLower ||
-          _activeDirectPartnerUuid == uuidLower;
+          _activeDirectPartnerUuid == uuidLower ||
+          _activeDirectPartnerAliases.contains(lower) ||
+          _activeDirectPartnerAliases.contains(uuidLower);
     }
     return false;
   }
@@ -354,20 +413,26 @@ class NotificationService {
     return false;
   }
 
-  /// Ensures the current user's FCM token is synced to Supabase (e.g. on resume
-  /// or right after permission grant), throttled to avoid redundant DB writes.
+  /// Ensures the current user's FCM token is synced to Supabase (e.g. on launch,
+  /// resume, token refresh, or right after permission grant).
   Future<void> ensureFcmTokenSynced({bool force = false}) async {
     final uid = (SupabaseService.client.auth.currentUser?.id ??
             GamerAuthService().currentUid ??
             '')
         .trim();
     if (uid.isEmpty) return;
+    final hasPendingRefresh =
+        _pendingRefreshedFcmToken != null && _pendingRefreshedFcmToken!.isNotEmpty;
     if (!force &&
+        !hasPendingRefresh &&
         _lastSavedFcmTokenAt != null &&
         DateTime.now().difference(_lastSavedFcmTokenAt!).inMinutes < 15) {
       return;
     }
-    await saveUserFcmToken(explicitUid: uid);
+    await saveUserFcmToken(
+      explicitUid: uid,
+      explicitToken: hasPendingRefresh ? _pendingRefreshedFcmToken : null,
+    );
   }
 
   static final RegExp _claimCodeRegex = RegExp(r'#RW-[0-9A-Za-z_-]+');
@@ -577,21 +642,7 @@ class NotificationService {
   /// Background isolate handler invoked by top-level `_firebaseMessagingBackgroundHandler`
   static Future<void> handleBackgroundFcmMessage(RemoteMessage message) async {
     try {
-      // If the FCM payload already includes a standard `notification` block,
-      // Android OS displays it automatically in the system tray on `high_importance_channel`.
-      // For data-only payloads, we render a local heads-up notification here.
-      if (message.notification != null) {
-        return;
-      }
-
       final Map<String, dynamic> data = message.data;
-      final String title = (data['title'] ?? 'Gamers ID').toString().trim();
-      final String body = (data['body'] ?? data['message'] ?? '').toString().trim();
-      if (title.isEmpty && body.isEmpty) return;
-      if (body == '[[DM_GROUP_SYNC]]' || body.contains('[[DM_GROUP_SYNC]]')) {
-        return;
-      }
-
       final String type = (data['type'] ?? '').toString().trim().toLowerCase();
       final bool isChat = _isChatNotificationType(type, data);
       final String targetChannelId = isChat ? chatChannelId : channelId;
@@ -610,6 +661,8 @@ class NotificationService {
         const InitializationSettings(android: androidInit, iOS: iosInit),
       );
 
+      final androidImpl = bgPlugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
       final bgChannel = AndroidNotificationChannel(
         targetChannelId,
         targetChannelName,
@@ -622,10 +675,26 @@ class NotificationService {
         ledColor: isChat ? const Color(0xFF00E5FF) : const Color(0xFF00FF88),
         showBadge: true,
       );
-
-      final androidImpl = bgPlugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
       await androidImpl?.createNotificationChannel(bgChannel);
+
+      // If the FCM payload already includes a standard `notification` block,
+      // Android/iOS OS displays it automatically in the system tray using the
+      // channel above. Return here so we do not render a duplicate alert.
+      if (message.notification != null) {
+        debugPrint(
+          '[NotificationService] Background/terminated FCM notification handled by OS: '
+          'type=$type sender_id=${data['sender_id']} message_id=${data['message_id']}',
+        );
+        return;
+      }
+
+      final String title = (data['title'] ?? 'Gamers ID').toString().trim();
+      final String body =
+          (data['body'] ?? data['message'] ?? '').toString().trim();
+      if (title.isEmpty && body.isEmpty) return;
+      if (body == '[[DM_GROUP_SYNC]]' || body.contains('[[DM_GROUP_SYNC]]')) {
+        return;
+      }
 
       final String groupId =
           (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
@@ -710,13 +779,16 @@ class NotificationService {
       debugPrint('[NotificationService] setForegroundPresentation error: $e');
     }
 
-    // 1. Token refresh listener
+    // 1. Token refresh listener (buffers token if auth isn't hydrated yet)
     try {
       _tokenRefreshSub?.cancel();
       _tokenRefreshSub =
           FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
-        if (newToken.trim().isNotEmpty) {
-          saveUserFcmToken(explicitToken: newToken.trim());
+        final cleanToken = newToken.trim();
+        if (cleanToken.isNotEmpty) {
+          _pendingRefreshedFcmToken = cleanToken;
+          debugPrint('[NotificationService] FCM token refreshed, upserting to Supabase');
+          unawaited(saveUserFcmToken(explicitToken: cleanToken));
         }
       });
     } catch (e) {
@@ -728,9 +800,9 @@ class NotificationService {
       _onMessageSub?.cancel();
       _onMessageSub =
           FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-        final Map<String, dynamic> data = message.data;
-        final String notifId = (data['notification_id'] ??
-                data['message_id'] ??
+        final Map<String, dynamic> data = Map<String, dynamic>.from(message.data);
+        final String notifId = (data['message_id'] ??
+                data['notification_id'] ??
                 data['id'] ??
                 message.messageId ??
                 '')
@@ -756,7 +828,7 @@ class NotificationService {
           return;
         }
 
-        final String type = (data['type'] ?? 'general').toString().trim();
+        final String rawType = (data['type'] ?? '').toString().trim();
         final String currentUid =
             (SupabaseService.client.auth.currentUser?.id ??
                     GamerAuthService().currentUid ??
@@ -764,16 +836,28 @@ class NotificationService {
                 .trim();
         final String senderId =
             (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
+        final String receiverId =
+            (data['receiver_id'] ?? data['user_id'] ?? currentUid)
+                .toString()
+                .trim();
         final String groupId =
             (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
         final String messageId =
-            (data['message_id'] ?? data['messageId'] ?? '').toString().trim();
+            (data['message_id'] ?? data['messageId'] ?? notifId)
+                .toString()
+                .trim();
         final String groupMessageId =
             (data['group_message_id'] ?? data['groupMessageId'] ?? '')
                 .toString()
                 .trim();
 
-        final bool isChatMsg = _isChatNotificationType(type, data);
+        final bool isChatMsg = _isChatNotificationType(rawType, data);
+        final String resolvedType = rawType.isNotEmpty
+            ? rawType
+            : (isChatMsg
+                ? (groupId.isNotEmpty ? 'group_message' : 'direct_message')
+                : 'general');
+
         if (isChatMsg) {
           // Never alert the sender themselves
           if (currentUid.isNotEmpty && senderId.isNotEmpty) {
@@ -784,10 +868,11 @@ class NotificationService {
               return;
             }
           }
-          // Refresh the Messages tab unread badge immediately
-          unawaited(DirectMessageService().refreshUnreadCount());
+          // Refresh the Messages tab unread badge and list immediately
+          unawaited(DirectMessageService().refreshUnreadCount(null, true));
+          DirectMessageService.requestConversationsRefresh();
 
-          // Suppress popup if the user is currently viewing this exact chat/group
+          // Suppress popup ONLY if the user is currently viewing this exact sender chat / group
           if (_isMessageForActiveOpenChat(
             senderId: senderId,
             groupId: groupId,
@@ -806,19 +891,29 @@ class NotificationService {
           }
         }
 
+        final enrichedData = <String, dynamic>{
+          ...data,
+          'type': resolvedType,
+          if (senderId.isNotEmpty) 'sender_id': senderId,
+          if (receiverId.isNotEmpty) 'receiver_id': receiverId,
+          if (messageId.isNotEmpty) 'message_id': messageId,
+          'title': title,
+          'body': body,
+        };
+
         final inAppNotif = InAppNotification(
           id: notifId.isNotEmpty
               ? notifId
               : 'fcm_${DateTime.now().millisecondsSinceEpoch}',
-          userId: (data['user_id'] ?? currentUid).toString(),
+          userId: receiverId.isNotEmpty ? receiverId : currentUid,
           senderId: senderId.isNotEmpty ? senderId : null,
           senderName: (data['sender_name'] ?? data['senderName'])?.toString(),
           senderAvatar:
               (data['sender_avatar'] ?? data['senderAvatar'])?.toString(),
-          type: type,
+          type: resolvedType,
           title: title,
           body: body,
-          data: data,
+          data: enrichedData,
           isRead: false,
           createdAt: DateTime.now(),
         );
@@ -840,17 +935,7 @@ class NotificationService {
     }
 
     // 4. Terminated state notification tap listener (app launched from cold start via tap)
-    try {
-      final RemoteMessage? initialMessage =
-          await FirebaseMessaging.instance.getInitialMessage();
-      if (initialMessage != null) {
-        _queueOrHandleMessageTap(
-          _buildTapPayloadFromRemoteMessage(initialMessage),
-        );
-      }
-    } catch (e) {
-      debugPrint('[NotificationService] getInitialMessage error: $e');
-    }
+    await _checkInitialFcmMessage();
   }
 
   Future<void> initialize() async {
@@ -1288,8 +1373,9 @@ class NotificationService {
         return;
       }
 
-      // Immediately refresh unread Messages badge across Direct + Group chats
-      unawaited(DirectMessageService().refreshUnreadCount());
+      // Immediately refresh unread Messages badge and list across Direct + Group chats
+      unawaited(DirectMessageService().refreshUnreadCount(null, true));
+      DirectMessageService.requestConversationsRefresh();
 
       final bool isGroup = parsed.isGroupMessage &&
           (parsed.groupId ?? '').trim().isNotEmpty;
@@ -1546,8 +1632,8 @@ class NotificationService {
       final isNewsNotif = lowerType == 'news' ||
           (notif.data != null && notif.data!.containsKey('newsId'));
 
-      // Never show generic fallback news reminders
-      if (_isGenericOrFallbackNewsText(notif.body)) {
+      // Never show generic fallback news reminders (never apply news text filter to chat messages)
+      if (!isChatNotif && _isGenericOrFallbackNewsText(notif.body)) {
         return;
       }
 
@@ -2014,21 +2100,93 @@ class NotificationService {
     }
   }
 
+  /// Invokes the `send-push-notification` Supabase Edge Function with a valid
+  /// authenticated user JWT (keeping Edge Function JWT verification intact) and
+  /// an automatic direct HTTPS fallback for reliability.
+  Future<void> _invokePushEdgeFunction(Map<String, dynamic> bodyPayload) async {
+    var session = SupabaseService.client.auth.currentSession;
+    if (session != null && session.isExpired) {
+      try {
+        final refreshed = await SupabaseService.client.auth
+            .refreshSession()
+            .timeout(const Duration(seconds: 6));
+        session = refreshed.session ?? session;
+      } catch (_) {}
+    }
+    final sessionToken = session?.accessToken.trim() ?? '';
+    final String primaryBearer = sessionToken.isNotEmpty
+        ? sessionToken
+        : SupabaseService.supabaseAnonKey;
+    final Map<String, String> primaryHeaders = {
+      'apikey': SupabaseService.supabaseAnonKey,
+      'Authorization': 'Bearer $primaryBearer',
+      'Content-Type': 'application/json',
+    };
+
+    try {
+      final response = await SupabaseService.client.functions
+          .invoke(
+            'send-push-notification',
+            body: bodyPayload,
+            headers: primaryHeaders,
+          )
+          .timeout(const Duration(seconds: 12));
+      if (response.status >= 200 && response.status < 300) {
+        debugPrint(
+          '[NotificationService] send-push-notification OK (${response.status}): ${response.data}',
+        );
+        return;
+      }
+      debugPrint(
+        '[NotificationService] send-push-notification non-2xx (${response.status}): ${response.data}',
+      );
+    } catch (e) {
+      debugPrint(
+        '[NotificationService] functions.invoke send-push-notification failed, trying direct HTTPS fallback: $e',
+      );
+    }
+
+    // Direct HTTPS fallback (retries with anon key if session JWT was rejected with 401/403)
+    final endpoint = Uri.parse(
+      '${SupabaseService.supabaseUrl}/functions/v1/send-push-notification',
+    );
+    final encodedBody = jsonEncode(bodyPayload);
+    try {
+      var res = await http
+          .post(endpoint, headers: primaryHeaders, body: encodedBody)
+          .timeout(const Duration(seconds: 12));
+      if ((res.statusCode == 401 || res.statusCode == 403) &&
+          primaryBearer != SupabaseService.supabaseAnonKey) {
+        res = await http
+            .post(
+              endpoint,
+              headers: {
+                'apikey': SupabaseService.supabaseAnonKey,
+                'Authorization': 'Bearer ${SupabaseService.supabaseAnonKey}',
+                'Content-Type': 'application/json',
+              },
+              body: encodedBody,
+            )
+            .timeout(const Duration(seconds: 12));
+      }
+      debugPrint(
+        '[NotificationService] Direct HTTPS send-push-notification status=${res.statusCode} body=${res.body}',
+      );
+    } catch (fallbackErr) {
+      debugPrint(
+        '[NotificationService] Direct HTTPS send-push-notification error: $fallbackErr',
+      );
+    }
+  }
+
   /// Calls the `send-push-notification` Supabase Edge Function so background/terminated
   /// devices receive an instant FCM HTTP v1 push notification.
   Future<void> _triggerEdgePushNotification(Map<String, dynamic> record) async {
-    try {
-      await SupabaseService.client.functions.invoke(
-        'send-push-notification',
-        body: {
-          'type': 'INSERT',
-          'table': 'notifications',
-          'record': record,
-        },
-      );
-    } catch (e) {
-      debugPrint('[NotificationService] Edge function push invoke skipped/failed: $e');
-    }
+    await _invokePushEdgeFunction({
+      'type': 'INSERT',
+      'table': 'notifications',
+      'record': record,
+    });
   }
 
   /// Sends a background FCM push notification when a Direct or Group chat/voice/image message is sent.
@@ -2043,6 +2201,7 @@ class NotificationService {
     String? groupName,
     String? groupMessageId,
     bool isSystemMessage = false,
+    List<String> recipientAliases = const <String>[],
   }) async {
     if (receiverId.trim().isEmpty ||
         senderId.trim().isEmpty ||
@@ -2062,8 +2221,66 @@ class NotificationService {
       return;
     }
 
-    final cleanSenderName =
-        senderName.trim().isNotEmpty ? senderName.trim() : 'Gamer';
+    bool isPlaceholderName(String value) {
+      final s = value.trim();
+      if (s.isEmpty) return true;
+      final lower = s.toLowerCase();
+      if (lower == 'gamer' ||
+          lower == 'player' ||
+          lower == 'user' ||
+          lower == 'unknown' ||
+          lower == 'null') {
+        return true;
+      }
+      return RegExp(r'^(user|gamer)[_-]?[a-f0-9]{4,}$', caseSensitive: false)
+          .hasMatch(s);
+    }
+
+    String cleanSenderName = senderName.trim();
+    if (isPlaceholderName(cleanSenderName)) {
+      final authMeta = SupabaseService.client.auth.currentUser?.userMetadata;
+      final metaCandidates = [
+        GamerAuthService().currentGamer?.displayName ?? '',
+        GamerAuthService().currentGamer?.username ?? '',
+        (authMeta?['display_name'] ?? '').toString(),
+        (authMeta?['username'] ?? '').toString(),
+        (authMeta?['full_name'] ?? '').toString(),
+        (authMeta?['name'] ?? '').toString(),
+      ];
+      cleanSenderName = '';
+      for (final c in metaCandidates) {
+        if (!isPlaceholderName(c)) {
+          cleanSenderName = c.trim();
+          break;
+        }
+      }
+      if (cleanSenderName.isEmpty) {
+        try {
+          final prof = await SupabaseService.client
+              .from('profiles')
+              .select('display_name, username, full_name')
+              .eq('id', cleanSenderUuid)
+              .maybeSingle()
+              .timeout(const Duration(seconds: 4));
+          if (prof != null) {
+            for (final candidate in [
+              prof['display_name'],
+              prof['username'],
+              prof['full_name'],
+            ]) {
+              final s = (candidate ?? '').toString().trim();
+              if (!isPlaceholderName(s)) {
+                cleanSenderName = s;
+                break;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      if (cleanSenderName.isEmpty) {
+        cleanSenderName = 'Gamer';
+      }
+    }
     final cleanPreview = rawClean.isNotEmpty ? rawClean : 'Sent you a message';
     final cleanGroupId = (groupId ?? '').trim();
     final bool isGroup = cleanGroupId.isNotEmpty;
@@ -2082,9 +2299,16 @@ class NotificationService {
             ? '${groupMessageId.trim()}_$recipientUuid'
             : 'dm_${DateTime.now().millisecondsSinceEpoch}');
 
+    final List<String> allRecipientAliases = <String>{
+      receiverId.trim(),
+      recipientUuid,
+      ...recipientAliases.map((e) => e.trim()),
+    }.where((e) => e.isNotEmpty).toList();
+
     final Map<String, dynamic> chatData = {
       'type': notifType,
       'sender_id': cleanSenderUuid,
+      'receiver_id': recipientUuid,
       'sender_name': cleanSenderName,
       if (senderAvatar != null && senderAvatar.isNotEmpty)
         'sender_avatar': senderAvatar,
@@ -2099,6 +2323,7 @@ class NotificationService {
       'id': recordId,
       'user_id': recipientUuid,
       'receiver_id': recipientUuid,
+      'recipient_aliases': allRecipientAliases,
       'sender_id': cleanSenderUuid,
       'sender_name': cleanSenderName,
       if (senderAvatar != null && senderAvatar.isNotEmpty)
@@ -2111,30 +2336,22 @@ class NotificationService {
       'data': chatData,
     };
 
-    try {
-      // Include BOTH top-level fields and `record` so this works with any
-      // deployed revision of the `send-push-notification` Edge Function.
-      await SupabaseService.client.functions.invoke(
-        'send-push-notification',
-        body: {
-          'type': 'INSERT',
-          'table': 'direct_messages',
-          'user_id': recipientUuid,
-          'receiver_id': recipientUuid,
-          'sender_id': cleanSenderUuid,
-          'sender_name': cleanSenderName,
-          'title': notifTitle,
-          'body': notifBody,
-          'notification_type': notifType,
-          'data': chatData,
-          'record': recordPayload,
-        },
-      );
-    } catch (e) {
-      debugPrint(
-        '[NotificationService] sendDirectMessagePushNotification error: $e',
-      );
-    }
+    // Include BOTH top-level fields and `record` so this works with any
+    // deployed revision of the `send-push-notification` Edge Function.
+    await _invokePushEdgeFunction({
+      'type': 'INSERT',
+      'table': 'direct_messages',
+      'user_id': recipientUuid,
+      'receiver_id': recipientUuid,
+      'recipient_aliases': allRecipientAliases,
+      'sender_id': cleanSenderUuid,
+      'sender_name': cleanSenderName,
+      'title': notifTitle,
+      'body': notifBody,
+      'notification_type': notifType,
+      'data': chatData,
+      'record': recordPayload,
+    });
   }
 
   /// Convenience wrapper for sending WhatsApp-style Group chat push notifications.
@@ -2149,6 +2366,7 @@ class NotificationService {
     String? messageId,
     String? groupMessageId,
     bool isSystemMessage = false,
+    List<String> recipientAliases = const <String>[],
   }) {
     return sendDirectMessagePushNotification(
       receiverId: receiverId,
@@ -2161,6 +2379,7 @@ class NotificationService {
       groupName: groupName,
       groupMessageId: groupMessageId,
       isSystemMessage: isSystemMessage,
+      recipientAliases: recipientAliases,
     );
   }
 
@@ -2431,7 +2650,10 @@ class NotificationService {
       final String userUuid = SupabaseService.toUuid(rawUid);
       String token = (explicitToken != null && explicitToken.trim().isNotEmpty)
           ? explicitToken.trim()
-          : '';
+          : ((_pendingRefreshedFcmToken != null &&
+                  _pendingRefreshedFcmToken!.trim().isNotEmpty)
+              ? _pendingRefreshedFcmToken!.trim()
+              : '');
       if (token.isEmpty) {
         try {
           token = ((await FirebaseMessaging.instance.getToken()) ?? '').trim();
@@ -2507,7 +2729,8 @@ class NotificationService {
       }
 
       // 2. Also update `fcm_token` + `fcm_updated_at` on `users` table
-      // Try exact `.eq('id', userUuid)` first (most RLS-friendly), then `.or(...)` fallback.
+      // Match both `id` and `uid` so users whose `users.id` differs from `auth.uid()`
+      // still have their FCM token stored on the exact row referenced by `direct_messages.receiver_id`.
       bool usersUpdated = false;
       try {
         await SupabaseService.client
@@ -2517,7 +2740,7 @@ class NotificationService {
               'fcm_updated_at': nowIso,
               'updated_at': nowIso,
             })
-            .eq('id', userUuid);
+            .or('id.eq.$userUuid,uid.eq.$rawUid');
         usersUpdated = true;
       } catch (_) {
         try {
@@ -2569,6 +2792,9 @@ class NotificationService {
 
       if (upserted || usersUpdated || profilesUpdated) {
         _lastSavedFcmTokenAt = DateTime.now();
+        if (_pendingRefreshedFcmToken == token) {
+          _pendingRefreshedFcmToken = null;
+        }
       }
 
       // Subscribe to general topic if gaming news alerts are enabled
@@ -3112,7 +3338,8 @@ class NotificationService {
       GamerMainNavigationScreen.switchToMessagesTab(
         preferGroups: isGroupChatNotif,
       );
-      unawaited(DirectMessageService().refreshUnreadCount());
+      unawaited(DirectMessageService().refreshUnreadCount(null, true));
+      DirectMessageService.requestConversationsRefresh();
 
       if (isGroupChatNotif && groupId.isNotEmpty) {
         unawaited(_openGroupChatFromNotification(groupId));

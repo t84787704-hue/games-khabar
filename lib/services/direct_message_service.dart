@@ -61,13 +61,100 @@ class DirectMessageService {
   static final Map<String, DateTime> _presenceStatusCacheTime = {};
   static bool? _hasLegacyMessagesTable;
   static const String _dmPartnerLastReadKey = 'dm_partner_last_read_map_v1';
+  static const String _dmHiddenMessagesKeyPrefix = 'dm_hidden_msg_ids_v1_';
+  static const String _dmClearedConversationsKeyPrefix = 'dm_cleared_conv_utc_v1_';
   static final Map<String, DateTime> _dmPartnerLastReadUtc = {};
   static final Set<String> _readDirectMessageIds = {};
   static bool _dmReadStateLoaded = false;
+  static String _loadedDeletionStateUserKey = '';
+  static DateTime? _lastCloudDeletionSyncUtc;
+  static final Set<String> _hiddenDirectMessageIds = {};
+  static final Map<String, DateTime> _clearedConversationCutoffUtc = {};
+  static final Map<String, DateTime> _genericClearedCutoffUtc = {};
+  static final Map<String, Set<String>> _genericHiddenMessageIds = {};
   DateTime? _lastPresenceUpdateUtc;
   DateTime? _lastUnreadFetchUtc;
 
   static final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
+  static final ValueNotifier<int> directUnreadCountNotifier =
+      ValueNotifier<int>(0);
+  static final ValueNotifier<int> groupUnreadCountNotifier =
+      ValueNotifier<int>(0);
+  static final ValueNotifier<int> conversationsRefreshNotifier =
+      ValueNotifier<int>(0);
+  static final ValueNotifier<String?> directPartnerReadEventNotifier =
+      ValueNotifier<String?>(null);
+
+  static final RegExp _placeholderUserNameRegex = RegExp(
+    r'^(user|gamer|player)[_\-\s]?[a-f0-9]{4,}$',
+    caseSensitive: false,
+  );
+
+  static bool isPlaceholderUserName(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return true;
+    final lower = s.toLowerCase();
+    if (lower == 'null' ||
+        lower == 'undefined' ||
+        lower == 'gamer' ||
+        lower == 'player' ||
+        lower == 'user' ||
+        lower == 'unknown' ||
+        lower == 'anonymous' ||
+        lower == 'a gamer') {
+      return true;
+    }
+    if (_uuidRegex.hasMatch(s)) return true;
+    if (_placeholderUserNameRegex.hasMatch(s)) return true;
+    return false;
+  }
+
+  static void requestConversationsRefresh() {
+    conversationsRefreshNotifier.value = conversationsRefreshNotifier.value + 1;
+  }
+
+  static void syncUnreadCounts({int? directUnread, int? groupUnread}) {
+    if (directUnread != null) {
+      final safeDirect = directUnread < 0 ? 0 : directUnread;
+      if (directUnreadCountNotifier.value != safeDirect) {
+        directUnreadCountNotifier.value = safeDirect;
+      }
+    }
+    if (groupUnread != null) {
+      final safeGroup = groupUnread < 0 ? 0 : groupUnread;
+      if (groupUnreadCountNotifier.value != safeGroup) {
+        groupUnreadCountNotifier.value = safeGroup;
+      }
+    }
+    final nextTotal =
+        directUnreadCountNotifier.value + groupUnreadCountNotifier.value;
+    if (unreadCountNotifier.value != nextTotal) {
+      unreadCountNotifier.value = nextTotal;
+    }
+  }
+
+  /// Synchronously records that a direct conversation with [otherUserId] was just opened/read
+  /// so concurrent unread fetches never re-add stale badges and the Messages screen clears immediately.
+  void markPartnerReadOptimistically(String otherUserId) {
+    final clean = otherUserId.trim();
+    if (clean.isEmpty) return;
+    final cleanLower = clean.toLowerCase();
+    final nowUtc = DateTime.now().toUtc();
+    _dmPartnerLastReadUtc[cleanLower] = nowUtc;
+    final detUuid = SupabaseService.toUuid(clean).toLowerCase();
+    if (detUuid.isNotEmpty) {
+      _dmPartnerLastReadUtc[detUuid] = nowUtc;
+    }
+    for (final k in _knownUuidsSync(clean)) {
+      if (k.trim().isNotEmpty) {
+        _dmPartnerLastReadUtc[k.trim().toLowerCase()] = nowUtc;
+      }
+    }
+    unawaited(_saveDmReadStateToPrefs());
+    directPartnerReadEventNotifier.value =
+        '$cleanLower|${nowUtc.microsecondsSinceEpoch}';
+  }
+
   static final RegExp _uuidRegex = RegExp(
       r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
 
@@ -971,30 +1058,42 @@ class DirectMessageService {
       final isUuid = _uuidRegex.hasMatch(targetId);
 
       Future<bool> tryUpdateTable(String table, Map<String, dynamic> payload) async {
-        try {
-          if (isUuid) {
-            await _client.from(table).update(payload).eq('id', targetId);
-            return true;
-          } else {
-            await _client.from(table).update(payload).eq('uid', targetId);
-            return true;
-          }
-        } catch (_) {
-          if (authUid.isNotEmpty && _uuidRegex.hasMatch(authUid)) {
-            try {
-              await _client.from(table).update(payload).eq('id', authUid);
+        final attempts = <Future<dynamic> Function()>[
+          if (isUuid)
+            () => _client.from(table).update(payload).eq('id', targetId).select('id'),
+          if (authUid.isNotEmpty &&
+              _uuidRegex.hasMatch(authUid) &&
+              authUid.toLowerCase() != targetId.toLowerCase())
+            () => _client.from(table).update(payload).eq('id', authUid).select('id'),
+          () => _client.from(table).update(payload).eq('uid', targetId).select('id'),
+          if (rawUid.toLowerCase() != targetId.toLowerCase())
+            () => _client.from(table).update(payload).eq('uid', rawUid).select('id'),
+        ];
+
+        for (final run in attempts) {
+          try {
+            final res = await run().timeout(const Duration(seconds: 5));
+            if (res is List && res.isNotEmpty) {
               return true;
-            } catch (_) {}
-          }
-          return false;
+            }
+          } catch (_) {}
         }
+        return false;
       }
 
       bool updatedUsers = await tryUpdateTable('users', {
         'is_online': false,
         'last_seen': nowIso,
+        'last_active': nowIso,
         'updated_at': nowIso,
       });
+      if (!updatedUsers) {
+        updatedUsers = await tryUpdateTable('users', {
+          'is_online': false,
+          'last_seen': nowIso,
+          'updated_at': nowIso,
+        });
+      }
       if (!updatedUsers) {
         updatedUsers = await tryUpdateTable('users', {
           'last_seen': nowIso,
@@ -1004,13 +1103,20 @@ class DirectMessageService {
       if (!updatedUsers) {
         await tryUpdateTable('users', {'updated_at': nowIso});
       }
-      try {
+      bool updatedProfiles = await tryUpdateTable('profiles', {
+        'is_online': false,
+        'last_seen': nowIso,
+        'last_active': nowIso,
+        'updated_at': nowIso,
+      });
+      if (!updatedProfiles) {
         await tryUpdateTable('profiles', {
           'is_online': false,
           'last_seen': nowIso,
           'updated_at': nowIso,
         });
-      } catch (_) {}
+      }
+      _lastPresenceUpdateUtc = null;
     } catch (e) {
       debugPrint('[DMS] setUserOffline note: $e');
     }
@@ -1034,7 +1140,7 @@ class DirectMessageService {
     final nowUtc = DateTime.now().toUtc();
     if (!force &&
         _lastPresenceUpdateUtc != null &&
-        nowUtc.difference(_lastPresenceUpdateUtc!).inSeconds < 90) {
+        nowUtc.difference(_lastPresenceUpdateUtc!).inSeconds < 25) {
       return;
     }
     final authUid = _client.auth.currentUser?.id ?? '';
@@ -1053,34 +1159,41 @@ class DirectMessageService {
       final isUuid = _uuidRegex.hasMatch(targetId);
 
       Future<bool> tryUpdateTable(String table, Map<String, dynamic> payload) async {
-        try {
-          if (isUuid) {
-            await _client.from(table).update(payload).eq('id', targetId);
-            return true;
-          } else {
-            await _client.from(table).update(payload).eq('uid', targetId);
-            return true;
-          }
-        } catch (_) {
-          if (authUid.isNotEmpty && _uuidRegex.hasMatch(authUid)) {
-            try {
-              await _client.from(table).update(payload).eq('id', authUid);
-              return true;
-            } catch (_) {}
-          }
+        final attempts = <Future<dynamic> Function()>[
+          if (isUuid)
+            () => _client.from(table).update(payload).eq('id', targetId).select('id'),
+          if (authUid.isNotEmpty &&
+              _uuidRegex.hasMatch(authUid) &&
+              authUid.toLowerCase() != targetId.toLowerCase())
+            () => _client.from(table).update(payload).eq('id', authUid).select('id'),
+          () => _client.from(table).update(payload).eq('uid', targetId).select('id'),
+          if (rawUid.toLowerCase() != targetId.toLowerCase())
+            () => _client.from(table).update(payload).eq('uid', rawUid).select('id'),
+        ];
+        for (final run in attempts) {
           try {
-            await _client.from(table).update(payload).eq('uid', rawUid);
-            return true;
+            final res = await run().timeout(const Duration(seconds: 5));
+            if (res is List && res.isNotEmpty) {
+              return true;
+            }
           } catch (_) {}
-          return false;
         }
+        return false;
       }
 
       bool updatedUsers = await tryUpdateTable('users', {
         'last_seen': nowIso,
+        'last_active': nowIso,
         'is_online': true,
         'updated_at': nowIso,
       });
+      if (!updatedUsers) {
+        updatedUsers = await tryUpdateTable('users', {
+          'last_seen': nowIso,
+          'is_online': true,
+          'updated_at': nowIso,
+        });
+      }
       if (!updatedUsers) {
         updatedUsers = await tryUpdateTable('users', {
           'last_seen': nowIso,
@@ -1090,13 +1203,19 @@ class DirectMessageService {
       if (!updatedUsers) {
         await tryUpdateTable('users', {'updated_at': nowIso});
       }
-      try {
+      bool updatedProfiles = await tryUpdateTable('profiles', {
+        'last_seen': nowIso,
+        'last_active': nowIso,
+        'is_online': true,
+        'updated_at': nowIso,
+      });
+      if (!updatedProfiles) {
         await tryUpdateTable('profiles', {
           'last_seen': nowIso,
           'is_online': true,
           'updated_at': nowIso,
         });
-      } catch (_) {}
+      }
     } catch (e) {
       debugPrint('[DMS] updateUserPresence note: $e');
     }
@@ -1116,7 +1235,7 @@ class DirectMessageService {
     final cachedAt = _presenceStatusCacheTime[cacheKey];
     if (!forceRefresh &&
         cachedAt != null &&
-        DateTime.now().difference(cachedAt).inSeconds < 45 &&
+        DateTime.now().difference(cachedAt).inSeconds < 15 &&
         _presenceStatusCache.containsKey(cacheKey)) {
       return Map<String, dynamic>.from(_presenceStatusCache[cacheKey]!);
     }
@@ -1125,12 +1244,12 @@ class DirectMessageService {
     final canonicalId = await resolveToTableId(clean);
     final lookupIds = <String>{if (canonicalId.isNotEmpty) canonicalId, clean};
 
-    // Check in-memory profile row cache first if fresh (<60s)
+    // Check in-memory profile row cache first if fresh (<15s)
     for (final candidate in lookupIds) {
       final rowTime = _userProfileRowCacheTime[candidate.toLowerCase()];
       if (!forceRefresh &&
           rowTime != null &&
-          DateTime.now().difference(rowTime).inSeconds < 60 &&
+          DateTime.now().difference(rowTime).inSeconds < 15 &&
           _userProfileRowCache.containsKey(candidate.toLowerCase())) {
         userRow = _userProfileRowCache[candidate.toLowerCase()];
         break;
@@ -1231,12 +1350,52 @@ class DirectMessageService {
       } catch (_) {}
     }
 
-    final isOnline = showOnlineLastSeen
-        ? evaluateOnlineStatus(
-            userRow,
-            latestActivityUtc: recentPartnerActivityUtc,
-          )
-        : false;
+    DateTime? pickMostRecent(List<DateTime?> candidates) {
+      DateTime? latest;
+      final nowLimit = DateTime.now().toUtc().add(const Duration(minutes: 2));
+      for (final dt in candidates) {
+        if (dt == null) continue;
+        final utc = dt.toUtc();
+        if (utc.isAfter(nowLimit)) continue;
+        if (latest == null || utc.isAfter(latest)) {
+          latest = utc;
+        }
+      }
+      return latest;
+    }
+
+    final DateTime? explicitPresenceUtc = pickMostRecent([
+      if (userRow != null) parseToUtc(userRow['last_seen'] ?? userRow['lastSeen']),
+      if (userRow != null) parseToUtc(userRow['last_active'] ?? userRow['lastActive']),
+      if (profRowMatch != null)
+        parseToUtc(profRowMatch['last_seen'] ?? profRowMatch['lastSeen']),
+      if (profRowMatch != null)
+        parseToUtc(profRowMatch['last_active'] ?? profRowMatch['lastActive']),
+      recentPartnerActivityUtc,
+    ]);
+
+    final DateTime? fallbackUpdatedAtUtc = pickMostRecent([
+      if (userRow != null) parseToUtc(userRow['updated_at'] ?? userRow['updatedAt']),
+      if (profRowMatch != null)
+        parseToUtc(profRowMatch['updated_at'] ?? profRowMatch['updatedAt']),
+    ]);
+
+    final lastSeenUtc = showOnlineLastSeen
+        ? (explicitPresenceUtc ?? fallbackUpdatedAtUtc)
+        : null;
+
+    final bool mergedIsOnline = showOnlineLastSeen &&
+        (evaluateOnlineStatus(
+              userRow,
+              latestActivityUtc: lastSeenUtc ?? recentPartnerActivityUtc,
+            ) ||
+            (profRowMatch != null &&
+                evaluateOnlineStatus(
+                  profRowMatch,
+                  latestActivityUtc: lastSeenUtc ?? recentPartnerActivityUtc,
+                )));
+
+    final isOnline = mergedIsOnline;
 
     String game = '';
     if (userRow != null) {
@@ -1251,14 +1410,6 @@ class DirectMessageService {
           .toString()
           .trim();
     }
-
-    final lastSeenUtc = showOnlineLastSeen
-        ? (userRow != null
-            ? (parseToUtc(userRow['last_seen'] ?? userRow['lastSeen']) ??
-                parseToUtc(userRow['updated_at'] ?? userRow['updatedAt']) ??
-                recentPartnerActivityUtc)
-            : recentPartnerActivityUtc)
-        : null;
 
     if (userRow != null) {
       for (final candidate in lookupIds) {
@@ -2534,17 +2685,31 @@ class DirectMessageService {
           cleanMessage == '[[DM_GROUP_SYNC]]';
       if (!suppressPushNotification && !isSilentSyncRow) {
         final currentGamer = GamerAuthService().currentGamer;
-        final resolvedSenderName = (senderName != null &&
-                senderName.trim().isNotEmpty)
-            ? senderName.trim()
-            : ((currentGamer != null &&
-                    currentGamer.displayName.trim().isNotEmpty)
-                ? currentGamer.displayName.trim()
-                : (currentGamer?.username ?? 'Gamer'));
+        final authMeta = _client.auth.currentUser?.userMetadata;
+        String pickRealSenderName(List<dynamic> candidates) {
+          for (final raw in candidates) {
+            final s = (raw ?? '').toString().trim();
+            if (!isPlaceholderUserName(s)) return s;
+          }
+          return 'Gamer';
+        }
+        final resolvedSenderName = pickRealSenderName([
+          senderName,
+          currentGamer?.displayName,
+          currentGamer?.username,
+          authMeta?['display_name'],
+          authMeta?['full_name'],
+          authMeta?['name'],
+          authMeta?['username'],
+        ]);
         final resolvedSenderAvatar = (senderAvatar != null &&
                 senderAvatar.trim().isNotEmpty)
             ? senderAvatar.trim()
             : currentGamer?.photoUrl;
+        final recipientAliases = <String>{
+          receiverId.trim(),
+          receiverUuid.trim(),
+        }.where((e) => e.isNotEmpty).toList();
         final decodedPreview = ChatMessage.decodeEmbeddedMetadata(
           displayOrFallbackText,
         );
@@ -2584,6 +2749,7 @@ class DirectMessageService {
               messageId: insertedRow?['id']?.toString(),
               groupMessageId: groupMessageId,
               isSystemMessage: isSystemMessage,
+              recipientAliases: recipientAliases,
             ),
           );
         } else {
@@ -2595,6 +2761,7 @@ class DirectMessageService {
               senderAvatar: resolvedSenderAvatar,
               messagePreview: pushPreview,
               messageId: insertedRow?['id']?.toString(),
+              recipientAliases: recipientAliases,
             ),
           );
         }
@@ -2871,8 +3038,22 @@ class DirectMessageService {
       return;
     }
 
+    // Load per-user soft-deletion state so hidden messages / cleared chats stay hidden for this user only
+    await _ensurePerUserDeletionStateLoaded(userId1);
+    final mySyncAliases = <String>{
+      userId1.trim().toLowerCase(),
+      SupabaseService.toUuid(userId1).toLowerCase(),
+      ..._knownUuidsSync(userId1).map((e) => e.toLowerCase()),
+    };
+
     // 1. Immediately emit cached messages if available so the UI renders history on Frame 0
-    final initialCached = getCachedMessages(userId1: userId1, userId2: userId2);
+    final initialCached = getCachedMessages(userId1: userId1, userId2: userId2)
+        .where((m) => !_isMessageHiddenForCurrentUser(
+              messageId: m.id,
+              createdAtUtc: m.createdAt.toUtc(),
+              partnerId: userId2,
+            ))
+        .toList();
     if (initialCached.isNotEmpty) {
       yield initialCached;
     }
@@ -2940,6 +3121,14 @@ class DirectMessageService {
         void ingestRow(Map<String, dynamic> rawMap) {
           final msg = ChatMessage.fromMap(rawMap);
           if (msg.isGroupMessage) return;
+          if (_isRawRowHiddenForCurrentUser(
+            rawMap,
+            myAliases: {...mySyncAliases, ...uuids1},
+            partnerId: userId2,
+            partnerExtraIds: uuids2,
+          )) {
+            return;
+          }
           if (msg.id.isNotEmpty) {
             final key = msg.id.toLowerCase();
             final existing = combinedById[key];
@@ -3170,6 +3359,24 @@ class DirectMessageService {
             table: 'messages',
             callback: handleRealtimePayload,
           )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'user_conversation_state',
+            callback: (payload) {
+              final recUserId = (payload.newRecord['user_id'] ??
+                      payload.oldRecord['user_id'] ??
+                      '')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+              final myAuth = (_client.auth.currentUser?.id ?? '').trim().toLowerCase();
+              if (recUserId.isEmpty || myAuth.isEmpty || recUserId == myAuth) {
+                unawaited(_ensurePerUserDeletionStateLoaded(userId1, true)
+                    .then((_) => fetchAndEmit()));
+              }
+            },
+          )
           .subscribe();
     } catch (e) {
       debugPrint('[DMS] Realtime subscription fallback to polling: $e');
@@ -3297,14 +3504,13 @@ class DirectMessageService {
         });
 
       await _ensureDmReadStateLoaded();
+      await _ensurePerUserDeletionStateLoaded(userId);
       await DmGroupChatService().ensureGroupReadStateLoaded();
 
       if (rows.isEmpty) {
         final grpUnread = DmGroupChatService()
             .getTotalUnreadGroupMessagesCountSync(userId, myAliases);
-        if (unreadCountNotifier.value != grpUnread) {
-          unreadCountNotifier.value = grpUnread;
-        }
+        syncUnreadCounts(directUnread: 0, groupUnread: grpUnread);
         return [];
       }
 
@@ -3327,6 +3533,13 @@ class DirectMessageService {
         final otherId = isSenderMe ? receiver : sender;
         if (otherId.isEmpty) continue;
         if (myAliases.any((a) => a.toLowerCase() == otherId.toLowerCase())) {
+          continue;
+        }
+        if (_isRawRowHiddenForCurrentUser(
+          row,
+          myAliases: myAliases,
+          partnerId: otherId,
+        )) {
           continue;
         }
         grouped
@@ -3454,9 +3667,11 @@ class DirectMessageService {
 
             final rowUsername =
                 (row['username'] ?? row['tag'] ?? '').toString().trim();
-            if (username.isEmpty &&
-                rowUsername.isNotEmpty &&
-                rowUsername.toLowerCase() != 'null') {
+            if (rowUsername.isNotEmpty &&
+                rowUsername.toLowerCase() != 'null' &&
+                (username.isEmpty ||
+                    (isPlaceholderUserName(username) &&
+                        !isPlaceholderUserName(rowUsername)))) {
               username = rowUsername;
             }
 
@@ -3468,15 +3683,28 @@ class DirectMessageService {
               row['name'],
               row['in_game_name'],
               row['inGameName'],
+              rowUsername,
             ];
             for (final candidate in candidateNames) {
               final s = (candidate ?? '').toString().trim();
-              if (s.isNotEmpty && s.toLowerCase() != 'null' && name == 'Gamer') {
+              if (s.isEmpty || s.toLowerCase() == 'null') continue;
+              final currentIsGeneric =
+                  name == 'Gamer' || isPlaceholderUserName(name);
+              if (currentIsGeneric && !isPlaceholderUserName(s)) {
                 name = s;
                 break;
               }
+              if (name == 'Gamer') {
+                name = s;
+              }
             }
-            if (name == 'Gamer' && username.isNotEmpty) name = username;
+            if ((name == 'Gamer' || isPlaceholderUserName(name)) &&
+                username.isNotEmpty &&
+                !isPlaceholderUserName(username)) {
+              name = username;
+            } else if (name == 'Gamer' && username.isNotEmpty) {
+              name = username;
+            }
 
             final rowPhoto = extractAvatarFromMap(row);
             if (photo.isEmpty && rowPhoto.isNotEmpty) photo = rowPhoto;
@@ -3535,9 +3763,13 @@ class DirectMessageService {
                   latestActivityUtc: latestPartnerMsgUtc)) {
                 isOnline = true;
               }
-              final candidateSeen =
-                  parseToUtc(row['last_seen'] ?? row['lastSeen']) ??
-                      parseToUtc(row['updated_at'] ?? row['updatedAt']);
+              final candidateSeen = parseToUtc(
+                    row['last_seen'] ??
+                        row['lastSeen'] ??
+                        row['last_active'] ??
+                        row['lastActive'],
+                  ) ??
+                  parseToUtc(row['updated_at'] ?? row['updatedAt']);
               if (candidateSeen != null &&
                   (lastSeenUtc == null || candidateSeen.isAfter(lastSeenUtc!))) {
                 lastSeenUtc = candidateSeen;
@@ -3593,7 +3825,11 @@ class DirectMessageService {
               if (!isOnline && isTimestampRecentlyActive(latestPartnerMsgUtc)) {
                 isOnline = true;
               }
-              lastSeenUtc ??= latestPartnerMsgUtc;
+              if (latestPartnerMsgUtc != null &&
+                  (lastSeenUtc == null ||
+                      latestPartnerMsgUtc.isAfter(lastSeenUtc!))) {
+                lastSeenUtc = latestPartnerMsgUtc;
+              }
             } else {
               isOnline = false;
               lastSeenUtc = null;
@@ -3728,10 +3964,10 @@ class DirectMessageService {
       );
       final totalGroupUnread = DmGroupChatService()
           .getTotalUnreadGroupMessagesCountSync(userId, myAliases);
-      final totalCombinedUnread = totalDirectUnreadFromList + totalGroupUnread;
-      if (unreadCountNotifier.value != totalCombinedUnread) {
-        unreadCountNotifier.value = totalCombinedUnread;
-      }
+      syncUnreadCounts(
+        directUnread: totalDirectUnreadFromList,
+        groupUnread: totalGroupUnread,
+      );
       return conversations;
     } catch (e) {
       debugPrint('[DMS] getConversations error: $e');
@@ -3752,12 +3988,11 @@ class DirectMessageService {
         ? userId.trim()
         : (gamerUid.isNotEmpty ? gamerUid : authUid);
     if (effectiveUid.isEmpty) {
-      if (unreadCountNotifier.value != 0) unreadCountNotifier.value = 0;
+      syncUnreadCounts(directUnread: 0, groupUnread: 0);
       return 0;
     }
     _lastUnreadFetchUtc = nowUtc;
     final count = await getTotalUnreadCount(effectiveUid);
-    if (unreadCountNotifier.value != count) unreadCountNotifier.value = count;
     return count;
   }
 
@@ -3766,6 +4001,7 @@ class DirectMessageService {
     required String otherUserId,
   }) async {
     if (currentUserId.isEmpty || otherUserId.isEmpty) return;
+    markPartnerReadOptimistically(otherUserId);
     try {
       await _ensureDmReadStateLoaded();
       unawaited(updateUserPresence(userId: currentUserId));
@@ -3862,6 +4098,7 @@ class DirectMessageService {
     if (userId.isEmpty) return 0;
     try {
       await _ensureDmReadStateLoaded();
+      await _ensurePerUserDeletionStateLoaded(userId);
       await DmGroupChatService().ensureGroupReadStateLoaded();
 
       final myAliases = await getUserAliases(userId);
@@ -3944,6 +4181,8 @@ class DirectMessageService {
           }
         }
       }
+
+      await _ensurePerUserDeletionStateLoaded(userId);
 
       final allRows = <Map<String, dynamic>>[
         ...combinedRowsById.values,
@@ -4035,6 +4274,14 @@ class DirectMessageService {
         final partnerLower = sender.toLowerCase();
         final partnerUuidLower =
             SupabaseService.toUuid(partnerLower).toLowerCase();
+        if (_isRawRowHiddenForCurrentUser(
+          row,
+          myAliases: myAliases,
+          partnerId: sender,
+          partnerExtraIds: {partnerLower, partnerUuidLower},
+        )) {
+          continue;
+        }
         final latestMySent = latestMySentUtcByPartner[partnerLower] ??
             latestMySentUtcByPartner[partnerUuidLower];
 
@@ -4059,14 +4306,17 @@ class DirectMessageService {
         myAliases: myAliases,
       );
 
+      final totalDirectUnread =
+          unreadDirectIds.length + unkeyedDirectUnreadCount;
       final totalGroupUnread = unreadGroupKeysByGroup.values.fold<int>(
         0,
         (sum, keys) => sum + keys.length,
       );
-      final count =
-          unreadDirectIds.length + unkeyedDirectUnreadCount + totalGroupUnread;
-      if (unreadCountNotifier.value != count) unreadCountNotifier.value = count;
-      return count;
+      syncUnreadCounts(
+        directUnread: totalDirectUnread,
+        groupUnread: totalGroupUnread,
+      );
+      return totalDirectUnread + totalGroupUnread;
     } catch (e) {
       debugPrint('[DMS] getTotalUnreadCount error: $e');
       return unreadCountNotifier.value;
@@ -4087,9 +4337,539 @@ class DirectMessageService {
     }
   }
 
-  Future<void> deleteMessage(String messageId) async {
-    if (messageId.isEmpty) return;
+  String _resolveDeletionScopeUserKey([String? userId]) {
+    final authUid = (_client.auth.currentUser?.id ?? '').trim();
+    if (authUid.isNotEmpty) {
+      return authUid.toLowerCase();
+    }
+    final gamerUid = (GamerAuthService().currentGamer?.uid ?? '').trim();
+    final raw = (userId != null && userId.trim().isNotEmpty)
+        ? userId.trim()
+        : gamerUid;
+    return raw.trim().toLowerCase();
+  }
+
+  Future<void> _ensurePerUserDeletionStateLoaded(
+    [String? userId, bool forceCloudSync = false]
+  ) async {
+    final scopeKey = _resolveDeletionScopeUserKey(userId);
+    if (scopeKey.isEmpty) return;
+
+    final bool userChanged = _loadedDeletionStateUserKey != scopeKey;
+    if (userChanged) {
+      _loadedDeletionStateUserKey = scopeKey;
+      _lastCloudDeletionSyncUtc = null;
+      _hiddenDirectMessageIds.clear();
+      _clearedConversationCutoffUtc.clear();
+      _genericClearedCutoffUtc.clear();
+      _genericHiddenMessageIds.clear();
+
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final rawIds = prefs.getStringList('$_dmHiddenMessagesKeyPrefix$scopeKey');
+        if (rawIds != null) {
+          for (final id in rawIds) {
+            final clean = id.trim().toLowerCase();
+            if (clean.isNotEmpty) _hiddenDirectMessageIds.add(clean);
+          }
+        }
+        final rawCleared =
+            prefs.getString('$_dmClearedConversationsKeyPrefix$scopeKey');
+        if (rawCleared != null && rawCleared.isNotEmpty) {
+          final decoded = jsonDecode(rawCleared);
+          if (decoded is Map) {
+            decoded.forEach((k, v) {
+              final key = k.toString().trim().toLowerCase();
+              final parsed = parseToUtc(v);
+              if (key.isNotEmpty && parsed != null) {
+                if (key.startsWith('chat:') ||
+                    key.startsWith('match:') ||
+                    key.startsWith('group:')) {
+                  _genericClearedCutoffUtc[key] = parsed;
+                } else {
+                  _clearedConversationCutoffUtc[key] = parsed;
+                }
+              }
+            });
+          }
+        }
+        final rawGenericHidden =
+            prefs.getString('dm_generic_hidden_msgs_v1_$scopeKey');
+        if (rawGenericHidden != null && rawGenericHidden.isNotEmpty) {
+          final decoded = jsonDecode(rawGenericHidden);
+          if (decoded is Map) {
+            decoded.forEach((k, v) {
+              final key = k.toString().trim().toLowerCase();
+              if (key.isNotEmpty && v is List) {
+                _genericHiddenMessageIds[key] = v
+                    .map((e) => e.toString().trim().toLowerCase())
+                    .where((e) => e.isNotEmpty)
+                    .toSet();
+              }
+            });
+          }
+        }
+      } catch (_) {}
+
+      // Also merge any per-user deletion state stored in this user's own Supabase Auth metadata
+      try {
+        final meta = _client.auth.currentUser?.userMetadata;
+        final cloudState = meta?['dm_deleted_state'];
+        if (cloudState is Map) {
+          final cloudHidden = cloudState['hidden_msg_ids'];
+          if (cloudHidden is List) {
+            for (final item in cloudHidden) {
+              final clean = item.toString().trim().toLowerCase();
+              if (clean.isNotEmpty) _hiddenDirectMessageIds.add(clean);
+            }
+          }
+          final cloudCleared = cloudState['cleared_conv_utc'];
+          if (cloudCleared is Map) {
+            cloudCleared.forEach((k, v) {
+              final key = k.toString().trim().toLowerCase();
+              final parsed = parseToUtc(v);
+              if (key.isNotEmpty && parsed != null) {
+                if (key.startsWith('chat:') ||
+                    key.startsWith('match:') ||
+                    key.startsWith('group:')) {
+                  final existing = _genericClearedCutoffUtc[key];
+                  if (existing == null || parsed.isAfter(existing)) {
+                    _genericClearedCutoffUtc[key] = parsed;
+                  }
+                } else {
+                  final existing = _clearedConversationCutoffUtc[key];
+                  if (existing == null || parsed.isAfter(existing)) {
+                    _clearedConversationCutoffUtc[key] = parsed;
+                  }
+                }
+              }
+            });
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Sync authoritative per-user rows from public.user_conversation_state (strictly filtered by auth.uid())
+    final authUid = (_client.auth.currentUser?.id ?? '').trim();
+    final bool shouldSyncCloud = authUid.isNotEmpty &&
+        (userChanged ||
+            forceCloudSync ||
+            _lastCloudDeletionSyncUtc == null ||
+            DateTime.now()
+                    .toUtc()
+                    .difference(_lastCloudDeletionSyncUtc!)
+                    .inSeconds >=
+                30);
+
+    if (shouldSyncCloud) {
+      _lastCloudDeletionSyncUtc = DateTime.now().toUtc();
+      try {
+        final rows = await _client
+            .from('user_conversation_state')
+            .select('conversation_key, partner_id, cleared_before, hidden_message_ids')
+            .eq('user_id', authUid)
+            .timeout(const Duration(seconds: 4));
+
+        if (rows is List) {
+          for (final raw in rows) {
+            if (raw is! Map) continue;
+            final convKey =
+                (raw['conversation_key'] ?? '').toString().trim().toLowerCase();
+            final partnerId =
+                (raw['partner_id'] ?? '').toString().trim().toLowerCase();
+            final clearedBefore = parseToUtc(raw['cleared_before']);
+
+            if (convKey.startsWith('dm:')) {
+              final keyPart = convKey.substring(3).trim();
+              if (clearedBefore != null && clearedBefore.millisecondsSinceEpoch > 0) {
+                for (final alias in <String>{
+                  if (keyPart.isNotEmpty) keyPart,
+                  if (partnerId.isNotEmpty) partnerId,
+                }) {
+                  final existing = _clearedConversationCutoffUtc[alias];
+                  if (existing == null || clearedBefore.isAfter(existing)) {
+                    _clearedConversationCutoffUtc[alias] = clearedBefore;
+                  }
+                }
+              }
+              final hidden = raw['hidden_message_ids'];
+              if (hidden is List) {
+                for (final h in hidden) {
+                  final clean = h.toString().trim().toLowerCase();
+                  if (clean.isNotEmpty) _hiddenDirectMessageIds.add(clean);
+                }
+              }
+            } else if (convKey.isNotEmpty) {
+              if (clearedBefore != null && clearedBefore.millisecondsSinceEpoch > 0) {
+                final existing = _genericClearedCutoffUtc[convKey];
+                if (existing == null || clearedBefore.isAfter(existing)) {
+                  _genericClearedCutoffUtc[convKey] = clearedBefore;
+                }
+              }
+              final hidden = raw['hidden_message_ids'];
+              if (hidden is List) {
+                final set = _genericHiddenMessageIds.putIfAbsent(
+                    convKey, () => <String>{});
+                for (final h in hidden) {
+                  final clean = h.toString().trim().toLowerCase();
+                  if (clean.isNotEmpty) set.add(clean);
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // Gracefully ignore if user_conversation_state migration is not yet applied
+      }
+    }
+  }
+
+  Future<void> _persistPerUserDeletionState([String? userId]) async {
+    final scopeKey = _resolveDeletionScopeUserKey(userId);
+    if (scopeKey.isEmpty) return;
+
+    // Keep storage compact while retaining recent hidden message IDs
+    final cappedHidden = _hiddenDirectMessageIds.length > 500
+        ? _hiddenDirectMessageIds
+            .skip(_hiddenDirectMessageIds.length - 500)
+            .toList()
+        : _hiddenDirectMessageIds.toList();
+    final clearedMap = <String, String>{};
+    _clearedConversationCutoffUtc.forEach((k, v) {
+      clearedMap[k] = v.toUtc().toIso8601String();
+    });
+    _genericClearedCutoffUtc.forEach((k, v) {
+      clearedMap[k] = v.toUtc().toIso8601String();
+    });
+
+    final genericHiddenJson = <String, List<String>>{};
+    _genericHiddenMessageIds.forEach((k, v) {
+      genericHiddenJson[k] = v.toList();
+    });
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        '$_dmHiddenMessagesKeyPrefix$scopeKey',
+        cappedHidden,
+      );
+      await prefs.setString(
+        '$_dmClearedConversationsKeyPrefix$scopeKey',
+        jsonEncode(clearedMap),
+      );
+      await prefs.setString(
+        'dm_generic_hidden_msgs_v1_$scopeKey',
+        jsonEncode(genericHiddenJson),
+      );
+    } catch (_) {}
+
+    // Persist in current user's own Supabase Auth userMetadata (strictly per-user; never affects the other participant)
+    if (_client.auth.currentUser != null) {
+      unawaited(() async {
+        try {
+          await _client.auth.updateUser(
+            UserAttributes(
+              data: {
+                'dm_deleted_state': {
+                  'hidden_msg_ids': cappedHidden.take(250).toList(),
+                  'cleared_conv_utc': clearedMap,
+                },
+              },
+            ),
+          );
+        } catch (e) {
+          debugPrint('[DMS] sync dm_deleted_state metadata note: $e');
+        }
+      }());
+    }
+  }
+
+  Future<void> ensurePerUserDeletionStateLoaded([
+    String? userId,
+    bool forceCloudSync = false,
+  ]) =>
+      _ensurePerUserDeletionStateLoaded(userId, forceCloudSync);
+
+  DateTime? getCachedGenericClearedBefore(String conversationKey) {
+    final key = conversationKey.trim().toLowerCase();
+    if (key.isEmpty) return null;
+    if (key.startsWith('dm:')) {
+      return _clearedConversationCutoffUtc[key.substring(3)];
+    }
+    return _genericClearedCutoffUtc[key];
+  }
+
+  bool isGenericMessageHiddenSync(String conversationKey, String messageId) {
+    final key = conversationKey.trim().toLowerCase();
+    final msgKey = messageId.trim().toLowerCase();
+    if (msgKey.isEmpty) return false;
+    if (_hiddenDirectMessageIds.contains(msgKey)) return true;
+    if (key.isNotEmpty &&
+        (_genericHiddenMessageIds[key]?.contains(msgKey) ?? false)) {
+      return true;
+    }
+    return false;
+  }
+
+  bool isRowDeletedForCurrentUser(
+    Map<String, dynamic> row, {
+    Set<String>? myAliases,
+  }) {
+    final lowerAliases = <String>{
+      ...?myAliases?.map((a) => a.trim().toLowerCase()),
+    };
+    final authUid = (_client.auth.currentUser?.id ?? '').trim().toLowerCase();
+    if (authUid.isNotEmpty) lowerAliases.add(authUid);
+    final gamerUid = (GamerAuthService().currentGamer?.uid ?? '').trim().toLowerCase();
+    if (gamerUid.isNotEmpty) lowerAliases.add(gamerUid);
+
+    final deletedFor = row['deleted_for'];
+    if (deletedFor is List) {
+      for (final entry in deletedFor) {
+        final clean = entry.toString().trim().toLowerCase();
+        if (clean.isNotEmpty && lowerAliases.contains(clean)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool isGenericMessageFilteredOutSync({
+    required String conversationKey,
+    String? messageId,
+    String? secondaryMessageId,
+    required DateTime createdAtUtc,
+    Map<String, dynamic>? rawRow,
+    Set<String>? myAliases,
+  }) {
+    final key = conversationKey.trim().toLowerCase();
+    if (messageId != null &&
+        messageId.trim().isNotEmpty &&
+        isGenericMessageHiddenSync(key, messageId)) {
+      return true;
+    }
+    if (secondaryMessageId != null &&
+        secondaryMessageId.trim().isNotEmpty &&
+        isGenericMessageHiddenSync(key, secondaryMessageId)) {
+      return true;
+    }
+    if (rawRow != null &&
+        isRowDeletedForCurrentUser(rawRow, myAliases: myAliases)) {
+      return true;
+    }
+    final cutoff = getCachedGenericClearedBefore(key);
+    if (cutoff != null && !createdAtUtc.toUtc().isAfter(cutoff)) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<DateTime?> getConversationClearedBefore(
+    String conversationKey, {
+    String? userId,
+  }) async {
+    final key = conversationKey.trim().toLowerCase();
+    if (key.isEmpty) return null;
+    await _ensurePerUserDeletionStateLoaded(userId);
+    if (key.startsWith('dm:')) {
+      return _clearedConversationCutoffUtc[key.substring(3)];
+    }
+    return _genericClearedCutoffUtc[key];
+  }
+
+  Future<Set<String>> getHiddenMessageIdsForConversation(
+    String conversationKey, {
+    String? userId,
+  }) async {
+    final key = conversationKey.trim().toLowerCase();
+    if (key.isEmpty) return <String>{};
+    await _ensurePerUserDeletionStateLoaded(userId);
+    if (key.startsWith('dm:')) {
+      return Set<String>.from(_hiddenDirectMessageIds);
+    }
+    return Set<String>.from(_genericHiddenMessageIds[key] ?? const <String>{});
+  }
+
+  /// Clears/hides a non-DM conversation (legacy `chats`, `match_messages`, `match_chat`)
+  /// strictly for the current user's account without ever hard-deleting shared DB rows.
+  Future<void> clearGenericConversationForMe({
+    required String conversationKey,
+    String? partnerId,
+    String? userId,
+    DateTime? beforeUtc,
+  }) async {
+    final key = conversationKey.trim().toLowerCase();
+    if (key.isEmpty) return;
+    await _ensurePerUserDeletionStateLoaded(userId);
+    final cutoff = (beforeUtc ?? DateTime.now().toUtc())
+        .toUtc()
+        .add(const Duration(seconds: 2));
+    _genericClearedCutoffUtc[key] = cutoff;
+    await _persistPerUserDeletionState(userId);
+
+    final authUid = (_client.auth.currentUser?.id ?? '').trim();
+    if (authUid.isNotEmpty) {
+      unawaited(() async {
+        try {
+          await _client.rpc(
+            'clear_conversation_for_me',
+            params: {
+              'p_conversation_key': key,
+              'p_partner_id': partnerId?.trim().toLowerCase(),
+              'p_before': cutoff.toIso8601String(),
+            },
+          );
+        } catch (_) {
+          try {
+            await _client.from('user_conversation_state').upsert(
+              {
+                'user_id': authUid,
+                'conversation_key': key,
+                if (partnerId != null && partnerId.trim().isNotEmpty)
+                  'partner_id': partnerId.trim().toLowerCase(),
+                'cleared_before': cutoff.toIso8601String(),
+                'updated_at': DateTime.now().toUtc().toIso8601String(),
+              },
+              onConflict: 'user_id,conversation_key',
+            );
+          } catch (_) {}
+        }
+      }());
+    }
+  }
+
+  /// Hides a single message in a match/legacy chat strictly for the current user's account
+  /// without ever hard-deleting the shared row for other participants.
+  Future<void> hideGenericMessageForMe({
+    required String conversationKey,
+    required String messageId,
+    String? userId,
+  }) async {
+    final key = conversationKey.trim().toLowerCase();
+    final msgKey = messageId.trim().toLowerCase();
+    if (key.isEmpty || msgKey.isEmpty) return;
+    await _ensurePerUserDeletionStateLoaded(userId);
+    _genericHiddenMessageIds.putIfAbsent(key, () => <String>{}).add(msgKey);
+    await _persistPerUserDeletionState(userId);
+
+    final authUid = (_client.auth.currentUser?.id ?? '').trim();
+    if (authUid.isNotEmpty) {
+      unawaited(() async {
+        try {
+          await _client.rpc(
+            'hide_message_for_me',
+            params: {
+              'p_conversation_key': key,
+              'p_message_id': msgKey,
+            },
+          );
+        } catch (_) {}
+      }());
+    }
+  }
+
+  DateTime? _getClearedCutoffForPartner(
+    String partnerId, {
+    Set<String>? partnerExtraIds,
+  }) {
+    final keys = <String>{
+      if (partnerId.trim().isNotEmpty) partnerId.trim().toLowerCase(),
+      if (partnerId.trim().isNotEmpty)
+        SupabaseService.toUuid(partnerId.trim()).toLowerCase(),
+      ...?partnerExtraIds?.map((e) => e.trim().toLowerCase()),
+    };
+    DateTime? latest;
+    for (final k in keys) {
+      if (k.isEmpty) continue;
+      final dt = _clearedConversationCutoffUtc[k];
+      if (dt != null && (latest == null || dt.isAfter(latest))) {
+        latest = dt;
+      }
+    }
+    return latest;
+  }
+
+  bool _isMessageHiddenForCurrentUser({
+    required String messageId,
+    required DateTime createdAtUtc,
+    required String partnerId,
+    Set<String>? partnerExtraIds,
+  }) {
     final lowerId = messageId.trim().toLowerCase();
+    if (lowerId.isNotEmpty && _hiddenDirectMessageIds.contains(lowerId)) {
+      return true;
+    }
+    final cutoff = _getClearedCutoffForPartner(
+      partnerId,
+      partnerExtraIds: partnerExtraIds,
+    );
+    if (cutoff != null && !createdAtUtc.toUtc().isAfter(cutoff)) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _isRawRowHiddenForCurrentUser(
+    Map<String, dynamic> row, {
+    required Set<String> myAliases,
+    required String partnerId,
+    Set<String>? partnerExtraIds,
+  }) {
+    final lowerAliases = myAliases.map((a) => a.trim().toLowerCase()).toSet();
+    final authUid = (_client.auth.currentUser?.id ?? '').trim().toLowerCase();
+    if (authUid.isNotEmpty) lowerAliases.add(authUid);
+
+    final rowId = (row['id'] ?? '').toString().trim().toLowerCase();
+    if (rowId.isNotEmpty && _hiddenDirectMessageIds.contains(rowId)) {
+      return true;
+    }
+
+    // Check DB-level per-user soft-deletion columns if present on direct_messages
+    final deletedFor = row['deleted_for'];
+    if (deletedFor is List) {
+      for (final entry in deletedFor) {
+        final clean = entry.toString().trim().toLowerCase();
+        if (clean.isNotEmpty && lowerAliases.contains(clean)) {
+          return true;
+        }
+      }
+    }
+
+    final sender = (row['sender_id'] ?? '').toString().trim().toLowerCase();
+    final receiver = (row['receiver_id'] ?? '').toString().trim().toLowerCase();
+    if (row['deleted_by_sender'] == true && lowerAliases.contains(sender)) {
+      return true;
+    }
+    if (row['deleted_by_receiver'] == true && lowerAliases.contains(receiver)) {
+      return true;
+    }
+
+    final createdAtUtc =
+        parseToUtc(row['created_at']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final cutoff = _getClearedCutoffForPartner(
+      partnerId,
+      partnerExtraIds: partnerExtraIds,
+    );
+    if (cutoff != null && !createdAtUtc.isAfter(cutoff)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Soft-deletes a single direct message ONLY for the current user's view/account.
+  /// Never hard-deletes rows from direct_messages so the other participant keeps their chat intact.
+  Future<void> deleteMessage(
+    String messageId, {
+    String? userId,
+    String? partnerId,
+  }) async {
+    if (messageId.trim().isEmpty) return;
+    await _ensurePerUserDeletionStateLoaded(userId);
+    final cleanMsgId = messageId.trim();
+    final lowerId = cleanMsgId.toLowerCase();
+    _hiddenDirectMessageIds.add(lowerId);
+
     for (final key in _conversationMessagesCache.keys.toList()) {
       final list = _conversationMessagesCache[key];
       if (list != null && list.any((m) => m.id.toLowerCase() == lowerId)) {
@@ -4098,12 +4878,142 @@ class DirectMessageService {
         );
       }
     }
-    for (final tableName in ['direct_messages', 'messages']) {
+
+    await _persistPerUserDeletionState(userId);
+
+    // Sync per-user deletion to Supabase via RPCs (never deletes rows for the other participant)
+    unawaited(() async {
+      if (_uuidRegex.hasMatch(cleanMsgId)) {
+        try {
+          await _client.rpc(
+            'mark_dm_deleted_for_me',
+            params: {'p_message_id': cleanMsgId},
+          );
+        } catch (e) {
+          debugPrint('[DMS] mark_dm_deleted_for_me note: $e');
+        }
+      }
+      final cleanPartner = (partnerId ?? '').trim().toLowerCase();
+      final convKey = cleanPartner.isNotEmpty ? 'dm:$cleanPartner' : 'dm:__single__';
       try {
-        await _client.from(tableName).delete().eq('id', messageId);
+        await _client.rpc(
+          'hide_message_for_me',
+          params: {
+            'p_conversation_key': convKey,
+            'p_message_id': lowerId,
+          },
+        );
       } catch (e) {
-        debugPrint('[DMS] deleteMessage ($tableName) note: $e');
+        debugPrint('[DMS] hide_message_for_me note: $e');
+      }
+    }());
+
+    requestConversationsRefresh();
+  }
+
+  /// Soft-deletes/clears a direct conversation ONLY for the current user's view/account.
+  /// All existing messages up to now are hidden for this user; future new messages appear normally.
+  /// The other participant's chat and messages are completely untouched.
+  Future<void> deleteConversationForMe({
+    required String myUserId,
+    required String otherUserId,
+  }) async {
+    if (myUserId.trim().isEmpty || otherUserId.trim().isEmpty) return;
+    await _ensurePerUserDeletionStateLoaded(myUserId);
+
+    final otherAliases = <String>{
+      otherUserId.trim().toLowerCase(),
+      SupabaseService.toUuid(otherUserId.trim()).toLowerCase(),
+    };
+    try {
+      final resolved = await resolveToTableId(otherUserId);
+      if (resolved.isNotEmpty) otherAliases.add(resolved.toLowerCase());
+      final fetchedAliases = await getUserAliases(otherUserId);
+      for (final a in fetchedAliases) {
+        if (a.trim().isNotEmpty) otherAliases.add(a.trim().toLowerCase());
+      }
+    } catch (_) {}
+
+    DateTime cutoffUtc = DateTime.now().toUtc().add(const Duration(seconds: 2));
+    final cachedMsgs = getCachedMessages(
+      userId1: myUserId,
+      userId2: otherUserId,
+    );
+    for (final m in cachedMsgs) {
+      if (m.id.trim().isNotEmpty) {
+        _hiddenDirectMessageIds.add(m.id.trim().toLowerCase());
+      }
+      final mUtc = m.createdAt.toUtc();
+      if (mUtc.isAfter(cutoffUtc)) {
+        cutoffUtc = mUtc.add(const Duration(seconds: 1));
       }
     }
+
+    for (final alias in otherAliases) {
+      if (alias.isNotEmpty) {
+        _clearedConversationCutoffUtc[alias] = cutoffUtc;
+      }
+    }
+
+    // Clear in-memory message cache for this user/partner pair
+    final myKnown = _knownUuidsSync(myUserId)
+      ..add(myUserId.trim().toLowerCase());
+    for (final mKey in myKnown) {
+      for (final oKey in otherAliases) {
+        final pairKey = _pairCacheKey(mKey, oKey);
+        if (pairKey.isNotEmpty) {
+          _conversationMessagesCache.remove(pairKey);
+        }
+      }
+    }
+
+    // Mark as read locally so unread badge clears immediately for this user
+    markPartnerReadOptimistically(otherUserId);
+    await _persistPerUserDeletionState(myUserId);
+
+    // Persist per-user state in Supabase (user_conversation_state + direct_messages.deleted_for).
+    // NEVER deletes rows from direct_messages so the other participant keeps their chat intact.
+    final authUid = (_client.auth.currentUser?.id ?? '').trim();
+    final targetOtherUuid = otherAliases.firstWhere(
+      (a) => _uuidRegex.hasMatch(a),
+      orElse: () => '',
+    );
+    if (authUid.isNotEmpty) {
+      unawaited(() async {
+        bool rpcOk = false;
+        if (targetOtherUuid.isNotEmpty) {
+          try {
+            await _client.rpc(
+              'clear_dm_conversation_for_me',
+              params: {
+                'p_other_user_id': targetOtherUuid,
+                'p_before': cutoffUtc.toIso8601String(),
+              },
+            );
+            rpcOk = true;
+          } catch (_) {}
+        }
+        // Direct per-user upsert fallback on public.user_conversation_state (strictly scoped to auth.uid())
+        if (!rpcOk) {
+          for (final alias in otherAliases) {
+            if (alias.isEmpty) continue;
+            try {
+              await _client.from('user_conversation_state').upsert(
+                {
+                  'user_id': authUid,
+                  'conversation_key': 'dm:$alias',
+                  'partner_id': alias,
+                  'cleared_before': cutoffUtc.toIso8601String(),
+                  'updated_at': DateTime.now().toUtc().toIso8601String(),
+                },
+                onConflict: 'user_id,conversation_key',
+              );
+            } catch (_) {}
+          }
+        }
+      }());
+    }
+
+    requestConversationsRefresh();
   }
 }

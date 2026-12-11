@@ -216,7 +216,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         userId2: _effectiveOtherId,
       );
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
-      NotificationService().setActiveChat(partnerId: _effectiveOtherId);
+      NotificationService().setActiveChat(
+        partnerId: _effectiveOtherId,
+        partnerAliases: [widget.otherUserId, _effectiveOtherId],
+      );
       _initIds();
       _loadDmLockState();
       _fetchOtherUserStatus();
@@ -346,7 +349,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       if (_isGroupChat && _activeGroupChat != null) {
         NotificationService().setActiveChat(groupId: _activeGroupChat!.id);
       } else if (_effectiveOtherId.isNotEmpty) {
-        NotificationService().setActiveChat(partnerId: _effectiveOtherId);
+        NotificationService().setActiveChat(
+          partnerId: _effectiveOtherId,
+          partnerAliases: [widget.otherUserId, _effectiveOtherId],
+        );
       }
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
       if (!_isGroupChat) {
@@ -424,6 +430,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         _dmService.fetchUserPresenceStatus(
           targetId,
           latestMessageUtc: _latestPartnerMessageUtc,
+          forceRefresh: true,
         ),
         if (myUid.isNotEmpty)
           _dmService.checkDmAccess(
@@ -664,7 +671,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                   prevMyId.toLowerCase() ||
               _effectiveOtherId.toLowerCase() != prevOtherId.toLowerCase();
           if (idsChanged) {
-            NotificationService().setActiveChat(partnerId: _effectiveOtherId);
+            NotificationService().setActiveChat(
+              partnerId: _effectiveOtherId,
+              partnerAliases: [widget.otherUserId, prevOtherId, _effectiveOtherId],
+            );
             _chatStream = _dmService.getMessagesStream(
               userId1: _effectiveMyId,
               userId2: _effectiveOtherId,
@@ -2312,7 +2322,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             const Icon(Icons.delete_forever_rounded, color: Color(0xFFFF4655)),
             const SizedBox(width: 8),
             Text(
-              'Delete Message?',
+              'Delete Message for You?',
               style: TextStyle(
                 color: ThemeService.textPrimary,
                 fontWeight: FontWeight.bold,
@@ -2322,7 +2332,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           ],
         ),
         content: Text(
-          'Are you sure you want to delete this message?',
+          _isGroupChat
+              ? 'This message will only be removed from your view. Other group members will still see it.'
+              : 'This message will only be removed from your view. The other person will still see it.',
           style: TextStyle(color: ThemeService.textSecondary, fontSize: 13),
         ),
         actions: [
@@ -2337,7 +2349,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete',
+            child: const Text('Delete for Me',
                 style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
@@ -2352,6 +2364,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
       setState(() {
         if (msgId.isNotEmpty) _deletedMessageIds.add(msgId);
+        if ((message.groupMessageId ?? '').isNotEmpty) {
+          _deletedMessageIds.add(message.groupMessageId!);
+        }
         if (opt != null) {
           _deletedMessageIds.add(opt.tempId);
           if (opt.serverId != null && opt.serverId!.isNotEmpty) {
@@ -2365,15 +2380,26 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           ? opt.serverId!
           : (!msgId.startsWith('temp_') ? msgId : '');
 
-      if (serverTargetId.isNotEmpty) {
-        await _dmService.deleteMessage(serverTargetId);
+      if (_isGroupChat && _activeGroupChat != null) {
+        await _groupService.hideGroupMessageForMe(
+          groupId: _activeGroupChat!.id,
+          messageId: serverTargetId.isNotEmpty ? serverTargetId : msgId,
+          secondaryMessageId: message.groupMessageId,
+          currentUserId: _effectiveMyId,
+        );
+      } else if (serverTargetId.isNotEmpty) {
+        await _dmService.deleteMessage(
+          serverTargetId,
+          userId: _effectiveMyId,
+          partnerId: _effectiveOtherId,
+        );
       }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Message deleted'),
-            backgroundColor: Color(0xFFFF4655),
+            content: Text('Message removed for you'),
+            backgroundColor: Color(0xFF2E7D32),
             duration: Duration(seconds: 2),
           ),
         );
@@ -2382,7 +2408,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       debugPrint('[GamerChatScreen] Delete message error: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to delete message: $e')),
+          const SnackBar(
+            content: Text('Could not remove this message right now. Please try again.'),
+          ),
         );
       }
     }
@@ -2709,24 +2737,23 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                   );
                 },
               ),
-            if (isMyMsg)
-              ListTile(
-                leading: const Icon(
-                  Icons.delete_outline_rounded,
-                  color: Color(0xFFFF4655),
-                ),
-                title: const Text(
-                  'Delete Message',
-                  style: TextStyle(
-                    color: Color(0xFFFF4655),
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _deleteMessage(m);
-                },
+            ListTile(
+              leading: const Icon(
+                Icons.delete_outline_rounded,
+                color: Color(0xFFFF4655),
               ),
+              title: const Text(
+                'Delete for Me',
+                style: TextStyle(
+                  color: Color(0xFFFF4655),
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _deleteMessage(m);
+              },
+            ),
           ],
         ),
       ),

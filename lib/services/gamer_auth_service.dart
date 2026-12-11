@@ -15,6 +15,7 @@ import '../models/gamer_user_model.dart';
 import 'supabase_service.dart';
 import 'notification_service.dart';
 import 'coin_wallet_service.dart';
+import 'network_resilience_service.dart';
 
 class GamerAuthService {
   static final GamerAuthService _instance = GamerAuthService._internal();
@@ -159,9 +160,10 @@ class GamerAuthService {
     _authSubscription = _supabase.auth.onAuthStateChange.listen(
       (data) async {
         try {
+          final event = data.event;
           final user = data.session?.user;
-          authUserNotifier.value = user;
           if (user != null) {
+            authUserNotifier.value = user;
             if (currentGamerNotifier.value == null || currentGamerNotifier.value!.uid != user.id) {
               final cached = await _loadCachedGamerProfile(user.id);
               if (cached != null) {
@@ -172,9 +174,20 @@ class GamerAuthService {
               }
             }
             await refreshCurrentGamer();
-          } else {
+          } else if (event == AuthChangeEvent.signedOut) {
+            // Only clear user/profile on explicit sign-out — never on transient
+            // token refresh errors or intermittent connectivity drops.
+            authUserNotifier.value = null;
             currentGamerNotifier.value = null;
             profileLoadErrorNotifier.value = false;
+            isLoadingNotifier.value = false;
+          } else if (authUserNotifier.value == null) {
+            // Initial unauthenticated startup state
+            currentGamerNotifier.value = null;
+            profileLoadErrorNotifier.value = false;
+            isLoadingNotifier.value = false;
+          } else {
+            // Keep existing logged-in session & cached profile intact during slow/offline glitches
             isLoadingNotifier.value = false;
           }
         } catch (e) {
@@ -184,6 +197,9 @@ class GamerAuthService {
       },
       onError: (Object error, StackTrace stackTrace) {
         debugPrint('[GamerAuthService] onAuthStateChange stream error: $error');
+        if (NetworkResilienceService.isTransientNetworkError(error)) {
+          NetworkResilienceService.instance.reportTransientFailure(error);
+        }
         isLoadingNotifier.value = false;
       },
     );
@@ -219,23 +235,29 @@ class GamerAuthService {
 
   Future<(Map<String, dynamic>?, bool)> _fetchProfileRow(String authUserId) async {
     try {
-      final res = await _supabase
-          .from('users')
-          .select()
-          .eq('id', authUserId)
-          .maybeSingle()
-          .timeout(const Duration(seconds: 5));
+      final res = await NetworkResilienceService.instance.runWithRetry(
+        () => _supabase
+            .from('users')
+            .select()
+            .eq('id', authUserId)
+            .maybeSingle(),
+        timeout: const Duration(seconds: 10),
+        maxAttempts: 3,
+      );
       if (res != null) return (res, true);
     } catch (_) {}
 
     if (_hasUsersUidColumn) {
       try {
-        final res = await _supabase
-            .from('users')
-            .select()
-            .eq('uid', authUserId)
-            .maybeSingle()
-            .timeout(const Duration(seconds: 5));
+        final res = await NetworkResilienceService.instance.runWithRetry(
+          () => _supabase
+              .from('users')
+              .select()
+              .eq('uid', authUserId)
+              .maybeSingle(),
+          timeout: const Duration(seconds: 10),
+          maxAttempts: 2,
+        );
         return (res, true);
       } catch (e) {
         final err = e.toString().toLowerCase();

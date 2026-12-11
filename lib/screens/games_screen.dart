@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/game_model.dart';
 import '../widgets/game_card.dart';
 import 'tournaments_screen.dart';
+import '../services/network_resilience_service.dart';
 import '../services/theme_service.dart';
 import '../services/supabase_service.dart';
 
@@ -87,6 +90,7 @@ class _GamesScreenState extends State<GamesScreen> {
     ),
   ];
 
+  static const String _countsCachePrefsKey = 'cached_games_tournament_counts_v1';
   static Map<String, int>? _cachedTournamentCounts;
   static DateTime? _lastTournamentCountsFetch;
 
@@ -101,12 +105,51 @@ class _GamesScreenState extends State<GamesScreen> {
     if (_cachedTournamentCounts != null) {
       _tournamentCounts = Map<String, int>.from(_cachedTournamentCounts!);
       _isLoading = false;
+    } else {
+      _loadCachedCountsFromDisk();
     }
+    NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     _subscribeTournaments();
+  }
+
+  void _onGlobalRetry() {
+    if (mounted) _fetchAvailableTournaments();
+  }
+
+  Future<void> _loadCachedCountsFromDisk() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_countsCachePrefsKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final loaded = <String, int>{};
+          decoded.forEach((k, v) {
+            final n = (v as num?)?.toInt() ?? 0;
+            if (n > 0) loaded[k.toString()] = n;
+          });
+          if (loaded.isNotEmpty && mounted && _tournamentCounts.isEmpty) {
+            _cachedTournamentCounts = Map<String, int>.from(loaded);
+            setState(() {
+              _tournamentCounts = loaded;
+              _isLoading = false;
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveCachedCountsToDisk(Map<String, int> counts) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_countsCachePrefsKey, jsonEncode(counts));
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     _tournamentsSub?.cancel();
     _refreshTimer?.cancel();
     super.dispose();
@@ -125,7 +168,7 @@ class _GamesScreenState extends State<GamesScreen> {
           .from('tournaments')
           .stream(primaryKey: ['id'])
           .listen((data) {
-        _processTournamentData(data);
+        _processTournamentData(data, fromStream: true);
       }, onError: (err) {
         debugPrint('Tournament stream notice: $err');
       });
@@ -136,18 +179,27 @@ class _GamesScreenState extends State<GamesScreen> {
 
   Future<void> _fetchAvailableTournaments() async {
     try {
-      dynamic res;
-      try {
-        res = await SupabaseService.client
-            .from('tournaments')
-            .select('id, status, game_name, game')
-            .limit(100);
-      } catch (_) {
-        res = await SupabaseService.client
-            .from('tournaments')
-            .select()
-            .limit(100);
-      }
+      final dynamic res = await NetworkResilienceService.instance.runWithRetry(
+        () async {
+          try {
+            return await SupabaseService.client
+                .from('tournaments')
+                .select('id, status, game_name, game')
+                .limit(100);
+          } catch (e) {
+            final err = e.toString().toLowerCase();
+            if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+              return await SupabaseService.client
+                  .from('tournaments')
+                  .select()
+                  .limit(100);
+            }
+            rethrow;
+          }
+        },
+        timeout: const Duration(seconds: 10),
+        maxAttempts: 3,
+      );
 
       _lastTournamentCountsFetch = DateTime.now();
       _processTournamentData(res);
@@ -157,7 +209,7 @@ class _GamesScreenState extends State<GamesScreen> {
     }
   }
 
-  void _processTournamentData(dynamic items) {
+  void _processTournamentData(dynamic items, {bool fromStream = false}) {
     final Map<String, int> counts = {};
 
     if (items is List) {
@@ -176,7 +228,13 @@ class _GamesScreenState extends State<GamesScreen> {
       }
     }
 
+    // Do not wipe known tournament badges on a transient empty realtime snapshot
+    if (fromStream && counts.isEmpty && _tournamentCounts.isNotEmpty) {
+      return;
+    }
+
     _cachedTournamentCounts = Map<String, int>.from(counts);
+    unawaited(_saveCachedCountsToDisk(counts));
     if (mounted) {
       setState(() {
         _tournamentCounts = counts;

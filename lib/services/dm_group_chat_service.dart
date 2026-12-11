@@ -621,6 +621,34 @@ class DmGroupChatService {
     }
   }
 
+  static String groupConversationKey(String groupId) =>
+      'group:${groupId.trim().toLowerCase()}';
+
+  bool _isGroupMessageHiddenForCurrentUser(
+    ChatMessage msg, {
+    required String groupId,
+    Map<String, dynamic>? rawRow,
+    Set<String>? myAliases,
+  }) {
+    final cleanGroupId = groupId.trim();
+    if (cleanGroupId.isEmpty) return false;
+    return _dmService.isGenericMessageFilteredOutSync(
+      conversationKey: groupConversationKey(cleanGroupId),
+      messageId: msg.id,
+      secondaryMessageId: msg.groupMessageId,
+      createdAtUtc: msg.createdAt,
+      rawRow: rawRow,
+      myAliases: myAliases,
+    );
+  }
+
+  bool isGroupHiddenAfterClearSync(DmGroupChat g) {
+    final cutoff =
+        _dmService.getCachedGenericClearedBefore(groupConversationKey(g.id));
+    if (cutoff == null) return false;
+    return !g.lastMessageTime.toUtc().isAfter(cutoff);
+  }
+
   /// Synchronously inserts an optimistic message into the in-memory group cache
   /// and active stream at 0ms so the message appears instantaneously before any network I/O.
   ChatMessage addOptimisticGroupMessage({
@@ -1415,6 +1443,7 @@ class DmGroupChatService {
       myAliases.add(effectiveUid);
       myAliases.add(effectiveUid.toLowerCase());
     }
+    await _dmService.ensurePerUserDeletionStateLoaded(effectiveUid, forceRefresh);
 
     if (!forceRefresh &&
         _lastFetchAllGroupsUtc != null &&
@@ -1424,7 +1453,8 @@ class DmGroupChatService {
       final cachedGroups = _groupsCache.values
           .where((g) =>
               _isAllowedCustomGroup(g) &&
-              g.isUserMember(effectiveUid, myAliases))
+              g.isUserMember(effectiveUid, myAliases) &&
+              !isGroupHiddenAfterClearSync(g))
           .toList()
         ..sort((a, b) => b.lastMessageTime.compareTo(a.lastMessageTime));
       if (cachedGroups.isNotEmpty) {
@@ -1533,7 +1563,13 @@ class DmGroupChatService {
           if (gId.isNotEmpty &&
               !gId.startsWith('team_') &&
               !_deletedGroupIds.contains(gId) &&
-              !msg.isSilentGroupSync) {
+              !msg.isSilentGroupSync &&
+              !_isGroupMessageHiddenForCurrentUser(
+                msg,
+                groupId: gId,
+                rawRow: rowMap,
+                myAliases: myAliases,
+              )) {
             final sLower = msg.senderId.trim().toLowerCase();
             final isSentByMe =
                 myAliases.any((a) => a.toLowerCase() == sLower);
@@ -1572,6 +1608,14 @@ class DmGroupChatService {
       final msg = ChatMessage.fromMap(rowMap);
       final gId = (msg.groupId ?? '').trim();
       if (gId.isEmpty) continue;
+      if (_isGroupMessageHiddenForCurrentUser(
+        msg,
+        groupId: gId,
+        rawRow: rowMap,
+        myAliases: myAliases,
+      )) {
+        continue;
+      }
       if (isGroupMessageUnreadForUser(
         msg,
         userId: effectiveUid,
@@ -1588,7 +1632,8 @@ class DmGroupChatService {
     for (final entry in _groupsCache.entries.toList()) {
       final grp = entry.value;
       final isMember = grp.isUserMember(effectiveUid, myAliases);
-      final unreadForGrp = isMember
+      final isCleared = isGroupHiddenAfterClearSync(grp);
+      final unreadForGrp = (isMember && !isCleared)
           ? (unreadMessageKeysByGroup[grp.id]?.length ?? 0)
           : 0;
       if (grp.unreadCount != unreadForGrp) {
@@ -1599,7 +1644,8 @@ class DmGroupChatService {
     final customGroups = _groupsCache.values
         .where((g) =>
             _isAllowedCustomGroup(g) &&
-            g.isUserMember(effectiveUid, myAliases))
+            g.isUserMember(effectiveUid, myAliases) &&
+            !isGroupHiddenAfterClearSync(g))
         .toList()
       ..sort((a, b) => b.lastMessageTime.compareTo(a.lastMessageTime));
 
@@ -1627,6 +1673,13 @@ class DmGroupChatService {
     if (msg.isSilentGroupSync || !msg.isGroupMessage) return false;
     final gId = (msg.groupId ?? '').trim();
     if (gId.isEmpty || gId.startsWith('team_') || _deletedGroupIds.contains(gId)) {
+      return false;
+    }
+    if (_isGroupMessageHiddenForCurrentUser(
+      msg,
+      groupId: gId,
+      myAliases: myAliases,
+    )) {
       return false;
     }
 
@@ -1688,6 +1741,7 @@ class DmGroupChatService {
     int total = 0;
     for (final g in _groupsCache.values) {
       if (!_isAllowedCustomGroup(g)) continue;
+      if (isGroupHiddenAfterClearSync(g)) continue;
       if (userId != null &&
           userId.trim().isNotEmpty &&
           !g.isUserMember(userId, myAliases)) {
@@ -1748,12 +1802,8 @@ class DmGroupChatService {
       final prevUnread = existingGroup.unreadCount;
       if (prevUnread > 0) {
         _groupsCache[cleanGroupId] = existingGroup.copyWith(unreadCount: 0);
-        final currentGlobal = DirectMessageService.unreadCountNotifier.value;
-        final nextGlobal =
-            (currentGlobal - prevUnread) < 0 ? 0 : (currentGlobal - prevUnread);
-        if (DirectMessageService.unreadCountNotifier.value != nextGlobal) {
-          DirectMessageService.unreadCountNotifier.value = nextGlobal;
-        }
+        final nextGroupUnread = getTotalUnreadGroupMessagesCountSync();
+        DirectMessageService.syncUnreadCounts(groupUnread: nextGroupUnread);
       }
     }
 
@@ -2476,9 +2526,13 @@ class DmGroupChatService {
     return updatedGroup;
   }
 
-  /// Permanently deletes a group (strictly restricted to group creator/admin),
-  /// removing it from local cache, SharedPreferences, `public.users`, and `public.direct_messages`.
-  Future<bool> deleteGroup(String groupId, String currentUserId) async {
+  /// Clears/hides a group chat strictly for the current user's account (`auth.uid()`).
+  /// NEVER deletes the group, NEVER removes the user from the group, NEVER deletes shared
+  /// database rows for other members, and allows future incoming group messages to reappear.
+  Future<bool> clearGroupChatForMe({
+    required String groupId,
+    required String currentUserId,
+  }) async {
     final cleanId = groupId.trim();
     if (cleanId.isEmpty) return false;
 
@@ -2488,59 +2542,179 @@ class DmGroupChatService {
         ? currentUserId.trim()
         : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
 
-    final Set<String> myAliases = await _resolveActorAliases(effectiveUid);
-
     final existing = _groupsCache[cleanId];
-    if (existing == null ||
-        !existing.isGroupAdminOrCreator(effectiveUid, myAliases)) {
-      debugPrint(
-        '[DmGroupChatService] deleteGroup unauthorized/blocked: user $effectiveUid is not creator/admin of group $cleanId',
-      );
-      return false;
+    final gUuid =
+        existing?.groupUuid ?? SupabaseService.toUuid('dm_group_$cleanId');
+
+    DateTime latestKnownUtc = DateTime.now().toUtc();
+    if (existing != null && existing.lastMessageTime.toUtc().isAfter(latestKnownUtc)) {
+      latestKnownUtc = existing.lastMessageTime.toUtc();
+    }
+    for (final m in getCachedGroupMessages(cleanId)) {
+      final dt = m.createdAt.toUtc();
+      if (dt.isAfter(latestKnownUtc)) {
+        latestKnownUtc = dt;
+      }
     }
 
-    _groupsCache.remove(cleanId);
-    _groupMessagesCache.remove(cleanId);
-    _deletedGroupIds.add(cleanId);
+    // Persist per-user cutoff in SharedPreferences + auth metadata + user_conversation_state
+    await _dmService.clearGenericConversationForMe(
+      conversationKey: groupConversationKey(cleanId),
+      partnerId: gUuid,
+      userId: effectiveUid,
+      beforeUtc: latestKnownUtc,
+    );
+
+    final effectiveCutoff =
+        _dmService.getCachedGenericClearedBefore(groupConversationKey(cleanId)) ??
+            latestKnownUtc.add(const Duration(seconds: 2));
+
+    // Also update direct_messages.deleted_for (and group_messages if present) strictly for auth.uid()
+    if (myAuthUid.isNotEmpty) {
+      unawaited(() async {
+        try {
+          await _client.rpc(
+            'clear_group_conversation_for_me',
+            params: {
+              'p_group_id': cleanId,
+              'p_group_uuid': TeamService.isValidUuid(gUuid) ? gUuid : null,
+              'p_before': effectiveCutoff.toIso8601String(),
+            },
+          );
+        } catch (e) {
+          debugPrint('[DmGroupChatService] clear_group_conversation_for_me note: $e');
+        }
+      }());
+    }
+
+    // Clear only this user's local message cache & unread state — keep group membership intact!
+    _groupMessagesCache[cleanId] = const <ChatMessage>[];
+    _emitToActiveGroupControllers(cleanId, const <ChatMessage>[]);
 
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('$_groupMessagesKeyPrefix$cleanId');
     } catch (_) {}
 
+    _groupLastReadUtc[cleanId] = effectiveCutoff;
+    if (existing != null) {
+      _groupsCache[cleanId] = existing.copyWith(
+        lastMessage: '',
+        lastMessageSenderName: '',
+        lastMessageTime: latestKnownUtc,
+        unreadCount: 0,
+      );
+    }
+
+    final nextGroupUnread = getTotalUnreadGroupMessagesCountSync();
+    DirectMessageService.syncUnreadCounts(groupUnread: nextGroupUnread);
     await _saveGroupsRegistryToPrefs();
     _notifyGroupChanged();
-
-    final gUuid =
-        existing?.groupUuid ?? SupabaseService.toUuid('dm_group_$cleanId');
-
-    // Delete from Supabase tables in background / best-effort
-    try {
-      await _client
-          .from('direct_messages')
-          .delete()
-          .or('receiver_id.eq.$gUuid,sender_id.eq.$gUuid');
-    } catch (e) {
-      debugPrint('[DmGroupChatService] deleteGroup direct_messages note: $e');
-    }
-
-    try {
-      await _client
-          .from('messages')
-          .delete()
-          .or('receiver_id.eq.$gUuid,sender_id.eq.$gUuid');
-    } catch (_) {}
-
-    try {
-      await _client
-          .from('users')
-          .delete()
-          .or('id.eq.$gUuid,uid.eq.dm_group_$cleanId');
-    } catch (e) {
-      debugPrint('[DmGroupChatService] deleteGroup users note: $e');
-    }
-
     return true;
+  }
+
+  /// Hides a single group message strictly for the current user (`auth.uid()`).
+  /// Never hard-deletes the row from Supabase so other group members keep seeing it.
+  Future<void> hideGroupMessageForMe({
+    required String groupId,
+    required String messageId,
+    String? secondaryMessageId,
+    required String currentUserId,
+  }) async {
+    final cleanGroupId = groupId.trim();
+    final cleanMsgId = messageId.trim();
+    final cleanSecondaryId = (secondaryMessageId ?? '').trim();
+    if (cleanGroupId.isEmpty || (cleanMsgId.isEmpty && cleanSecondaryId.isEmpty)) {
+      return;
+    }
+
+    final myAuthUid = _client.auth.currentUser?.id ?? '';
+    final myGamerUid = GamerAuthService().currentGamer?.uid ?? '';
+    final effectiveUid = currentUserId.trim().isNotEmpty
+        ? currentUserId.trim()
+        : (myGamerUid.isNotEmpty ? myGamerUid : myAuthUid);
+
+    final convKey = groupConversationKey(cleanGroupId);
+    if (cleanMsgId.isNotEmpty) {
+      await _dmService.hideGenericMessageForMe(
+        conversationKey: convKey,
+        messageId: cleanMsgId,
+        userId: effectiveUid,
+      );
+    }
+    if (cleanSecondaryId.isNotEmpty &&
+        cleanSecondaryId.toLowerCase() != cleanMsgId.toLowerCase()) {
+      await _dmService.hideGenericMessageForMe(
+        conversationKey: convKey,
+        messageId: cleanSecondaryId,
+        userId: effectiveUid,
+      );
+    }
+
+    // Best-effort DB-level deleted_for append strictly for auth.uid() when messageId is a UUID
+    if (myAuthUid.isNotEmpty && TeamService.isValidUuid(cleanMsgId)) {
+      unawaited(() async {
+        try {
+          await _client.rpc(
+            'mark_dm_deleted_for_me',
+            params: {'p_message_id': cleanMsgId},
+          );
+        } catch (e) {
+          debugPrint('[DmGroupChatService] mark_dm_deleted_for_me (group) note: $e');
+        }
+      }());
+    }
+
+    // Immediately remove from this user's local cache & active stream
+    final lowerTargets = <String>{
+      if (cleanMsgId.isNotEmpty) cleanMsgId.toLowerCase(),
+      if (cleanSecondaryId.isNotEmpty) cleanSecondaryId.toLowerCase(),
+    };
+    final currentList = getCachedGroupMessages(cleanGroupId);
+    final nextList = currentList.where((m) {
+      final idLow = m.id.trim().toLowerCase();
+      final grpMsgIdLow = (m.groupMessageId ?? '').trim().toLowerCase();
+      return !lowerTargets.contains(idLow) && !lowerTargets.contains(grpMsgIdLow);
+    }).toList();
+
+    _groupMessagesCache[cleanGroupId] = List<ChatMessage>.unmodifiable(nextList);
+    unawaited(_saveCachedGroupMessagesToPrefs(cleanGroupId, nextList));
+    _emitToActiveGroupControllers(cleanGroupId, nextList);
+
+    // Keep group preview synced with the latest remaining visible message
+    final existingGrp = _groupsCache[cleanGroupId];
+    if (existingGrp != null) {
+      if (nextList.isNotEmpty) {
+        final latest = nextList.last;
+        final preview = latest.hasAudio
+            ? '🎤 Voice message'
+            : (latest.hasImage && latest.message.trim().isEmpty
+                ? '📷 Photo'
+                : latest.message);
+        _groupsCache[cleanGroupId] = existingGrp.copyWith(
+          lastMessage: preview,
+          lastMessageType: latest.messageType,
+          lastMessageSenderName: latest.senderName ?? '',
+          lastMessageTime: latest.createdAt,
+        );
+      } else {
+        _groupsCache[cleanGroupId] = existingGrp.copyWith(
+          lastMessage: '',
+          lastMessageSenderName: '',
+        );
+      }
+      unawaited(_saveGroupsRegistryToPrefs());
+      _notifyGroupChanged();
+    }
+  }
+
+  /// Legacy alias kept strictly per-user so no caller can ever hard-delete a shared
+  /// group or its messages for other members.
+  Future<bool> deleteGroup(String groupId, String currentUserId) async {
+    return clearGroupChatForMe(
+      groupId: groupId,
+      currentUserId: currentUserId,
+    );
   }
 
   /// Fetches suggested friends/allies/teammates/recent DM contacts so the user can easily
@@ -2973,11 +3147,18 @@ class DmGroupChatService {
     required DmGroupChat group,
     required String currentUserId,
   }) async* {
-    final cachedMemory = getCachedGroupMessages(group.id);
+    await _dmService.ensurePerUserDeletionStateLoaded(currentUserId);
+
+    final cachedMemory = getCachedGroupMessages(group.id)
+        .where((m) => !_isGroupMessageHiddenForCurrentUser(m, groupId: group.id))
+        .toList();
     if (cachedMemory.isNotEmpty) {
       yield cachedMemory;
     } else {
-      final cachedPrefs = await _loadCachedGroupMessagesFromPrefs(group.id);
+      final cachedPrefs = (await _loadCachedGroupMessagesFromPrefs(group.id))
+          .where(
+              (m) => !_isGroupMessageHiddenForCurrentUser(m, groupId: group.id))
+          .toList();
       if (cachedPrefs.isNotEmpty) {
         yield cachedPrefs;
       }
@@ -3067,6 +3248,28 @@ class DmGroupChatService {
       final normalizedMsg =
           msgGroupId.isEmpty ? msg.copyWith(groupId: group.id) : msg;
 
+      // Respect per-user cleared_before, hidden_message_ids, and deleted_for
+      if (_isGroupMessageHiddenForCurrentUser(
+        normalizedMsg,
+        groupId: group.id,
+        rawRow: rawMap,
+      )) {
+        final currentList = getCachedGroupMessages(group.id);
+        final nextList = currentList
+            .where((m) =>
+                !_isGroupMessageHiddenForCurrentUser(m, groupId: group.id))
+            .toList();
+        if (nextList.length != currentList.length) {
+          _groupMessagesCache[group.id.trim()] =
+              List<ChatMessage>.unmodifiable(nextList);
+          unawaited(_saveCachedGroupMessagesToPrefs(group.id, nextList));
+          if (!isDisposing && !controller.isClosed) {
+            controller.add(nextList);
+          }
+        }
+        return false;
+      }
+
       _upsertGroupMessageInCache(
         group.id,
         normalizedMsg,
@@ -3081,11 +3284,15 @@ class DmGroupChatService {
       if (isDisposing || controller.isClosed || isFetching) return;
       isFetching = true;
       try {
+        await _dmService.ensurePerUserDeletionStateLoaded(currentUserId);
         final byDedupeKey = <String, ChatMessage>{};
 
-        // Seed with cached messages first so nothing is lost
+        // Seed with cached messages first (excluding messages hidden/cleared for this user)
         for (final cachedMsg in getCachedGroupMessages(group.id)) {
           if (cachedMsg.isSilentGroupSync) continue;
+          if (_isGroupMessageHiddenForCurrentUser(cachedMsg, groupId: group.id)) {
+            continue;
+          }
           byDedupeKey[_groupMsgDedupeKey(cachedMsg)] = cachedMsg;
         }
 
@@ -3115,6 +3322,14 @@ class DmGroupChatService {
 
           final normalizedMsg =
               msgGroupId.isEmpty ? msg.copyWith(groupId: group.id) : msg;
+
+          if (_isGroupMessageHiddenForCurrentUser(
+            normalizedMsg,
+            groupId: group.id,
+            rawRow: rawMap,
+          )) {
+            return;
+          }
 
           final key = _groupMsgDedupeKey(normalizedMsg);
           final existing = byDedupeKey[key];
@@ -3190,6 +3405,9 @@ class DmGroupChatService {
         // Also preserve any messages added to _groupMessagesCache while the network fetch was in flight
         for (final cachedMsg in getCachedGroupMessages(group.id)) {
           if (cachedMsg.isSilentGroupSync) continue;
+          if (_isGroupMessageHiddenForCurrentUser(cachedMsg, groupId: group.id)) {
+            continue;
+          }
           final k = _groupMsgDedupeKey(cachedMsg);
           byDedupeKey.putIfAbsent(k, () => cachedMsg);
         }
@@ -3273,7 +3491,8 @@ class DmGroupChatService {
     try {
       final channelName =
           'dm_grp_${group.id}_${DateTime.now().microsecondsSinceEpoch}';
-      realtimeChannel = _client
+      final authUid = (_client.auth.currentUser?.id ?? '').trim();
+      var channel = _client
           .channel(channelName)
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -3286,8 +3505,29 @@ class DmGroupChatService {
             schema: 'public',
             table: 'messages',
             callback: handleRealtimePayload,
-          )
-          .subscribe();
+          );
+      if (authUid.isNotEmpty) {
+        channel = channel.onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'user_conversation_state',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: authUid,
+          ),
+          callback: (_) {
+            unawaited(() async {
+              await _dmService.ensurePerUserDeletionStateLoaded(
+                currentUserId,
+                true,
+              );
+              await fetchAndEmit();
+            }());
+          },
+        );
+      }
+      realtimeChannel = channel.subscribe();
     } catch (_) {}
 
     // Lightweight background fallback sync every 45 seconds in case a socket drops

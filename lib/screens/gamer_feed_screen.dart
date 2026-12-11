@@ -16,9 +16,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../data/fallback_images.dart';
 import '../services/app_share_service.dart';
+import '../services/gamer_auth_service.dart';
 import '../services/gamer_social_service.dart';
 import '../services/image_compression_service.dart';
 import '../services/language_service.dart';
+import '../services/network_resilience_service.dart';
 import '../services/news_image_resolver.dart';
 import '../services/notification_service.dart';
 import '../services/profile_service.dart';
@@ -42,6 +44,7 @@ class GamerFeedScreen extends StatefulWidget {
 
 class _GamerFeedScreenState extends State<GamerFeedScreen> {
   static const String _feedCachePrefsKey = 'cached_feed_posts_v3';
+  static const String _announcementCachePrefsKey = 'cached_feed_announcement_v1';
 
   List<Map<String, dynamic>> posts = [];
   Map<String, Map<String, dynamic>> userProfiles = {};
@@ -104,6 +107,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   void initState() {
     super.initState();
     _feedScrollController.addListener(_onFeedScroll);
+    _hydrateCurrentUserFromAuthSync();
     if (_globalCachedFeed != null && _globalCachedFeed!.isNotEmpty) {
       posts = _globalCachedFeed!.map(_sanitizeCommunityPostMap).toList();
       _visibleFeedCount = _feedPageSize;
@@ -111,8 +115,12 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     } else {
       _loadCachedFeedFromDisk();
     }
+    if (_cachedAnnouncement != null) {
+      _announcement = _cachedAnnouncement;
+    }
     NewsImageResolver.onImageResolved.addListener(_onNewsImageResolved);
     GamerSocialService().feedRefreshNotifier.addListener(_onSocialFeedRefreshed);
+    NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     _initScreen();
     _timeAgoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
@@ -120,6 +128,33 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     _thirtyMinAutoFeedTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       _runThirtyMinuteAutoFeedCycle();
     });
+  }
+
+  void _hydrateCurrentUserFromAuthSync() {
+    final gamer = GamerAuthService().currentGamer;
+    if (gamer != null) {
+      if (gamer.uid.isNotEmpty) currentUserId = gamer.uid;
+      if (gamer.username.trim().isNotEmpty) {
+        currentUsername = gamer.username.trim();
+      } else if (gamer.displayName.trim().isNotEmpty) {
+        currentUsername = gamer.displayName.trim();
+      }
+      if (gamer.photoUrl.trim().isNotEmpty) {
+        currentAvatarUrl = gamer.photoUrl.trim();
+      }
+    } else {
+      final authUid = SupabaseService.client.auth.currentUser?.id;
+      if (authUid != null && authUid.isNotEmpty) {
+        currentUserId = authUid;
+      }
+    }
+  }
+
+  void _onGlobalRetry() {
+    if (mounted) {
+      _loadFeed(isPullToRefresh: true);
+      _loadAnnouncement();
+    }
   }
 
   void _onFeedScroll() {
@@ -203,6 +238,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     _feedScrollController.dispose();
     NewsImageResolver.onImageResolved.removeListener(_onNewsImageResolved);
     GamerSocialService().feedRefreshNotifier.removeListener(_onSocialFeedRefreshed);
+    NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     _timeAgoRefreshTimer?.cancel();
     _thirtyMinAutoFeedTimer?.cancel();
     super.dispose();
@@ -213,7 +249,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   Future<void> _initScreen() async {
-    await _loadCurrentUserInfo();
+    // Load cached announcement immediately without waiting for network
+    unawaited(_loadCachedAnnouncementFromDisk());
+    // Run user info resolution and feed load concurrently so slow user query never blocks feed
+    unawaited(_loadCurrentUserInfo());
     final bool hasFreshMemoryCache = _globalCachedFeed != null &&
         _globalCachedFeed!.isNotEmpty &&
         _globalFeedCacheTime != null &&
@@ -223,6 +262,21 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       return;
     }
     await Future.wait([_loadFeed(), _loadAnnouncement()]);
+  }
+
+  Future<void> _loadCachedAnnouncementFromDisk() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_announcementCachePrefsKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && mounted && _announcement == null) {
+          final map = Map<String, dynamic>.from(decoded);
+          _cachedAnnouncement = map;
+          setState(() => _announcement = map);
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadAnnouncement() async {
@@ -236,31 +290,52 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       Map<String, dynamic>? res;
       if (!_announcementColumnsProbeFailed) {
         try {
-          res = await SupabaseService.client
-              .from('app_announcements')
-              .select('id, title, message, subtitle, action_url, is_active, updated_at')
-              .eq('id', 'home_banner')
-              .maybeSingle();
+          res = await NetworkResilienceService.instance.runWithRetry(
+            () => SupabaseService.client
+                .from('app_announcements')
+                .select('id, title, message, subtitle, action_url, is_active, updated_at')
+                .eq('id', 'home_banner')
+                .maybeSingle(),
+            timeout: const Duration(seconds: 8),
+            maxAttempts: 2,
+            updateBannerState: false,
+          );
         } catch (e) {
           final err = e.toString().toLowerCase();
           if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
             _announcementColumnsProbeFailed = true;
+            res = await SupabaseService.client
+                .from('app_announcements')
+                .select()
+                .eq('id', 'home_banner')
+                .maybeSingle()
+                .timeout(const Duration(seconds: 8));
+          } else {
+            rethrow;
           }
-          res = await SupabaseService.client
+        }
+      } else {
+        res = await NetworkResilienceService.instance.runWithRetry(
+          () => SupabaseService.client
               .from('app_announcements')
               .select()
               .eq('id', 'home_banner')
-              .maybeSingle();
-        }
-      } else {
-        res = await SupabaseService.client
-            .from('app_announcements')
-            .select()
-            .eq('id', 'home_banner')
-            .maybeSingle();
+              .maybeSingle(),
+          timeout: const Duration(seconds: 8),
+          maxAttempts: 2,
+          updateBannerState: false,
+        );
       }
       _cachedAnnouncement = res;
       _lastAnnouncementFetch = DateTime.now();
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (res != null) {
+          await prefs.setString(_announcementCachePrefsKey, jsonEncode(res));
+        } else {
+          await prefs.remove(_announcementCachePrefsKey);
+        }
+      } catch (_) {}
       if (mounted) setState(() => _announcement = res);
     } catch (_) {}
   }
@@ -414,24 +489,32 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
   Future<void> _loadCurrentUserInfo() async {
     try {
+      _hydrateCurrentUserFromAuthSync();
       String? sbId = SupabaseService.client.auth.currentUser?.id;
       if (sbId == null || sbId.isEmpty) {
-        sbId = await SupabaseService.getCurrentUserId();
+        sbId = await SupabaseService.getCurrentUserId()
+            .timeout(const Duration(seconds: 6), onTimeout: () => null);
       }
 
       if (sbId != null && sbId.isNotEmpty && _uuidRegex.hasMatch(sbId)) {
         currentUserId = sbId;
         try {
-          final res = await SupabaseService.client
-              .from('users')
-              .select('id, username, avatar_url')
-              .eq('id', sbId)
-              .maybeSingle();
+          final res = await NetworkResilienceService.instance.runWithRetry(
+            () => SupabaseService.client
+                .from('users')
+                .select('id, username, avatar_url')
+                .eq('id', sbId!)
+                .maybeSingle(),
+            timeout: const Duration(seconds: 8),
+            maxAttempts: 2,
+            updateBannerState: false,
+          );
           if (res != null) {
             currentUsername = (res['username'] ?? '').toString().isNotEmpty
                 ? res['username'].toString()
-                : 'user_gamer'.tr();
+                : (currentUsername.isNotEmpty ? currentUsername : 'user_gamer'.tr());
             currentAvatarUrl = (res['avatar_url'] ?? '').toString();
+            if (mounted) setState(() {});
           }
         } catch (_) {}
       }
@@ -444,7 +527,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                 .from('users')
                 .select('id, username, avatar_url')
                 .eq('email', sbEmail)
-                .maybeSingle();
+                .maybeSingle()
+                .timeout(const Duration(seconds: 7));
             if (res != null && res['id'] != null) {
               final idStr = res['id'].toString();
               if (_uuidRegex.hasMatch(idStr)) {
@@ -453,28 +537,11 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     ? res['username'].toString()
                     : sbEmail.split('@').first;
                 currentAvatarUrl = (res['avatar_url'] ?? '').toString();
+                if (mounted) setState(() {});
               }
             }
           } catch (_) {}
         }
-      }
-
-      if (currentUserId.isEmpty) {
-        try {
-          final anyUser = await SupabaseService.client
-              .from('users')
-              .select('id, username, avatar_url')
-              .limit(1)
-              .maybeSingle();
-          if (anyUser != null && anyUser['id'] != null) {
-            final idStr = anyUser['id'].toString();
-            if (_uuidRegex.hasMatch(idStr)) {
-              currentUserId = idStr;
-              currentUsername = (anyUser['username'] ?? 'user_gamer'.tr()).toString();
-              currentAvatarUrl = (anyUser['avatar_url'] ?? '').toString();
-            }
-          }
-        } catch (_) {}
       }
 
       if (currentUsername.trim().isEmpty) {
@@ -586,24 +653,59 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     }
 
     if (currentUserId.isEmpty) {
-      await _loadCurrentUserInfo();
+      _hydrateCurrentUserFromAuthSync();
     }
 
     try {
       _postsDbPage = 0;
       _hasMoreDbPosts = true;
 
-      final postsFuture = _queryPostsBatch(0, _postsDbBatchSize - 1);
+      bool postsSucceeded = false;
+      bool newsSucceeded = false;
 
-      final steamNewsFuture = SupabaseService.getSteamNews(
-        limit: 24,
-        forceRefresh: isPullToRefresh,
-      );
+      final postsFuture = NetworkResilienceService.instance
+          .runWithRetry<List<dynamic>>(
+            () => _queryPostsBatch(0, _postsDbBatchSize - 1),
+            timeout: const Duration(seconds: 12),
+            maxAttempts: 3,
+          )
+          .then((value) {
+            postsSucceeded = true;
+            return value;
+          })
+          .catchError((e) {
+            debugPrint('Posts batch load failed: $e');
+            return <dynamic>[];
+          });
+
+      final steamNewsFuture = NetworkResilienceService.instance
+          .runWithRetry<List<Map<String, dynamic>>>(
+            () => SupabaseService.getSteamNews(
+              limit: 24,
+              forceRefresh: isPullToRefresh,
+            ),
+            timeout: const Duration(seconds: 12),
+            maxAttempts: 2,
+            updateBannerState: false,
+          )
+          .then((value) {
+            newsSucceeded = true;
+            return value;
+          })
+          .catchError((e) {
+            debugPrint('Steam news load failed: $e');
+            return <Map<String, dynamic>>[];
+          });
 
       final results = await Future.wait([postsFuture, steamNewsFuture]);
 
+      // If both network fetches failed, keep existing/cached feed intact instead of blanking out
+      if (!postsSucceeded && !newsSucceeded) {
+        throw TimeoutException('Unable to refresh feed on slow/unstable network');
+      }
+
       final rawPostsBatch = results[0] as List;
-      if (rawPostsBatch.length < _postsDbBatchSize) {
+      if (postsSucceeded && rawPostsBatch.length < _postsDbBatchSize) {
         _hasMoreDbPosts = false;
       }
 
@@ -948,6 +1050,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         }
       }
 
+      // Never wipe already-loaded feed items if a partial/flaky network response returns empty
+      if (combinedFeed.isEmpty && posts.isNotEmpty) {
+        if (mounted) {
+          setState(() => isLoading = false);
+        }
+        return;
+      }
+
       _globalCachedFeed = combinedFeed;
       _globalFeedCacheTime = DateTime.now();
 
@@ -966,6 +1076,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       }
     } catch (e) {
       debugPrint('Feed error: $e');
+      if (NetworkResilienceService.isTransientNetworkError(e)) {
+        NetworkResilienceService.instance.reportTransientFailure(e);
+      }
+      // Keep existing in-memory posts if already present
+      if (posts.isNotEmpty) {
+        if (mounted) setState(() => isLoading = false);
+        return;
+      }
       try {
         final prefs = await SharedPreferences.getInstance();
         final jsonStr = prefs.getString(_feedCachePrefsKey);
@@ -980,12 +1098,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
               posts = diskPosts;
               isLoading = false;
             });
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Offline mode: showing cached feed'),
-                duration: Duration(seconds: 3),
-              ),
-            );
             return;
           }
         }
@@ -993,20 +1105,22 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
       if (mounted) {
         setState(() => isLoading = false);
-        final errText = e.toString();
-        final snackMsg = errText.contains('521')
-            ? 'err_server_unavailable'.tr()
-            : (errText.contains('PGRST200')
-                ? 'err_db_schema_updated'.tr()
-                : 'err_could_not_load_feed'.tr(args: ['$e']));
+        if (!NetworkResilienceService.isTransientNetworkError(e)) {
+          final errText = e.toString();
+          final snackMsg = errText.contains('521')
+              ? 'err_server_unavailable'.tr()
+              : (errText.contains('PGRST200')
+                  ? 'err_db_schema_updated'.tr()
+                  : 'err_could_not_load_feed'.tr(args: ['$e']));
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(snackMsg),
-            duration: const Duration(seconds: 4),
-            action: SnackBarAction(label: 'retry'.tr(), onPressed: _loadFeed),
-          ),
-        );
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(snackMsg),
+              duration: const Duration(seconds: 4),
+              action: SnackBarAction(label: 'retry'.tr(), onPressed: _loadFeed),
+            ),
+          );
+        }
       }
     }
   }
@@ -2452,19 +2566,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             displacement: 40,
             strokeWidth: 2.8,
             onRefresh: _handlePullToRefresh,
-            child: isLoading && posts.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-                    children: [
-                      SizedBox(
-                        height: MediaQuery.of(context).size.height * 0.5,
-                        child: const Center(
-                          child: CircularProgressIndicator(color: Color(0xFF1877F2)),
-                        ),
-                      ),
-                    ],
-                  )
-                : ListView.builder(
+            child: ListView.builder(
                     controller: _feedScrollController,
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                     itemCount: posts.isEmpty
@@ -2522,7 +2624,17 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                         );
                       }
 
-                      if (posts.isEmpty) return _buildEmptyFeedState();
+                      if (posts.isEmpty) {
+                        if (isLoading) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 72),
+                            child: Center(
+                              child: CircularProgressIndicator(color: Color(0xFF1877F2)),
+                            ),
+                          );
+                        }
+                        return _buildEmptyFeedState();
+                      }
 
                       final int visibleCount =
                           posts.length < _visibleFeedCount ? posts.length : _visibleFeedCount;

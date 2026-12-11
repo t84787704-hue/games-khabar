@@ -17,6 +17,7 @@ import '../services/language_service.dart';
 import '../services/streak_service.dart';
 import '../services/app_stay_timer_service.dart';
 import '../widgets/daily_streak_dialog.dart';
+import '../widgets/network_status_banner.dart';
 import '../utils/admin_security.dart';
 import 'gamer_feed_screen.dart';
 import 'tournaments_screen.dart'; // 👈 یہ امپورٹ رہنے دیں، شاید کہیں اور استعمال ہو رہا ہو
@@ -69,6 +70,8 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     NotificationService().setAppForegroundState(true);
+    unawaited(NotificationService().ensureFcmTokenSynced(force: true));
+    unawaited(DirectMessageService().updateUserPresence(force: true));
     final pendingTab = GamerMainNavigationScreen.requestedTabNotifier.value;
     if (pendingTab != null && pendingTab >= 0 && pendingTab <= 5) {
       _currentIndex = pendingTab;
@@ -104,11 +107,16 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       NotificationService().setAppForegroundState(true);
-      DirectMessageService().refreshUnreadCount();
+      unawaited(DirectMessageService().updateUserPresence(force: true));
+      DirectMessageService().refreshUnreadCount(null, true);
+      if (_currentIndex == GamerMainNavigationScreen.tabMessages) {
+        DirectMessageService.requestConversationsRefresh();
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
       NotificationService().setAppForegroundState(false);
+      unawaited(DirectMessageService().setUserOffline());
     }
   }
 
@@ -119,6 +127,7 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
       const Duration(seconds: 45),
       (_) {
         if (mounted) {
+          unawaited(DirectMessageService().updateUserPresence());
           DirectMessageService().refreshUnreadCount();
         }
       },
@@ -154,17 +163,26 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
   }
 
   void _checkAdminStatus() async {
+    final activeUid = GamerAuthService().currentUser?.id ??
+        SupabaseService.client.auth.currentUser?.id;
+    final email = GamerAuthService().currentUser?.email ??
+        SupabaseService.client.auth.currentUser?.email;
+
+    if (email != null && isEmailAdmin(email)) {
+      if (mounted && !_isAdmin) {
+        setState(() => _isAdmin = true);
+      }
+      unawaited(saveCachedIsAdmin(activeUid, true));
+    } else {
+      // Immediately hydrate last-known admin flag so the Admin tab never vanishes on slow startup
+      final cachedAdmin = await loadCachedIsAdmin(activeUid);
+      if (cachedAdmin == true && mounted && !_isAdmin) {
+        setState(() => _isAdmin = true);
+      }
+    }
+
     for (int attempt = 0; attempt < 3; attempt++) {
       if (!mounted) return;
-
-      final email = GamerAuthService().currentUser?.email ??
-          SupabaseService.client.auth.currentUser?.email;
-      if (email != null && isEmailAdmin(email)) {
-        if (mounted && !_isAdmin) {
-          setState(() => _isAdmin = true);
-        }
-        break;
-      }
 
       final isAdmin = await checkIsAdmin();
       if (isAdmin) {
@@ -201,6 +219,7 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
 
   @override
   void dispose() {
+    unawaited(DirectMessageService().setUserOffline());
     NotificationService().markMainShellReady(false);
     GamerMainNavigationScreen.requestedTabNotifier
         .removeListener(_onRequestedTabChanged);
@@ -262,9 +281,23 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
               extendBodyBehindAppBar: false,
               body: SafeArea(
                 top: true,
-                child: IndexedStack(
-                  index: _currentIndex.clamp(0, screens.length - 1),
-                  children: screens,
+                child: Column(
+                  children: [
+                    NetworkStatusBanner(
+                      onRetry: () {
+                        unawaited(GamerAuthService().refreshCurrentGamer());
+                        DirectMessageService().refreshUnreadCount(null, true);
+                        DirectMessageService.requestConversationsRefresh();
+                        unawaited(LiveStreamService().fetchActiveLiveStreams());
+                      },
+                    ),
+                    Expanded(
+                      child: IndexedStack(
+                        index: _currentIndex.clamp(0, screens.length - 1),
+                        children: screens,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               bottomNavigationBar: Container(
@@ -356,12 +389,14 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
     if (_currentIndex != index) {
       setState(() => _currentIndex = index);
     }
+    unawaited(DirectMessageService().updateUserPresence());
     if (index == 2) {
       final liveService = LiveStreamService();
       liveService.ensureRealtimeSubscriptionStarted();
       unawaited(liveService.fetchActiveLiveStreams());
     } else if (index == 3) {
-      DirectMessageService().refreshUnreadCount();
+      DirectMessageService().refreshUnreadCount(null, true);
+      DirectMessageService.requestConversationsRefresh();
     }
   }
 

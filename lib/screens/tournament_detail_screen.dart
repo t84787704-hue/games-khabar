@@ -1039,7 +1039,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
   void _showChampionsCeremonyDialog(String teamName, int prize) {
     if (!_isCurrentUserInWinningTeam(true)) {
-      _showYouLostResultDialog(_resolveLosingTeamName(teamName), teamName);
+      if (_isCurrentUserInLosingTeam(true)) {
+        _showYouLostResultDialog(_resolveLosingTeamName(teamName), teamName);
+      }
       return;
     }
     final isDark = ThemeService.isDarkMode;
@@ -1150,6 +1152,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   }
 
   void _showYouLostResultDialog(String losingTeamName, String winningTeamName) {
+    // Non-participants must never see a "YOU LOST" popup for a tournament they did not join.
+    if (!_isCurrentUserInLosingTeam(true)) return;
     final String displayLosingTeam =
         losingTeamName.trim().isNotEmpty ? losingTeamName.trim() : 'Your Team';
     final String displayWinningTeam = winningTeamName.trim().isNotEmpty
@@ -1308,22 +1312,45 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     return 'Your Team';
   }
 
-  bool _isCurrentUserInLosingTeam(bool isTournamentCompleted) {
-    if (!isTournamentCompleted) return false;
-    if (_isCurrentUserInWinningTeam(isTournamentCompleted)) return false;
+  /// Verifies whether the current user (or a team they actually belong to)
+  /// joined/registered for THIS specific tournament.
+  bool _isCurrentUserParticipant() {
     final String uid = currentUid.trim();
     if (uid.isEmpty) return false;
     if (_isUserRegistered) return true;
-    if ((_myTeamId ?? '').trim().isNotEmpty ||
-        (_myTeamName ?? '').trim().isNotEmpty) {
-      return true;
-    }
+
+    final String myTid = (_myTeamId ?? '').trim();
     for (final r in _registrations) {
       final String rLeader =
           (r['leader_id'] ?? r['user_id'] ?? '').toString().trim();
-      if (_idsMatch(rLeader, uid)) return true;
+      final String rTeamId = (r['team_id'] ?? '').toString().trim();
+      final Map? tMap = r['teams'] as Map?;
+      final String rTeamLeader = (tMap?['leader_id'] ?? '').toString().trim();
+
+      if (_idsMatch(rLeader, uid) || _idsMatch(rTeamLeader, uid)) {
+        return true;
+      }
+      if (myTid.isNotEmpty && _idsMatch(rTeamId, myTid)) {
+        return true;
+      }
+      if (rTeamId.isNotEmpty) {
+        final cachedTeam = TeamService().getCachedTeam(rTeamId);
+        if (cachedTeam != null &&
+            (_idsMatch(cachedTeam.leaderId, uid) ||
+                cachedTeam.members.any((m) => _idsMatch(m, uid)))) {
+          return true;
+        }
+      }
     }
     return false;
+  }
+
+  bool _isCurrentUserInLosingTeam(bool isTournamentCompleted) {
+    if (!isTournamentCompleted) return false;
+    if (_isCurrentUserInWinningTeam(isTournamentCompleted)) return false;
+    // Strictly require actual participation in THIS tournament; belonging to
+    // some unrelated team in the app must NEVER mark the user as defeated here.
+    return _isCurrentUserParticipant();
   }
 
   bool _isActiveProofStatus(String status, String url) {
@@ -2225,11 +2252,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             !isTournamentCompleted &&
             !hasProofUploaded;
 
-        // Check if current user is part of winning team (strictly winning team's leader or active members)
+        // Check if current user is part of winning team or an actual losing participant
         final bool isUserInWinningTeam =
             _isCurrentUserInWinningTeam(isTournamentCompleted);
-        final String losingTeamDisplay =
-            _resolveLosingTeamName(winnerDisplay);
+        final bool isUserInLosingTeam =
+            _isCurrentUserInLosingTeam(isTournamentCompleted);
+        final String losingTeamDisplay = isUserInLosingTeam
+            ? _resolveLosingTeamName(winnerDisplay)
+            : '';
 
         return Scaffold(
           backgroundColor: bg,
@@ -2969,7 +2999,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
                         // 3. Match Result & Win Proof (Strictly Gated when UPCOMING / Not Started)
                         if (isTournamentCompleted && hasValidWinner) ...[
-                          // Case 1: Approved & Winner Decided (Winning Team sees Champion Ceremony; Losing Teams see "You Lost" banner)
+                          // Case 1: Approved & Winner Decided
+                          // - Winning Team sees Champion Ceremony
+                          // - Participating Losing Team sees "You Lost" banner
+                          // - Non-Participants see neutral "Tournament Completed / Joining Closed" summary
                           Container(
                             width: double.infinity,
                             padding: const EdgeInsets.all(16),
@@ -2979,7 +3012,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                               border: Border.all(
                                 color: isUserInWinningTeam
                                     ? borderCol
-                                    : const Color(0xFFFF4655).withOpacity(0.45),
+                                    : isUserInLosingTeam
+                                        ? const Color(0xFFFF4655)
+                                            .withOpacity(0.45)
+                                        : borderCol,
                               ),
                               boxShadow: isDark
                                   ? null
@@ -3016,13 +3052,17 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       decoration: BoxDecoration(
                                         color: (isUserInWinningTeam
                                                 ? accentGreen
-                                                : const Color(0xFFFF4655))
+                                                : isUserInLosingTeam
+                                                    ? const Color(0xFFFF4655)
+                                                    : textSec)
                                             .withOpacity(0.16),
                                         borderRadius: BorderRadius.circular(6),
                                         border: Border.all(
                                           color: isUserInWinningTeam
                                               ? accentGreen
-                                              : const Color(0xFFFF4655),
+                                              : isUserInLosingTeam
+                                                  ? const Color(0xFFFF4655)
+                                                  : textSec.withOpacity(0.6),
                                         ),
                                       ),
                                       child: Text(
@@ -3032,7 +3072,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         style: TextStyle(
                                           color: isUserInWinningTeam
                                               ? accentGreen
-                                              : const Color(0xFFFF4655),
+                                              : isUserInLosingTeam
+                                                  ? const Color(0xFFFF4655)
+                                                  : textSec,
                                           fontWeight: FontWeight.bold,
                                           fontSize: 10,
                                         ),
@@ -3304,8 +3346,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       ],
                                     ),
                                   ),
-                                ] else ...[
-                                  // LOSING TEAM BANNER: Dedicated "You Lost" Banner (No Champion Ceremony or Winner Claim Prompt)
+                                ] else if (isUserInLosingTeam) ...[
+                                  // LOSING TEAM BANNER: Dedicated "You Lost" Banner (Strictly for actual losing participants)
                                   Container(
                                     width: double.infinity,
                                     padding: const EdgeInsets.all(14),
@@ -3549,6 +3591,89 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                               losingTeamDisplay,
                                               winnerDisplay,
                                             ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ] else ...[
+                                  // NON-PARTICIPANT BANNER: Neutral completed summary (never marks non-participants as lost)
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: cardSec,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: borderCol,
+                                        width: 1.2,
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              Icons.emoji_events_rounded,
+                                              color: const Color(0xFFFFD700),
+                                              size: 20,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                'Tournament Completed',
+                                                style: TextStyle(
+                                                  color: textPri,
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 14,
+                                                ),
+                                              ),
+                                            ),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 3,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    textSec.withOpacity(0.14),
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                                border: Border.all(
+                                                  color: textSec
+                                                      .withOpacity(0.45),
+                                                ),
+                                              ),
+                                              child: Text(
+                                                'JOINING CLOSED',
+                                                style: TextStyle(
+                                                  color: textSec,
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 10,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          'Match Winner: $winnerDisplay$tagDisplay 🏆',
+                                          style: TextStyle(
+                                            color: textPri,
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'This tournament has ended and registration is closed.',
+                                          style: TextStyle(
+                                            color: textSec,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
                                           ),
                                         ),
                                       ],
@@ -4313,9 +4438,21 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                   _winnerTeamName!
                                                       .toLowerCase()
                                                       .trim()));
+                                  final regLeader =
+                                      (reg['leader_id'] ?? reg['user_id'] ?? '')
+                                          .toString()
+                                          .trim();
+                                  final bool isMyRegisteredSquad =
+                                      (currentUid.isNotEmpty &&
+                                              _idsMatch(
+                                                  regLeader, currentUid)) ||
+                                          ((_myTeamId ?? '').isNotEmpty &&
+                                              _idsMatch(teamId, _myTeamId));
                                   final isLostSquad = isTournamentCompleted &&
                                       hasValidWinner &&
-                                      !isWinner;
+                                      !isWinner &&
+                                      isUserInLosingTeam &&
+                                      isMyRegisteredSquad;
 
                                   return Padding(
                                     padding: const EdgeInsets.only(bottom: 8),
