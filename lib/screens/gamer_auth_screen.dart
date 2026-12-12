@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../constants/gamer_theme.dart';
+import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
@@ -35,6 +36,7 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
   @override
   void initState() {
     super.initState();
+    _restorePendingReferralCode();
     _authSubscription?.cancel();
     _authSubscription = SupabaseService.client.auth.onAuthStateChange.listen(
       (data) {
@@ -52,6 +54,15 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
         debugPrint('[GamerAuthScreen] onAuthStateChange error: $error');
       },
     );
+  }
+
+  Future<void> _restorePendingReferralCode() async {
+    final pending = await CoinWalletService.getPendingReferralCode();
+    if (!mounted || pending.isEmpty) return;
+    setState(() {
+      _referralController.text = pending;
+      _showReferralField = true;
+    });
   }
 
   @override
@@ -118,29 +129,9 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
     }
 
     try {
-      final rawRefCode = _referralController.text.trim().toLowerCase().replaceAll('@', '');
-      if (rawRefCode.isNotEmpty) {
-        try {
-          final referrer = await SupabaseService.client
-              .from('users')
-              .select('id, uid')
-              .or('username.ilike.$rawRefCode,id.eq.$rawRefCode')
-              .maybeSingle()
-              .timeout(const Duration(seconds: 4), onTimeout: () => null);
-
-          if (referrer != null) {
-            final referrerUid = (referrer['id'] ?? referrer['uid'])?.toString();
-            if (referrerUid != null && referrerUid != authUser.id) {
-              await SupabaseService.client
-                  .from('users')
-                  .update({'referred_by': referrerUid})
-                  .or('id.eq.${authUser.id},uid.eq.${authUser.id}')
-                  .timeout(const Duration(seconds: 3), onTimeout: () => null);
-            }
-          }
-        } catch (refError) {
-          debugPrint('[Referral Link Error]: $refError');
-        }
+      final typedRefCode = _referralController.text.trim();
+      if (typedRefCode.isNotEmpty) {
+        await CoinWalletService.savePendingReferralCode(typedRefCode);
       }
 
       final loadedGamer = await GamerAuthService()
@@ -161,6 +152,24 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
       }
 
       if (loadedGamer != null && loadedGamer.username.trim().isNotEmpty) {
+        // Existing user signing in with a pending referral code: apply & credit now.
+        // (For brand-new users without a `users` row yet, keep the pending code saved
+        // so CreateGamerIdScreen pre-fills and applies it right after profile creation.)
+        try {
+          await CoinWalletService()
+              .applyReferralCodeForUser(
+                userId: authUser.id,
+                explicitCode: typedRefCode,
+                newUserName: loadedGamer.displayName.trim().isNotEmpty
+                    ? loadedGamer.displayName.trim()
+                    : loadedGamer.username.trim(),
+                allowClearPendingOnFailure: true,
+              )
+              .timeout(const Duration(seconds: 6), onTimeout: () => false);
+        } catch (refError) {
+          debugPrint('[Referral Link Error]: $refError');
+        }
+        if (!mounted) return;
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const GamerMainNavigationScreen()),
           (route) => false,
@@ -199,6 +208,10 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
     });
 
     try {
+      // Persist any entered referral code BEFORE launching Google Sign-In / OAuth
+      // so it survives browser redirects and GamerAppRoot screen transitions.
+      await CoinWalletService.savePendingReferralCode(_referralController.text.trim());
+
       final bool signedInOrLaunched = await GamerAuthService().signInWithGoogle().timeout(
         const Duration(seconds: 90),
         onTimeout: () => throw TimeoutException('Sign in request timed out. Please check your internet connection.'),
@@ -445,9 +458,12 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
                         ),
                         child: TextField(
                           controller: _referralController,
+                          onChanged: (val) {
+                            unawaited(CoinWalletService.savePendingReferralCode(val));
+                          },
                           style: TextStyle(color: ThemeService.textPrimary, fontSize: 13),
                           decoration: InputDecoration(
-                            hintText: 'Enter Friend\'s Username (e.g. @fua)',
+                            hintText: 'Enter Referral Code (e.g. GK... or @username)',
                             hintStyle: TextStyle(color: ThemeService.textSecondary.withOpacity(0.6), fontSize: 12),
                             labelText: 'Referral Code (Optional)',
                             labelStyle: const TextStyle(color: Color(0xFF00FF88), fontSize: 12),
@@ -456,6 +472,7 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
                               icon: Icon(Icons.clear, color: ThemeService.textSecondary, size: 16),
                               onPressed: () {
                                 _referralController.clear();
+                                unawaited(CoinWalletService.clearPendingReferralCode());
                                 setState(() => _showReferralField = false);
                               },
                             ),

@@ -321,10 +321,13 @@ class WalletRepository extends ChangeNotifier {
     int? lifetimeSpent,
     int? trustScore,
     DateTime? lastDailyBonusClaim,
+    bool bypassSyncGuard = false,
   }) async {
     final cleanUid = userId.trim();
-    if (cleanUid.isEmpty || _isSyncing) return;
-    _isSyncing = true;
+    if (cleanUid.isEmpty) return;
+    if (!bypassSyncGuard && _isSyncing) return;
+    final bool acquiredSyncGuard = !bypassSyncGuard;
+    if (acquiredSyncGuard) _isSyncing = true;
 
     try {
       final currentW = walletNotifier.value;
@@ -404,24 +407,41 @@ class WalletRepository extends ChangeNotifier {
         }
       }
 
-      // 4. Sync `coins` to `public.users` safely (update `coins` alone first so missing `g_coins` on `users` never fails)
+      // 4. Sync `coins` to `public.users` safely (avoid `id.eq` 22P02 when non-UUID)
+      final bool isUuid = RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+      ).hasMatch(cleanUid);
       try {
-        await SupabaseService.client
-            .from('users')
-            .update({'coins': safeCoins})
-            .or('id.eq.$cleanUid,uid.eq.$cleanUid');
+        if (isUuid) {
+          await SupabaseService.client
+              .from('users')
+              .update({'coins': safeCoins})
+              .or('id.eq.$cleanUid,uid.eq.$cleanUid');
+        } else {
+          await SupabaseService.client
+              .from('users')
+              .update({'coins': safeCoins})
+              .eq('uid', cleanUid);
+        }
       } catch (e) {
         debugPrint('[WalletRepository] users.coins sync notice: $e');
       }
       // Best-effort optional `g_coins` update on `users` if that column exists
       try {
-        await SupabaseService.client
-            .from('users')
-            .update({'g_coins': safeCoins})
-            .or('id.eq.$cleanUid,uid.eq.$cleanUid');
+        if (isUuid) {
+          await SupabaseService.client
+              .from('users')
+              .update({'g_coins': safeCoins})
+              .or('id.eq.$cleanUid,uid.eq.$cleanUid');
+        } else {
+          await SupabaseService.client
+              .from('users')
+              .update({'g_coins': safeCoins})
+              .eq('uid', cleanUid);
+        }
       } catch (_) {}
     } finally {
-      _isSyncing = false;
+      if (acquiredSyncGuard) _isSyncing = false;
     }
   }
 

@@ -114,12 +114,70 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         lowerType == 'reward_delivered' ||
         lowerType == 'tournament_reward_delivered' ||
         lowerTitle.startsWith('reward sent') ||
+        lowerTitle.contains('reward sent') ||
         lowerTitle.contains('reward delivered') ||
         lowerBody.contains('reward sent') ||
         lowerBody.contains('reward has been sent') ||
         lowerBody.contains('reward delivered') ||
+        lowerBody.contains('has been delivered') ||
         notif.body.contains('آپ کا ریوارڈ بھیج دیا گیا ہے') ||
         hasDeliveryProofInData;
+  }
+
+  /// Extracts a concise reward amount/details string (e.g. "310 Diamonds (750 PKR Share) • free")
+  /// from structured notification data or the notification body so it can be emphasized inside the card.
+  String _extractRewardHighlightSummary(InAppNotification notif) {
+    final data = notif.data ?? {};
+    for (final key in const [
+      'reward_label',
+      'rewardLabel',
+      'reward_text',
+      'reward_amount',
+      'rewardAmount',
+      'prize_label',
+      'prizeLabel',
+      'reward',
+    ]) {
+      final val = (data[key] ?? '').toString().trim();
+      if (val.isNotEmpty && val.toLowerCase() != 'null') {
+        return val;
+      }
+    }
+
+    final body = _formatNotifText(notif.body);
+    // Extract balanced parentheses immediately following "reward ("
+    final lowerBody = body.toLowerCase();
+    final markerIdx = lowerBody.indexOf('reward (');
+    if (markerIdx != -1) {
+      final openIdx = body.indexOf('(', markerIdx);
+      if (openIdx != -1) {
+        int depth = 0;
+        for (int i = openIdx; i < body.length; i++) {
+          final ch = body[i];
+          if (ch == '(') {
+            depth++;
+          } else if (ch == ')') {
+            depth--;
+            if (depth == 0) {
+              final extracted = body.substring(openIdx + 1, i).trim();
+              if (extracted.isNotEmpty) return extracted;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Fallback regex for explicit currency/reward quantities (e.g., "310 Diamonds", "60 UC", "500 G-Coins")
+    final qtyMatch = RegExp(
+      r'\b\d[\d,\.]*\s*(?:Diamonds?|UC|G-Coins?|Coins?|CP|VP|PKR|INR|USD)\b(?:\s*\([^)]*\))?',
+      caseSensitive: false,
+    ).firstMatch(body);
+    if (qtyMatch != null) {
+      return (qtyMatch.group(0) ?? '').trim();
+    }
+
+    return '';
   }
 
   String _extractRewardClaimCode(InAppNotification notif) {
@@ -854,8 +912,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     );
   }
 
-  Widget _buildNotificationAvatar(InAppNotification notif, String senderPhoto, String senderName, String senderId) {
-    final bool isUserEvent = senderId.isNotEmpty &&
+  Widget _buildNotificationAvatar(
+    InAppNotification notif,
+    String senderPhoto,
+    String senderName,
+    String senderId, {
+    bool isRewardDelivered = false,
+  }) {
+    final bool isUserEvent = !isRewardDelivered &&
+        senderId.isNotEmpty &&
         senderId != 'admin' &&
         senderId != 'system' &&
         senderId != _currentUid &&
@@ -896,6 +961,85 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       );
     }
 
+    final detectedCurrency = RewardCurrencyIcon.detectType(
+      '${notif.title} ${notif.body}',
+    );
+
+    if (isRewardDelivered) {
+      final bool isDark = ThemeService.isDarkMode;
+      return SizedBox(
+        width: 44,
+        height: 44,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              padding: const EdgeInsets.all(2.3),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xFFFFD54F),
+                    Color(0xFFF59E0B),
+                    Color(0xFF10B981),
+                  ],
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFFF59E0B).withOpacity(isDark ? 0.42 : 0.32),
+                    blurRadius: 10,
+                    spreadRadius: 0.5,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Container(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: isDark
+                        ? const [Color(0xFF2B2210), Color(0xFF182420)]
+                        : const [Color(0xFFFFFBEB), Color(0xFFFEF3C7)],
+                  ),
+                ),
+                child: Center(
+                  child: detectedCurrency != null
+                      ? RewardCurrencyIcon(type: detectedCurrency, size: 22)
+                      : Icon(
+                          Icons.emoji_events_rounded,
+                          color: isDark ? const Color(0xFFFFD54F) : const Color(0xFFD97706),
+                          size: 22,
+                        ),
+                ),
+              ),
+            ),
+            PositionedDirectional(
+              end: -2,
+              bottom: -2,
+              child: Container(
+                padding: const EdgeInsets.all(1.5),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1C170C) : Colors.white,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.check_circle_rounded,
+                  color: Color(0xFF10B981),
+                  size: 14,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     Color bgColor;
     Color iconColor;
     IconData icon;
@@ -930,9 +1074,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       icon = notif.iconData;
     }
 
-    final detectedCurrency = RewardCurrencyIcon.detectType(
-      '${notif.title} ${notif.body}',
-    );
     if (detectedCurrency != null &&
         (notif.type.contains('reward') ||
             notif.type.contains('coin') ||
@@ -970,10 +1111,79 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Widget _buildNotificationCard(InAppNotification notif) {
-    final isRead = notif.isRead || _locallyReadIds.contains(notif.id);
+    final bool isRead = notif.isRead || _locallyReadIds.contains(notif.id);
+    final bool isDark = ThemeService.isDarkMode;
+    final bool isRewardDelivered = _isRewardSentNotification(notif);
     final senderName = notif.senderName ?? 'system_notification_label'.tr();
     final senderPhoto = notif.senderAvatar ?? '';
     final senderId = notif.senderId ?? '';
+    final detectedCurrency = RewardCurrencyIcon.detectType(
+      '${notif.title} ${notif.body}',
+    );
+    final String rewardSummary =
+        isRewardDelivered ? _extractRewardHighlightSummary(notif) : '';
+    final String claimCode =
+        isRewardDelivered ? _extractRewardClaimCode(notif) : '';
+
+    final BoxDecoration cardDecoration = isRewardDelivered
+        ? BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: isDark
+                  ? (isRead
+                      ? const [
+                          Color(0xFF211A0E),
+                          Color(0xFF181920),
+                        ]
+                      : const [
+                          Color(0xFF2E220C),
+                          Color(0xFF221B0E),
+                          Color(0xFF151E26),
+                        ])
+                  : (isRead
+                      ? const [
+                          Color(0xFFFFFBEB),
+                          Color(0xFFFFF7D6),
+                        ]
+                      : const [
+                          Color(0xFFFFF6D1),
+                          Color(0xFFFFFBEB),
+                          Color(0xFFECFDF5),
+                        ]),
+            ),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isDark
+                  ? const Color(0xFFFFC107).withOpacity(isRead ? 0.55 : 0.85)
+                  : const Color(0xFFF59E0B).withOpacity(isRead ? 0.65 : 0.95),
+              width: 1.5,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFFF59E0B).withOpacity(
+                  isRead
+                      ? (isDark ? 0.14 : 0.10)
+                      : (isDark ? 0.30 : 0.24),
+                ),
+                blurRadius: isRead ? 8 : 15,
+                spreadRadius: isRead ? 0 : 0.5,
+                offset: Offset(0, isRead ? 2 : 4),
+              ),
+            ],
+          )
+        : BoxDecoration(
+            color: isRead
+                ? (isDark ? const Color(0xFF101726) : ThemeService.card)
+                : (isDark ? const Color(0xFF141F33) : const Color(0xFFE7F3FF)),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isRead
+                  ? ThemeService.border
+                  : const Color(0xFF1877F2).withOpacity(0.35),
+              width: isRead ? 1.0 : 1.4,
+            ),
+          );
 
     return Dismissible(
       key: Key(notif.id.isNotEmpty ? notif.id : UniqueKey().toString()),
@@ -994,124 +1204,337 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         _notificationService.deleteNotification(notif.id);
       },
       child: Container(
-        decoration: BoxDecoration(
-          color: isRead
-              ? (ThemeService.isDarkMode ? const Color(0xFF101726) : ThemeService.card)
-              : (ThemeService.isDarkMode ? const Color(0xFF141F33) : const Color(0xFFE7F3FF)),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isRead
-                ? ThemeService.border
-                : const Color(0xFF1877F2).withOpacity(0.35),
-            width: isRead ? 1.0 : 1.4,
-          ),
-        ),
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () => _handleNotificationTap(notif),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildNotificationAvatar(notif, senderPhoto, senderName, senderId),
-                      const SizedBox(width: 12),
-
-                      Expanded(
-                        child: Column(
+        decoration: cardDecoration,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(13),
+          child: Stack(
+            children: [
+              if (isRewardDelivered)
+                PositionedDirectional(
+                  start: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 4.5,
+                  child: Container(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0xFFFFD54F),
+                          Color(0xFFF59E0B),
+                          Color(0xFF10B981),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => _handleNotificationTap(notif),
+                  child: Padding(
+                    padding: EdgeInsetsDirectional.fromSTEB(
+                      isRewardDelivered ? 15 : 12,
+                      12,
+                      12,
+                      12,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              children: [
-                                if (RewardCurrencyIcon.detectType(
-                                      '${notif.title} ${notif.body}',
-                                    ) !=
-                                    null) ...[
-                                  RewardCurrencyIcon(
-                                    type: RewardCurrencyIcon.detectType(
-                                      '${notif.title} ${notif.body}',
-                                    )!,
-                                    size: 15,
+                            _buildNotificationAvatar(
+                              notif,
+                              senderPhoto,
+                              senderName,
+                              senderId,
+                              isRewardDelivered: isRewardDelivered,
+                            ),
+                            const SizedBox(width: 12),
+
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      if (detectedCurrency != null) ...[
+                                        RewardCurrencyIcon(
+                                          type: detectedCurrency,
+                                          size: 15,
+                                        ),
+                                        const SizedBox(width: 6),
+                                      ],
+                                      Expanded(
+                                        child: Text(
+                                          _formatNotifText(notif.title),
+                                          style: TextStyle(
+                                            color: isRewardDelivered
+                                                ? (isDark
+                                                    ? const Color(0xFFFFE082)
+                                                    : const Color(0xFF78350F))
+                                                : (isRead
+                                                    ? ThemeService.textSecondary
+                                                    : ThemeService.textPrimary),
+                                            fontSize: isRewardDelivered ? 14 : 13.5,
+                                            fontWeight: isRewardDelivered
+                                                ? FontWeight.w800
+                                                : (isRead ? FontWeight.w600 : FontWeight.bold),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      if (isRewardDelivered)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            gradient: const LinearGradient(
+                                              colors: [
+                                                Color(0xFFF59E0B),
+                                                Color(0xFF059669),
+                                              ],
+                                            ),
+                                            borderRadius: BorderRadius.circular(20),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: const Color(0xFFF59E0B).withOpacity(0.28),
+                                                blurRadius: 4,
+                                                offset: const Offset(0, 1),
+                                              ),
+                                            ],
+                                          ),
+                                          child: const Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.verified_rounded,
+                                                color: Colors.white,
+                                                size: 10.5,
+                                              ),
+                                              SizedBox(width: 3),
+                                              Text(
+                                                'Reward Sent',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 9.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  letterSpacing: 0.2,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        )
+                                      else
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: notif.iconColor.withOpacity(0.12),
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            notif.categoryTag,
+                                            style: TextStyle(
+                                              color: notif.iconColor,
+                                              fontSize: 9.5,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
-                                  const SizedBox(width: 6),
+                                  if (isRewardDelivered && rewardSummary.isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 9,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: isDark
+                                            ? const Color(0xFFFFC107).withOpacity(0.14)
+                                            : const Color(0xFFFFF3C4),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: isDark
+                                              ? const Color(0xFFFFC107).withOpacity(0.45)
+                                              : const Color(0xFFF59E0B).withOpacity(0.55),
+                                          width: 1,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (detectedCurrency != null)
+                                            RewardCurrencyIcon(
+                                              type: detectedCurrency,
+                                              size: 14,
+                                            )
+                                          else
+                                            Icon(
+                                              Icons.card_giftcard_rounded,
+                                              size: 14,
+                                              color: isDark
+                                                  ? const Color(0xFFFFD54F)
+                                                  : const Color(0xFFB45309),
+                                            ),
+                                          const SizedBox(width: 6),
+                                          Flexible(
+                                            child: Text(
+                                              claimCode.isNotEmpty &&
+                                                      !rewardSummary.contains(claimCode)
+                                                  ? '$rewardSummary • $claimCode'
+                                                  : rewardSummary,
+                                              style: TextStyle(
+                                                color: isDark
+                                                    ? const Color(0xFFFFE082)
+                                                    : const Color(0xFF92400E),
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w800,
+                                                height: 1.2,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    _formatNotifText(notif.body),
+                                    style: TextStyle(
+                                      color: isRewardDelivered
+                                          ? (isDark
+                                              ? const Color(0xFFE5E7EB)
+                                              : const Color(0xFF374151))
+                                          : (isRead
+                                              ? ThemeService.textSecondary
+                                              : ThemeService.textPrimary),
+                                      fontSize: 12.5,
+                                      fontWeight: isRewardDelivered
+                                          ? FontWeight.w500
+                                          : FontWeight.normal,
+                                      height: 1.32,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 7),
+                                  Row(
+                                    children: [
+                                      Text(
+                                        notif.timeAgo,
+                                        style: TextStyle(
+                                          color: isRewardDelivered
+                                              ? (isDark
+                                                  ? const Color(0xFFD6B97A)
+                                                  : const Color(0xFF92400E).withOpacity(0.75))
+                                              : ThemeService.textSecondary,
+                                          fontSize: 10.5,
+                                          fontWeight: isRewardDelivered
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                        ),
+                                      ),
+                                      if (isRewardDelivered) ...[
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Align(
+                                            alignment: AlignmentDirectional.centerEnd,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 2.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFF10B981).withOpacity(
+                                                  isDark ? 0.18 : 0.12,
+                                                ),
+                                                borderRadius: BorderRadius.circular(6),
+                                                border: Border.all(
+                                                  color: const Color(0xFF10B981).withOpacity(0.4),
+                                                  width: 0.8,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons.star_rounded,
+                                                    size: 11,
+                                                    color: isDark
+                                                        ? const Color(0xFF34D399)
+                                                        : const Color(0xFF047857),
+                                                  ),
+                                                  const SizedBox(width: 3),
+                                                  Flexible(
+                                                    child: Text(
+                                                      'Important • Tap for details',
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color: isDark
+                                                            ? const Color(0xFF34D399)
+                                                            : const Color(0xFF047857),
+                                                        fontSize: 9.5,
+                                                        fontWeight: FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
                                 ],
-                                Expanded(
-                                  child: Text(
-                                    _formatNotifText(notif.title),
-                                    style: TextStyle(
-                                      color: isRead
-                                          ? ThemeService.textSecondary
-                                          : ThemeService.textPrimary,
-                                      fontSize: 13.5,
-                                      fontWeight: isRead ? FontWeight.w600 : FontWeight.bold,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              ),
+                            ),
+
+                            if (!isRead)
+                              Padding(
+                                padding: const EdgeInsetsDirectional.only(start: 6, top: 4),
+                                child: Container(
+                                  width: 8,
+                                  height: 8,
                                   decoration: BoxDecoration(
-                                    color: notif.iconColor.withOpacity(0.12),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    notif.categoryTag,
-                                    style: TextStyle(
-                                      color: notif.iconColor,
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.bold,
-                                    ),
+                                    color: isRewardDelivered
+                                        ? const Color(0xFFF59E0B)
+                                        : const Color(0xFF1877F2),
+                                    shape: BoxShape.circle,
+                                    boxShadow: isRewardDelivered
+                                        ? [
+                                            BoxShadow(
+                                              color: const Color(0xFFF59E0B).withOpacity(0.6),
+                                              blurRadius: 5,
+                                            ),
+                                          ]
+                                        : null,
                                   ),
                                 ),
-                              ],
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              _formatNotifText(notif.body),
-                              style: TextStyle(
-                                color: isRead ? ThemeService.textSecondary : ThemeService.textPrimary,
-                                fontSize: 12.5,
-                                height: 1.3,
                               ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              notif.timeAgo,
-                              style: TextStyle(
-                                color: ThemeService.textSecondary,
-                                fontSize: 10.5,
-                              ),
-                            ),
                           ],
                         ),
-                      ),
 
-                      if (!isRead)
-                        Padding(
-                          padding: const EdgeInsetsDirectional.only(start: 6, top: 4),
-                          child: Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFF1877F2),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                    ],
+                        _buildInteractiveActions(notif),
+                      ],
+                    ),
                   ),
-
-                  _buildInteractiveActions(notif),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
         ),
       ),

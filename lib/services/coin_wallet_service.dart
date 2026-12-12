@@ -187,6 +187,42 @@ class CoinWalletService extends ChangeNotifier {
     }
   }
 
+  static final Map<String, Future<void>> _userCoinLocks = <String, Future<void>>{};
+  static final Set<String> _inFlightReferralUsers = <String>{};
+  static const String pendingReferralCodePrefKey = 'pending_login_referral_code_v1';
+  static const int referralBonusCoins = 200;
+
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static bool _isValidUuid(String value) => _uuidPattern.hasMatch(value.trim());
+
+  static Future<void> _runSerializedForUser(
+    String lockKey,
+    Future<void> Function() action,
+  ) {
+    final prev = _userCoinLocks[lockKey] ?? Future<void>.value();
+    final completer = Completer<void>();
+    final next = completer.future;
+    _userCoinLocks[lockKey] = next;
+
+    prev.whenComplete(() async {
+      try {
+        await action();
+      } finally {
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+        if (identical(_userCoinLocks[lockKey], next)) {
+          _userCoinLocks.remove(lockKey);
+        }
+      }
+    });
+
+    return next;
+  }
+
   static Future<void> updateCoins({
     required String userId,
     required int amount,
@@ -201,34 +237,79 @@ class CoinWalletService extends ChangeNotifier {
   }) async {
     final cleanUid = userId.trim();
     if (cleanUid.isEmpty) return;
+
+    final String targetUuid =
+        _isValidUuid(cleanUid) ? cleanUid : SupabaseService.toUuid(cleanUid);
+    final String lockKey = targetUuid.toLowerCase();
+
+    await _runSerializedForUser(lockKey, () async {
+      await _updateCoinsLocked(
+        cleanUid: cleanUid,
+        targetUuid: targetUuid,
+        amount: amount,
+        type: type,
+        description: description,
+        title: title,
+        roomId: roomId,
+        teamId: teamId,
+        gameName: gameName,
+        winProofUrl: winProofUrl,
+        inEscrowChange: inEscrowChange,
+      );
+    });
+  }
+
+  static Future<void> _updateCoinsLocked({
+    required String cleanUid,
+    required String targetUuid,
+    required int amount,
+    required String type,
+    required String description,
+    String? title,
+    String? roomId,
+    String? teamId,
+    String? gameName,
+    String? winProofUrl,
+    int? inEscrowChange,
+  }) async {
     try {
       final now = DateTime.now();
-      final String targetUuid = RegExp(
-        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-      ).hasMatch(cleanUid)
-          ? cleanUid
-          : SupabaseService.toUuid(cleanUid);
+      final String loggedInUid = (GamerAuthService().currentUid ?? '').trim();
+      final String loggedInUuid = loggedInUid.isNotEmpty
+          ? (_isValidUuid(loggedInUid)
+              ? loggedInUid
+              : SupabaseService.toUuid(loggedInUid))
+          : '';
+      final bool isCurrentUser = loggedInUid.isEmpty ||
+          cleanUid.toLowerCase() == loggedInUid.toLowerCase() ||
+          targetUuid.toLowerCase() == loggedInUuid.toLowerCase();
 
       // 1. Resolve current authoritative G-Coins balance from `public.coin_wallets` first
-      int currentCoins = WalletRepository.instance.currentGCoins > 0
-          ? WalletRepository.instance.currentGCoins
-          : ((_instance._currentWallet != null &&
-                  (_instance._currentWallet!.userId == cleanUid || cleanUid.isEmpty))
-              ? _instance._currentWallet!.coins
-              : 0);
-      int currentEscrow = (_instance._currentWallet != null &&
+      int currentCoins = isCurrentUser
+          ? (WalletRepository.instance.currentGCoins > 0
+              ? WalletRepository.instance.currentGCoins
+              : ((_instance._currentWallet != null &&
+                      (_instance._currentWallet!.userId == cleanUid || cleanUid.isEmpty))
+                  ? _instance._currentWallet!.coins
+                  : 0))
+          : 0;
+      int currentEscrow = (isCurrentUser &&
+              _instance._currentWallet != null &&
               (_instance._currentWallet!.userId == cleanUid || cleanUid.isEmpty))
           ? _instance._currentWallet!.escrowCoins
           : 0;
-      int lifetimeEarned = (_instance._currentWallet != null &&
+      int lifetimeEarned = (isCurrentUser &&
+              _instance._currentWallet != null &&
               (_instance._currentWallet!.userId == cleanUid || cleanUid.isEmpty))
           ? _instance._currentWallet!.lifetimeEarned
           : currentCoins;
-      int lifetimeSpent = (_instance._currentWallet != null &&
+      int lifetimeSpent = (isCurrentUser &&
+              _instance._currentWallet != null &&
               (_instance._currentWallet!.userId == cleanUid || cleanUid.isEmpty))
           ? _instance._currentWallet!.lifetimeSpent
           : 0;
-      int trustScore = (_instance._currentWallet != null &&
+      int trustScore = (isCurrentUser &&
+              _instance._currentWallet != null &&
               (_instance._currentWallet!.userId == cleanUid || cleanUid.isEmpty))
           ? _instance._currentWallet!.trustScore
           : 100;
@@ -254,13 +335,17 @@ class CoinWalletService extends ChangeNotifier {
 
         if (walletRow != null) {
           final parsed = CoinWallet.fromMap(walletRow, cleanUid);
-          if (parsed.coins > 0 || currentCoins == 0) {
-            // Keep whichever is higher if local repository already reconciled with ledger
-            if (WalletRepository.instance.currentGCoins > parsed.coins) {
-              currentCoins = WalletRepository.instance.currentGCoins;
-            } else {
-              currentCoins = parsed.coins;
+          if (isCurrentUser) {
+            if (parsed.coins > 0 || currentCoins == 0) {
+              // Keep whichever is higher if local repository already reconciled with ledger
+              if (WalletRepository.instance.currentGCoins > parsed.coins) {
+                currentCoins = WalletRepository.instance.currentGCoins;
+              } else {
+                currentCoins = parsed.coins;
+              }
             }
+          } else {
+            currentCoins = parsed.coins;
           }
           currentEscrow = parsed.escrowCoins;
           lifetimeEarned = parsed.lifetimeEarned > currentCoins
@@ -275,13 +360,25 @@ class CoinWalletService extends ChangeNotifier {
 
       if (currentCoins <= 0) {
         try {
-          final userRow = await SupabaseService.client
-              .from('users')
-              .select('coins')
-              .or('id.eq.$cleanUid,uid.eq.$cleanUid')
-              .limit(1)
-              .maybeSingle()
-              .timeout(const Duration(seconds: 3));
+          Map<String, dynamic>? userRow;
+          if (_isValidUuid(cleanUid)) {
+            userRow = await SupabaseService.client
+                .from('users')
+                .select('coins')
+                .eq('id', cleanUid)
+                .limit(1)
+                .maybeSingle()
+                .timeout(const Duration(seconds: 3));
+          }
+          if (userRow == null) {
+            userRow = await SupabaseService.client
+                .from('users')
+                .select('coins')
+                .eq('uid', cleanUid)
+                .limit(1)
+                .maybeSingle()
+                .timeout(const Duration(seconds: 3));
+          }
           if (userRow != null) {
             final uCoins = (userRow['coins'] as num?)?.toInt() ?? 0;
             if (uCoins > 0) currentCoins = uCoins;
@@ -312,19 +409,21 @@ class CoinWalletService extends ChangeNotifier {
         updatedAt: now,
       );
 
-      // Immediately update shared WalletRepository, local wallet state & notifiers so every screen updates right away
-      _instance._currentWallet = updatedWallet;
-      WalletRepository.instance.publishLiveBalance(
-        newCoins,
-        userId: cleanUid,
-        wallet: updatedWallet,
-      );
-      _instance.notifyListeners();
-      _instance._saveToLocal(updatedWallet);
+      // Only update the active user's local wallet/notifiers — never overwrite them when crediting another user (e.g., referrer)
+      if (isCurrentUser) {
+        _instance._currentWallet = updatedWallet;
+        WalletRepository.instance.publishLiveBalance(
+          newCoins,
+          userId: cleanUid,
+          wallet: updatedWallet,
+        );
+        _instance.notifyListeners();
+        _instance._saveToLocal(updatedWallet);
 
-      try {
-        CoinRewardService().coinsNotifier.value = newCoins;
-      } catch (_) {}
+        try {
+          CoinRewardService().coinsNotifier.value = newCoins;
+        } catch (_) {}
+      }
 
       final Map<String, dynamic> txData = {
         'user_id': targetUuid,
@@ -362,6 +461,7 @@ class CoinWalletService extends ChangeNotifier {
         lifetimeSpent: lifetimeSpent,
         trustScore: trustScore,
         lastDailyBonusClaim: type == 'daily_bonus' ? now : null,
+        bypassSyncGuard: true,
       );
 
       // Persist transaction ledger entries non-blockingly so UI buttons never stay in Sending... state
@@ -658,22 +758,33 @@ class CoinWalletService extends ChangeNotifier {
     }
   }
 
-  Future<void> rewardReferralCoins(String userId,
-      {String? inviteeName}) async {
+  Future<void> rewardReferralCoins(
+    String userId, {
+    String? inviteeName,
+    int amount = 100,
+    String? referenceId,
+  }) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return;
     final name = inviteeName ?? 'wallet_friend'.tr();
-    await getOrCreateWallet(userId);
+    final loggedInUid = (GamerAuthService().currentUid ?? '').trim();
+    if (loggedInUid.isEmpty ||
+        cleanUid.toLowerCase() == loggedInUid.toLowerCase()) {
+      await getOrCreateWallet(cleanUid);
+    }
     try {
       await updateCoins(
-        userId: userId,
-        amount: 100,
+        userId: cleanUid,
+        amount: amount,
         type: 'referral',
         title: 'wallet_referral_bonus_title'.tr(),
         description: 'wallet_referral_bonus_desc'.tr(args: [name]),
+        roomId: referenceId,
       );
       try {
         NotificationService().sendCoinRewardNotification(
-          targetUserId: userId,
-          amount: 100,
+          targetUserId: cleanUid,
+          amount: amount,
           reason: 'wallet_referral_bonus_reason'.tr(args: [name]),
           type: 'referral',
         );
@@ -1329,25 +1440,422 @@ class CoinWalletService extends ChangeNotifier {
     }
   }
 
-  Future<bool> registerReferralCode(String userId, String referrerCode) async {
+  /// Persist a referral code entered before Google OAuth / signup so it survives
+  /// external browser redirects and new-user profile creation.
+  static Future<void> savePendingReferralCode(String rawCode) async {
     try {
-      final trimmed = referrerCode.trim();
-      if (trimmed.isEmpty) return false;
       final prefs = await SharedPreferences.getInstance();
-      final current = prefs.getString('user_referrer_uid_$userId');
-      if (current != null && current.isNotEmpty) {
+      final trimmed = rawCode.trim();
+      if (trimmed.isEmpty) {
+        await prefs.remove(pendingReferralCodePrefKey);
+      } else {
+        await prefs.setString(pendingReferralCodePrefKey, trimmed);
+      }
+    } catch (e) {
+      debugPrint('savePendingReferralCode error: $e');
+    }
+  }
+
+  static Future<String> getPendingReferralCode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return (prefs.getString(pendingReferralCodePrefKey) ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static Future<void> clearPendingReferralCode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(pendingReferralCodePrefKey);
+    } catch (_) {}
+  }
+
+  /// Safely resolves a referrer row from `public.users` using a referral code
+  /// (`GKXXXXXX`), `@username` / `username`, `referral_code`, `uid`, or UUID `id`
+  /// without ever triggering Postgres `22P02` invalid UUID errors.
+  Future<Map<String, dynamic>?> resolveReferrerByCode(
+    String rawInput, {
+    required String excludeUserId,
+  }) async {
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) return null;
+
+    final cleanNoAt = trimmed.replaceFirst(RegExp(r'^@+'), '').trim();
+    if (cleanNoAt.isEmpty) return null;
+
+    final cleanUpper = cleanNoAt.toUpperCase();
+    final cleanLower = cleanNoAt.toLowerCase();
+    final excludeLower = excludeUserId.trim().toLowerCase();
+    final excludeUuidLower = excludeLower.isNotEmpty
+        ? SupabaseService.toUuid(excludeUserId.trim()).toLowerCase()
+        : '';
+
+    bool isSelf(Map<String, dynamic> row) {
+      final rId = (row['id'] ?? '').toString().trim().toLowerCase();
+      final rUid = (row['uid'] ?? '').toString().trim().toLowerCase();
+      if (excludeLower.isEmpty) return false;
+      return rId == excludeLower ||
+          rUid == excludeLower ||
+          (excludeUuidLower.isNotEmpty &&
+              (rId == excludeUuidLower || rUid == excludeUuidLower));
+    }
+
+    // 1. Direct UUID lookup (only when input is a valid UUID)
+    if (_isValidUuid(cleanNoAt)) {
+      try {
+        final byId = await SupabaseService.client
+            .from('users')
+            .select('id, uid, username, display_name, coins')
+            .eq('id', cleanNoAt)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 5));
+        if (byId != null && !isSelf(byId)) {
+          return Map<String, dynamic>.from(byId);
+        }
+      } catch (_) {}
+    }
+
+    // 2. Exact case-insensitive username match
+    try {
+      final byUsername = await SupabaseService.client
+          .from('users')
+          .select('id, uid, username, display_name, coins')
+          .ilike('username', cleanNoAt)
+          .limit(1)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 5));
+      if (byUsername != null && !isSelf(byUsername)) {
+        return Map<String, dynamic>.from(byUsername);
+      }
+    } catch (_) {}
+
+    // 3. Optional `referral_code` column match (if present in DB)
+    try {
+      final byRefCol = await SupabaseService.client
+          .from('users')
+          .select('id, uid, username, display_name, coins')
+          .ilike('referral_code', cleanUpper)
+          .limit(1)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 4));
+      if (byRefCol != null && !isSelf(byRefCol)) {
+        return Map<String, dynamic>.from(byRefCol);
+      }
+    } catch (_) {}
+
+    // 4. Match generated GKXXXXXX referral code (or uid/username fallback) across users
+    try {
+      final rows = await SupabaseService.query(
+        'users',
+        select: 'id, uid, username, display_name, coins',
+        limit: 5000,
+      );
+      for (final u in rows) {
+        if (isSelf(u)) continue;
+        final uId = (u['id'] ?? '').toString().trim();
+        final uUid = (u['uid'] ?? '').toString().trim();
+        final uUsername = (u['username'] ?? '').toString().trim().toLowerCase();
+
+        final idCode = uId.isNotEmpty ? getReferralCode(uId).toUpperCase() : '';
+        final uidCode =
+            uUid.isNotEmpty ? getReferralCode(uUid).toUpperCase() : '';
+
+        if ((idCode.isNotEmpty && idCode == cleanUpper) ||
+            (uidCode.isNotEmpty && uidCode == cleanUpper) ||
+            (uUid.isNotEmpty && uUid.toLowerCase() == cleanLower) ||
+            (uUsername.isNotEmpty && uUsername == cleanLower)) {
+          return Map<String, dynamic>.from(u);
+        }
+      }
+    } catch (e) {
+      debugPrint('resolveReferrerByCode scan error: $e');
+    }
+
+    return null;
+  }
+
+  Future<bool> _hasReferralTransaction(String userId, String referenceId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return false;
+    final targetUuid =
+        _isValidUuid(cleanUid) ? cleanUid : SupabaseService.toUuid(cleanUid);
+    try {
+      final rows = await SupabaseService.client
+          .from('coin_transactions')
+          .select('id, reference_id, type')
+          .eq('user_id', targetUuid)
+          .eq('type', 'referral')
+          .limit(50)
+          .timeout(const Duration(seconds: 5));
+      if (rows is List) {
+        for (final r in rows) {
+          if (r is! Map) continue;
+          final ref = (r['reference_id'] ?? '').toString().trim();
+          if (ref.isEmpty || ref == referenceId) {
+            // If referenceId matches, definitely already rewarded for this referral.
+            if (ref == referenceId) return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<void> _recordReferralRow({
+    required String referrerId,
+    required String referredId,
+    required String referrerName,
+    required String referredName,
+    required String referralCode,
+    required int rewardCoins,
+  }) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    try {
+      // Avoid duplicate rows if `referrals` table already has this referred user
+      final existing = await SupabaseService.client
+          .from('referrals')
+          .select('id')
+          .eq('referred_id', referredId)
+          .limit(1)
+          .timeout(const Duration(seconds: 4));
+      if (existing is List && existing.isNotEmpty) {
+        return;
+      }
+    } catch (_) {}
+
+    final fullPayload = <String, dynamic>{
+      'referrer_id': referrerId,
+      'referred_id': referredId,
+      'referrer_name': referrerName,
+      'referred_name': referredName,
+      'referral_code': referralCode,
+      'reward_coins': rewardCoins,
+      'status': 'completed',
+      'created_at': nowIso,
+    };
+
+    try {
+      await SupabaseService.client
+          .from('referrals')
+          .insert(fullPayload)
+          .timeout(const Duration(seconds: 5));
+      return;
+    } catch (e) {
+      debugPrint('referrals full insert notice: $e');
+    }
+
+    // Minimal schema fallback
+    try {
+      await SupabaseService.client
+          .from('referrals')
+          .insert({
+            'referrer_id': referrerId,
+            'referred_id': referredId,
+            'referral_code': referralCode,
+            'reward_coins': rewardCoins,
+            'created_at': nowIso,
+          })
+          .timeout(const Duration(seconds: 5));
+    } catch (e2) {
+      debugPrint('referrals minimal insert notice: $e2');
+    }
+  }
+
+  /// Idempotently links a referral code for [userId], records the referral in
+  /// `users.referred_by` (and `public.referrals` if available), and credits
+  /// [referralBonusCoins] (200 G-Coins) to BOTH the new user and the referrer.
+  ///
+  /// If the user does not have a `public.users` row yet (brand-new Google user
+  /// before CreateGamerIdScreen completes), the pending code is preserved in
+  /// SharedPreferences and this returns `false` so it runs right after profile creation.
+  Future<bool> applyReferralCodeForUser({
+    required String userId,
+    String? explicitCode,
+    String? newUserName,
+    bool allowClearPendingOnFailure = false,
+  }) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return false;
+
+    final pendingSaved = await getPendingReferralCode();
+    final rawCode = (explicitCode != null && explicitCode.trim().isNotEmpty)
+        ? explicitCode.trim()
+        : pendingSaved;
+    if (rawCode.isEmpty) return false;
+
+    if (!_inFlightReferralUsers.add(cleanUid.toLowerCase())) {
+      return false;
+    }
+
+    try {
+      // 1. Ensure the user already has a row in `public.users`
+      Map<String, dynamic>? userRow;
+      if (_isValidUuid(cleanUid)) {
+        try {
+          userRow = await SupabaseService.client
+              .from('users')
+              .select('id, uid, username, display_name, referred_by, coins')
+              .eq('id', cleanUid)
+              .maybeSingle()
+              .timeout(const Duration(seconds: 5));
+        } catch (_) {}
+      }
+      if (userRow == null) {
+        try {
+          userRow = await SupabaseService.client
+              .from('users')
+              .select('id, uid, username, display_name, referred_by, coins')
+              .eq('uid', cleanUid)
+              .maybeSingle()
+              .timeout(const Duration(seconds: 5));
+        } catch (_) {}
+      }
+
+      // Brand-new Google user hasn't created their `users` row yet — keep pending code!
+      if (userRow == null) {
+        if (explicitCode != null && explicitCode.trim().isNotEmpty) {
+          await savePendingReferralCode(explicitCode.trim());
+        }
         return false;
       }
 
-      await prefs.setString('user_referrer_uid_$userId', trimmed);
-      await SupabaseService.client.from('users').update({
-        'referred_by': trimmed,
-        'updated_at': DateTime.now().toIso8601String(),
-      }).or('id.eq.$userId,uid.eq.$userId');
-      return true;
-    } catch (_) {
+      final String canonicalUserId =
+          (userRow['id'] ?? userRow['uid'] ?? cleanUid).toString().trim();
+      final String existingReferredBy =
+          (userRow['referred_by'] ?? '').toString().trim();
+      final bool hasExistingReferrer = existingReferredBy.isNotEmpty &&
+          existingReferredBy.toLowerCase() != 'null';
+
+      final prefs = await SharedPreferences.getInstance();
+      final bool localRewarded =
+          prefs.getBool('user_referral_rewarded_$cleanUid') ??
+              prefs.getBool('user_referral_rewarded_$canonicalUserId') ??
+              false;
+
+      // If user already had a referral linked AND rewarded, do not double-credit
+      if (hasExistingReferrer && localRewarded) {
+        await clearPendingReferralCode();
+        return false;
+      }
+
+      // 2. Resolve the referrer (use existingReferredBy if already linked, else rawCode)
+      final String lookupToken =
+          hasExistingReferrer ? existingReferredBy : rawCode;
+      final referrer = await resolveReferrerByCode(
+        lookupToken,
+        excludeUserId: canonicalUserId,
+      );
+
+      if (referrer == null) {
+        if (allowClearPendingOnFailure && !hasExistingReferrer) {
+          await clearPendingReferralCode();
+        }
+        return false;
+      }
+
+      final String referrerId =
+          (referrer['id'] ?? referrer['uid'] ?? '').toString().trim();
+      if (referrerId.isEmpty ||
+          referrerId.toLowerCase() == canonicalUserId.toLowerCase() ||
+          referrerId.toLowerCase() == cleanUid.toLowerCase()) {
+        if (allowClearPendingOnFailure) {
+          await clearPendingReferralCode();
+        }
+        return false;
+      }
+
+      final String referrerName =
+          (referrer['display_name'] ?? referrer['username'] ?? 'Gamer')
+              .toString()
+              .trim();
+      final String referredName = (newUserName != null &&
+              newUserName.trim().isNotEmpty)
+          ? newUserName.trim()
+          : (userRow['display_name'] ?? userRow['username'] ?? 'New Gamer')
+              .toString()
+              .trim();
+      final String canonicalRefCode = getReferralCode(referrerId);
+      final String referenceId = 'referral_${referrerId}_$canonicalUserId';
+
+      // Check ledger for existing referral credit on this new user to guarantee idempotency
+      final bool alreadyCreditedInLedger =
+          await _hasReferralTransaction(canonicalUserId, referenceId);
+
+      // 3. Persist `referred_by` on `public.users`
+      if (!hasExistingReferrer || existingReferredBy != referrerId) {
+        try {
+          if (_isValidUuid(canonicalUserId)) {
+            await SupabaseService.client.from('users').update({
+              'referred_by': referrerId,
+              'updated_at': DateTime.now().toIso8601String(),
+            }).eq('id', canonicalUserId);
+          } else {
+            await SupabaseService.client.from('users').update({
+              'referred_by': referrerId,
+              'updated_at': DateTime.now().toIso8601String(),
+            }).eq('uid', canonicalUserId);
+          }
+        } catch (e) {
+          debugPrint('applyReferralCodeForUser users update notice: $e');
+        }
+      }
+
+      await prefs.setString('user_referrer_uid_$cleanUid', referrerId);
+      await prefs.setString('user_referrer_uid_$canonicalUserId', referrerId);
+      await prefs.setBool('user_referral_rewarded_$cleanUid', true);
+      await prefs.setBool('user_referral_rewarded_$canonicalUserId', true);
+
+      // 4. Record in `public.referrals` table (best-effort if table exists)
+      await _recordReferralRow(
+        referrerId: referrerId,
+        referredId: canonicalUserId,
+        referrerName: referrerName.isNotEmpty ? referrerName : 'Gamer',
+        referredName: referredName.isNotEmpty ? referredName : 'New Gamer',
+        referralCode: canonicalRefCode,
+        rewardCoins: referralBonusCoins,
+      );
+
+      // 5. Credit configured referral bonus coins (+200) to BOTH new user and referrer
+      if (!alreadyCreditedInLedger) {
+        await rewardReferralCoins(
+          canonicalUserId,
+          inviteeName: referrerName.isNotEmpty ? referrerName : 'Friend',
+          amount: referralBonusCoins,
+          referenceId: referenceId,
+        );
+
+        final bool referrerAlreadyCredited =
+            await _hasReferralTransaction(referrerId, referenceId);
+        if (!referrerAlreadyCredited) {
+          await rewardReferralCoins(
+            referrerId,
+            inviteeName: referredName.isNotEmpty ? referredName : 'New Gamer',
+            amount: referralBonusCoins,
+            referenceId: referenceId,
+          );
+        }
+      }
+
+      await clearPendingReferralCode();
+      return !alreadyCreditedInLedger;
+    } catch (e) {
+      debugPrint('applyReferralCodeForUser error: $e');
       return false;
+    } finally {
+      _inFlightReferralUsers.remove(cleanUid.toLowerCase());
     }
+  }
+
+  Future<bool> registerReferralCode(String userId, String referrerCode) async {
+    final trimmed = referrerCode.trim();
+    if (trimmed.isEmpty) return false;
+    return await applyReferralCodeForUser(
+      userId: userId,
+      explicitCode: trimmed,
+      allowClearPendingOnFailure: false,
+    );
   }
 
   String getReferralCode(String userId) {

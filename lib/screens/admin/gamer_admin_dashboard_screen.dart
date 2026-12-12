@@ -579,7 +579,10 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         for (final u in SupabaseService.cachedUsers) {
           final id = (u['id'] ?? u['uid'] ?? '').toString().trim();
           final refBy = (u['referred_by'] ?? '').toString().trim();
-          if (id.isEmpty || refBy.isEmpty || refBy.toLowerCase() == 'null') {
+          if (id.isEmpty ||
+              refBy.isEmpty ||
+              refBy.toLowerCase() == 'null' ||
+              refBy.toLowerCase() == id.toLowerCase()) {
             continue;
           }
           final ts = _parseTimestampMs(u, const ['created_at']);

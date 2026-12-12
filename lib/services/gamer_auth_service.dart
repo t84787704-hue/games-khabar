@@ -270,6 +270,27 @@ class GamerAuthService {
     return (null, false);
   }
 
+  Future<void> _applyPendingLoginReferralIfPresent(
+    String userId,
+    GamerUser gamer,
+  ) async {
+    try {
+      final pending = await CoinWalletService.getPendingReferralCode();
+      if (pending.isEmpty) return;
+      final resolvedName = gamer.displayName.trim().isNotEmpty
+          ? gamer.displayName.trim()
+          : gamer.username.trim();
+      await CoinWalletService().applyReferralCodeForUser(
+        userId: userId,
+        explicitCode: pending,
+        newUserName: resolvedName,
+        allowClearPendingOnFailure: true,
+      );
+    } catch (e) {
+      debugPrint('[GamerAuthService] _applyPendingLoginReferralIfPresent note: $e');
+    }
+  }
+
   /// Internal sync and load user profile from Supabase users table
   Future<void> _syncAndLoadUser(User user) async {
     try {
@@ -281,6 +302,9 @@ class GamerAuthService {
         currentGamerNotifier.value = gamer;
         profileLoadErrorNotifier.value = false;
         await _cacheGamerProfile(gamer);
+        if (gamer.username.trim().isNotEmpty) {
+          unawaited(_applyPendingLoginReferralIfPresent(authUserId, gamer));
+        }
       } else if (querySucceeded && profile == null) {
         final cached = await _loadCachedGamerProfile(authUserId);
         if (cached != null) {
@@ -378,6 +402,9 @@ class GamerAuthService {
         currentGamerNotifier.value = gamer;
         profileLoadErrorNotifier.value = false;
         await _cacheGamerProfile(gamer);
+        if (gamer.username.trim().isNotEmpty) {
+          unawaited(_applyPendingLoginReferralIfPresent(authUser.id, gamer));
+        }
         return gamer;
       } else if (querySucceeded && profile == null) {
         final cached = await _loadCachedGamerProfile(authUser.id);

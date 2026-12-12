@@ -240,6 +240,16 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
           }
         });
       }
+      if (!widget.isEditing) {
+        final pendingRef = await CoinWalletService.getPendingReferralCode();
+        if (mounted &&
+            pendingRef.isNotEmpty &&
+            _referralCodeController.text.trim().isEmpty) {
+          setState(() {
+            _referralCodeController.text = pendingRef;
+          });
+        }
+      }
     } catch (_) {}
   }
 
@@ -381,47 +391,24 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
     } catch (_) {}
   }
 
-  Future<void> _processReferralBonus(String newUid, String inputCode) async {
-    final cleanCode = inputCode.trim().toUpperCase();
-    if (cleanCode.isEmpty) return;
+  Future<bool> _processReferralBonus(
+    String newUid,
+    String inputCode, {
+    String? newUserName,
+  }) async {
+    final cleanCode = inputCode.trim();
+    if (cleanCode.isEmpty) return false;
 
     try {
-      final users = await SupabaseService.query('users', select: 'id,uid,coins');
-      Map<String, dynamic>? referrer;
-
-      for (final u in users) {
-        final uId = (u['id'] ?? u['uid'] ?? '').toString();
-        final candidateCode = CoinWalletService().getReferralCode(uId).toUpperCase();
-        if (candidateCode == cleanCode && uId != newUid) {
-          referrer = u;
-          break;
-        }
-      }
-
-      if (referrer != null) {
-        final referrerUid = (referrer['id'] ?? referrer['uid'] ?? '').toString();
-
-        // 1. Ho'opa'a i ka ID kuhikuhi i loko o ka pākaukau 'users'
-        await SupabaseService.client.from('users').update({
-          'referred_by': referrerUid,
-        }).or('id.eq.$newUid,uid.eq.$newUid');
-
-        // 2. Hā'awi i nā kenikeni he 200 no ka mea ho'ohana hou
-        await SupabaseService.awardCoins(
-          userId: newUid,
-          amount: 200,
-          adminId: 'referral_system',
-        );
-
-        // 3. Hā'awi i nā kenikeni he 200 no ka mea nāna i kono mai
-        await SupabaseService.awardCoins(
-          userId: referrerUid,
-          amount: 200,
-          adminId: 'referral_system',
-        );
-      }
+      return await CoinWalletService().applyReferralCodeForUser(
+        userId: newUid,
+        explicitCode: cleanCode,
+        newUserName: newUserName,
+        allowClearPendingOnFailure: true,
+      );
     } catch (e) {
       debugPrint('Referral bonus processing note: $e');
+      return false;
     }
   }
 
@@ -569,9 +556,21 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
         throw Exception('Could not save profile to database. Please try again.');
       }
 
-      // Apply referral bonus if entered during initial account setup
-      if (!widget.isEditing && _referralCodeController.text.trim().isNotEmpty) {
-        await _processReferralBonus(uid, _referralCodeController.text.trim());
+      // Apply referral bonus if entered on login screen OR during initial account setup
+      if (!widget.isEditing) {
+        final typedRef = _referralCodeController.text.trim();
+        final pendingRef = typedRef.isNotEmpty
+            ? typedRef
+            : await CoinWalletService.getPendingReferralCode();
+        if (pendingRef.isNotEmpty) {
+          await _processReferralBonus(
+            uid,
+            pendingRef,
+            newUserName: gamerUser.displayName.trim().isNotEmpty
+                ? gamerUser.displayName.trim()
+                : gamerUser.username.trim(),
+          );
+        }
       }
 
       if (mounted) {
