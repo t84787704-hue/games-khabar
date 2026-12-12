@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/coin_wallet_model.dart';
 import '../models/coin_transaction_model.dart';
 import 'gamer_auth_service.dart';
+import 'coin_earning_schedule_service.dart';
 import 'coin_reward_service.dart';
 import 'notification_service.dart';
 import 'supabase_service.dart';
@@ -706,33 +707,62 @@ class CoinWalletService extends ChangeNotifier {
     return controller.stream;
   }
 
-  Future<bool> claimDailyBonus(String userId) async {
-    final wallet = await getOrCreateWallet(userId);
-    if (!wallet.canClaimDailyBonus) {
-      return false;
+  Future<DailyCheckInClaimResult> claimDailyStreakBonus(String userId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) {
+      return const DailyCheckInClaimResult(
+        success: false,
+        dayNumber: 1,
+        coinsAwarded: 0,
+      );
     }
+
+    final schedule = CoinEarningScheduleService();
+    final state = await schedule.getDailyCheckInState(cleanUid);
+    if (!state.canClaimToday) {
+      return DailyCheckInClaimResult(
+        success: false,
+        dayNumber: state.todayClaimedDay ?? state.nextClaimDay,
+        coinsAwarded: 0,
+      );
+    }
+
+    await getOrCreateWallet(cleanUid);
+    final claimResult = await schedule.recordDailyCheckInClaim(cleanUid);
+    if (!claimResult.success || claimResult.coinsAwarded <= 0) {
+      return claimResult;
+    }
+
+    final int rewardAmount = claimResult.coinsAwarded;
+    final int dayNum = claimResult.dayNumber;
 
     try {
       await updateCoins(
-        userId: userId,
-        amount: 50,
+        userId: cleanUid,
+        amount: rewardAmount,
         type: 'daily_bonus',
-        title: 'wallet_daily_bonus_claimed_title'.tr(),
-        description: 'wallet_daily_bonus_claimed_desc'.tr(),
+        title: 'Day $dayNum Daily Check-In (+$rewardAmount G-Coins)',
+        description:
+            'Day $dayNum check-in streak reward (+$rewardAmount G-Coins)',
       );
       try {
         NotificationService().sendCoinRewardNotification(
-          targetUserId: userId,
-          amount: 50,
-          reason: 'wallet_daily_bonus_reason'.tr(),
+          targetUserId: cleanUid,
+          amount: rewardAmount,
+          reason: 'Day $dayNum daily check-in streak bonus',
           type: 'daily_bonus',
         );
       } catch (_) {}
-      return true;
     } catch (e) {
-      debugPrint('CoinWalletService claimDailyBonus error: $e');
-      return true;
+      debugPrint('CoinWalletService claimDailyStreakBonus error: $e');
     }
+
+    return claimResult;
+  }
+
+  Future<bool> claimDailyBonus(String userId) async {
+    final res = await claimDailyStreakBonus(userId);
+    return res.success;
   }
 
   Future<void> rewardAdCoins(String userId) async {

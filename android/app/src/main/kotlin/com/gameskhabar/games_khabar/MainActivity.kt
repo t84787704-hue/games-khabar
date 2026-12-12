@@ -1,10 +1,15 @@
 package com.gameskhabar.games_khabar
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
 import android.view.LayoutInflater
@@ -21,13 +26,17 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.googlemobileads.GoogleMobileAdsPlugin
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.PI
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val VOICE_CHANNEL = "com.gameskhabar.games_khabar/voice_recorder"
         private const val IMAGE_COMPRESSOR_CHANNEL = "com.gameskhabar.games_khabar/image_compressor"
+        private const val SOUND_EFFECTS_CHANNEL = "com.gameskhabar.games_khabar/sound_effects"
         private const val REQ_RECORD_AUDIO = 4409
     }
 
@@ -172,6 +181,148 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SOUND_EFFECTS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "playCoinCollect" -> {
+                        playCoinCollectSoundNative()
+                        result.success(true)
+                    }
+                    "playCoinTick" -> {
+                        playCoinTickSoundNative()
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun isAudioMutedOrUnavailable(): Boolean {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
+            if (am.ringerMode == AudioManager.RINGER_MODE_SILENT) return true
+            val mediaVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            mediaVol <= 0
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun playCoinCollectSoundNative() {
+        if (isAudioMutedOrUnavailable()) return
+        Thread {
+            var track: AudioTrack? = null
+            try {
+                val sampleRate = 44100
+                // Crisp 2-tone bright arcade metallic coin chime (B5 -> E6 with shimmering harmonics)
+                val durationSec = 0.34
+                val totalSamples = (sampleRate * durationSec).toInt()
+                val pcm = ShortArray(totalSamples)
+                val splitSample = (sampleRate * 0.085).toInt()
+
+                for (i in 0 until totalSamples) {
+                    val t = i.toDouble() / sampleRate.toDouble()
+                    val sampleVal: Double = if (i < splitSample) {
+                        val env = exp(-t * 18.0) * (1.0 - exp(-t * 450.0))
+                        val f1 = 987.77 // B5
+                        (0.62 * sin(2.0 * PI * f1 * t) +
+                            0.26 * sin(2.0 * PI * f1 * 2.0 * t) +
+                            0.12 * sin(2.0 * PI * f1 * 3.0 * t)) * env
+                    } else {
+                        val t2 = (i - splitSample).toDouble() / sampleRate.toDouble()
+                        val env = exp(-t2 * 11.5) * (1.0 - exp(-t2 * 500.0))
+                        val f2 = 1318.51 // E6
+                        val shimmer = 0.14 * sin(2.0 * PI * 2637.02 * t2) * exp(-t2 * 16.0)
+                        ((0.64 * sin(2.0 * PI * f2 * t2) +
+                            0.24 * sin(2.0 * PI * f2 * 2.0 * t2) +
+                            0.12 * sin(2.0 * PI * f2 * 3.0 * t2)) * env) + shimmer
+                    }
+                    val scaled = (sampleVal * 21000.0).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    pcm[i] = scaled.toShort()
+                }
+
+                val bufferBytes = pcm.size * 2
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufferBytes)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                Thread.sleep(380)
+            } catch (_: Exception) {
+                // Fail silently when audio is unavailable
+            } finally {
+                try {
+                    track?.stop()
+                } catch (_: Exception) {}
+                try {
+                    track?.release()
+                } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
+    private fun playCoinTickSoundNative() {
+        if (isAudioMutedOrUnavailable()) return
+        Thread {
+            var track: AudioTrack? = null
+            try {
+                val sampleRate = 44100
+                val totalSamples = (sampleRate * 0.075).toInt()
+                val pcm = ShortArray(totalSamples)
+                val freq = 1760.0 // A6 crisp mini coin clink
+                for (i in 0 until totalSamples) {
+                    val t = i.toDouble() / sampleRate.toDouble()
+                    val env = exp(-t * 42.0) * (1.0 - exp(-t * 700.0))
+                    val s = (0.72 * sin(2.0 * PI * freq * t) + 0.28 * sin(2.0 * PI * freq * 2.0 * t)) * env
+                    pcm[i] = (s * 14500.0).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                Thread.sleep(100)
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    track?.stop()
+                } catch (_: Exception) {}
+                try {
+                    track?.release()
+                } catch (_: Exception) {}
+            }
+        }.start()
     }
 
     private fun startNativeRecording(

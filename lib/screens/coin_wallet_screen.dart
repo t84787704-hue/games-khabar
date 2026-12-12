@@ -20,13 +20,16 @@ import '../models/coin_transaction_model.dart';
 import '../models/coin_wallet_model.dart';
 import '../models/team_model.dart';
 import '../services/ad_free_service.dart';
+import '../services/coin_earning_schedule_service.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
 import '../widgets/reward_currency_icon.dart';
 import '../services/theme_service.dart';
+import '../widgets/coin_earning_cards.dart';
 import '../widgets/coin_history_sheet.dart';
+import '../widgets/flying_coin_overlay.dart';
 import '../widgets/topup_balance_coming_soon_section.dart';
 import 'coin_store_screen.dart';
 import 'earn_coins_screen.dart';
@@ -1629,12 +1632,42 @@ class CoinWalletScreen extends StatefulWidget {
   State<CoinWalletScreen> createState() => _CoinWalletScreenState();
 }
 
-class _CoinWalletScreenState extends State<CoinWalletScreen> {
+class _CoinWalletScreenState extends State<CoinWalletScreen>
+    with WidgetsBindingObserver {
   final CoinWalletService _walletService = CoinWalletService();
+  final CoinEarningScheduleService _scheduleService =
+      CoinEarningScheduleService();
   final TeamService _teamService = TeamService();
   final TextEditingController _customContributionCtrl = TextEditingController();
   late final PageController _walletPageController;
   int _currentWalletPage = 0;
+
+  final GlobalKey<PulsingWalletBadgeState> _walletPulseKey =
+      GlobalKey<PulsingWalletBadgeState>();
+  final GlobalKey _walletTargetKey = GlobalKey();
+  final GlobalKey _watchAdButtonKey = GlobalKey();
+  final GlobalKey _dailyButtonKey = GlobalKey();
+
+  Timer? _earnCountdownTimer;
+  Timer? _adWatchSafetyTimer;
+  int _pendingVisualCoins = 0;
+
+  RewardedAdScheduleState _adScheduleState = RewardedAdScheduleState(
+    adsWatchedToday: 0,
+    cooldownUntil: null,
+    cooldownRemaining: Duration.zero,
+    timeUntilNextDate: Duration.zero,
+    currentDateKey: CoinEarningScheduleService.dateKeyFor(DateTime.now()),
+  );
+
+  DailyCheckInStreakState _dailyCheckInState = const DailyCheckInStreakState(
+    completedDaysInCycle: 0,
+    nextClaimDay: 1,
+    nextClaimRewardCoins: 50,
+    claimedToday: false,
+    todayClaimedDay: null,
+    timeUntilTomorrow: Duration.zero,
+  );
 
   bool _isClaimingDaily = false;
   bool _isWatchingAd = false;
@@ -1780,6 +1813,8 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _scheduleService.addListener(_onEarnScheduleChanged);
     _currentWalletPage = widget.initialPage.clamp(0, 1);
     _walletPageController = PageController(initialPage: _currentWalletPage);
     final String? initWeeklyTab = widget.initialGameTab;
@@ -1804,6 +1839,137 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
     }
     _initStreams();
     _initWalletAndTeamData();
+    _refreshEarnSchedules();
+    _earnCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) {
+        _tickEarnCountdowns();
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshEarnSchedules();
+    }
+  }
+
+  void _onEarnScheduleChanged() {
+    if (mounted) {
+      _refreshEarnSchedules();
+    }
+  }
+
+  Future<void> _refreshEarnSchedules() async {
+    final uid = _userId;
+    final adState = await _scheduleService.getAdState(uid);
+    final streakState = await _scheduleService.getDailyCheckInState(uid);
+    if (!mounted) return;
+    setState(() {
+      _adScheduleState = adState;
+      _dailyCheckInState = streakState;
+    });
+  }
+
+  void _tickEarnCountdowns() {
+    final nowLocal = DateTime.now();
+    final todayKey = CoinEarningScheduleService.dateKeyFor(nowLocal);
+
+    if (_adScheduleState.currentDateKey != todayKey) {
+      _refreshEarnSchedules();
+      return;
+    }
+
+    final nextMidnight =
+        DateTime(nowLocal.year, nowLocal.month, nowLocal.day + 1);
+    final rawUntilMidnight = nextMidnight.difference(nowLocal);
+    final untilMidnight =
+        rawUntilMidnight.isNegative ? Duration.zero : rawUntilMidnight;
+
+    bool shouldRebuild = false;
+    RewardedAdScheduleState nextAdState = _adScheduleState;
+    DailyCheckInStreakState nextDailyState = _dailyCheckInState;
+
+    if (_adScheduleState.cooldownUntil != null) {
+      final diff = _adScheduleState.cooldownUntil!.difference(nowLocal);
+      if (diff.isNegative || diff.inSeconds <= 0) {
+        _refreshEarnSchedules();
+        return;
+      }
+      if (diff.inSeconds != _adScheduleState.cooldownRemaining.inSeconds) {
+        nextAdState = RewardedAdScheduleState(
+          adsWatchedToday: _adScheduleState.adsWatchedToday,
+          maxDailyAds: _adScheduleState.maxDailyAds,
+          standardAdsCount: _adScheduleState.standardAdsCount,
+          cooldownUntil: _adScheduleState.cooldownUntil,
+          cooldownRemaining: diff,
+          timeUntilNextDate: untilMidnight,
+          currentDateKey: todayKey,
+        );
+        shouldRebuild = true;
+      }
+    } else if (_adScheduleState.isDailyLimitReached &&
+        untilMidnight.inSeconds !=
+            _adScheduleState.timeUntilNextDate.inSeconds) {
+      nextAdState = RewardedAdScheduleState(
+        adsWatchedToday: _adScheduleState.adsWatchedToday,
+        maxDailyAds: _adScheduleState.maxDailyAds,
+        standardAdsCount: _adScheduleState.standardAdsCount,
+        cooldownUntil: null,
+        cooldownRemaining: Duration.zero,
+        timeUntilNextDate: untilMidnight,
+        currentDateKey: todayKey,
+      );
+      shouldRebuild = true;
+    }
+
+    if (_dailyCheckInState.claimedToday &&
+        untilMidnight.inSeconds !=
+            _dailyCheckInState.timeUntilTomorrow.inSeconds) {
+      nextDailyState = DailyCheckInStreakState(
+        completedDaysInCycle: _dailyCheckInState.completedDaysInCycle,
+        nextClaimDay: _dailyCheckInState.nextClaimDay,
+        nextClaimRewardCoins: _dailyCheckInState.nextClaimRewardCoins,
+        claimedToday: _dailyCheckInState.claimedToday,
+        todayClaimedDay: _dailyCheckInState.todayClaimedDay,
+        timeUntilTomorrow: untilMidnight,
+      );
+      shouldRebuild = true;
+    }
+
+    if (shouldRebuild && mounted) {
+      setState(() {
+        _adScheduleState = nextAdState;
+        _dailyCheckInState = nextDailyState;
+      });
+    }
+  }
+
+  void _triggerWalletCoinFlight({
+    required GlobalKey sourceKey,
+    required int rewardAmount,
+  }) {
+    if (!mounted) return;
+    FlyingCoinOverlay.launch(
+      context: context,
+      sourceKey: sourceKey,
+      targetKey: _walletTargetKey,
+      rewardAmount: rewardAmount,
+      coinCount: rewardAmount >= 80 ? 12 : 10,
+      onFirstCoinArrived: () {
+        if (!mounted) return;
+        setState(() {
+          _pendingVisualCoins = 0;
+        });
+        _walletPulseKey.currentState?.pulse();
+      },
+      onAllCoinsArrived: () {
+        if (!mounted) return;
+        if (_pendingVisualCoins != 0) {
+          setState(() => _pendingVisualCoins = 0);
+        }
+      },
+    );
   }
 
   void _initStreams() {
@@ -2147,6 +2313,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         if (fetchedUid != null && fetchedUid.trim().isNotEmpty) {
           _resolvedUserId = fetchedUid.trim();
           _initStreams();
+          await _refreshEarnSchedules();
         }
       } catch (_) {}
     }
@@ -2216,30 +2383,72 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _scheduleService.removeListener(_onEarnScheduleChanged);
+    _earnCountdownTimer?.cancel();
+    _adWatchSafetyTimer?.cancel();
     _customContributionCtrl.dispose();
     _walletPageController.dispose();
     super.dispose();
   }
 
   Future<void> _watchAdFor25Coins() async {
-    if (_isWatchingAd) return;
+    final uid = _userId;
+    if (_isWatchingAd || uid.isEmpty) return;
+
+    final latestAdState = await _scheduleService.getAdState(uid);
+    if (!latestAdState.canWatchNow) {
+      if (mounted) {
+        setState(() => _adScheduleState = latestAdState);
+      }
+      return;
+    }
+
     setState(() => _isWatchingAd = true);
+    _adWatchSafetyTimer?.cancel();
+    _adWatchSafetyTimer = Timer(const Duration(seconds: 30), () {
+      if (mounted && _isWatchingAd) {
+        setState(() => _isWatchingAd = false);
+      }
+    });
+
     try {
       await AdFreeService().showRewardedAdForAction(
         context: context,
         actionTitle: 'Watch Ad (+25 Coins)',
         onRewardEarned: () async {
-          await _walletService.rewardAdCoins(_userId);
+          _adWatchSafetyTimer?.cancel();
+          if (mounted) {
+            setState(() {
+              _pendingVisualCoins =
+                  CoinEarningScheduleService.coinsPerRewardedAd;
+            });
+          }
+
+          await _walletService.rewardAdCoins(uid);
+          final updatedAdState =
+              await _scheduleService.recordCompletedRewardedAd(uid);
           await _loadUserTeams();
           if (mounted) {
-            setState(() {});
+            setState(() {
+              _isWatchingAd = false;
+              _adScheduleState = updatedAdState;
+            });
+            _triggerWalletCoinFlight(
+              sourceKey: _watchAdButtonKey,
+              rewardAmount: CoinEarningScheduleService.coinsPerRewardedAd,
+            );
             final bool hasTeam = _userTeams.isNotEmpty;
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
                   hasTeam
-                      ? '🎉 +25 G-Coins added to your Personal Wallet! Choose how many to contribute to your Team Profile below.'
-                      : '🎉 +25 G-Coins safely saved in your Personal Wallet!',
+                      ? '🎉 +25 G-Coins added (${updatedAdState.adsWatchedToday}/${updatedAdState.maxDailyAds} today)! Choose how many to contribute to your Team Profile below.'
+                      : '🎉 +25 G-Coins safely saved in your Personal Wallet (${updatedAdState.adsWatchedToday}/${updatedAdState.maxDailyAds} today)!',
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
                 backgroundColor: GamerTheme.neonGreen,
                 behavior: SnackBarBehavior.floating,
@@ -2249,7 +2458,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
         },
       );
     } catch (e) {
+      _adWatchSafetyTimer?.cancel();
       if (mounted) {
+        setState(() {
+          _isWatchingAd = false;
+          _pendingVisualCoins = 0;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Ad failed to load: $e'),
@@ -2258,36 +2472,73 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           ),
         );
       }
-    } finally {
-      if (mounted) setState(() => _isWatchingAd = false);
     }
   }
 
   Future<void> _claimDailyBonus() async {
-    if (_isClaimingDaily) return;
-    setState(() => _isClaimingDaily = true);
+    final uid = _userId;
+    if (_isClaimingDaily || uid.isEmpty) return;
+
+    final latestStreak = await _scheduleService.getDailyCheckInState(uid);
+    if (!latestStreak.canClaimToday) {
+      if (mounted) {
+        setState(() => _dailyCheckInState = latestStreak);
+      }
+      return;
+    }
+
+    setState(() {
+      _isClaimingDaily = true;
+      _pendingVisualCoins = latestStreak.nextClaimRewardCoins;
+    });
+
     try {
-      final ok = await _walletService.claimDailyBonus(_userId);
-      if (ok) {
+      final result = await _walletService.claimDailyStreakBonus(uid);
+      final updatedStreak = await _scheduleService.getDailyCheckInState(uid);
+      if (result.success) {
         await _loadUserTeams();
       }
       if (mounted) {
+        setState(() {
+          _isClaimingDaily = false;
+          _dailyCheckInState = updatedStreak;
+          if (!result.success) {
+            _pendingVisualCoins = 0;
+          }
+        });
+        if (result.success) {
+          _triggerWalletCoinFlight(
+            sourceKey: _dailyButtonKey,
+            rewardAmount: result.coinsAwarded,
+          );
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(ok
-                ? (_userTeams.isNotEmpty
-                    ? '🎁 +50 G-Coins daily bonus added to your Personal Wallet! Choose how many to contribute to your Team Profile below.'
-                    : '🎁 +50 G-Coins safely saved in your Personal Wallet!')
-                : ('daily_bonus_already_claimed'.tr() != 'daily_bonus_already_claimed'
-                    ? 'daily_bonus_already_claimed'.tr()
-                    : 'Already claimed today! Come back tomorrow.')),
-            backgroundColor: ok ? GamerTheme.neonGreen : GamerTheme.accentOrange,
+            content: Text(
+              result.success
+                  ? (_userTeams.isNotEmpty
+                      ? '🎁 Day ${result.dayNumber} check-in! +${result.coinsAwarded} G-Coins added to your Personal Wallet.'
+                      : '🎁 Day ${result.dayNumber} check-in! +${result.coinsAwarded} G-Coins safely saved in your Personal Wallet!')
+                  : ('daily_bonus_already_claimed'.tr() != 'daily_bonus_already_claimed'
+                      ? 'daily_bonus_already_claimed'.tr()
+                      : 'Already claimed today! Come back tomorrow.'),
+              style: const TextStyle(
+                color: Colors.black,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            backgroundColor:
+                result.success ? GamerTheme.neonGreen : GamerTheme.accentOrange,
             behavior: SnackBarBehavior.floating,
           ),
         );
       }
     } catch (e) {
       if (mounted) {
+        setState(() {
+          _isClaimingDaily = false;
+          _pendingVisualCoins = 0;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Error: $e'),
@@ -2296,8 +2547,6 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
           ),
         );
       }
-    } finally {
-      if (mounted) setState(() => _isClaimingDaily = false);
     }
   }
 
@@ -5666,20 +5915,41 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
               ],
             ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                const Text('🪙', style: TextStyle(fontSize: 34)),
-                const SizedBox(width: 10),
-                Text(
-                  NumberFormat('#,###').format(wallet.coins),
-                  style: const TextStyle(
-                    color: Color(0xFFFFD700),
-                    fontSize: 36,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1,
-                  ),
+            PulsingWalletBadge(
+              key: _walletPulseKey,
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                key: _walletTargetKey,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('🪙', style: TextStyle(fontSize: 34)),
+                    const SizedBox(width: 10),
+                    TweenAnimationBuilder<int>(
+                      tween: IntTween(
+                        begin: (wallet.coins - _pendingVisualCoins)
+                            .clamp(0, 999999999),
+                        end: (wallet.coins - _pendingVisualCoins)
+                            .clamp(0, 999999999),
+                      ),
+                      duration: const Duration(milliseconds: 420),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, animatedCoins, _) {
+                        return Text(
+                          NumberFormat('#,###').format(animatedCoins),
+                          style: const TextStyle(
+                            color: Color(0xFFFFD700),
+                            fontSize: 36,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1,
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
             const SizedBox(height: 10),
             InkWell(
@@ -6442,34 +6712,32 @@ class _CoinWalletScreenState extends State<CoinWalletScreen> {
             fontWeight: FontWeight.bold,
           ),
         ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: _earnCard(
-                title: _isWatchingAd ? 'Loading...' : 'Watch Ad',
-                reward: '+25 Coins',
-                icon: Icons.video_library_rounded,
-                color: GamerTheme.accentBlue,
-                onTap: _watchAdFor25Coins,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _earnCard(
-                title: 'Invite Friend',
-                reward: '+100 Coins',
-                icon: Icons.group_add_rounded,
-                color: const Color(0xFFFFB800),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const EarnCoinsScreen()),
-                  );
-                },
-              ),
-            ),
-          ],
+        const SizedBox(height: 12),
+        DailyCheckInStreakCard(
+          state: _dailyCheckInState,
+          isClaiming: _isClaimingDaily,
+          buttonKey: _dailyButtonKey,
+          onClaim: _claimDailyBonus,
+        ),
+        const SizedBox(height: 12),
+        RewardedAdCooldownCard(
+          state: _adScheduleState,
+          isWatchingAd: _isWatchingAd,
+          buttonKey: _watchAdButtonKey,
+          onWatchAd: _watchAdFor25Coins,
+        ),
+        const SizedBox(height: 12),
+        _earnCard(
+          title: 'Invite Friend & Earn Referral Coins',
+          reward: '+100 Coins',
+          icon: Icons.group_add_rounded,
+          color: const Color(0xFFFFB800),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const EarnCoinsScreen()),
+            );
+          },
         ),
       ],
     );
