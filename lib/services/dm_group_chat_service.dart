@@ -400,6 +400,27 @@ class DmGroupChat {
     };
   }
 
+  /// Serializes ONLY shared group structural metadata (never per-user last_message,
+  /// last_message_time, last_message_sender_name, or unread_count) so clearing/syncing
+  /// on one device never alters another member's group list preview, timestamp, or sort order.
+  Map<String, dynamic> toSyncMetadataMap() {
+    return {
+      'id': id,
+      'name': name,
+      'description': description,
+      'avatar_url': avatarUrl,
+      'game_tag': gameTag,
+      'is_team_group': isTeamGroup,
+      if (teamId != null) 'team_id': teamId,
+      if (teamTag != null) 'team_tag': teamTag,
+      'creator_id': creatorId,
+      'members': members.map((m) => m.toMap()).toList(),
+      'pending_requests': pendingRequests.map((r) => r.toMap()).toList(),
+      'left_user_ids': leftUserIds,
+      'created_at': createdAt.toUtc().toIso8601String(),
+    };
+  }
+
   factory DmGroupChat.fromMap(Map<String, dynamic> map) {
     final rawMembers = map['members'];
     final List<DmGroupMember> parsedMembers = [];
@@ -474,7 +495,9 @@ class DmGroupChat {
       members: parsedMembers,
       pendingRequests: parsedPending,
       leftUserIds: parsedLeft,
-      lastMessage: (map['last_message'] ?? map['lastMessage'] ?? '').toString(),
+      lastMessage: DmGroupChatService.stripMetadataMarkers(
+        (map['last_message'] ?? map['lastMessage'] ?? '').toString(),
+      ),
       lastMessageType:
           (map['last_message_type'] ?? map['lastMessageType'] ?? 'text')
               .toString(),
@@ -642,10 +665,51 @@ class DmGroupChatService {
     );
   }
 
+  /// Strips embedded metadata markers (`[[GM_META:...]]` / `[[DM_GROUP_SYNC]]`)
+  /// so raw sync/metadata tokens never leak into group previews.
+  static String stripMetadataMarkers(String raw) {
+    var cleaned = raw.trim();
+    if (cleaned.isEmpty) return '';
+    final metaIdx = cleaned.indexOf('[[GM_META:');
+    if (metaIdx >= 0) {
+      cleaned = cleaned.substring(0, metaIdx).trim();
+    }
+    cleaned = cleaned.replaceAll('[[DM_GROUP_SYNC]]', '').trim();
+    return cleaned;
+  }
+
+  /// Returns true when [raw] is a legacy synthetic/metadata preview string that
+  /// should never override an actual visible message in the group chat.
+  static bool isSyntheticPreviewText(String raw) {
+    final cleaned = stripMetadataMarkers(raw);
+    if (cleaned.isEmpty) return true;
+    final lower = cleaned.toLowerCase();
+    return lower == 'tap to open group chat' ||
+        lower.startsWith('group created by ') ||
+        (cleaned.startsWith('👋') &&
+            (lower.contains('left the group') ||
+                lower.contains('to the group chat'))) ||
+        (lower.startsWith('removed ') && lower.endsWith(' from the group'));
+  }
+
+  /// Derives a clean single-line preview strictly from an actual visible [ChatMessage].
+  static String buildVisibleMessagePreview(ChatMessage msg) {
+    if (msg.isSilentGroupSync) return '';
+    if (msg.hasAudio || msg.messageType == 'audio') {
+      return '🎤 Voice message';
+    }
+    final cleaned = stripMetadataMarkers(msg.message);
+    if ((msg.hasImage || msg.messageType == 'image') && cleaned.isEmpty) {
+      return '📷 Photo';
+    }
+    return cleaned;
+  }
+
   bool isGroupHiddenAfterClearSync(DmGroupChat g) {
     final cutoff =
         _dmService.getCachedGenericClearedBefore(groupConversationKey(g.id));
     if (cutoff == null) return false;
+    if (g.lastMessage.trim().isEmpty) return true;
     return !g.lastMessageTime.toUtc().isAfter(cutoff);
   }
 
@@ -715,6 +779,7 @@ class DmGroupChatService {
     ChatMessage incoming, {
     bool emitToStream = true,
     bool persistToPrefs = true,
+    bool preferIncomingReactions = false,
   }) {
     final cleanId = groupId.trim();
     if (cleanId.isEmpty || incoming.isSilentGroupSync) {
@@ -781,9 +846,11 @@ class DmGroupChatService {
             : prev.resolvedAudioUrl,
         audioDurationSec:
             normalized.audioDurationSec ?? prev.audioDurationSec,
-        reactions: normalized.reactions.isNotEmpty
+        reactions: preferIncomingReactions
             ? normalized.reactions
-            : prev.reactions,
+            : (normalized.reactions.isNotEmpty
+                ? normalized.reactions
+                : prev.reactions),
         senderName: (normalized.senderName ?? '').isNotEmpty
             ? normalized.senderName
             : prev.senderName,
@@ -997,7 +1064,11 @@ class DmGroupChatService {
 
   /// Merges two versions of a group state, preserving both official roster members,
   /// added/approved non-team friends, and pending join requests.
-  DmGroupChat _mergeGroupStates(DmGroupChat base, DmGroupChat incoming) {
+  DmGroupChat _mergeGroupStates(
+    DmGroupChat base,
+    DmGroupChat incoming, {
+    bool incomingIsSharedMetadata = false,
+  }) {
     final Set<String> leftUuidSet = {
       ...base.leftUserIds.map((id) => SupabaseService.toUuid(id).toLowerCase()),
       ...incoming.leftUserIds
@@ -1065,13 +1136,48 @@ class DmGroupChatService {
       pendingByUuid.putIfAbsent(uKey, () => req);
     }
 
-    final isIncomingNewer =
-        incoming.lastMessageTime.isAfter(base.lastMessageTime);
-    final newer = isIncomingNewer ? incoming : base;
-    final older = isIncomingNewer ? base : incoming;
     final preservedCreatorId = base.creatorId.trim().isNotEmpty
         ? base.creatorId.trim()
         : incoming.creatorId.trim();
+    final preservedCreatedAt = base.createdAt.isBefore(incoming.createdAt)
+        ? base.createdAt
+        : incoming.createdAt;
+
+    // Never allow shared sync metadata (users.bio / groupSyncPayload) or synthetic
+    // previews ("Group created by...", "👋 ...") to overwrite this member's local
+    // per-user last visible message preview or timestamp.
+    final baseCleanMsg = stripMetadataMarkers(base.lastMessage);
+    final incomingCleanMsg = stripMetadataMarkers(incoming.lastMessage);
+    final baseHasRealMsg =
+        baseCleanMsg.isNotEmpty && !isSyntheticPreviewText(baseCleanMsg);
+    final incomingHasRealMsg =
+        incomingCleanMsg.isNotEmpty && !isSyntheticPreviewText(incomingCleanMsg);
+
+    final bool useIncomingPreview;
+    if (incomingIsSharedMetadata) {
+      useIncomingPreview = false;
+    } else if (baseHasRealMsg && !incomingHasRealMsg) {
+      useIncomingPreview = false;
+    } else if (!baseHasRealMsg && incomingHasRealMsg) {
+      useIncomingPreview = true;
+    } else if (baseHasRealMsg && incomingHasRealMsg) {
+      useIncomingPreview = incoming.lastMessageTime.isAfter(base.lastMessageTime);
+    } else {
+      useIncomingPreview = false;
+    }
+
+    final resolvedLastMsg = useIncomingPreview
+        ? incomingCleanMsg
+        : (baseHasRealMsg ? baseCleanMsg : '');
+    final resolvedLastType = useIncomingPreview
+        ? incoming.lastMessageType
+        : (baseHasRealMsg ? base.lastMessageType : 'text');
+    final resolvedLastSender = useIncomingPreview
+        ? incoming.lastMessageSenderName
+        : (baseHasRealMsg ? base.lastMessageSenderName : '');
+    final resolvedLastTime = useIncomingPreview
+        ? incoming.lastMessageTime
+        : (baseHasRealMsg ? base.lastMessageTime : preservedCreatedAt);
 
     return incoming.copyWith(
       name: incoming.name.isNotEmpty ? incoming.name : base.name,
@@ -1082,19 +1188,15 @@ class DmGroupChatService {
           incoming.avatarUrl.isNotEmpty ? incoming.avatarUrl : base.avatarUrl,
       gameTag: incoming.gameTag.isNotEmpty ? incoming.gameTag : base.gameTag,
       creatorId: preservedCreatorId,
+      createdAt: preservedCreatedAt,
       members: memberByUuid.values.toList(),
       pendingRequests: pendingByUuid.values.toList(),
       leftUserIds: leftUuidSet.toList(),
-      lastMessage: newer.lastMessage.isNotEmpty
-          ? newer.lastMessage
-          : older.lastMessage,
-      lastMessageType: newer.lastMessage.isNotEmpty
-          ? newer.lastMessageType
-          : older.lastMessageType,
-      lastMessageSenderName: newer.lastMessage.isNotEmpty
-          ? newer.lastMessageSenderName
-          : older.lastMessageSenderName,
-      lastMessageTime: newer.lastMessageTime,
+      lastMessage: resolvedLastMsg,
+      lastMessageType: resolvedLastType,
+      lastMessageSenderName: resolvedLastSender,
+      lastMessageTime: resolvedLastTime,
+      unreadCount: base.unreadCount,
     );
   }
 
@@ -1117,7 +1219,7 @@ class DmGroupChatService {
       final shortHash = gUuid.replaceAll('-', '').substring(0, 10);
       final cleanUsername = 'dmgrp_$shortHash';
       final fallbackEmail = '$cleanUsername@gamersid.local';
-      final serializedConfig = jsonEncode(group.toMap());
+      final serializedConfig = jsonEncode(group.toSyncMetadataMap());
 
       final payloadWithBio = <String, dynamic>{
         'id': gUuid,
@@ -1198,7 +1300,7 @@ class DmGroupChatService {
       if (_canUpsertVirtualGroupUsers != false) {
         unawaited(ensureGroupVirtualUserRecord(group));
       }
-      final syncMap = group.toMap();
+      final syncMap = group.toSyncMetadataMap();
       final textToSend = (systemAnnouncementText != null &&
               systemAnnouncementText.trim().isNotEmpty)
           ? systemAnnouncementText.trim()
@@ -1492,8 +1594,17 @@ class DmGroupChatService {
                 _dmService.markUserRecordEnsured(parsed.groupUuid);
                 final existing = _groupsCache[parsed.id];
                 _groupsCache[parsed.id] = existing != null
-                    ? _mergeGroupStates(existing, parsed)
-                    : parsed;
+                    ? _mergeGroupStates(
+                        existing,
+                        parsed,
+                        incomingIsSharedMetadata: true,
+                      )
+                    : parsed.copyWith(
+                        lastMessage: '',
+                        lastMessageType: 'text',
+                        lastMessageSenderName: '',
+                        lastMessageTime: parsed.createdAt,
+                      );
               }
             }
           } catch (_) {}
@@ -1504,6 +1615,7 @@ class DmGroupChatService {
     // 2. Inspect recent `direct_messages` rows for custom group sync payloads and latest group messages
     final Map<String, Set<String>> unreadMessageKeysByGroup = {};
     final Map<String, DateTime> latestMySentUtcByGroup = {};
+    final Map<String, ChatMessage> latestVisibleMsgByGroup = {};
     final List<Map<String, dynamic>> fetchedGroupRows = [];
     try {
       final queryUuids = myAliases
@@ -1553,8 +1665,17 @@ class DmGroupChatService {
               if (_isAllowedCustomGroup(syncedGroup)) {
                 final existing = _groupsCache[syncedGroup.id];
                 _groupsCache[syncedGroup.id] = existing != null
-                    ? _mergeGroupStates(existing, syncedGroup)
-                    : syncedGroup;
+                    ? _mergeGroupStates(
+                        existing,
+                        syncedGroup,
+                        incomingIsSharedMetadata: true,
+                      )
+                    : syncedGroup.copyWith(
+                        lastMessage: '',
+                        lastMessageType: 'text',
+                        lastMessageSenderName: '',
+                        lastMessageTime: syncedGroup.createdAt,
+                      );
               }
             } catch (_) {}
           }
@@ -1581,21 +1702,13 @@ class DmGroupChatService {
               }
             }
 
-            final existingGrp = _groupsCache[gId];
-            if (existingGrp != null &&
-                _isAllowedCustomGroup(existingGrp) &&
-                msg.createdAt.isAfter(existingGrp.lastMessageTime)) {
-              final preview = msg.hasAudio
-                  ? '🎤 Voice message'
-                  : (msg.hasImage && msg.message.trim().isEmpty
-                      ? '📷 Photo'
-                      : msg.message);
-              _groupsCache[gId] = existingGrp.copyWith(
-                lastMessage: preview,
-                lastMessageType: msg.messageType,
-                lastMessageSenderName: msg.senderName ?? '',
-                lastMessageTime: msg.createdAt,
-              );
+            final previewCandidate = buildVisibleMessagePreview(msg);
+            if (previewCandidate.isNotEmpty) {
+              final prevLatest = latestVisibleMsgByGroup[gId];
+              if (prevLatest == null ||
+                  msg.createdAt.isAfter(prevLatest.createdAt)) {
+                latestVisibleMsgByGroup[gId] = msg;
+              }
             }
           }
         }
@@ -1630,15 +1743,73 @@ class DmGroupChatService {
 
     _groupsCache.removeWhere((k, g) => !_isAllowedCustomGroup(g));
     for (final entry in _groupsCache.entries.toList()) {
-      final grp = entry.value;
+      final gId = entry.key;
+      var grp = entry.value;
+
+      // Also check locally cached visible messages for this group so older groups whose
+      // latest visible message fell outside the global 120-row fetch window still preserve
+      // this user's exact last visible message and timestamp.
+      if (!latestVisibleMsgByGroup.containsKey(gId)) {
+        var cachedMsgs = getCachedGroupMessages(gId);
+        if (cachedMsgs.isEmpty) {
+          cachedMsgs = await _loadCachedGroupMessagesFromPrefs(gId);
+          if (cachedMsgs.isNotEmpty) {
+            _groupMessagesCache[gId] = List<ChatMessage>.unmodifiable(cachedMsgs);
+          }
+        }
+        for (final cm in cachedMsgs) {
+          if (cm.isSilentGroupSync) continue;
+          if (_isGroupMessageHiddenForCurrentUser(
+            cm,
+            groupId: gId,
+            myAliases: myAliases,
+          )) {
+            continue;
+          }
+          final p = buildVisibleMessagePreview(cm);
+          if (p.isEmpty) continue;
+          final prev = latestVisibleMsgByGroup[gId];
+          if (prev == null || cm.createdAt.isAfter(prev.createdAt)) {
+            latestVisibleMsgByGroup[gId] = cm;
+          }
+        }
+      }
+
+      // Compute this user's group preview & timestamp strictly from visible messages
+      // (falling back to the group's real creation time only when no visible messages exist).
+      final latestVisible = latestVisibleMsgByGroup[gId];
+      if (latestVisible != null) {
+        final preview = buildVisibleMessagePreview(latestVisible);
+        String senderLabel = '';
+        if (!latestVisible.isSystemMessage) {
+          final memberMatch = grp.findMember(latestVisible.senderId);
+          senderLabel = (latestVisible.senderName ?? '').trim().isNotEmpty
+              ? latestVisible.senderName!.trim()
+              : (memberMatch?.displayName.trim() ?? '');
+        }
+        grp = grp.copyWith(
+          lastMessage: preview,
+          lastMessageType: latestVisible.messageType,
+          lastMessageSenderName: senderLabel,
+          lastMessageTime: latestVisible.createdAt,
+        );
+      } else {
+        // No visible messages exist for this user -> never show synthetic or stale text;
+        // fall back cleanly to the group's true creation time.
+        grp = grp.copyWith(
+          lastMessage: '',
+          lastMessageType: 'text',
+          lastMessageSenderName: '',
+          lastMessageTime: grp.createdAt,
+        );
+      }
+
       final isMember = grp.isUserMember(effectiveUid, myAliases);
       final isCleared = isGroupHiddenAfterClearSync(grp);
       final unreadForGrp = (isMember && !isCleared)
           ? (unreadMessageKeysByGroup[grp.id]?.length ?? 0)
           : 0;
-      if (grp.unreadCount != unreadForGrp) {
-        _groupsCache[entry.key] = grp.copyWith(unreadCount: unreadForGrp);
-      }
+      _groupsCache[gId] = grp.copyWith(unreadCount: unreadForGrp);
     }
 
     final customGroups = _groupsCache.values
@@ -2134,9 +2305,9 @@ class DmGroupChatService {
       creatorId: effectiveCreatorId,
       members: members,
       pendingRequests: const [],
-      lastMessage: 'Group created by $creatorName',
+      lastMessage: '',
       lastMessageType: 'text',
-      lastMessageSenderName: creatorName,
+      lastMessageSenderName: '',
       lastMessageTime: now,
       createdAt: now,
     );
@@ -2248,13 +2419,11 @@ class DmGroupChatService {
     if (addedIds.isEmpty) return existing;
 
     final announcement =
-        '👋 Added ${addedNames.join(', ')} to the group chat';
+        'Added ${addedNames.join(', ')} to the group chat';
     final updatedGroup = existing.copyWith(
       members: updatedMembers,
       pendingRequests: updatedPending,
       leftUserIds: updatedLeft,
-      lastMessage: announcement,
-      lastMessageTime: now,
     );
 
     _groupsCache[groupId] = updatedGroup;
@@ -2399,13 +2568,11 @@ class DmGroupChatService {
     }
 
     final announcement =
-        '✅ $displayName joined the group chat';
+        '$displayName joined the group chat';
     final updatedGroup = existing.copyWith(
       members: updatedMembers,
       pendingRequests: remainingPending,
       leftUserIds: updatedLeft,
-      lastMessage: announcement,
-      lastMessageTime: now,
     );
 
     _groupsCache[groupId] = updatedGroup;
@@ -2499,16 +2666,11 @@ class DmGroupChatService {
       updatedLeft.add(targetUserId);
     }
 
-    final memberLabel = removedMember?.displayName ?? 'Member';
-    final announcement = isLeavingSelf
-        ? '👋 $memberLabel left the group'
-        : 'Removed $memberLabel from the group';
-
+    // Keep existing local lastMessage & lastMessageTime unchanged because the sync
+    // packet below is silent (not a visible message inside the chat).
     final updatedGroup = existing.copyWith(
       members: remainingMembers,
       leftUserIds: updatedLeft,
-      lastMessage: announcement,
-      lastMessageTime: DateTime.now(),
     );
 
     _groupsCache[groupId] = updatedGroup;
@@ -2686,26 +2848,100 @@ class DmGroupChatService {
     if (existingGrp != null) {
       if (nextList.isNotEmpty) {
         final latest = nextList.last;
-        final preview = latest.hasAudio
-            ? '🎤 Voice message'
-            : (latest.hasImage && latest.message.trim().isEmpty
-                ? '📷 Photo'
-                : latest.message);
+        final preview = buildVisibleMessagePreview(latest);
         _groupsCache[cleanGroupId] = existingGrp.copyWith(
           lastMessage: preview,
           lastMessageType: latest.messageType,
-          lastMessageSenderName: latest.senderName ?? '',
+          lastMessageSenderName:
+              latest.isSystemMessage ? '' : (latest.senderName ?? ''),
           lastMessageTime: latest.createdAt,
         );
       } else {
         _groupsCache[cleanGroupId] = existingGrp.copyWith(
           lastMessage: '',
+          lastMessageType: 'text',
           lastMessageSenderName: '',
+          lastMessageTime: existingGrp.createdAt,
         );
       }
       unawaited(_saveGroupsRegistryToPrefs());
       _notifyGroupChanged();
     }
+  }
+
+  /// Toggles an emoji reaction on a Group Chat message, updates the group's
+  /// in-memory cache, SharedPreferences, and active stream immediately, and persists
+  /// the reaction to Supabase across all sibling fan-out rows via RPC/fallback.
+  Future<Map<String, List<String>>?> toggleGroupMessageReaction({
+    required DmGroupChat group,
+    required ChatMessage message,
+    required String emoji,
+    required String currentUserId,
+  }) async {
+    final cleanEmoji = emoji.trim();
+    if (cleanEmoji.isEmpty) return null;
+
+    final effectiveUid = currentUserId.trim().isNotEmpty
+        ? currentUserId.trim()
+        : (GamerAuthService().currentGamer?.uid ??
+            _client.auth.currentUser?.id ??
+            '');
+    if (effectiveUid.isEmpty) return null;
+
+    final myAliases = await _dmService.getUserAliases(effectiveUid);
+    final myAliasesLower = <String>{
+      effectiveUid.toLowerCase(),
+      SupabaseService.toUuid(effectiveUid).toLowerCase(),
+      ...myAliases.map((a) => a.toLowerCase()),
+    };
+
+    final updatedReactions = <String, List<String>>{};
+    message.reactions.forEach((k, v) {
+      updatedReactions[k] = List<String>.from(v);
+    });
+
+    final existingUsers = updatedReactions[cleanEmoji] ?? <String>[];
+    final alreadyReactedWithSame =
+        existingUsers.any((u) => myAliasesLower.contains(u.toLowerCase()));
+
+    for (final key in updatedReactions.keys.toList()) {
+      updatedReactions[key]!.removeWhere(
+        (u) => myAliasesLower.contains(u.toLowerCase()),
+      );
+      if (updatedReactions[key]!.isEmpty) {
+        updatedReactions.remove(key);
+      }
+    }
+
+    if (!alreadyReactedWithSame) {
+      updatedReactions.putIfAbsent(cleanEmoji, () => <String>[]).add(effectiveUid);
+    }
+
+    final normalizedMsg = message.copyWith(
+      groupId: (message.groupId ?? '').trim().isNotEmpty
+          ? message.groupId
+          : group.id,
+      reactions: updatedReactions,
+    );
+
+    _upsertGroupMessageInCache(
+      group.id,
+      normalizedMsg,
+      emitToStream: true,
+      persistToPrefs: true,
+      preferIncomingReactions: true,
+    );
+
+    final persisted = await _dmService.toggleMessageReaction(
+      message: message.copyWith(
+        groupId: (message.groupId ?? '').trim().isNotEmpty
+            ? message.groupId
+            : group.id,
+      ),
+      emoji: cleanEmoji,
+      currentUserId: effectiveUid,
+    );
+    return persisted ?? updatedReactions;
   }
 
   /// Legacy alias kept strictly per-user so no caller can ever hard-delete a shared
@@ -3202,18 +3438,17 @@ class DmGroupChatService {
 
     void applyGroupPreviewFromMessage(ChatMessage msg) {
       if (msg.isSilentGroupSync) return;
+      final preview = buildVisibleMessagePreview(msg);
+      if (preview.isEmpty) return;
       final existingGrp = _groupsCache[group.id] ?? group;
       if (msg.createdAt.isAfter(existingGrp.lastMessageTime) ||
-          existingGrp.lastMessage.isEmpty) {
-        final preview = msg.hasAudio
-            ? '🎤 Voice message'
-            : (msg.hasImage && msg.message.trim().isEmpty
-                ? '📷 Photo'
-                : msg.message);
+          existingGrp.lastMessage.isEmpty ||
+          isSyntheticPreviewText(existingGrp.lastMessage)) {
         _groupsCache[group.id] = existingGrp.copyWith(
           lastMessage: preview,
           lastMessageType: msg.messageType,
-          lastMessageSenderName: msg.senderName ?? existingGrp.lastMessageSenderName,
+          lastMessageSenderName:
+              msg.isSystemMessage ? '' : (msg.senderName ?? ''),
           lastMessageTime: msg.createdAt,
         );
         unawaited(_saveGroupsRegistryToPrefs());
@@ -3230,7 +3465,11 @@ class DmGroupChatService {
           final synced = DmGroupChat.fromMap(msg.groupSyncPayload!);
           if (synced.id == group.id) {
             final existing = _groupsCache[group.id] ?? group;
-            _groupsCache[group.id] = _mergeGroupStates(existing, synced);
+            _groupsCache[group.id] = _mergeGroupStates(
+              existing,
+              synced,
+              incomingIsSharedMetadata: true,
+            );
             unawaited(_saveGroupsRegistryToPrefs());
             _notifyGroupChanged();
           }
@@ -3275,6 +3514,7 @@ class DmGroupChatService {
         normalizedMsg,
         emitToStream: !isDisposing && !controller.isClosed,
         persistToPrefs: true,
+        preferIncomingReactions: true,
       );
       applyGroupPreviewFromMessage(normalizedMsg);
       return true;
@@ -3296,6 +3536,8 @@ class DmGroupChatService {
           byDedupeKey[_groupMsgDedupeKey(cachedMsg)] = cachedMsg;
         }
 
+        final serverSeenKeys = <String>{};
+
         void ingestRow(Map<String, dynamic> rawMap) {
           final msg = ChatMessage.fromMap(rawMap);
 
@@ -3306,7 +3548,11 @@ class DmGroupChatService {
               final synced = DmGroupChat.fromMap(msg.groupSyncPayload!);
               if (synced.id == group.id) {
                 final existing = _groupsCache[group.id] ?? group;
-                _groupsCache[group.id] = _mergeGroupStates(existing, synced);
+                _groupsCache[group.id] = _mergeGroupStates(
+                  existing,
+                  synced,
+                  incomingIsSharedMetadata: true,
+                );
                 _notifyGroupChanged();
               }
             } catch (_) {}
@@ -3332,6 +3578,7 @@ class DmGroupChatService {
           }
 
           final key = _groupMsgDedupeKey(normalizedMsg);
+          final firstServerRowForKey = serverSeenKeys.add(key);
           final existing = byDedupeKey[key];
           if (existing == null) {
             byDedupeKey[key] = normalizedMsg;
@@ -3341,6 +3588,14 @@ class DmGroupChatService {
                 : (!_isTemporaryMessageId(normalizedMsg.id)
                     ? normalizedMsg.id
                     : existing.id);
+            // Trust server reactions over stale cache on the first server row for this key
+            // (so reaction removals persist), while uniting reactions if sibling fan-out
+            // rows on the server carry reactions.
+            final resolvedReactions = firstServerRowForKey
+                ? normalizedMsg.reactions
+                : (normalizedMsg.reactions.isNotEmpty
+                    ? normalizedMsg.reactions
+                    : existing.reactions);
             byDedupeKey[key] = existing.copyWith(
               id: bestId,
               imageUrl: existing.resolvedImageUrl.isNotEmpty
@@ -3351,9 +3606,7 @@ class DmGroupChatService {
                   : normalizedMsg.resolvedAudioUrl,
               audioDurationSec:
                   existing.audioDurationSec ?? normalizedMsg.audioDurationSec,
-              reactions: normalizedMsg.reactions.isNotEmpty
-                  ? normalizedMsg.reactions
-                  : existing.reactions,
+              reactions: resolvedReactions,
               senderName: (existing.senderName ?? '').isNotEmpty
                   ? existing.senderName
                   : normalizedMsg.senderName,

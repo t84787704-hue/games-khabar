@@ -41,12 +41,18 @@ class LiveStreamRoomScreen extends StatefulWidget {
   final bool isHost;
   final LiveStreamModel? initialStream;
   final String? streamId;
+  final String? fallbackHostId;
+  final String? fallbackHostName;
+  final String? fallbackHostAvatar;
 
   const LiveStreamRoomScreen({
     super.key,
     required this.isHost,
     this.initialStream,
     this.streamId,
+    this.fallbackHostId,
+    this.fallbackHostName,
+    this.fallbackHostAvatar,
   });
 
   @override
@@ -76,6 +82,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
   String _selectedGame = LiveStreamService.streamGameCategories.first;
   LiveStreamModel? _activeStream;
+  String _resolvedHostId = '';
+  String _resolvedHostName = '';
+  String _resolvedHostUsername = '';
+  String _resolvedHostAvatar = '';
 
   // LiveKit WebRTC state
   Room? _room;
@@ -142,6 +152,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _activeStream = widget.initialStream;
+    _resolvedHostId =
+        (_activeStream?.hostId ?? widget.fallbackHostId ?? '').trim();
+    _resolvedHostName =
+        (_activeStream?.hostName ?? widget.fallbackHostName ?? '').trim();
+    _resolvedHostAvatar =
+        (_activeStream?.hostAvatar ?? widget.fallbackHostAvatar ?? '').trim();
     if (_activeStream != null && _activeStream!.gameName.trim().isNotEmpty) {
       _selectedGame = _activeStream!.gameName.trim();
     }
@@ -554,6 +570,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           !stream.isLive ||
           stream.status.trim().toLowerCase() != 'live' ||
           _liveService.isStreamEnded(stream.id)) {
+        // Hydrate ended stream record & host profile from live_streams / users / profiles
+        // so the "Live Stream Ended" screen shows the real broadcaster's name, username, and avatar.
+        await _hydrateEndedHostProfile(stream: stream, streamId: targetId);
         if (targetId.isNotEmpty) {
           _liveService.markStreamEndedLocally(targetId);
         }
@@ -566,6 +585,15 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
 
       _activeStream = stream;
+      _resolvedHostId = stream.hostId.trim().isNotEmpty
+          ? stream.hostId.trim()
+          : _resolvedHostId;
+      _resolvedHostName = stream.hostName.trim().isNotEmpty
+          ? stream.hostName.trim()
+          : _resolvedHostName;
+      _resolvedHostAvatar = stream.hostAvatar.trim().isNotEmpty
+          ? stream.hostAvatar.trim()
+          : _resolvedHostAvatar;
       _liveService.activeStreamId = stream.id;
       _selectedGame = stream.gameName;
       _bindRealtimeStreams(stream.id);
@@ -3302,11 +3330,112 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     );
   }
 
+  Future<void> _hydrateEndedHostProfile({
+    LiveStreamModel? stream,
+    String? streamId,
+  }) async {
+    try {
+      LiveStreamModel? resolvedStream = stream ?? _activeStream;
+      final cleanStreamId = (streamId ?? resolvedStream?.id ?? widget.streamId ?? '').trim();
+      if (resolvedStream == null && cleanStreamId.isNotEmpty) {
+        resolvedStream = await _liveService.fetchStreamById(cleanStreamId);
+      }
+
+      String hostId = (resolvedStream?.hostId ?? '').trim();
+      if (hostId.isEmpty) hostId = _resolvedHostId.trim();
+      if (hostId.isEmpty) hostId = (widget.fallbackHostId ?? '').trim();
+
+      String hostName = (resolvedStream?.hostName ?? '').trim();
+      if (hostName.isEmpty || hostName.toLowerCase() == 'host') {
+        hostName = _resolvedHostName.trim();
+      }
+      if (hostName.isEmpty || hostName.toLowerCase() == 'host') {
+        hostName = (widget.fallbackHostName ?? '').trim();
+      }
+
+      String hostAvatar = (resolvedStream?.hostAvatar ?? '').trim();
+      if (hostAvatar.isEmpty) hostAvatar = _resolvedHostAvatar.trim();
+      if (hostAvatar.isEmpty) hostAvatar = (widget.fallbackHostAvatar ?? '').trim();
+
+      String hostUsername = _resolvedHostUsername.trim();
+
+      if (hostId.isNotEmpty) {
+        final profile = await _liveService.fetchHostProfileById(hostId);
+        if (profile != null) {
+          final pId = (profile['id'] ?? '').trim();
+          final pDisplay = (profile['display_name'] ?? '').trim();
+          final pUsername = (profile['username'] ?? '').trim();
+          final pAvatar = (profile['avatar_url'] ?? '').trim();
+          if (pId.isNotEmpty) hostId = pId;
+          if (pDisplay.isNotEmpty && pDisplay.toLowerCase() != 'host') {
+            hostName = pDisplay;
+          } else if ((hostName.isEmpty || hostName.toLowerCase() == 'host') &&
+              pUsername.isNotEmpty) {
+            hostName = pUsername;
+          }
+          if (pUsername.isNotEmpty) hostUsername = pUsername;
+          if (pAvatar.isNotEmpty) hostAvatar = pAvatar;
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        if (resolvedStream != null) {
+          _activeStream = resolvedStream;
+        }
+        if (hostId.isNotEmpty) _resolvedHostId = hostId;
+        if (hostName.isNotEmpty && hostName.toLowerCase() != 'host') {
+          _resolvedHostName = hostName;
+        }
+        if (hostUsername.isNotEmpty) _resolvedHostUsername = hostUsername;
+        if (hostAvatar.isNotEmpty) _resolvedHostAvatar = hostAvatar;
+      });
+    } catch (e) {
+      debugPrint('[LiveStreamRoomScreen] _hydrateEndedHostProfile note: $e');
+    }
+  }
+
   /// Displayed to viewers automatically when the host ends the stream or disconnects.
   /// Uses a 100% solid opaque background so underlying live screen text never bleeds through.
   Widget _buildStreamEndedOverlay() {
-    final hostName = _activeStream?.hostName ?? 'Host';
-    final hostAvatar = _activeStream?.hostAvatar ?? '';
+    final rawStreamHostId = (_activeStream?.hostId ?? '').trim();
+    final hostId = rawStreamHostId.isNotEmpty
+        ? rawStreamHostId
+        : (_resolvedHostId.isNotEmpty
+            ? _resolvedHostId
+            : (widget.fallbackHostId ?? '').trim());
+
+    final rawStreamName = (_activeStream?.hostName ?? '').trim();
+    final hostName =
+        (rawStreamName.isNotEmpty && rawStreamName.toLowerCase() != 'host')
+            ? rawStreamName
+            : (_resolvedHostName.isNotEmpty
+                ? _resolvedHostName
+                : ((widget.fallbackHostName ?? '').trim().isNotEmpty
+                    ? widget.fallbackHostName!.trim()
+                    : (_resolvedHostUsername.isNotEmpty
+                        ? _resolvedHostUsername
+                        : 'Streamer')));
+
+    final hostUsername = _resolvedHostUsername.trim();
+    final showUsernameTag = hostUsername.isNotEmpty &&
+        hostUsername.toLowerCase() != hostName.toLowerCase();
+
+    final rawStreamAvatar = (_activeStream?.hostAvatar ?? '').trim();
+    final hostAvatar = rawStreamAvatar.isNotEmpty
+        ? rawStreamAvatar
+        : (_resolvedHostAvatar.isNotEmpty
+            ? _resolvedHostAvatar
+            : (widget.fallbackHostAvatar ?? '').trim());
+
+    void openHostProfile() {
+      if (hostId.isEmpty) return;
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => GamerProfileScreen(userId: hostId),
+        ),
+      );
+    }
 
     return SizedBox.expand(
       child: Material(
@@ -3337,22 +3466,58 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(3.5),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: const Color(0xFFFF2D55).withOpacity(0.75),
-                          width: 2.2,
+                    GestureDetector(
+                      onTap: hostId.isNotEmpty ? openHostProfile : null,
+                      child: Container(
+                        padding: const EdgeInsets.all(3.5),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: const Color(0xFFFF2D55).withOpacity(0.75),
+                            width: 2.2,
+                          ),
+                        ),
+                        child: GamerAvatar(
+                          photoUrl: hostAvatar,
+                          displayName: hostName,
+                          radius: 40,
                         ),
                       ),
-                      child: GamerAvatar(
-                        photoUrl: hostAvatar,
-                        displayName: hostName,
-                        radius: 40,
+                    ),
+                    const SizedBox(height: 14),
+                    GestureDetector(
+                      onTap: hostId.isNotEmpty ? openHostProfile : null,
+                      child: Column(
+                        children: [
+                          Text(
+                            hostName,
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          if (showUsernameTag) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '@$hostUsername',
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFF8FA0B8),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 14),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -3397,7 +3562,37 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                         height: 1.45,
                       ),
                     ),
-                    const SizedBox(height: 26),
+                    const SizedBox(height: 22),
+                    if (hostId.isNotEmpty) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        height: 46,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: BorderSide(
+                              color: Colors.white.withOpacity(0.22),
+                              width: 1.2,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          onPressed: openHostProfile,
+                          icon: const Icon(Icons.person_outline_rounded, size: 19),
+                          label: const Text(
+                            'View Profile',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     SizedBox(
                       width: double.infinity,
                       height: 48,

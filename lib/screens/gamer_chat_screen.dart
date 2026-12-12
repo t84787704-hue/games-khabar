@@ -1665,7 +1665,23 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final targetServerId = (opt?.serverId != null && opt!.serverId!.isNotEmpty)
         ? opt.serverId!
         : m.id;
-    if (targetServerId.isEmpty || targetServerId.startsWith('temp_')) {
+    final hasGroupMsgId = (m.groupMessageId ?? '').trim().isNotEmpty;
+    if ((targetServerId.isEmpty || targetServerId.startsWith('temp_')) &&
+        !(_isGroupChat && hasGroupMsgId)) {
+      return;
+    }
+
+    if (_isGroupChat && _activeGroupChat != null) {
+      await _groupService.toggleGroupMessageReaction(
+        group: _activeGroupChat!,
+        message: m.copyWith(
+          id: targetServerId,
+          groupId: m.groupId ?? _activeGroupChat!.id,
+          reactions: baseMap,
+        ),
+        emoji: emoji,
+        currentUserId: myUid,
+      );
       return;
     }
 

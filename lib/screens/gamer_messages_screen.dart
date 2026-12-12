@@ -1446,11 +1446,18 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
 
   Widget _buildGroupConversationCard(DmGroupChat g) {
     final isDark = ThemeService.isDarkMode;
-    final previewPrefix = g.lastMessageSenderName.trim().isNotEmpty
-        ? '${g.lastMessageSenderName.trim()}: '
-        : '';
-    final previewText = g.lastMessage.trim().isNotEmpty
-        ? '$previewPrefix${g.lastMessage.trim()}'
+    final cleanLastMsg = DmGroupChatService.stripMetadataMarkers(g.lastMessage);
+    final isSynthetic = cleanLastMsg.isEmpty ||
+        DmGroupChatService.isSyntheticPreviewText(cleanLastMsg);
+    final senderName = g.lastMessageSenderName.trim();
+    final alreadyStartsWithSender = senderName.isNotEmpty &&
+        cleanLastMsg.toLowerCase().startsWith(senderName.toLowerCase());
+    final previewPrefix =
+        (senderName.isNotEmpty && !alreadyStartsWithSender && !isSynthetic)
+            ? '$senderName: '
+            : '';
+    final previewText = !isSynthetic
+        ? '$previewPrefix$cleanLastMsg'
         : 'Tap to open group chat';
 
     return Dismissible(

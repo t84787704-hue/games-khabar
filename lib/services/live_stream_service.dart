@@ -1275,9 +1275,129 @@ class LiveStreamService {
           if (uid.isNotEmpty) _profileCache[uid] = map;
         }
       }
+
+      // Secondary fallback to `public.profiles` for any IDs still missing or lacking avatar/name
+      final needsProfilesLookup = missing.where((id) {
+        final cached = _profileCache[id];
+        if (cached == null) return true;
+        final name = (cached['display_name'] ?? cached['username'] ?? '')
+            .toString()
+            .trim();
+        final avatar = (cached['avatar_url'] ?? '').toString().trim();
+        return name.isEmpty || avatar.isEmpty;
+      }).toList();
+      if (needsProfilesLookup.isNotEmpty) {
+        try {
+          final profileRows = await SupabaseService.client
+              .from('profiles')
+              .select('id, full_name, display_name, username, avatar_url')
+              .inFilter('id', needsProfilesLookup);
+          for (final r in profileRows) {
+            final pMap = Map<String, dynamic>.from(r);
+            final id = (pMap['id'] ?? '').toString().trim();
+            if (id.isEmpty) continue;
+            final existing = _profileCache[id] ?? <String, dynamic>{'id': id};
+            final pDisplay =
+                (pMap['display_name'] ?? pMap['full_name'] ?? '').toString().trim();
+            final pUsername = (pMap['username'] ?? '').toString().trim();
+            final pAvatar = (pMap['avatar_url'] ?? '').toString().trim();
+            _profileCache[id] = {
+              ...existing,
+              if ((existing['display_name'] ?? '').toString().trim().isEmpty &&
+                  pDisplay.isNotEmpty)
+                'display_name': pDisplay,
+              if ((existing['username'] ?? '').toString().trim().isEmpty &&
+                  pUsername.isNotEmpty)
+                'username': pUsername,
+              if ((existing['avatar_url'] ?? '').toString().trim().isEmpty &&
+                  pAvatar.isNotEmpty)
+                'avatar_url': pAvatar,
+            };
+          }
+        } catch (_) {}
+      }
     } catch (e) {
       debugPrint('[LiveStreamService] _hydrateProfilesForIds error: $e');
     }
+  }
+
+  /// Extracts a clean broadcaster name from a live notification title like
+  /// `"🔴 ProGamer is LIVE now!"` when explicit host_name metadata is absent.
+  static String extractHostNameFromLiveTitle(String? rawTitle) {
+    final title = (rawTitle ?? '').trim();
+    if (title.isEmpty) return '';
+    final match = RegExp(
+      r'^(?:🔴\s*)?(.+?)\s+is\s+live(?:\s+now)?!?$',
+      caseSensitive: false,
+    ).firstMatch(title);
+    if (match != null) {
+      final candidate = (match.group(1) ?? '').trim();
+      if (candidate.isNotEmpty && candidate.toLowerCase() != 'host') {
+        return candidate;
+      }
+    }
+    return '';
+  }
+
+  /// Fetches a single `LiveStreamModel` by `streamId` regardless of whether its
+  /// status is `'live'` or `'ended'`, hydrating the host's real profile so ended
+  /// stream screens display the broadcaster's real name and avatar instead of `'Host'`.
+  Future<LiveStreamModel?> fetchStreamById(String streamId) async {
+    final cleanId = streamId.trim();
+    if (cleanId.isEmpty) return null;
+
+    // 1. Check active in-memory cache first
+    for (final s in activeStreamsNotifier.value) {
+      if (s.id == cleanId) return s;
+    }
+
+    try {
+      final row = await SupabaseService.client
+          .from('live_streams')
+          .select()
+          .eq('id', cleanId)
+          .maybeSingle();
+      if (row == null) return null;
+
+      final rowMap = Map<String, dynamic>.from(row);
+      final hostId = (rowMap['host_id'] ?? '').toString().trim();
+      if (hostId.isNotEmpty) {
+        await _hydrateProfilesForIds({hostId});
+      }
+      return LiveStreamModel.fromMap(
+        rowMap,
+        hostProfile: _profileCache[hostId],
+      );
+    } catch (e) {
+      debugPrint('[LiveStreamService] fetchStreamById error: $e');
+      return null;
+    }
+  }
+
+  /// Resolves a broadcaster's profile (display_name, username, avatar_url) from
+  /// cache, `public.users`, or `public.profiles` by raw ID or UUID.
+  Future<Map<String, String>?> fetchHostProfileById(String hostId) async {
+    final clean = hostId.trim();
+    if (clean.isEmpty) return null;
+    final uuid = SupabaseService.toUuid(clean);
+
+    await _hydrateProfilesForIds({clean, if (uuid.isNotEmpty) uuid});
+    final cached = _profileCache[clean] ?? _profileCache[uuid];
+    if (cached == null) return null;
+
+    final displayName = (cached['display_name'] ?? cached['full_name'] ?? '')
+        .toString()
+        .trim();
+    final username = (cached['username'] ?? '').toString().trim();
+    final avatarUrl = (cached['avatar_url'] ?? '').toString().trim();
+    final resolvedId = (cached['id'] ?? cached['uid'] ?? clean).toString().trim();
+
+    return {
+      'id': resolvedId.isNotEmpty ? resolvedId : clean,
+      'display_name': displayName.isNotEmpty ? displayName : username,
+      'username': username,
+      'avatar_url': avatarUrl,
+    };
   }
 
   /// Sends push & in-app notifications to followers (Squad), allies (Following),

@@ -12,6 +12,7 @@ import '../models/notification_model.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/notification_service.dart';
+import '../services/live_stream_service.dart';
 import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
 import '../widgets/gamer_avatar.dart';
@@ -535,12 +536,46 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
 
     if (notif.type.startsWith('live_stream') || (streamId != null && streamId.isNotEmpty)) {
+      final fallbackHostId = (data['host_id'] ??
+              data['hostId'] ??
+              data['sender_id'] ??
+              data['senderId'] ??
+              senderId ??
+              '')
+          .toString()
+          .trim();
+      String fallbackHostName = (data['host_name'] ??
+              data['hostName'] ??
+              data['sender_name'] ??
+              data['senderName'] ??
+              notif.senderName ??
+              '')
+          .toString()
+          .trim();
+      if (fallbackHostName.isEmpty) {
+        fallbackHostName = LiveStreamService.extractHostNameFromLiveTitle(
+          notif.title,
+        );
+      }
+      final fallbackHostAvatar = (data['host_avatar'] ??
+              data['hostAvatar'] ??
+              data['sender_avatar'] ??
+              data['senderAvatar'] ??
+              notif.senderAvatar ??
+              '')
+          .toString()
+          .trim();
       Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => LiveStreamRoomScreen(
             isHost: false,
             streamId: streamId,
+            fallbackHostId: fallbackHostId.isNotEmpty ? fallbackHostId : null,
+            fallbackHostName:
+                fallbackHostName.isNotEmpty ? fallbackHostName : null,
+            fallbackHostAvatar:
+                fallbackHostAvatar.isNotEmpty ? fallbackHostAvatar : null,
           ),
         ),
       );

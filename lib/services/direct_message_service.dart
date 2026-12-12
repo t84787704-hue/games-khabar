@@ -2886,8 +2886,11 @@ class DirectMessageService {
     required String currentUserId,
   }) async {
     final msgId = message.id.trim();
+    final cleanGroupMsgIdEarly = (message.groupMessageId ?? '').trim();
     final cleanEmoji = emoji.trim();
-    if (msgId.isEmpty || msgId.startsWith('temp_') || cleanEmoji.isEmpty) {
+    if (cleanEmoji.isEmpty ||
+        ((msgId.isEmpty || msgId.startsWith('temp_')) &&
+            cleanGroupMsgIdEarly.isEmpty)) {
       return null;
     }
 
@@ -2942,40 +2945,94 @@ class DirectMessageService {
         replyToSenderId: message.replyToSenderId,
         replyToSenderName: message.replyToSenderName,
         replyToImageUrl: message.replyToImageUrl,
+        groupId: message.groupId,
+        groupMessageId: message.groupMessageId,
+        senderName: message.senderName,
+        senderAvatar: message.senderAvatar,
+        groupSyncPayload: message.groupSyncPayload,
+        isSystemMessage: message.isSystemMessage,
       );
 
-      // Persist reaction update across both public.messages and public.direct_messages
-      for (final tableName in ['messages', 'direct_messages']) {
-        bool tableUpdated = false;
-        try {
-          await _client
-              .from(tableName)
-              .update({
-                'reactions': updatedReactions,
-                'message': encodedMessageText,
-              })
-              .eq('id', msgId);
-          tableUpdated = true;
-        } catch (_) {}
+      final String cleanGroupMsgId = (message.groupMessageId ?? '').trim();
+      final bool hasValidUuidMsgId = _uuidRegex.hasMatch(msgId);
+      bool persistedViaRpc = false;
+      try {
+        final rpcResult = await _client.rpc(
+          'toggle_chat_message_reaction',
+          params: {
+            'p_message_id': hasValidUuidMsgId ? msgId : null,
+            'p_reactions': updatedReactions,
+            'p_encoded_message': encodedMessageText,
+            'p_group_msg_id': cleanGroupMsgId.isNotEmpty ? cleanGroupMsgId : null,
+          },
+        );
+        if (rpcResult == true) {
+          persistedViaRpc = true;
+        }
+      } catch (e) {
+        debugPrint('[DMS] toggle_chat_message_reaction RPC note: $e');
+      }
 
-        if (!tableUpdated) {
+      if (!persistedViaRpc) {
+        // Fallback: persist reaction update across public.direct_messages (and legacy public.messages)
+        final List<String> targetRowIds = <String>[];
+        if (hasValidUuidMsgId) {
+          targetRowIds.add(msgId);
+        }
+        // For group messages fanned out across multiple direct_messages rows with the same grp_msg_id,
+        // locate sibling row IDs so every member's row stays in sync even without the RPC.
+        if (cleanGroupMsgId.isNotEmpty) {
           try {
-            await _client
-                .from(tableName)
-                .update({'message': encodedMessageText})
-                .eq('id', msgId);
-            tableUpdated = true;
+            final siblingRows = await _client
+                .from('direct_messages')
+                .select('id')
+                .ilike('message', '%"grp_msg_id":"$cleanGroupMsgId"%')
+                .limit(30);
+            for (final r in (siblingRows as List)) {
+              if (r is Map) {
+                final rid = (r['id'] ?? '').toString().trim();
+                if (rid.isNotEmpty && !targetRowIds.contains(rid)) {
+                  targetRowIds.add(rid);
+                }
+              }
+            }
           } catch (_) {}
         }
 
-        if (!tableUpdated) {
-          try {
-            await _client
-                .from(tableName)
-                .update({'reactions': updatedReactions})
-                .eq('id', msgId);
-            tableUpdated = true;
-          } catch (_) {}
+        for (final tableName in ['direct_messages', 'messages']) {
+          for (final targetId in targetRowIds) {
+            bool tableUpdated = false;
+            try {
+              await _client
+                  .from(tableName)
+                  .update({
+                    'reactions': updatedReactions,
+                    'message': encodedMessageText,
+                  })
+                  .eq('id', targetId);
+              tableUpdated = true;
+            } catch (_) {}
+
+            if (!tableUpdated) {
+              try {
+                await _client
+                    .from(tableName)
+                    .update({'message': encodedMessageText})
+                    .eq('id', targetId);
+                tableUpdated = true;
+              } catch (_) {}
+            }
+
+            if (!tableUpdated) {
+              try {
+                await _client
+                    .from(tableName)
+                    .update({'reactions': updatedReactions})
+                    .eq('id', targetId);
+                tableUpdated = true;
+              } catch (_) {}
+            }
+          }
         }
       }
 

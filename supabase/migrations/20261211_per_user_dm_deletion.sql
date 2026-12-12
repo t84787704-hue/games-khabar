@@ -513,3 +513,175 @@ GRANT EXECUTE ON FUNCTION public.clear_dm_conversation_for_me(uuid, timestamptz)
 
 REVOKE ALL ON FUNCTION public.clear_group_conversation_for_me(text, uuid, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.clear_group_conversation_for_me(text, uuid, timestamptz) TO authenticated;
+
+-- 9. DM & Group Chat Emoji Reaction RPC:
+--    Allows any authenticated participant/member to add, switch, or remove an emoji reaction
+--    on a DM or Group message without being blocked by sender-only UPDATE RLS policies,
+--    and keeps all fan-out group rows sharing the same grp_msg_id synchronized.
+CREATE OR REPLACE FUNCTION public.toggle_chat_message_reaction(
+  p_message_id uuid,
+  p_reactions jsonb,
+  p_encoded_message text DEFAULT NULL,
+  p_group_msg_id text DEFAULT NULL
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_my_ids uuid[] := ARRAY[]::uuid[];
+  v_clean_group_msg_id text := trim(COALESCE(p_group_msg_id, ''));
+  v_has_reactions_col boolean := false;
+  v_updated_count int := 0;
+  v_row_count int := 0;
+BEGIN
+  IF v_uid IS NULL OR (p_message_id IS NULL AND v_clean_group_msg_id = '') THEN
+    RETURN false;
+  END IF;
+
+  v_my_ids := ARRAY[v_uid];
+
+  IF to_regclass('public.users') IS NOT NULL THEN
+    BEGIN
+      SELECT COALESCE(array_agg(DISTINCT u_id), ARRAY[]::uuid[]) || v_uid
+      INTO v_my_ids
+      FROM (
+        SELECT u.id AS u_id
+        FROM public.users u
+        WHERE u.id = v_uid OR COALESCE(to_jsonb(u)->>'uid', '') = v_uid::text
+      ) sub
+      WHERE u_id IS NOT NULL;
+    EXCEPTION
+      WHEN OTHERS THEN
+        v_my_ids := ARRAY[v_uid];
+    END;
+  END IF;
+
+  IF to_regclass('public.direct_messages') IS NOT NULL THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'direct_messages'
+        AND column_name = 'reactions'
+    ) INTO v_has_reactions_col;
+
+    IF v_has_reactions_col THEN
+      EXECUTE $sql$
+        UPDATE public.direct_messages dm
+        SET
+          reactions = COALESCE($1, '{}'::jsonb),
+          message = CASE
+            WHEN $2 IS NOT NULL AND length($2) > 0 THEN $2
+            ELSE dm.message
+          END
+        WHERE (
+          ($3 IS NOT NULL AND dm.id = $3)
+          OR (
+            $4 <> ''
+            AND dm.message LIKE ('%"grp_msg_id":"' || $4 || '"%')
+          )
+        )
+        AND (
+          dm.sender_id = ANY($5)
+          OR dm.receiver_id = ANY($5)
+          OR COALESCE(dm.message, '') LIKE '%[[GM_META:%'
+          OR (
+            to_regclass('public.users') IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM public.users gu
+              WHERE gu.id = dm.receiver_id
+                AND COALESCE(to_jsonb(gu)->>'uid', '') LIKE 'dm_group_%'
+            )
+          )
+        )
+      $sql$
+      USING p_reactions, p_encoded_message, p_message_id, v_clean_group_msg_id, v_my_ids;
+      GET DIAGNOSTICS v_row_count = ROW_COUNT;
+      v_updated_count := v_updated_count + v_row_count;
+    ELSE
+      UPDATE public.direct_messages dm
+      SET message = CASE
+        WHEN p_encoded_message IS NOT NULL AND length(p_encoded_message) > 0
+          THEN p_encoded_message
+        ELSE dm.message
+      END
+      WHERE (
+        (p_message_id IS NOT NULL AND dm.id = p_message_id)
+        OR (
+          v_clean_group_msg_id <> ''
+          AND dm.message LIKE ('%"grp_msg_id":"' || v_clean_group_msg_id || '"%')
+        )
+      )
+      AND (
+        dm.sender_id = ANY(v_my_ids)
+        OR dm.receiver_id = ANY(v_my_ids)
+        OR COALESCE(dm.message, '') LIKE '%[[GM_META:%'
+        OR (
+          to_regclass('public.users') IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM public.users gu
+            WHERE gu.id = dm.receiver_id
+              AND COALESCE(to_jsonb(gu)->>'uid', '') LIKE 'dm_group_%'
+          )
+        )
+      );
+      GET DIAGNOSTICS v_row_count = ROW_COUNT;
+      v_updated_count := v_updated_count + v_row_count;
+    END IF;
+  END IF;
+
+  IF to_regclass('public.messages') IS NOT NULL THEN
+    BEGIN
+      SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'messages'
+          AND column_name = 'reactions'
+      ) INTO v_has_reactions_col;
+
+      IF v_has_reactions_col THEN
+        EXECUTE $sql$
+          UPDATE public.messages m
+          SET
+            reactions = COALESCE($1, '{}'::jsonb),
+            message = CASE
+              WHEN $2 IS NOT NULL AND length($2) > 0 THEN $2
+              ELSE m.message
+            END
+          WHERE ($3 IS NOT NULL AND m.id = $3)
+             OR ($4 <> '' AND m.message LIKE ('%"grp_msg_id":"' || $4 || '"%'))
+        $sql$
+        USING p_reactions, p_encoded_message, p_message_id, v_clean_group_msg_id;
+      ELSE
+        EXECUTE $sql$
+          UPDATE public.messages m
+          SET message = CASE
+            WHEN $1 IS NOT NULL AND length($1) > 0 THEN $1
+            ELSE m.message
+          END
+          WHERE ($2 IS NOT NULL AND m.id = $2)
+             OR ($3 <> '' AND m.message LIKE ('%"grp_msg_id":"' || $3 || '"%'))
+        $sql$
+        USING p_encoded_message, p_message_id, v_clean_group_msg_id;
+      END IF;
+      GET DIAGNOSTICS v_row_count = ROW_COUNT;
+      v_updated_count := v_updated_count + v_row_count;
+    EXCEPTION
+      WHEN OTHERS THEN
+        NULL;
+    END;
+  END IF;
+
+  RETURN v_updated_count > 0;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.toggle_chat_message_reaction(uuid, jsonb, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.toggle_chat_message_reaction(uuid, jsonb, text, text) TO authenticated;
+

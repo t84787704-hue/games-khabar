@@ -15,6 +15,7 @@ import '../models/news_model.dart';
 import '../models/notification_model.dart';
 import 'direct_message_service.dart';
 import 'dm_group_chat_service.dart';
+import 'live_stream_service.dart';
 import 'supabase_store_service.dart';
 import 'supabase_service.dart';
 import 'gamer_auth_service.dart';
@@ -3303,12 +3304,44 @@ class NotificationService {
       GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabTeams);
       final String streamId =
           (data['stream_id'] ?? data['streamId'] ?? '').toString().trim();
+      final String fallbackHostId = (data['host_id'] ??
+              data['hostId'] ??
+              data['sender_id'] ??
+              data['senderId'] ??
+              '')
+          .toString()
+          .trim();
+      String fallbackHostName = (data['host_name'] ??
+              data['hostName'] ??
+              data['sender_name'] ??
+              data['senderName'] ??
+              '')
+          .toString()
+          .trim();
+      if (fallbackHostName.isEmpty) {
+        fallbackHostName = LiveStreamService.extractHostNameFromLiveTitle(
+          (data['notification_title'] ?? data['title'] ?? '').toString(),
+        );
+      }
+      final String fallbackHostAvatar = (data['host_avatar'] ??
+              data['hostAvatar'] ??
+              data['sender_avatar'] ??
+              data['senderAvatar'] ??
+              '')
+          .toString()
+          .trim();
       if (streamId.isNotEmpty) {
         navigator.push(
           MaterialPageRoute(
             builder: (_) => LiveStreamRoomScreen(
               isHost: false,
               streamId: streamId,
+              fallbackHostId:
+                  fallbackHostId.isNotEmpty ? fallbackHostId : null,
+              fallbackHostName:
+                  fallbackHostName.isNotEmpty ? fallbackHostName : null,
+              fallbackHostAvatar:
+                  fallbackHostAvatar.isNotEmpty ? fallbackHostAvatar : null,
             ),
           ),
         );
