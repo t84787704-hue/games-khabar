@@ -569,7 +569,7 @@ class DmGroupChatService {
   static const String _groupReadBaselineMigratedKey =
       'dm_group_read_baseline_migrated_v1';
 
-  final _client = SupabaseService.client;
+  SupabaseClient get _client => SupabaseService.client;
   final _dmService = DirectMessageService();
   final _teamService = TeamService();
 
@@ -3204,14 +3204,30 @@ class DmGroupChatService {
       if (gamerUid.isNotEmpty) SupabaseService.toUuid(gamerUid).toLowerCase(),
     };
 
+    final leftAliasesLower = <String>{
+      ...currentGroup.leftUserIds.expand((id) {
+        final clean = id.trim();
+        if (clean.isEmpty) return const <String>[];
+        return [clean.toLowerCase(), SupabaseService.toUuid(clean).toLowerCase()];
+      }),
+      ...group.leftUserIds.expand((id) {
+        final clean = id.trim();
+        if (clean.isEmpty) return const <String>[];
+        return [clean.toLowerCase(), SupabaseService.toUuid(clean).toLowerCase()];
+      }),
+    };
+
     final otherMemberIds = <String>[];
     final seenOtherUuids = <String>{};
-    for (final m in currentGroup.members) {
+    for (final m in [...currentGroup.members, ...group.members]) {
       final rawId = m.userId.trim();
       if (rawId.isEmpty) continue;
+      final rawLower = rawId.toLowerCase();
       final asUuid = SupabaseService.toUuid(rawId).toLowerCase();
-      if (senderAliasesLower.contains(rawId.toLowerCase()) ||
-          senderAliasesLower.contains(asUuid)) {
+      if (senderAliasesLower.contains(rawLower) ||
+          senderAliasesLower.contains(asUuid) ||
+          leftAliasesLower.contains(rawLower) ||
+          leftAliasesLower.contains(asUuid)) {
         continue;
       }
       if (seenOtherUuids.add(asUuid)) {
@@ -3224,6 +3240,11 @@ class DmGroupChatService {
         : (_ensuredGroupVirtualUsers.contains(group.groupUuid)
             ? group.groupUuid
             : (authUid.isNotEmpty ? authUid : senderId));
+    final bool primaryIsRealMember =
+        primaryReceiverId.toLowerCase() != group.groupUuid.toLowerCase() &&
+            !senderAliasesLower.contains(primaryReceiverId.toLowerCase()) &&
+            !senderAliasesLower
+                .contains(SupabaseService.toUuid(primaryReceiverId).toLowerCase());
 
     // 1. Single fast primary insert using a guaranteed-valid user UUID in `public.direct_messages`
     ChatMessage? persisted = await _dmService.sendMessageReturningRecord(
@@ -3249,10 +3270,9 @@ class DmGroupChatService {
       groupMessageId: uniqueGroupMsgId,
       senderName: senderName,
       senderAvatar: senderAvatar,
-      suppressPushNotification:
-          primaryReceiverId.toLowerCase() == group.groupUuid.toLowerCase() ||
-              senderAliasesLower.contains(primaryReceiverId.toLowerCase()),
+      suppressPushNotification: !primaryIsRealMember,
     );
+    final bool primaryPushSentByInsert = persisted != null && primaryIsRealMember;
 
     // 2. Fallback: if primary member receiver had a stale user row, fall back to sender's own auth UUID
     if (persisted == null &&
@@ -3275,6 +3295,7 @@ class DmGroupChatService {
         replyToImageUrl: replyToImageUrl,
         clientCreatedAt: now,
         groupId: group.id,
+        groupName: currentGroup.name,
         groupMessageId: uniqueGroupMsgId,
         senderName: senderName,
         senderAvatar: senderAvatar,
@@ -3314,6 +3335,38 @@ class DmGroupChatService {
       persistToPrefs: true,
     );
 
+    final String effectivePushSenderId =
+        authUid.isNotEmpty ? authUid : senderId;
+    final String cleanGroupPushPreview = resolvedAudioUrl.isNotEmpty
+        ? '🎤 Voice message'
+        : (resolvedImageUrl.isNotEmpty
+            ? (message.trim().isEmpty ||
+                    message.trim() == '📷 Photo' ||
+                    message.trim().startsWith('http://') ||
+                    message.trim().startsWith('https://')
+                ? '📷 Photo'
+                : '📷 ${message.trim()}')
+            : (message.trim().isNotEmpty
+                ? message.trim()
+                : 'Sent a message'));
+
+    // If Step 1 fell back to self-insert, still notify primaryReceiverId so
+    // group members (including 2-member groups) never miss push notifications.
+    if (primaryIsRealMember && !primaryPushSentByInsert) {
+      unawaited(
+        NotificationService().sendGroupMessagePushNotification(
+          receiverId: primaryReceiverId,
+          senderId: effectivePushSenderId,
+          senderName: senderName,
+          senderAvatar: senderAvatar,
+          groupId: group.id,
+          groupName: currentGroup.name,
+          messagePreview: cleanGroupPushPreview,
+          groupMessageId: uniqueGroupMsgId,
+        ),
+      );
+    }
+
     // 4. Fan out to any remaining group members asynchronously in the background without blocking return
     if (otherMemberIds.length > 1 ||
         _ensuredGroupVirtualUsers.contains(group.groupUuid)) {
@@ -3332,33 +3385,56 @@ class DmGroupChatService {
           ];
 
           for (final memberId in fanoutTargets) {
+            final bool isRealFanoutMember =
+                memberId.toLowerCase() != group.groupUuid.toLowerCase() &&
+                    !senderAliasesLower.contains(memberId.toLowerCase()) &&
+                    !senderAliasesLower
+                        .contains(SupabaseService.toUuid(memberId).toLowerCase());
             unawaited(
-              _dmService.sendMessageReturningRecord(
-                senderId: senderId,
-                receiverId: memberId,
-                message: message,
-                messageType: messageType,
-                type: type,
-                imageUrl:
-                    resolvedImageUrl.isNotEmpty ? resolvedImageUrl : imageUrl,
-                audioUrl:
-                    resolvedAudioUrl.isNotEmpty ? resolvedAudioUrl : audioUrl,
-                audioDurationSec: audioDurationSec,
-                replyToId: replyToId,
-                replyToText: replyToText,
-                replyToSenderId: replyToSenderId,
-                replyToSenderName: replyToSenderName,
-                replyToImageUrl: replyToImageUrl,
-                clientCreatedAt: now,
-                groupId: group.id,
-                groupName: currentGroup.name,
-                groupMessageId: uniqueGroupMsgId,
-                senderName: senderName,
-                senderAvatar: senderAvatar,
-                suppressPushNotification:
-                    memberId.toLowerCase() == group.groupUuid.toLowerCase() ||
-                        senderAliasesLower.contains(memberId.toLowerCase()),
-              ),
+              _dmService
+                  .sendMessageReturningRecord(
+                    senderId: senderId,
+                    receiverId: memberId,
+                    message: message,
+                    messageType: messageType,
+                    type: type,
+                    imageUrl: resolvedImageUrl.isNotEmpty
+                        ? resolvedImageUrl
+                        : imageUrl,
+                    audioUrl: resolvedAudioUrl.isNotEmpty
+                        ? resolvedAudioUrl
+                        : audioUrl,
+                    audioDurationSec: audioDurationSec,
+                    replyToId: replyToId,
+                    replyToText: replyToText,
+                    replyToSenderId: replyToSenderId,
+                    replyToSenderName: replyToSenderName,
+                    replyToImageUrl: replyToImageUrl,
+                    clientCreatedAt: now,
+                    groupId: group.id,
+                    groupName: currentGroup.name,
+                    groupMessageId: uniqueGroupMsgId,
+                    senderName: senderName,
+                    senderAvatar: senderAvatar,
+                    suppressPushNotification: !isRealFanoutMember,
+                  )
+                  .then((fanoutInserted) {
+                // If a fan-out DB row failed, still deliver the FCM push to this member.
+                if (fanoutInserted == null && isRealFanoutMember) {
+                  unawaited(
+                    NotificationService().sendGroupMessagePushNotification(
+                      receiverId: memberId,
+                      senderId: effectivePushSenderId,
+                      senderName: senderName,
+                      senderAvatar: senderAvatar,
+                      groupId: group.id,
+                      groupName: currentGroup.name,
+                      messagePreview: cleanGroupPushPreview,
+                      groupMessageId: uniqueGroupMsgId,
+                    ),
+                  );
+                }
+              }),
             );
           }
         } catch (_) {}

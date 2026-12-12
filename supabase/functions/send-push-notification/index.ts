@@ -459,10 +459,20 @@ serve(async (req: Request) => {
         }
       }
       if (orFilters.length > 0) {
-        const { data: userRows } = await supabase
+        let { data: userRows, error: userErr } = await supabase
           .from("users")
           .select("id, uid, fcm_token")
           .or(orFilters.join(","));
+        if (userErr) {
+          const uuidOnly = Array.from(candidateTargetIds).filter(isUuid);
+          if (uuidOnly.length > 0) {
+            const fallbackRes = await supabase
+              .from("users")
+              .select("id, fcm_token")
+              .in("id", uuidOnly);
+            userRows = fallbackRes.data;
+          }
+        }
         if (Array.isArray(userRows)) {
           for (const row of userRows) {
             const rowId = nonEmptyString(row?.id);

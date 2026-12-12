@@ -2101,74 +2101,141 @@ class NotificationService {
     }
   }
 
-  /// Invokes the `send-push-notification` Supabase Edge Function with a valid
-  /// authenticated user JWT (keeping Edge Function JWT verification intact) and
-  /// an automatic direct HTTPS fallback for reliability.
-  Future<void> _invokePushEdgeFunction(Map<String, dynamic> bodyPayload) async {
+  /// Resolves a valid, non-expired Supabase Auth user JWT (refreshing proactively
+  /// when missing, expired, within 90s of expiry, or after a 401/403 response).
+  Future<String> _resolveFreshPushJwt({bool forceRefresh = false}) async {
     var session = SupabaseService.client.auth.currentSession;
-    if (session != null && session.isExpired) {
+    bool needsRefresh = forceRefresh || session == null || session.isExpired;
+    if (!needsRefresh) {
+      final expiresAtSec = session.expiresAt;
+      if (expiresAtSec != null) {
+        final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        if (expiresAtSec - nowSec <= 90) {
+          needsRefresh = true;
+        }
+      }
+    }
+    if (needsRefresh) {
       try {
         final refreshed = await SupabaseService.client.auth
             .refreshSession()
             .timeout(const Duration(seconds: 6));
-        session = refreshed.session ?? session;
-      } catch (_) {}
-    }
-    final sessionToken = session?.accessToken.trim() ?? '';
-    final String primaryBearer = sessionToken.isNotEmpty
-        ? sessionToken
-        : SupabaseService.supabaseAnonKey;
-    final Map<String, String> primaryHeaders = {
-      'apikey': SupabaseService.supabaseAnonKey,
-      'Authorization': 'Bearer $primaryBearer',
-      'Content-Type': 'application/json',
-    };
-
-    try {
-      final response = await SupabaseService.client.functions
-          .invoke(
-            'send-push-notification',
-            body: bodyPayload,
-            headers: primaryHeaders,
-          )
-          .timeout(const Duration(seconds: 12));
-      if (response.status >= 200 && response.status < 300) {
-        debugPrint(
-          '[NotificationService] send-push-notification OK (${response.status}): ${response.data}',
-        );
-        return;
+        if (refreshed.session != null &&
+            refreshed.session!.accessToken.trim().isNotEmpty) {
+          session = refreshed.session;
+        }
+      } catch (e) {
+        debugPrint('[NotificationService] refreshSession before push note: $e');
       }
-      debugPrint(
-        '[NotificationService] send-push-notification non-2xx (${response.status}): ${response.data}',
-      );
-    } catch (e) {
-      debugPrint(
-        '[NotificationService] functions.invoke send-push-notification failed, trying direct HTTPS fallback: $e',
-      );
+    }
+    return session?.accessToken.trim() ?? '';
+  }
+
+  /// Invokes the `send-push-notification` Supabase Edge Function with a valid
+  /// authenticated user JWT (keeping Edge Function JWT verification intact),
+  /// automatically refreshing the session on 401/403 and falling back to direct HTTPS.
+  Future<void> _invokePushEdgeFunction(Map<String, dynamic> bodyPayload) async {
+    String accessToken = await _resolveFreshPushJwt();
+    bool refreshedAfterAuthFailure = false;
+
+    Map<String, String> buildInvokeHeaders(String token) => {
+          'apikey': SupabaseService.supabaseAnonKey,
+          if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+        };
+
+    // 1. Primary path: Supabase SDK functions.invoke (retry once after forced JWT refresh on 401/403)
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        final response = await SupabaseService.client.functions
+            .invoke(
+              'send-push-notification',
+              body: bodyPayload,
+              headers: buildInvokeHeaders(accessToken),
+            )
+            .timeout(const Duration(seconds: 12));
+        if (response.status >= 200 && response.status < 300) {
+          debugPrint(
+            '[NotificationService] send-push-notification OK (${response.status}): ${response.data}',
+          );
+          return;
+        }
+        debugPrint(
+          '[NotificationService] send-push-notification non-2xx (${response.status}): ${response.data}',
+        );
+        if ((response.status == 401 || response.status == 403) &&
+            !refreshedAfterAuthFailure) {
+          refreshedAfterAuthFailure = true;
+          final refreshedToken = await _resolveFreshPushJwt(forceRefresh: true);
+          if (refreshedToken.isNotEmpty) {
+            accessToken = refreshedToken;
+            continue;
+          }
+        }
+        break;
+      } catch (e) {
+        final bool isAuthError = (e is FunctionException &&
+                (e.status == 401 || e.status == 403)) ||
+            e.toString().contains('401') ||
+            e.toString().toLowerCase().contains('invalid jwt');
+        if (isAuthError && !refreshedAfterAuthFailure) {
+          refreshedAfterAuthFailure = true;
+          debugPrint(
+            '[NotificationService] send-push-notification auth error, refreshing session JWT: $e',
+          );
+          final refreshedToken = await _resolveFreshPushJwt(forceRefresh: true);
+          if (refreshedToken.isNotEmpty) {
+            accessToken = refreshedToken;
+            continue;
+          }
+        }
+        debugPrint(
+          '[NotificationService] functions.invoke send-push-notification failed, trying direct HTTPS fallback: $e',
+        );
+        break;
+      }
     }
 
-    // Direct HTTPS fallback (retries with anon key if session JWT was rejected with 401/403)
+    // 2. Direct HTTPS fallback using the authenticated user JWT (retrying once with
+    //    a freshly refreshed JWT if 401/403 is returned — never substituting a non-JWT key).
     final endpoint = Uri.parse(
       '${SupabaseService.supabaseUrl}/functions/v1/send-push-notification',
     );
     final encodedBody = jsonEncode(bodyPayload);
     try {
+      if (accessToken.isEmpty) {
+        accessToken = await _resolveFreshPushJwt(forceRefresh: true);
+      }
+      final String bearer = accessToken.isNotEmpty
+          ? accessToken
+          : SupabaseService.supabaseAnonKey;
       var res = await http
-          .post(endpoint, headers: primaryHeaders, body: encodedBody)
+          .post(
+            endpoint,
+            headers: {
+              'apikey': SupabaseService.supabaseAnonKey,
+              'Authorization': 'Bearer $bearer',
+              'Content-Type': 'application/json',
+            },
+            body: encodedBody,
+          )
           .timeout(const Duration(seconds: 12));
       if ((res.statusCode == 401 || res.statusCode == 403) &&
-          primaryBearer != SupabaseService.supabaseAnonKey) {
-        res = await http
-            .post(
-              endpoint,
-              headers: {
-                'apikey': SupabaseService.supabaseAnonKey,
-                'Authorization': 'Bearer ${SupabaseService.supabaseAnonKey}',
-                'Content-Type': 'application/json',
-              },
-              body: encodedBody,
-            )
-            .timeout(const Duration(seconds: 12));
+          !refreshedAfterAuthFailure) {
+        refreshedAfterAuthFailure = true;
+        final refreshedToken = await _resolveFreshPushJwt(forceRefresh: true);
+        if (refreshedToken.isNotEmpty) {
+          res = await http
+              .post(
+                endpoint,
+                headers: {
+                  'apikey': SupabaseService.supabaseAnonKey,
+                  'Authorization': 'Bearer $refreshedToken',
+                  'Content-Type': 'application/json',
+                },
+                body: encodedBody,
+              )
+              .timeout(const Duration(seconds: 12));
+        }
       }
       debugPrint(
         '[NotificationService] Direct HTTPS send-push-notification status=${res.statusCode} body=${res.body}',
@@ -2322,6 +2389,7 @@ class NotificationService {
 
     final Map<String, dynamic> recordPayload = {
       'id': recordId,
+      'message_id': recordId,
       'user_id': recipientUuid,
       'receiver_id': recipientUuid,
       'recipient_aliases': allRecipientAliases,
@@ -2332,24 +2400,38 @@ class NotificationService {
       'type': notifType,
       'title': notifTitle,
       'body': notifBody,
+      'message': notifBody,
       if (isGroup) 'group_id': cleanGroupId,
       if (isGroup) 'group_name': cleanGroupName,
+      if (isGroup && groupMessageId != null && groupMessageId.trim().isNotEmpty)
+        'group_message_id': groupMessageId.trim(),
       'data': chatData,
     };
 
-    // Include BOTH top-level fields and `record` so this works with any
-    // deployed revision of the `send-push-notification` Edge Function.
+    // Include BOTH top-level fields and `record` (with `type`, `event`, `message`,
+    // `body`, `message_id`, and `group_*`) so every revision of `send-push-notification`
+    // resolves recipient tokens, sender display name, and notification content cleanly.
     await _invokePushEdgeFunction({
-      'type': 'INSERT',
+      'type': notifType,
+      'event': 'INSERT',
+      'notification_type': notifType,
       'table': 'direct_messages',
+      'id': recordId,
+      'message_id': recordId,
       'user_id': recipientUuid,
       'receiver_id': recipientUuid,
       'recipient_aliases': allRecipientAliases,
       'sender_id': cleanSenderUuid,
       'sender_name': cleanSenderName,
+      if (senderAvatar != null && senderAvatar.isNotEmpty)
+        'sender_avatar': senderAvatar,
       'title': notifTitle,
       'body': notifBody,
-      'notification_type': notifType,
+      'message': notifBody,
+      if (isGroup) 'group_id': cleanGroupId,
+      if (isGroup) 'group_name': cleanGroupName,
+      if (isGroup && groupMessageId != null && groupMessageId.trim().isNotEmpty)
+        'group_message_id': groupMessageId.trim(),
       'data': chatData,
       'record': recordPayload,
     });

@@ -46,7 +46,7 @@ class DirectMessageService {
   factory DirectMessageService() => _instance;
   DirectMessageService._internal();
 
-  final _client = SupabaseService.client;
+  SupabaseClient get _client => SupabaseService.client;
   static final Map<String, String> _resolvedUuidCache = {};
   static final Map<String, Set<String>> _userAliasesCache = {};
   static final Set<String> _ensuredUserRecordIds = {};
@@ -2307,7 +2307,11 @@ class DirectMessageService {
       String resolvedSender;
       String resolvedReceiver;
 
-      if (isGroupMessageInsert && _uuidRegex.hasMatch(receiverId.trim())) {
+      final bool isVirtualGroupReceiver =
+          isGroupMessageInsert &&
+              DmGroupChatService.isKnownGroupUuid(receiverId.trim());
+
+      if (isVirtualGroupReceiver && _uuidRegex.hasMatch(receiverId.trim())) {
         // Group virtual user record is already ensured by DmGroupChatService;
         // mark it ensured and only resolve sender if not already an auth UUID.
         markUserRecordEnsured(receiverId.trim());
@@ -2582,7 +2586,9 @@ class DirectMessageService {
         return null;
       }
 
-      if (!inserted && abortedByForeignKey && !isGroupMessageInsert) {
+      if (!inserted &&
+          abortedByForeignKey &&
+          !DmGroupChatService.isKnownGroupUuid(receiverUuid)) {
         abortedByForeignKey = false;
         await _syncProfileRowToUsersTable({
           'id': receiverUuid,
@@ -2709,6 +2715,8 @@ class DirectMessageService {
         final recipientAliases = <String>{
           receiverId.trim(),
           receiverUuid.trim(),
+          ..._knownUuidsSync(receiverId),
+          ..._knownUuidsSync(receiverUuid),
         }.where((e) => e.isNotEmpty).toList();
         final decodedPreview = ChatMessage.decodeEmbeddedMetadata(
           displayOrFallbackText,
