@@ -2454,7 +2454,6 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         return SizedBox.expand(
           child: VideoTrackRenderer(
             _localVideoTrack!,
-            fit: VideoViewFit.cover,
             key: ValueKey(
               'host_cam_${_cameraPosition.name}_${_localVideoTrack.hashCode}_$_cameraRenderKeyVersion',
             ),
@@ -2475,7 +2474,6 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       return SizedBox.expand(
         child: VideoTrackRenderer(
           _remoteHostVideoTrack!,
-          fit: VideoViewFit.cover,
           key: ValueKey(
             'remote_host_${_remoteHostVideoTrack.hashCode}_$_remoteVideoRenderKeyVersion',
           ),
