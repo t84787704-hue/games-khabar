@@ -16,6 +16,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/live_stream_model.dart';
 import 'gamer_auth_service.dart';
@@ -37,6 +38,10 @@ class LiveStreamService {
   /// Tracks the currently active stream ID (if hosting or watching) so it can
   /// be cleared immediately when a stream ends.
   String? activeStreamId;
+
+  /// Human-readable error message from the most recent `create-stream-token`
+  /// invocation (null when the last token fetch succeeded).
+  String? lastTokenError;
 
   /// Tracks stream IDs that have been ended locally or observed with
   /// `status = 'ended'` / `'offline'` so they never stay saved or reappear in the Live tab.
@@ -238,95 +243,250 @@ class LiveStreamService {
     return 'wss://$trimmed';
   }
 
+  /// Resolves a valid, non-expired Supabase Auth user JWT (refreshing proactively
+  /// when missing, expired, within 90s of expiry, or after a 401/403 response).
+  Future<String> _resolveFreshAuthJwt({bool forceRefresh = false}) async {
+    var session = SupabaseService.client.auth.currentSession;
+    bool needsRefresh = forceRefresh || session == null || session.isExpired;
+    if (!needsRefresh) {
+      final expiresAtSec = session.expiresAt;
+      if (expiresAtSec != null) {
+        final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        if (expiresAtSec - nowSec <= 90) {
+          needsRefresh = true;
+        }
+      }
+    }
+    if (needsRefresh) {
+      try {
+        final refreshed = await SupabaseService.client.auth
+            .refreshSession()
+            .timeout(const Duration(seconds: 6));
+        if (refreshed.session != null &&
+            refreshed.session!.accessToken.trim().isNotEmpty) {
+          session = refreshed.session;
+        }
+      } catch (e) {
+        debugPrint('[LiveStreamService] refreshSession note: $e');
+      }
+    }
+    return session?.accessToken.trim() ?? '';
+  }
+
+  Map<String, dynamic>? _decodeEdgeResponseMap(dynamic rawData) {
+    if (rawData is Map) {
+      return Map<String, dynamic>.from(rawData);
+    }
+    if (rawData is String && rawData.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawData);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  StreamTokenCredentials? _parseTokenCredentials({
+    required Map<String, dynamic> map,
+    required String fallbackRoom,
+    required bool isHost,
+  }) {
+    final token = (map['token'] ?? '').toString().trim();
+    final wsUrl = ensureSecureWssUrl(
+      (map['wsUrl'] ?? map['url'] ?? '').toString(),
+    );
+    final resolvedRoom = (map['roomName'] ?? fallbackRoom).toString().trim();
+    final identity = (map['identity'] ?? currentUserId).toString().trim();
+
+    if (token.isEmpty || wsUrl.isEmpty) {
+      final err = (map['error'] ?? '').toString().trim();
+      if (err.isNotEmpty) {
+        lastTokenError = err;
+      }
+      return null;
+    }
+
+    lastTokenError = null;
+    return StreamTokenCredentials(
+      token: token,
+      wsUrl: wsUrl,
+      roomName: resolvedRoom.isNotEmpty ? resolvedRoom : fallbackRoom,
+      identity: identity.isNotEmpty ? identity : currentUserId,
+      isHost: isHost,
+    );
+  }
+
   /// Fetches a short-lived LiveKit room JWT and WebSocket URL from the
   /// `create-stream-token` Supabase Edge Function so hosts publish real camera/audio
   /// tracks and viewers subscribe to the live video feed.
+  ///
+  /// Uses a fresh authenticated user JWT with explicit `apikey` + `Authorization`
+  /// headers, automatic 401/403 session refresh retry, and a direct HTTPS fallback
+  /// so Supabase publishable keys (`sb_publishable_...`) never break Edge Function auth.
   Future<StreamTokenCredentials?> fetchStreamToken({
     required String roomName,
     String? streamId,
     required bool isHost,
   }) async {
-    final cleanRoom = roomName.trim();
-    if (cleanRoom.isEmpty) return null;
+    final cleanStreamId = (streamId ?? '').trim();
+    final cleanRoom = roomName.trim().isNotEmpty
+        ? roomName.trim()
+        : (cleanStreamId.isNotEmpty ? 'live_stream_$cleanStreamId' : '');
+    if (cleanRoom.isEmpty && cleanStreamId.isEmpty) {
+      lastTokenError = 'Missing live stream room ID.';
+      return null;
+    }
 
+    lastTokenError = null;
     final body = <String, dynamic>{
-      'roomName': cleanRoom,
-      if (streamId != null && streamId.trim().isNotEmpty)
-        'streamId': streamId.trim(),
+      if (cleanRoom.isNotEmpty) 'roomName': cleanRoom,
+      if (cleanStreamId.isNotEmpty) 'streamId': cleanStreamId,
       'isHost': isHost,
       'participantName': currentUsername,
       if (currentUserAvatar.isNotEmpty) 'avatarUrl': currentUserAvatar,
     };
 
+    String accessToken = await _resolveFreshAuthJwt();
+    bool refreshedAfterAuthFailure = false;
+
+    Map<String, String> buildHeaders(String jwt) => <String, String>{
+          'apikey': SupabaseService.supabaseAnonKey,
+          if (jwt.isNotEmpty) 'Authorization': 'Bearer $jwt',
+        };
+
+    // 1. Primary path: Supabase SDK functions.invoke with explicit headers & JWT refresh retry
     for (int attempt = 0; attempt < 2; attempt++) {
       try {
         final response = await SupabaseService.client.functions
             .invoke(
               'create-stream-token',
               body: body,
+              headers: buildHeaders(accessToken),
             )
             .timeout(const Duration(seconds: 12));
 
-        final dynamic rawData = response.data;
-        Map<String, dynamic>? map;
-        if (rawData is Map) {
-          map = Map<String, dynamic>.from(rawData);
-        } else if (rawData is String && rawData.trim().isNotEmpty) {
-          try {
-            final decoded = jsonDecode(rawData);
-            if (decoded is Map) {
-              map = Map<String, dynamic>.from(decoded);
-            }
-          } catch (_) {}
-        }
-
-        if (map == null) {
-          debugPrint(
-            '[LiveStreamService] create-stream-token returned empty response (status ${response.status})',
+        final map = _decodeEdgeResponseMap(response.data);
+        if (response.status >= 200 && response.status < 300 && map != null) {
+          final parsed = _parseTokenCredentials(
+            map: map,
+            fallbackRoom: cleanRoom,
+            isHost: isHost,
           );
-          if (attempt == 0) {
-            await Future.delayed(const Duration(milliseconds: 900));
-            continue;
-          }
-          return null;
+          if (parsed != null) return parsed;
         }
 
-        final token = (map['token'] ?? '').toString().trim();
-        final wsUrl = ensureSecureWssUrl(
-          (map['wsUrl'] ?? map['url'] ?? '').toString(),
-        );
-        final resolvedRoom =
-            (map['roomName'] ?? cleanRoom).toString().trim();
-        final identity = (map['identity'] ?? currentUserId).toString().trim();
-
-        if (token.isEmpty || wsUrl.isEmpty) {
-          debugPrint(
-            '[LiveStreamService] create-stream-token missing token/wsUrl: ${map['error'] ?? map}',
-          );
-          if (attempt == 0) {
-            await Future.delayed(const Duration(milliseconds: 900));
-            continue;
-          }
-          return null;
-        }
-
-        return StreamTokenCredentials(
-          token: token,
-          wsUrl: wsUrl,
-          roomName: resolvedRoom.isNotEmpty ? resolvedRoom : cleanRoom,
-          identity: identity.isNotEmpty ? identity : currentUserId,
-          isHost: isHost,
-        );
-      } catch (e) {
+        final status = response.status;
+        final errText = (map?['error'] ?? 'HTTP $status').toString().trim();
+        lastTokenError = errText;
         debugPrint(
-          '[LiveStreamService] fetchStreamToken attempt ${attempt + 1} error: $e',
+          '[LiveStreamService] create-stream-token invoke non-2xx ($status): $errText',
         );
-        if (attempt == 0) {
-          await Future.delayed(const Duration(milliseconds: 1000));
-          continue;
+
+        if ((status == 401 || status == 403) && !refreshedAfterAuthFailure) {
+          refreshedAfterAuthFailure = true;
+          final refreshed = await _resolveFreshAuthJwt(forceRefresh: true);
+          if (refreshed.isNotEmpty) {
+            accessToken = refreshed;
+            continue;
+          }
         }
+        break;
+      } catch (e) {
+        final errStr = e.toString();
+        final bool isAuthError = (e is FunctionException &&
+                (e.status == 401 || e.status == 403)) ||
+            errStr.contains('401') ||
+            errStr.toLowerCase().contains('invalid jwt');
+        if (e is FunctionException) {
+          final detailsMap = _decodeEdgeResponseMap(e.details);
+          lastTokenError =
+              (detailsMap?['error'] ?? e.reasonPhrase ?? 'HTTP ${e.status}')
+                  .toString()
+                  .trim();
+        } else {
+          lastTokenError = errStr;
+        }
+        debugPrint(
+          '[LiveStreamService] create-stream-token invoke attempt ${attempt + 1} error: $e',
+        );
+        if (isAuthError && !refreshedAfterAuthFailure) {
+          refreshedAfterAuthFailure = true;
+          final refreshed = await _resolveFreshAuthJwt(forceRefresh: true);
+          if (refreshed.isNotEmpty) {
+            accessToken = refreshed;
+            continue;
+          }
+        }
+        break;
       }
     }
+
+    // 2. Direct HTTPS fallback to Supabase Edge Function endpoint with fresh user JWT
+    final endpoint = Uri.parse(
+      '${SupabaseService.supabaseUrl}/functions/v1/create-stream-token',
+    );
+    final encodedBody = jsonEncode(body);
+    try {
+      if (accessToken.isEmpty) {
+        accessToken = await _resolveFreshAuthJwt(forceRefresh: true);
+      }
+      final String bearer =
+          accessToken.isNotEmpty ? accessToken : SupabaseService.supabaseAnonKey;
+
+      var res = await http
+          .post(
+            endpoint,
+            headers: {
+              'apikey': SupabaseService.supabaseAnonKey,
+              'Authorization': 'Bearer $bearer',
+              'Content-Type': 'application/json',
+            },
+            body: encodedBody,
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if ((res.statusCode == 401 || res.statusCode == 403) &&
+          !refreshedAfterAuthFailure) {
+        refreshedAfterAuthFailure = true;
+        final retryJwt = await _resolveFreshAuthJwt(forceRefresh: true);
+        if (retryJwt.isNotEmpty) {
+          res = await http
+              .post(
+                endpoint,
+                headers: {
+                  'apikey': SupabaseService.supabaseAnonKey,
+                  'Authorization': 'Bearer $retryJwt',
+                  'Content-Type': 'application/json',
+                },
+                body: encodedBody,
+              )
+              .timeout(const Duration(seconds: 12));
+        }
+      }
+
+      final map = _decodeEdgeResponseMap(res.body);
+      if (res.statusCode >= 200 && res.statusCode < 300 && map != null) {
+        final parsed = _parseTokenCredentials(
+          map: map,
+          fallbackRoom: cleanRoom,
+          isHost: isHost,
+        );
+        if (parsed != null) return parsed;
+      }
+
+      final errText =
+          (map?['error'] ?? 'HTTP ${res.statusCode}').toString().trim();
+      lastTokenError = errText;
+      debugPrint(
+        '[LiveStreamService] Direct HTTPS create-stream-token failed (${res.statusCode}): $errText',
+      );
+    } catch (e) {
+      lastTokenError = e.toString();
+      debugPrint('[LiveStreamService] Direct HTTPS create-stream-token error: $e');
+    }
+
     return null;
   }
 
@@ -459,6 +619,21 @@ class LiveStreamService {
     // Match actual `public.live_streams` schema first (game_name, game, category, hearts_count)
     // so the insert succeeds without dropping `game_name` into a minimal fallback.
     Map<String, dynamic>? inserted;
+    final fullPayload = <String, dynamic>{
+      'host_id': hostUuid,
+      'host_name': hostName,
+      'host_avatar': hostAvatar,
+      'room_name': roomName,
+      'title': cleanTitle,
+      'game_name': cleanGame,
+      'game': cleanGame,
+      'category': cleanGame,
+      'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
+      'status': 'live',
+      'viewer_count': 0,
+      'hearts_count': 0,
+      'started_at': nowUtc.toIso8601String(),
+    };
     final schemaPayload = <String, dynamic>{
       'host_id': hostUuid,
       'room_name': roomName,
@@ -476,41 +651,51 @@ class LiveStreamService {
     try {
       inserted = await SupabaseService.client
           .from('live_streams')
-          .insert(schemaPayload)
+          .insert(fullPayload)
           .select()
           .maybeSingle();
     } catch (_) {
       try {
-        final withGamePayload = <String, dynamic>{
-          'host_id': hostUuid,
-          'room_name': roomName,
-          'title': cleanTitle,
-          'game_name': cleanGame,
-          'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
-          'status': 'live',
-          'viewer_count': 0,
-          'started_at': nowUtc.toIso8601String(),
-        };
         inserted = await SupabaseService.client
             .from('live_streams')
-            .insert(withGamePayload)
+            .insert(schemaPayload)
             .select()
             .maybeSingle();
       } catch (_) {
-        final minimalPayload = <String, dynamic>{
-          'host_id': hostUuid,
-          'room_name': roomName,
-          'title': cleanTitle,
-          'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
-          'status': 'live',
-          'viewer_count': 0,
-          'started_at': nowUtc.toIso8601String(),
-        };
-        inserted = await SupabaseService.client
-            .from('live_streams')
-            .insert(minimalPayload)
-            .select()
-            .maybeSingle();
+        try {
+          final withGamePayload = <String, dynamic>{
+            'host_id': hostUuid,
+            'host_name': hostName,
+            'host_avatar': hostAvatar,
+            'room_name': roomName,
+            'title': cleanTitle,
+            'game_name': cleanGame,
+            'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
+            'status': 'live',
+            'viewer_count': 0,
+            'started_at': nowUtc.toIso8601String(),
+          };
+          inserted = await SupabaseService.client
+              .from('live_streams')
+              .insert(withGamePayload)
+              .select()
+              .maybeSingle();
+        } catch (_) {
+          final minimalPayload = <String, dynamic>{
+            'host_id': hostUuid,
+            'room_name': roomName,
+            'title': cleanTitle,
+            'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
+            'status': 'live',
+            'viewer_count': 0,
+            'started_at': nowUtc.toIso8601String(),
+          };
+          inserted = await SupabaseService.client
+              .from('live_streams')
+              .insert(minimalPayload)
+              .select()
+              .maybeSingle();
+        }
       }
     }
 

@@ -66,18 +66,20 @@ async function signLiveKitJwt(params: {
     typ: "JWT",
   };
 
-  const videoGrant = {
+  const videoGrant: Record<string, unknown> = {
     roomJoin: true,
     room: params.roomName,
     canPublish: true,
-    canPublishSources: params.isHost
-      ? ["camera", "microphone", "screen_share", "screen_share_audio"]
-      : ["microphone"],
     canPublishData: true,
     canSubscribe: true,
     roomCreate: params.isHost,
     roomAdmin: params.isHost,
   };
+  // Only restrict publish sources for viewers (allow mic only); hosts get full
+  // unrestricted publish rights (camera, microphone, screen_share) across all LiveKit versions.
+  if (!params.isHost) {
+    videoGrant.canPublishSources = ["microphone"];
+  }
 
   const payload: Record<string, unknown> = {
     iss: params.apiKey,
@@ -229,11 +231,11 @@ serve(async (req: Request) => {
       .toString()
       .trim();
 
-    if (!roomName) {
+    if (!roomName && !streamId) {
       return new Response(
         JSON.stringify({
           success: false,
-          error: "roomName is required",
+          error: "roomName or streamId is required",
         }),
         {
           status: 400,
@@ -242,24 +244,59 @@ serve(async (req: Request) => {
       );
     }
 
-    // 3. Verify host ownership if caller requests host publishing privileges
+    // 3. Look up canonical live_streams row for BOTH host and viewer so both
+    //    always join the exact same LiveKit room_name, and verify host ownership.
     const adminClient = createClient(
       supabaseUrl,
       supabaseServiceKey || supabaseAnonKey,
     );
 
-    let effectiveIsHost = false;
-    if (requestedIsHost) {
-      // Check if a live_streams row already exists for this roomName or streamId
-      const query = adminClient
+    let streamRow: {
+      id?: string;
+      host_id?: string;
+      room_name?: string;
+      status?: string;
+    } | null = null;
+    try {
+      const baseQuery = adminClient
         .from("live_streams")
         .select("id, host_id, room_name, status");
-      const { data: streamRow } = streamId
-        ? await query.eq("id", streamId).maybeSingle()
-        : await query.eq("room_name", roomName).maybeSingle();
+      if (streamId) {
+        const { data } = await baseQuery.eq("id", streamId).maybeSingle();
+        streamRow = data;
+      } else if (roomName) {
+        const { data } = await baseQuery.eq("room_name", roomName).maybeSingle();
+        streamRow = data;
+      }
+    } catch (_) {
+      streamRow = null;
+    }
 
-      if (streamRow) {
-        if (streamRow.host_id !== user.id) {
+    const resolvedRoomName = (
+      (streamRow?.room_name ?? "").toString().trim() ||
+      roomName ||
+      (streamId ? `live_stream_${streamId}` : "")
+    ).trim();
+
+    if (!resolvedRoomName) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: "Could not resolve roomName for stream",
+        }),
+        {
+          status: 400,
+          headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    let effectiveIsHost = false;
+    if (requestedIsHost) {
+      if (streamRow && streamRow.host_id) {
+        const rowHostId = streamRow.host_id.toString().trim().toLowerCase();
+        const callerId = user.id.toString().trim().toLowerCase();
+        if (rowHostId !== callerId) {
           return new Response(
             JSON.stringify({
               success: false,
@@ -273,7 +310,7 @@ serve(async (req: Request) => {
         }
         effectiveIsHost = true;
       } else {
-        // If row is being created right after token preflight, allow host if roomName contains user's ID prefix or is a valid host room
+        // Row is being created right after token preflight or not yet visible
         effectiveIsHost = true;
       }
     }
@@ -289,7 +326,7 @@ serve(async (req: Request) => {
     const token = await signLiveKitJwt({
       apiKey: livekitApiKey,
       apiSecret: livekitApiSecret,
-      roomName,
+      roomName: resolvedRoomName,
       identity: user.id,
       participantName,
       participantMetadata: metadata,
@@ -302,7 +339,7 @@ serve(async (req: Request) => {
         token,
         url: livekitWssUrl,
         wsUrl: livekitWssUrl,
-        roomName,
+        roomName: resolvedRoomName,
         identity: user.id,
         role: effectiveIsHost ? "host" : "viewer",
       }),

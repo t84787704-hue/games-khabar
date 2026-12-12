@@ -46,13 +46,33 @@ class LiveStreamModel {
     return normalized == 'live' && endedAt == null && !isStaleBroadcast;
   }
 
+  /// Returns the canonical LiveKit room name, falling back deterministically to
+  /// `live_stream_<id>` when `roomName` is empty on a minimal row or notification payload.
+  String get effectiveRoomName {
+    final trimmedRoom = roomName.trim();
+    if (trimmedRoom.isNotEmpty) return trimmedRoom;
+    final trimmedId = id.trim();
+    if (trimmedId.isNotEmpty) return 'live_stream_$trimmedId';
+    return '';
+  }
+
+  static bool _isGenericPlaceholderName(String value) {
+    final lower = value.trim().toLowerCase();
+    return lower.isEmpty ||
+        lower == 'gamer' ||
+        lower == 'host' ||
+        lower == 'streamer' ||
+        lower == 'user';
+  }
+
   factory LiveStreamModel.fromMap(
     Map<String, dynamic> map, {
     Map<String, dynamic>? hostProfile,
   }) {
-    final String rawHostName = (map['host_name'] ??
-            hostProfile?['username'] ??
+    final String mapHostName = (map['host_name'] ?? '').toString().trim();
+    final String profileHostName = (hostProfile?['username'] ??
             hostProfile?['display_name'] ??
+            hostProfile?['full_name'] ??
             '')
         .toString()
         .trim();
@@ -79,15 +99,19 @@ class LiveStreamModel {
       resolvedGame = 'Free Fire';
     }
 
-    String resolvedHostName = rawHostName;
-    if (resolvedHostName.isEmpty && rawTitle.contains(' Live')) {
+    String resolvedHostName = '';
+    if (!_isGenericPlaceholderName(mapHostName)) {
+      resolvedHostName = mapHostName;
+    } else if (!_isGenericPlaceholderName(profileHostName)) {
+      resolvedHostName = profileHostName;
+    } else if (rawTitle.contains(' Live')) {
       final prefix = rawTitle.split(' Live').first.trim();
-      if (prefix.isNotEmpty && prefix.length <= 32) {
+      if (!_isGenericPlaceholderName(prefix) && prefix.length <= 32) {
         resolvedHostName = prefix;
       }
     }
     if (resolvedHostName.isEmpty) {
-      resolvedHostName = 'Gamer';
+      resolvedHostName = mapHostName.isNotEmpty ? mapHostName : 'Gamer';
     }
 
     final dynamic rawLikes = map['likes_count'] ?? map['hearts_count'] ?? 0;

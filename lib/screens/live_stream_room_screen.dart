@@ -97,6 +97,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   int _cameraRenderKeyVersion = 0;
   int _remoteVideoRenderKeyVersion = 0;
   bool _isConnectingLiveKit = false;
+  bool _isLiveKitConnected = false;
+  String? _liveKitStatusMessage;
+  Timer? _liveKitWatchdogTimer;
 
   bool _isMicMuted = false;
   bool _isCameraOff = false;
@@ -270,6 +273,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   /// directly through LiveKit's local camera track without relying on any Edge Function.
   Future<LocalVideoTrack?> _ensureLocalCameraTrack({
     bool forceRecreate = false,
+    bool publishIfConnected = true,
   }) async {
     final camGranted = await _requestCameraPermission();
     if (!camGranted) return null;
@@ -311,7 +315,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     final freshTrack = await LocalVideoTrack.createCameraTrack(
       CameraCaptureOptions(
         cameraPosition: _cameraPosition,
-        params: VideoParametersPresets.h720_169,
+        params: VideoParametersPresets.h540_169,
       ),
     );
     try {
@@ -323,9 +327,15 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
     _localVideoTrack = freshTrack;
 
-    if (_room?.localParticipant != null && !_isCameraOff) {
+    if (publishIfConnected &&
+        _room?.localParticipant != null &&
+        _room!.localParticipant!.videoTrackPublications.isEmpty &&
+        !_isCameraOff) {
       try {
-        await _room?.localParticipant?.publishVideoTrack(freshTrack);
+        await _room?.localParticipant?.publishVideoTrack(
+          freshTrack,
+          publishOptions: const VideoPublishOptions(simulcast: false),
+        );
       } catch (_) {}
     }
 
@@ -383,7 +393,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       final videoTrack = await LocalVideoTrack.createCameraTrack(
         CameraCaptureOptions(
           cameraPosition: _cameraPosition,
-          params: VideoParametersPresets.h720_169,
+          params: VideoParametersPresets.h540_169,
         ),
       );
 
@@ -508,6 +518,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       // Connect host to LiveKit room and publish camera video & microphone audio
       // so viewers immediately receive the live camera feed.
       unawaited(_connectHostToLiveKitRoom(createdStream));
+      _startLiveKitWatchdog();
 
       _startElapsedTimer();
       _maybeShowMicOffPromptDialog();
@@ -555,6 +566,17 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     try {
       LiveStreamModel? stream = _activeStream;
       final targetId = (stream?.id ?? widget.streamId ?? '').trim();
+
+      // Hydrate full row from DB when stream is missing OR lacks a canonical room_name / host name
+      if (targetId.isNotEmpty &&
+          (stream == null ||
+              stream.roomName.trim().isEmpty ||
+              stream.hostName.trim().toLowerCase() == 'gamer')) {
+        final hydrated = await _liveService.fetchStreamById(targetId);
+        if (hydrated != null) {
+          stream = hydrated;
+        }
+      }
 
       if (stream == null && targetId.isNotEmpty) {
         final streams = await _liveService.fetchActiveLiveStreams();
@@ -610,6 +632,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
       // Connect viewer to LiveKit room and subscribe to host's live camera video & audio
       await _connectViewerToLiveKitRoom(stream);
+      _startLiveKitWatchdog();
 
       if (!mounted) return;
 
@@ -630,6 +653,56 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
   }
 
+  void _startLiveKitWatchdog() {
+    _liveKitWatchdogTimer?.cancel();
+    _liveKitWatchdogTimer = Timer.periodic(
+      const Duration(seconds: 4),
+      (_) {
+        if (!mounted || _hasCleanedUp || _isStreamEnded || _isConnectingLiveKit) {
+          return;
+        }
+        final stream = _activeStream;
+        if (stream == null) return;
+
+        final bool roomConnected =
+            _room != null && _room!.connectionState.name == 'connected';
+
+        if (widget.isHost) {
+          if (!_isBroadcastLive) return;
+          if (!roomConnected) {
+            unawaited(_connectHostToLiveKitRoom(stream));
+          } else if (!_isCameraOff &&
+              (_room!.localParticipant?.videoTrackPublications.isEmpty ?? true)) {
+            unawaited(_publishOrEnableLocalVideoOnRoom(_room!));
+          }
+        } else {
+          if (!roomConnected) {
+            unawaited(_connectViewerToLiveKitRoom(stream));
+          } else if (_remoteHostVideoTrack == null) {
+            unawaited(_subscribeAndRefreshRemoteHostVideo(_room!));
+          }
+        }
+      },
+    );
+  }
+
+  Future<void> _retryViewerVideoConnection() async {
+    if (!mounted || widget.isHost || _hasCleanedUp || _isStreamEnded) return;
+    final stream = _activeStream;
+    if (stream == null) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _liveKitStatusMessage = 'Reconnecting live video...';
+    });
+    final bool roomConnected =
+        _room != null && _room!.connectionState.name == 'connected';
+    if (roomConnected && _room != null) {
+      await _subscribeAndRefreshRemoteHostVideo(_room!);
+      if (_remoteHostVideoTrack != null) return;
+    }
+    await _connectViewerToLiveKitRoom(stream);
+  }
+
   /// Connects the host to the LiveKit room and publishes the active local camera
   /// video track and microphone audio track so viewers receive live video/audio.
   Future<void> _connectHostToLiveKitRoom(
@@ -642,14 +715,23 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     _isConnectingLiveKit = true;
     try {
       final creds = await _liveService.fetchStreamToken(
-        roomName: stream.roomName,
+        roomName: stream.effectiveRoomName,
         streamId: stream.id,
         isHost: true,
       );
       if (creds == null) {
+        final reason = _liveService.lastTokenError;
         debugPrint(
-          '[LiveStreamRoomScreen] Host LiveKit token unavailable (attempt ${attempt + 1})',
+          '[LiveStreamRoomScreen] Host LiveKit token unavailable (attempt ${attempt + 1}): $reason',
         );
+        if (mounted) {
+          setState(() {
+            _isLiveKitConnected = false;
+            _liveKitStatusMessage = (reason != null && reason.isNotEmpty)
+                ? 'Video server unavailable: $reason'
+                : 'Connecting to live video server...';
+          });
+        }
         if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
           _isConnectingLiveKit = false;
           await Future.delayed(const Duration(seconds: 2));
@@ -671,14 +753,14 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
       final room = Room(
         roomOptions: RoomOptions(
-          adaptiveStream: true,
-          dynacast: true,
+          adaptiveStream: false,
+          dynacast: false,
           defaultCameraCaptureOptions: CameraCaptureOptions(
             cameraPosition: _cameraPosition,
-            params: VideoParametersPresets.h720_169,
+            params: VideoParametersPresets.h540_169,
           ),
           defaultVideoPublishOptions: const VideoPublishOptions(
-            simulcast: true,
+            simulcast: false,
           ),
         ),
       );
@@ -701,6 +783,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
 
       _room = room;
+      if (mounted) {
+        setState(() {
+          _isLiveKitConnected = true;
+          _liveKitStatusMessage = null;
+        });
+      }
 
       if (!_isCameraOff) {
         await _publishOrEnableLocalVideoOnRoom(room);
@@ -713,6 +801,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Host LiveKit connect error: $e');
+      if (mounted) {
+        setState(() {
+          _isLiveKitConnected = false;
+          _liveKitStatusMessage = 'Reconnecting broadcast video...';
+        });
+      }
       if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
         _isConnectingLiveKit = false;
         await Future.delayed(const Duration(seconds: 2));
@@ -724,13 +818,19 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
   }
 
-  /// Ensures the host's local camera track is created, unmuted, and published to [room].
+  /// Ensures the host's local camera track is cleanly published to [room]
+  /// without Android Camera2 hardware-lock (`CAMERA_IN_USE`) conflicts.
   Future<void> _publishOrEnableLocalVideoOnRoom(Room room) async {
     final localParticipant = room.localParticipant;
     if (localParticipant == null || _isCameraOff) return;
 
+    final captureOptions = CameraCaptureOptions(
+      cameraPosition: _cameraPosition,
+      params: VideoParametersPresets.h540_169,
+    );
+
     try {
-      // Reuse existing active local video publication if present
+      // 1. Reuse existing active local video publication if already published to this room
       if (localParticipant.videoTrackPublications.isNotEmpty) {
         for (final pub in List<LocalTrackPublication>.from(
           localParticipant.videoTrackPublications,
@@ -740,6 +840,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
             try {
               await track.unmute(stopOnMute: false);
               _localVideoTrack = track;
+              if (mounted) {
+                setState(() => _cameraRenderKeyVersion++);
+              }
               return;
             } catch (_) {
               try {
@@ -750,42 +853,90 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         }
       }
 
-      // Ensure we have a valid LocalVideoTrack capturing from the active camera
-      if (_localVideoTrack == null) {
-        await _ensureLocalCameraTrack();
+      // 2. Release any pre-live preview LocalVideoTrack BEFORE asking LiveKit to
+      //    open & publish the camera, so Android Camera2 never rejects with CAMERA_IN_USE.
+      final previewTrack = _localVideoTrack;
+      if (previewTrack != null) {
+        _localVideoTrack = null;
+        try {
+          await previewTrack.stop();
+        } catch (_) {}
+        try {
+          await previewTrack.dispose();
+        } catch (_) {}
+        await Future.delayed(const Duration(milliseconds: 120));
       }
 
-      if (_localVideoTrack != null) {
-        try {
-          await _localVideoTrack!.unmute(stopOnMute: false);
-        } catch (_) {}
-        await localParticipant.publishVideoTrack(
-          _localVideoTrack!,
-          publishOptions: const VideoPublishOptions(simulcast: true),
-        );
-        if (mounted) {
-          setState(() => _cameraRenderKeyVersion++);
+      // 3. Preferred LiveKit path: let LocalParticipant create + publish the camera track directly
+      await localParticipant.setCameraEnabled(
+        true,
+        cameraCaptureOptions: captureOptions,
+      );
+
+      for (final pub in localParticipant.videoTrackPublications) {
+        if (pub.track is LocalVideoTrack) {
+          _localVideoTrack = pub.track as LocalVideoTrack;
+          try {
+            await _localVideoTrack!.unmute(stopOnMute: false);
+          } catch (_) {}
+          if (mounted) {
+            setState(() => _cameraRenderKeyVersion++);
+          }
+          return;
         }
-      } else {
-        await localParticipant.setCameraEnabled(true);
+      }
+
+      // 4. Fallback if setCameraEnabled did not attach a publication: create & publish directly
+      final freshTrack = await LocalVideoTrack.createCameraTrack(captureOptions);
+      try {
+        await freshTrack.enable();
+      } catch (_) {}
+      try {
+        await freshTrack.unmute(stopOnMute: false);
+      } catch (_) {}
+      _localVideoTrack = freshTrack;
+      await localParticipant.publishVideoTrack(
+        freshTrack,
+        publishOptions: const VideoPublishOptions(simulcast: false),
+      );
+      if (mounted) {
+        setState(() => _cameraRenderKeyVersion++);
       }
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Host video publish retry: $e');
       try {
-        await localParticipant.setCameraEnabled(true);
-        for (final pub in localParticipant.videoTrackPublications) {
-          if (pub.track is LocalVideoTrack) {
-            _localVideoTrack = pub.track as LocalVideoTrack;
-            if (mounted) {
-              setState(() => _cameraRenderKeyVersion++);
-            }
-            break;
-          }
+        final stale = _localVideoTrack;
+        if (stale != null) {
+          _localVideoTrack = null;
+          try {
+            await stale.stop();
+            await stale.dispose();
+          } catch (_) {}
+          await Future.delayed(const Duration(milliseconds: 150));
+        }
+        final freshTrack =
+            await LocalVideoTrack.createCameraTrack(captureOptions);
+        _localVideoTrack = freshTrack;
+        await localParticipant.publishVideoTrack(
+          freshTrack,
+          publishOptions: const VideoPublishOptions(simulcast: false),
+        );
+        if (mounted) {
+          setState(() => _cameraRenderKeyVersion++);
         }
       } catch (fallbackErr) {
         debugPrint(
           '[LiveStreamRoomScreen] Host video fallback publish error: $fallbackErr',
         );
+        // Keep local camera preview visible even if SFU publish is retrying
+        if (_localVideoTrack == null && !_isCameraOff) {
+          try {
+            await _ensureLocalCameraTrack(publishIfConnected: false);
+            if (mounted) {
+              setState(() => _cameraRenderKeyVersion++);
+            }
+          } catch (_) {}
+        }
       }
     }
   }
@@ -799,16 +950,30 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       return;
     }
     _isConnectingLiveKit = true;
+    if (mounted) {
+      setState(() {
+        _liveKitStatusMessage = 'Connecting to live video...';
+      });
+    }
     try {
       final creds = await _liveService.fetchStreamToken(
-        roomName: stream.roomName,
+        roomName: stream.effectiveRoomName,
         streamId: stream.id,
         isHost: false,
       );
       if (creds == null) {
+        final reason = _liveService.lastTokenError;
         debugPrint(
-          '[LiveStreamRoomScreen] Viewer LiveKit token unavailable (attempt ${attempt + 1})',
+          '[LiveStreamRoomScreen] Viewer LiveKit token unavailable (attempt ${attempt + 1}): $reason',
         );
+        if (mounted) {
+          setState(() {
+            _isLiveKitConnected = false;
+            _liveKitStatusMessage = (reason != null && reason.isNotEmpty)
+                ? 'Live video unavailable ($reason)'
+                : 'Connecting to live video...';
+          });
+        }
         if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
           _isConnectingLiveKit = false;
           await Future.delayed(const Duration(seconds: 2));
@@ -828,10 +993,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         _room = null;
       }
 
+      // Disable adaptiveStream on viewer so LiveKit SFU immediately pushes video
+      // frames without waiting for VideoTrackRenderer viewport metrics.
       final room = Room(
         roomOptions: const RoomOptions(
-          adaptiveStream: true,
-          dynacast: true,
+          adaptiveStream: false,
+          dynacast: false,
         ),
       );
       _attachRoomListeners(room);
@@ -853,12 +1020,28 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
 
       _room = room;
+      if (mounted) {
+        setState(() {
+          _isLiveKitConnected = true;
+        });
+      }
       await _subscribeAndRefreshRemoteHostVideo(room);
+      if (mounted && _remoteHostVideoTrack == null) {
+        setState(() {
+          _liveKitStatusMessage = 'Waiting for broadcaster video...';
+        });
+      }
       debugPrint(
         '[LiveStreamRoomScreen] Viewer connected to LiveKit room=${creds.roomName} remoteParticipants=${room.remoteParticipants.length} hasVideo=${_remoteHostVideoTrack != null}',
       );
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Viewer LiveKit connect error: $e');
+      if (mounted) {
+        setState(() {
+          _isLiveKitConnected = false;
+          _liveKitStatusMessage = 'Reconnecting to live video...';
+        });
+      }
       if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
         _isConnectingLiveKit = false;
         await Future.delayed(const Duration(seconds: 2));
@@ -898,6 +1081,14 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     _roomListener = listener;
 
     listener
+      ..on<LocalTrackPublishedEvent>((event) {
+        if (widget.isHost && event.publication.track is LocalVideoTrack && mounted) {
+          setState(() {
+            _localVideoTrack = event.publication.track as LocalVideoTrack;
+            _cameraRenderKeyVersion++;
+          });
+        }
+      })
       ..on<TrackPublishedEvent>((event) {
         if (!widget.isHost && event.publication.kind == TrackType.VIDEO) {
           unawaited(() async {
@@ -915,12 +1106,25 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           _refreshRemoteHostVideoTrack(room);
         }
       })
-      ..on<TrackUnsubscribedEvent>((event) {
+      ..on<TrackStreamStateUpdatedEvent>((_) {
+        if (!widget.isHost && mounted) {
+          _refreshRemoteHostVideoTrack(room);
+        }
+      })
+      ..on<TrackSubscriptionExceptionEvent>((event) {
+        debugPrint(
+          '[LiveStreamRoomScreen] TrackSubscriptionException: ${event.reason}',
+        );
+        if (!widget.isHost && mounted) {
+          unawaited(_subscribeAndRefreshRemoteHostVideo(room));
+        }
+      })
+      ..on<TrackUnsubscribedEvent>((_) {
         if (mounted) {
           _refreshRemoteHostVideoTrack(room);
         }
       })
-      ..on<TrackUnpublishedEvent>((event) {
+      ..on<TrackUnpublishedEvent>((_) {
         if (mounted) {
           _refreshRemoteHostVideoTrack(room);
         }
@@ -948,6 +1152,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
             mounted) {
           setState(() {
             _remoteHostVideoTrack = null;
+            _liveKitStatusMessage = 'Waiting for broadcaster video...';
           });
         } else if (!widget.isHost && mounted) {
           _refreshRemoteHostVideoTrack(room);
@@ -955,6 +1160,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       })
       ..on<RoomReconnectedEvent>((_) {
         if (!mounted) return;
+        setState(() {
+          _isLiveKitConnected = true;
+          _liveKitStatusMessage = null;
+        });
         if (widget.isHost) {
           if (!_isCameraOff) {
             unawaited(_publishOrEnableLocalVideoOnRoom(room));
@@ -967,11 +1176,18 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         }
       })
       ..on<RoomDisconnectedEvent>((_) {
-        if (!widget.isHost && mounted && (_activeStream?.isLive == false)) {
-          setState(() {
-            _isStreamEnded = true;
-          });
-        }
+        if (!mounted) return;
+        setState(() {
+          _isLiveKitConnected = false;
+          if (!widget.isHost) {
+            _remoteHostVideoTrack = null;
+            if (_activeStream?.isLive == false) {
+              _isStreamEnded = true;
+            } else {
+              _liveKitStatusMessage = 'Reconnecting to live video...';
+            }
+          }
+        });
       });
   }
 
@@ -985,7 +1201,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           participant.identity.trim().toLowerCase() == hostIdLower;
       for (final pub in participant.videoTrackPublications) {
         final track = pub.track;
-        if (track != null && !pub.muted && !track.muted) {
+        if (track is VideoTrack && !pub.muted) {
           if (isHostParticipant) {
             preferredHostTrack = track;
             break;
@@ -999,9 +1215,12 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     final VideoTrack? resolved = preferredHostTrack ?? fallbackTrack;
     if (mounted &&
         (_remoteHostVideoTrack != resolved ||
-            (resolved != null && resolved.muted != _remoteHostVideoTrack?.muted))) {
+            (resolved != null && _liveKitStatusMessage != null))) {
       setState(() {
         _remoteHostVideoTrack = resolved;
+        if (resolved != null) {
+          _liveKitStatusMessage = null;
+        }
         _remoteVideoRenderKeyVersion++;
       });
     }
@@ -1316,7 +1535,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           await oldTrack.restartTrack(
             CameraCaptureOptions(
               cameraPosition: nextPos,
-              params: VideoParametersPresets.h720_169,
+              params: VideoParametersPresets.h540_169,
             ),
           );
           switchedInPlace = true;
@@ -1348,7 +1567,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           final newTrack = await LocalVideoTrack.createCameraTrack(
             CameraCaptureOptions(
               cameraPosition: nextPos,
-              params: VideoParametersPresets.h720_169,
+              params: VideoParametersPresets.h540_169,
             ),
           );
           _localVideoTrack = newTrack;
@@ -1356,7 +1575,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
             try {
               await _room?.localParticipant?.publishVideoTrack(
                 newTrack,
-                publishOptions: const VideoPublishOptions(simulcast: true),
+                publishOptions: const VideoPublishOptions(simulcast: false),
               );
             } catch (_) {}
           }
@@ -1377,7 +1596,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         final newTrack = await LocalVideoTrack.createCameraTrack(
           CameraCaptureOptions(
             cameraPosition: nextPos,
-            params: VideoParametersPresets.h720_169,
+            params: VideoParametersPresets.h540_169,
           ),
         );
         _localVideoTrack = newTrack;
@@ -1842,10 +2061,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           }
         }
       } else {
-        await _ensureLocalCameraTrack();
+        _isCameraOff = false;
         if (_room != null) {
-          _isCameraOff = false;
           await _publishOrEnableLocalVideoOnRoom(_room!);
+        } else {
+          await _ensureLocalCameraTrack(publishIfConnected: false);
         }
       }
     } catch (_) {}
@@ -2052,6 +2272,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     if (_hasCleanedUp) return;
     _hasCleanedUp = true;
 
+    _liveKitWatchdogTimer?.cancel();
+    _liveKitWatchdogTimer = null;
     _durationTimer?.cancel();
     _streamStateSub?.cancel();
     _messagesSub?.cancel();
@@ -2232,6 +2454,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         return SizedBox.expand(
           child: VideoTrackRenderer(
             _localVideoTrack!,
+            fit: VideoViewFit.cover,
             key: ValueKey(
               'host_cam_${_cameraPosition.name}_${_localVideoTrack.hashCode}_$_cameraRenderKeyVersion',
             ),
@@ -2246,12 +2469,13 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
     }
 
-    // Viewer mode: render live host video whenever an unmuted remote track is available,
-    // falling back to host name/profile placeholder only when camera is off or unavailable.
-    if (_remoteHostVideoTrack != null && !_remoteHostVideoTrack!.muted) {
+    // Viewer mode: render live host video whenever a subscribed remote video track is available,
+    // falling back to host name/profile placeholder only while connecting or when camera is off.
+    if (_remoteHostVideoTrack != null) {
       return SizedBox.expand(
         child: VideoTrackRenderer(
           _remoteHostVideoTrack!,
+          fit: VideoViewFit.cover,
           key: ValueKey(
             'remote_host_${_remoteHostVideoTrack.hashCode}_$_remoteVideoRenderKeyVersion',
           ),
@@ -2267,7 +2491,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
             const CircularProgressIndicator(color: Color(0xFFFF2D55)),
             const SizedBox(height: 14),
             Text(
-              'Connecting to ${_activeStream?.hostName ?? 'Host'}\'s live stream...',
+              'Connecting to ${_displayHostNameForViewer()}\'s live stream...',
               style: const TextStyle(
                 color: Colors.white70,
                 fontSize: 13.5,
@@ -2280,21 +2504,39 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
 
     return _buildCameraPlaceholder(
-      title: '${_activeStream?.hostName ?? 'Host'} is Live',
+      title: '${_displayHostNameForViewer()} is Live',
       subtitle: _activeStream?.title ?? 'Watching live gaming broadcast',
+      showViewerVideoStatus: true,
     );
+  }
+
+  String _displayHostNameForViewer() {
+    final activeName = (_activeStream?.hostName ?? '').trim();
+    if (activeName.isNotEmpty &&
+        activeName.toLowerCase() != 'gamer' &&
+        activeName.toLowerCase() != 'host') {
+      return activeName;
+    }
+    if (_resolvedHostName.trim().isNotEmpty &&
+        _resolvedHostName.trim().toLowerCase() != 'gamer') {
+      return _resolvedHostName.trim();
+    }
+    return activeName.isNotEmpty ? activeName : 'Host';
   }
 
   Widget _buildCameraPlaceholder({
     required String title,
     required String subtitle,
+    bool showViewerVideoStatus = false,
   }) {
     final hostName = widget.isHost
         ? _liveService.currentUsername
-        : (_activeStream?.hostName ?? 'Gamer');
+        : _displayHostNameForViewer();
     final hostAvatar = widget.isHost
         ? _liveService.currentUserAvatar
-        : (_activeStream?.hostAvatar ?? '');
+        : ((_activeStream?.hostAvatar ?? '').trim().isNotEmpty
+            ? _activeStream!.hostAvatar.trim()
+            : _resolvedHostAvatar);
 
     return Container(
       decoration: const BoxDecoration(
@@ -2354,6 +2596,82 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                   height: 1.35,
                 ),
               ),
+              if (showViewerVideoStatus) ...[
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.15),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_isConnectingLiveKit || _isLiveKitConnected) ...[
+                        const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFFFF2D55),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Flexible(
+                        child: Text(
+                          _liveKitStatusMessage ??
+                              (_isLiveKitConnected
+                                  ? 'Waiting for broadcaster video...'
+                                  : 'Connecting to live video...'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (!_isConnectingLiveKit) ...[
+                  const SizedBox(height: 10),
+                  TextButton.icon(
+                    onPressed: _retryViewerVideoConnection,
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      backgroundColor: const Color(0xFFFF2D55).withOpacity(0.22),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        side: BorderSide(
+                          color: const Color(0xFFFF2D55).withOpacity(0.6),
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text(
+                      'Retry Video',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ],
           ),
         ),
@@ -2365,13 +2683,17 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     final bool isPreviewMode = widget.isHost && !_isBroadcastLive;
     final hostName = widget.isHost
         ? _liveService.currentUsername
-        : (_activeStream?.hostName ?? 'Gamer');
+        : _displayHostNameForViewer();
     final hostAvatar = widget.isHost
         ? _liveService.currentUserAvatar
-        : (_activeStream?.hostAvatar ?? '');
+        : ((_activeStream?.hostAvatar ?? '').trim().isNotEmpty
+            ? _activeStream!.hostAvatar.trim()
+            : _resolvedHostAvatar);
     final hostId = widget.isHost
         ? _liveService.currentUserId
-        : (_activeStream?.hostId ?? '');
+        : ((_activeStream?.hostId ?? '').trim().isNotEmpty
+            ? _activeStream!.hostId.trim()
+            : _resolvedHostId);
     // Only count actual viewers (0 in preview mode and 0 initially when host goes live)
     final int viewerCount =
         isPreviewMode ? 0 : (_activeStream?.viewerCount ?? 0);
