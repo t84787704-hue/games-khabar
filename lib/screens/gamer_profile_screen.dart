@@ -3784,19 +3784,18 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
             final String baseLower = baseW.toLowerCase();
             if (baseLower.contains('_w')) continue;
             final bool isTournClaim = baseLower.startsWith('tourn_');
-            if (isTournClaim) {
-              // Fail closed: Regular / Daily tournaments NEVER unlock the Profile Redeem button,
-              // and admin-enabled Reward Tournaments stay blurred until Win Proof is uploaded.
-              final bool? isRewardEnabled =
-                  TeamService.isCachedTournamentWeeklyReward(baseW);
-              final bool? hasProofUploaded =
-                  TeamService.isCachedTournamentProofUploaded(
-                baseW,
-                allClaims: allClaims,
-              );
-              if (isRewardEnabled != true || hasProofUploaded != true) {
-                continue;
-              }
+            // Strictly allow Redeem ONLY for admin-enabled Reward Tournaments with uploaded Win Proof.
+            // Normal / free daily tournaments and non-tournament rows NEVER unlock Redeem.
+            if (!isTournClaim) continue;
+            final bool? isRewardEnabled =
+                TeamService.isCachedTournamentWeeklyReward(baseW);
+            final bool? hasProofUploaded =
+                TeamService.isCachedTournamentProofUploaded(
+              baseW,
+              allClaims: allClaims,
+            );
+            if (isRewardEnabled != true || hasProofUploaded != true) {
+              continue;
             }
             final String resolvedNormGame =
                 TeamService.resolveClaimOrTournamentGame(
@@ -3804,8 +3803,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
               userTeams: TeamService().getCachedUserTeams(cleanUid),
               fallback: (c['game_name'] ?? 'Free Fire').toString(),
             );
-            final String gName =
-                resolvedNormGame == 'pubg' ? 'pubg_mobile' : 'free_fire';
+            final String gName = TeamService.normalizeGameKey(
+              (c['game_name'] ?? resolvedNormGame).toString(),
+            );
             final bool locked = SupabaseService.isTournamentClaimLockedForUser(
               userId: cleanUid,
               weekKey: baseW,

@@ -655,13 +655,11 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     } else {
       selectedGame = _gameList[0];
     }
-    if (isWeeklyRewardMode && !TeamService.supportedGames.contains(selectedGame)) {
-      selectedGame = TeamService.supportedGames.first;
+    String selectedFormat =
+        (existingData?['match_format'] ?? existingData?['format'] ?? 'Squad 4v4').toString();
+    if (!['Solo', 'Duo', 'Squad 4v4', 'Single Match'].contains(selectedFormat)) {
+      selectedFormat = 'Squad 4v4';
     }
-
-    String selectedFormat = isWeeklyRewardMode
-        ? 'Squad 4v4'
-        : (existingData?['match_format'] ?? existingData?['format'] ?? 'Squad 4v4');
     
     String selectedMap = existingData?['map_name'] ?? (_gameMaps[selectedGame]?.first ?? 'Default');
     if (!(_gameMaps[selectedGame] ?? []).contains(selectedMap)) {
@@ -683,14 +681,12 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
-          final List<String> availableGames = isWeeklyRewardMode
-              ? TeamService.supportedGames
-              : _gameList;
+          final List<String> availableGames = _gameList;
           if (!availableGames.contains(selectedGame)) {
             selectedGame = availableGames.first;
             selectedMap = _gameMaps[selectedGame]?.first ?? 'Default';
           }
-          if (isWeeklyRewardMode && selectedFormat != 'Squad 4v4') {
+          if (!['Solo', 'Duo', 'Squad 4v4', 'Single Match'].contains(selectedFormat)) {
             selectedFormat = 'Squad 4v4';
           }
 
@@ -741,11 +737,6 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           selectedColor: const Color(0xFFFFB800).withOpacity(0.25),
                           onSelected: (_) => setModalState(() {
                             isWeeklyRewardMode = true;
-                            if (!TeamService.supportedGames.contains(selectedGame)) {
-                              selectedGame = TeamService.supportedGames.first;
-                              selectedMap = _gameMaps[selectedGame]?.first ?? 'Default';
-                            }
-                            selectedFormat = 'Squad 4v4';
                           }),
                         ),
                       ),
@@ -775,7 +766,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           isExpanded: true,
                           dropdownColor: ThemeService.card,
                           decoration: InputDecoration(
-                            labelText: isWeeklyRewardMode ? 'Game (FF / PUBG)' : 'Game',
+                            labelText: 'Game',
                             filled: true,
                             fillColor: ThemeService.cardSecondary,
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -806,7 +797,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                             fontWeight: FontWeight.w600,
                           ),
                           decoration: InputDecoration(
-                            labelText: isWeeklyRewardMode ? 'Format (Squad)' : 'Format',
+                            labelText: 'Format',
                             helperText: slotMeaningText,
                             helperMaxLines: 2,
                             helperStyle: const TextStyle(
@@ -819,24 +810,67 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                             fillColor: ThemeService.cardSecondary,
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                           ),
-                          items: (isWeeklyRewardMode
-                                  ? ['Squad 4v4']
-                                  : ['Solo', 'Duo', 'Squad 4v4', 'Single Match'])
-                              .map(
-                                (f) => DropdownMenuItem(
-                                  value: f,
-                                  child: Text(
-                                    f,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                          selectedItemBuilder: (ctx) {
+                            const formatOptions = [
+                              'Solo',
+                              'Duo',
+                              'Squad 4v4',
+                              'Single Match',
+                            ];
+                            return formatOptions.map((f) {
+                              return Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  f,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                              )
-                              .toList(),
+                              );
+                            }).toList();
+                          },
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'Solo',
+                              child: Text(
+                                'Solo (1 Player/Slot)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: 'Duo',
+                              child: Text(
+                                'Duo (2 Players/Slot)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: 'Squad 4v4',
+                              child: Text(
+                                'Squad 4v4 (4 Players/Slot)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: 'Single Match',
+                              child: Text(
+                                'Single Match (1 Team/Slot)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
                           onChanged: (val) {
                             if (val == null) return;
                             setModalState(() {
-                              selectedFormat = isWeeklyRewardMode ? 'Squad 4v4' : val;
+                              selectedFormat = val;
                             });
                           },
                         ),
@@ -854,7 +888,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                         border: Border.all(color: const Color(0xFFFFB800).withOpacity(0.5)),
                       ),
                       child: Text(
-                        'Weekly Reward Pool: 1,500 PKR (${selectedGame == "PUBG Mobile" ? "660 UC" : "520 Diamonds"}) • Entry: $parsedWeeklyFeePerTeam G-Coins/Squad ($parsedWeeklyFeePerPlayer/player)',
+                        'Weekly Reward Pool: ${TeamService.matchesGameName(selectedGame, 'PUBG Mobile') ? '1,500 PKR (660 UC)' : (TeamService.matchesGameName(selectedGame, 'Free Fire') ? '1,500 PKR (520 Diamonds)' : '1,500 PKR ($selectedGame Reward)')} • Entry: $parsedWeeklyFeePerTeam G-Coins ($parsedWeeklyFeePerPlayer/player)',
                         style: const TextStyle(color: Color(0xFFFFB800), fontWeight: FontWeight.w800, fontSize: 11.5),
                       ),
                     ),
@@ -1128,8 +1162,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                             ? 0
                             : (int.tryParse(regularGCoinsController.text.trim()) ?? 0)
                                 .clamp(0, 1000000);
-                        final String effectiveFormat =
-                            isWeeklyRewardMode ? 'Squad 4v4' : selectedFormat;
+                        final String effectiveFormat = selectedFormat;
                         final String encodedRules =
                             TeamService.encodeRulesWithTournamentMode(
                           rawRules: rulesController.text.trim(),

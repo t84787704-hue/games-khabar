@@ -1890,6 +1890,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _scheduleService.addListener(_onEarnScheduleChanged);
+    TeamService.teamWalletRefreshTick.addListener(_onTeamWalletChanged);
     _currentWalletPage = widget.initialPage.clamp(0, 1);
     _walletPageController = PageController(initialPage: _currentWalletPage);
     final String? initWeeklyTab = widget.initialGameTab;
@@ -2459,10 +2460,20 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
     }
   }
 
+  void _onTeamWalletChanged() {
+    if (!mounted || _isContributingCoins) return;
+    setState(() {
+      _gameLeaderboardFutures.clear();
+      _cachedStatsTeamId = null;
+      _teamWeeklyStatsFuture = null;
+    });
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _scheduleService.removeListener(_onEarnScheduleChanged);
+    TeamService.teamWalletRefreshTick.removeListener(_onTeamWalletChanged);
     _earnCountdownTimer?.cancel();
     _adWatchSafetyTimer?.cancel();
     _customContributionCtrl.dispose();
@@ -2669,24 +2680,29 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
             amount: amount,
           )
           .timeout(
-            const Duration(seconds: 6),
+            const Duration(seconds: 15),
             onTimeout: () => <String, dynamic>{
-              'success': true,
-              'contributed': amount,
+              'success': false,
+              'contributed': 0,
               'message':
-                  'Contributed $amount G-Coins to ${team.name} [${team.tag}]!',
+                  'Team Wallet transfer timed out while contacting the server. Please pull to refresh and check your balance before retrying.',
             },
           );
-      _selectedContributeTeamId = team.id;
-      _gameLeaderboardFutures.clear();
-      _cachedStatsTeamId = team.id;
-      final optimisticCached = _teamService.getCachedTeamWeeklyStats(team.id);
-      _teamWeeklyStatsFuture = optimisticCached != null
-          ? Future.value(optimisticCached)
-          : _teamService.getTeamWeeklyCoinStats(team);
+
+      final bool ok = res['success'] == true;
+      if (ok) {
+        _selectedContributeTeamId = team.id;
+        _gameLeaderboardFutures.clear();
+        _cachedStatsTeamId = team.id;
+        final Map<String, dynamic>? verifiedStats = res['stats'] is Map
+            ? Map<String, dynamic>.from(res['stats'] as Map)
+            : _teamService.getCachedTeamWeeklyStats(team.id);
+        _teamWeeklyStatsFuture = verifiedStats != null
+            ? Future.value(verifiedStats)
+            : _teamService.getTeamWeeklyCoinStats(team);
+      }
 
       if (mounted) {
-        final bool ok = res['success'] == true;
         if (ok && amount > 0) {
           _customContributionCtrl.clear();
           _selectedContributionMode = 'custom';
@@ -2694,42 +2710,60 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
         setState(() {
           _isContributingCoins = false;
         });
-        final String msg = (res['message'] ?? 'Contribution processed.').toString();
+        final String msg = (res['message'] ??
+                (ok
+                    ? 'Contribution processed.'
+                    : 'Could not transfer coins to Team Wallet.'))
+            .toString();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               msg,
-              style: const TextStyle(
-                color: Colors.black,
+              style: TextStyle(
+                color: ok ? Colors.black : Colors.white,
                 fontWeight: FontWeight.w800,
               ),
             ),
             backgroundColor: ok ? GamerTheme.neonGreen : const Color(0xFFFF4655),
             behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: ok ? 4 : 5),
           ),
         );
       }
 
-      // Refresh full team list in the background without blocking the button spinner
-      Future<void>(() async {
-        try {
-          await _loadUserTeams();
-          if (mounted) {
-            setState(() {
-              _cachedStatsTeamId = null;
-              _teamWeeklyStatsFuture = null;
-            });
-          }
-        } catch (_) {}
-      });
+      if (ok) {
+        // Refresh full team list & personal wallet stream cleanly in background
+        Future<void>(() async {
+          try {
+            await _loadUserTeams();
+            if (mounted) {
+              setState(() {
+                _gameLeaderboardFutures.clear();
+                final latestCached = _teamService.getCachedTeamWeeklyStats(team.id);
+                _cachedStatsTeamId = team.id;
+                _teamWeeklyStatsFuture = latestCached != null
+                    ? Future.value(latestCached)
+                    : _teamService.getTeamWeeklyCoinStats(team);
+              });
+            }
+          } catch (_) {}
+        });
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _isContributingCoins = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Contribution failed: $e'),
+            content: Text(
+              'Team Wallet transfer failed: $e',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
             backgroundColor: const Color(0xFFFF4655),
             behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 5),
           ),
         );
       }

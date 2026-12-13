@@ -3,9 +3,11 @@ import "dart:async";
 import "package:flutter/foundation.dart";
 import "package:shared_preferences/shared_preferences.dart";
 import "../models/team_model.dart";
+import "../models/coin_wallet_model.dart";
 import "supabase_service.dart";
 import "gamer_auth_service.dart";
 import "coin_wallet_service.dart";
+import "wallet_repository.dart";
 import "notification_service.dart";
 
 /// Service to manage teams in Supabase
@@ -44,6 +46,15 @@ class TeamService {
   /// claims their reward, their claim button immediately blurs and disables for them without
   /// affecting other teammates who have not claimed yet.
   static final Set<String> _claimedUserCycleKeys = <String>{};
+
+  /// Reactive tick incremented whenever any Team Wallet transfer, tournament entry deduction,
+  /// or tournament entry refund completes so Team Profile, Coin Wallet, and Tournament screens
+  /// refresh live balances immediately.
+  static final ValueNotifier<int> teamWalletRefreshTick = ValueNotifier<int>(0);
+
+  static void notifyTeamWalletChanged() {
+    teamWalletRefreshTick.value = teamWalletRefreshTick.value + 1;
+  }
 
   static String _buildUserCycleClaimKey(String userId, String gameKey, String weekKey) {
     final String cleanUid = userId.trim();
@@ -303,18 +314,23 @@ class TeamService {
     };
   }
 
-  /// Returns the in-game currency name for a supported weekly game
+  /// Returns the in-game currency or reward label for a Weekly Reward game
   static String getGameCurrencyLabel(String game) {
     if (matchesGameName(game, 'PUBG Mobile')) {
       return 'PUBG UC';
     }
-    return 'Free Fire Diamonds';
+    if (matchesGameName(game, 'Free Fire')) {
+      return 'Free Fire Diamonds';
+    }
+    final String label = displayGameLabel(game).trim();
+    return label.isNotEmpty ? '$label Reward' : 'Tournament Reward';
   }
 
-  /// Calculates the tournament win UC or Diamonds pool label on the 1,500 calculation scale basis.
+  /// Calculates the tournament win UC, Diamonds, or game reward pool label on the 1,500 calculation scale basis.
   /// On the 1,500 scale basis:
   /// - PUBG Mobile / BGMI: 660 UC (1,500 Scale)
   /// - Free Fire: 520 Diamonds (1,500 Scale)
+  /// - Any other game: 1,500 PKR Reward Pool
   static String getTournamentUcDiamondsPoolLabel(
     String game, {
     int? rawScaleOrPool,
@@ -326,11 +342,22 @@ class TeamService {
     final int effectiveScale =
         parsedScale == 1500 || parsedScale < 375 ? tournamentWinRewardScaleBasis : parsedScale;
     final bool isPubg = matchesGameName(game, 'PUBG Mobile');
-    final int totalUnits = isPubg
-        ? ((660 * effectiveScale) / tournamentWinRewardScaleBasis).round()
-        : ((520 * effectiveScale) / tournamentWinRewardScaleBasis).round();
-    final String unitName = isPubg ? 'UC' : 'Diamonds';
-    final String baseLabel = '$totalUnits $unitName (1,500 Scale)';
+    final bool isFreeFire = matchesGameName(game, 'Free Fire');
+    final String baseLabel;
+    if (isPubg) {
+      final int totalUnits =
+          ((660 * effectiveScale) / tournamentWinRewardScaleBasis).round();
+      baseLabel = '$totalUnits UC (1,500 Scale)';
+    } else if (isFreeFire) {
+      final int totalUnits =
+          ((520 * effectiveScale) / tournamentWinRewardScaleBasis).round();
+      baseLabel = '$totalUnits Diamonds (1,500 Scale)';
+    } else {
+      final String cleanGame = displayGameLabel(game).trim();
+      baseLabel = cleanGame.isNotEmpty
+          ? '$effectiveScale PKR ($cleanGame Reward)'
+          : '$effectiveScale PKR Reward Pool';
+    }
     if (includePoints) {
       return '$baseLabel • +$tournamentWinPointsAward Pts';
     }
@@ -433,15 +460,7 @@ class TeamService {
     if (rules.contains(weeklyRewardRulesMarker)) return true;
 
     // Legacy fallback: NEVER treat a Free / Regular tournament as Weekly Reward.
-    // Only consider legacy rows Weekly Reward if game is FF/PUBG AND entry fee >= 2,000 G-Coins AND prize >= 1,500.
-    final String rawGame = (tournament['game_name'] ??
-            tournament['game'] ??
-            tournament['game_mode'] ??
-            tournament['title'] ??
-            '')
-        .toString();
-    if (!isWeeklyCompetitionGame(rawGame)) return false;
-
+    // Only consider legacy rows Weekly Reward if entry fee >= 2,000 G-Coins AND prize >= 1,500.
     final int parsedFee = _parseRawNumericValue(tournament['entry_fee']);
     final int parsedPrize = _parseRawNumericValue(tournament['prize_pool']);
     return parsedFee >= weeklyRewardEntryFeePerPlayer &&
@@ -506,12 +525,10 @@ class TeamService {
   }) {
     if (isWeeklyRewardTournament(tournament)) {
       final int perSquad = parseTournamentEntryFeeTotal(tournament);
-      final int perPlayer = parseTournamentEntryFeePerPlayer(tournament);
       final String squadStr = perSquad == 8000 ? '8,000' : '$perSquad';
-      final String playerStr = perPlayer == 2000 ? '2,000' : '$perPlayer';
       return compact
-          ? '$squadStr G-Coins ($playerStr/player)'
-          : '$squadStr G-Coins / Squad ($playerStr G-Coins / player)';
+          ? '$squadStr G-Coins (Team Wallet)'
+          : '$squadStr G-Coins / Squad (Team Wallet Pool)';
     }
     return compact ? 'Free' : 'Free (0 G-Coins)';
   }
@@ -530,7 +547,13 @@ class TeamService {
               'Free Fire')
           .toString();
       final bool isPubg = matchesGameName(game, 'PUBG Mobile');
-      final String currencyPool = isPubg ? '660 UC' : '520 Diamonds';
+      final bool isFreeFire = matchesGameName(game, 'Free Fire');
+      final String cleanGame = displayGameLabel(game).trim();
+      final String currencyPool = isPubg
+          ? '660 UC'
+          : (isFreeFire
+              ? '520 Diamonds'
+              : (cleanGame.isNotEmpty ? '$cleanGame Reward' : 'Reward Pool'));
       if (compact) {
         return includePoints
             ? '1,500 PKR ($currencyPool) • +$tournamentWinPointsAward Pts'
@@ -1245,54 +1268,38 @@ class TeamService {
     bool contribTableSaved = false;
 
     // 1. Insert verified ledger row into `public.coin_transactions` (`amount: 0` preserves Personal Wallet)
-    try {
-      final List<dynamic> inserted = await SupabaseService.client
-          .from('coin_transactions')
-          .insert({
-            'user_id': userUuid,
-            'type': txType,
-            'amount': 0,
-            'status': 'completed',
-            'title': txTitle,
-            'description': txDesc,
-            'room_id': structuredRoomId,
-            'reference_id': structuredRoomId,
-            'team_id': teamUuid,
-            'game_name': gameKey,
-            'created_at': nowIso,
-          })
-          .select('id');
-      if (inserted.isNotEmpty) txSaved = true;
-    } catch (_) {
+    // Try exact `supabase_schema.sql` columns first across UUID and raw ID candidates
+    final List<String> candidateUserIds = <String>[
+      userUuid,
+      if (cleanUid != userUuid) cleanUid,
+    ];
+    for (final txUid in candidateUserIds) {
+      if (txSaved) break;
       try {
-        final List<dynamic> insertedFallback = await SupabaseService.client
-            .from('coin_transactions')
-            .insert({
-              'user_id': userUuid,
-              'type': txType,
-              'amount': 0,
-              'description': txDesc,
-              'reference_id': structuredRoomId,
-              'created_at': nowIso,
-            })
-            .select('id');
-        if (insertedFallback.isNotEmpty) txSaved = true;
+        await SupabaseService.client.from('coin_transactions').insert({
+          'user_id': txUid,
+          'type': txType,
+          'amount': 0,
+          'description': txDesc,
+          'reference_id': structuredRoomId,
+          'created_at': nowIso,
+        });
+        txSaved = true;
+        break;
       } catch (_) {
         try {
-          final List<dynamic> insertedMinimal = await SupabaseService.client
-              .from('coin_transactions')
-              .insert({
-                'user_id': userUuid,
-                'type': txType,
-                'amount': 0,
-                'description': txDesc,
-                'created_at': nowIso,
-              })
-              .select('id');
-          if (insertedMinimal.isNotEmpty) txSaved = true;
-        } catch (e3) {
+          await SupabaseService.client.from('coin_transactions').insert({
+            'user_id': txUid,
+            'type': txType,
+            'amount': 0,
+            'description': txDesc,
+            'created_at': nowIso,
+          });
+          txSaved = true;
+          break;
+        } catch (eMin) {
           debugPrint(
-            '[TeamService] _recordTeamWalletLedgerMutation coin_transactions error: $e3',
+            '[TeamService] _recordTeamWalletLedgerMutation coin_transactions error ($txUid): $eMin',
           );
         }
       }
@@ -1300,19 +1307,16 @@ class TeamService {
 
     // 2. Also record signed delta in `public.team_coin_contributions` if provisioned
     try {
-      final List<dynamic> insertedContrib = await SupabaseService.client
-          .from('team_coin_contributions')
-          .insert({
-            'team_id': teamUuid,
-            'user_id': userUuid,
-            'member_id': userUuid,
-            'game_name': gameKey,
-            'week_key': weekKey,
-            'amount': signedDelta,
-            'created_at': nowIso,
-          })
-          .select('team_id');
-      if (insertedContrib.isNotEmpty) contribTableSaved = true;
+      await SupabaseService.client.from('team_coin_contributions').insert({
+        'team_id': teamUuid,
+        'user_id': userUuid,
+        'member_id': userUuid,
+        'game_name': gameKey,
+        'week_key': weekKey,
+        'amount': signedDelta,
+        'created_at': nowIso,
+      });
+      contribTableSaved = true;
     } catch (_) {}
 
     return txSaved || contribTableSaved;
@@ -1320,10 +1324,10 @@ class TeamService {
 
   /// Validates and deducts G-Coin entry fees for a tournament join.
   /// - Regular / Daily Tournament: Free (0 G-Coins), returns ok=true immediately.
-  /// - Weekly Reward Tournament: Requires a full 4-player squad and verifies & deducts
-  ///   2,000 G-Coins per player (8,000 G-Coins total per squad) strictly from each
-  ///   squad member's **Team Wallet** balance (coins transferred from Personal Wallet
-  ///   into this team's wallet).
+  /// - Weekly Reward Tournament: Requires a full 4-player squad and verifies that the
+  ///   **Team Wallet total** has at least 8,000 G-Coins (regardless of whether those coins
+  ///   came from 1, 2, 3, or all 4 squad members), then auto-deducts 8,000 G-Coins from
+  ///   the Team Wallet cleanly.
   Future<Map<String, dynamic>> validateAndDeductTournamentEntryFees({
     required Map<String, dynamic> tournament,
     required String teamId,
@@ -1337,12 +1341,28 @@ class TeamService {
         'totalDeducted': 0,
         'deductedUserIds': <String>[],
         'deductedMemberIds': <String>[],
+        'deductedAmounts': <String, int>{},
       };
     }
 
+    final String rawFormat = (tournament['match_format'] ??
+            tournament['game_mode'] ??
+            tournament['format'] ??
+            'Squad 4v4')
+        .toString()
+        .trim();
+    final String formatLower = rawFormat.toLowerCase();
+    final bool isSoloFormat = formatLower.contains('solo');
+    final bool isDuoFormat = formatLower.contains('duo');
+    final bool isSingleMatchFormat = formatLower.contains('single');
+    final int requiredSquadSize = isSoloFormat || isSingleMatchFormat
+        ? 1
+        : (isDuoFormat ? 2 : maxTeamMembers);
     final int feePerPlayer = parseTournamentEntryFeePerPlayer(tournament);
-    final int requiredSquadSize = maxTeamMembers; // 4 players
-    final int totalRequiredFee = feePerPlayer * requiredSquadSize; // 8,000 G-Coins
+    final int parsedTotalFee = parseTournamentEntryFeeTotal(tournament);
+    final int totalRequiredFee = parsedTotalFee > 0
+        ? parsedTotalFee
+        : (feePerPlayer * requiredSquadSize);
     final String tournId = (tournament['id'] ?? '').toString().trim();
     final String tournTitle =
         (tournament['title'] ?? 'Weekly Reward Tournament').toString().trim();
@@ -1351,13 +1371,62 @@ class TeamService {
             .toString()
             .trim();
 
+    // Solo Weekly Reward Tournament when player has no team selected: deduct from Personal Wallet
+    if (isSoloFormat && teamId.trim().isEmpty) {
+      final int soloFee = feePerPlayer > 0 ? feePerPlayer : totalRequiredFee;
+      final int personalBalance =
+          await CoinWalletService.recalculateCoins(actingUserId);
+      if (personalBalance < soloFee) {
+        final int shortBy = soloFee - personalBalance;
+        final String msg =
+            'Insufficient Personal Wallet G-Coins for Solo Weekly Reward entry.\n\n'
+            'Required Entry Fee: $soloFee G-Coins\n'
+            'Your Wallet: $personalBalance G-Coins\n'
+            'Short by: $shortBy G-Coins';
+        return {
+          'ok': false,
+          'message': msg,
+          'error': msg,
+        };
+      }
+      try {
+        await CoinWalletService.updateCoins(
+          userId: actingUserId,
+          amount: -soloFee,
+          type: 'tournament_entry',
+          title: 'Weekly Tournament Entry: $tournTitle',
+          description:
+              'Solo Weekly Reward Tournament entry fee (-$soloFee G-Coins): $tournTitle',
+          roomId: tournId,
+          gameName: tournGameRaw,
+        );
+      } catch (e) {
+        final String msg =
+            'Failed to deduct Solo entry fee ($e). Please try again.';
+        return {
+          'ok': false,
+          'message': msg,
+          'error': msg,
+        };
+      }
+      return {
+        'ok': true,
+        'isWeeklyReward': true,
+        'feePerPlayer': soloFee,
+        'totalDeducted': soloFee,
+        'deductedUserIds': <String>[actingUserId],
+        'deductedMemberIds': <String>[actingUserId],
+        'deductedAmounts': <String, int>{actingUserId: soloFee},
+      };
+    }
+
     final TeamModel? resolvedTeam = await _resolveAuthoritativeTeamForEntry(
       teamId,
       fallbackGame: tournGameRaw.isNotEmpty ? tournGameRaw : 'Free Fire',
     );
     if (resolvedTeam == null) {
-      const String msg =
-          'Could not load your Squad details. Please open the Teams tab and verify your 4-player team first.';
+      final String msg =
+          'Could not load your Team details. Please open the Teams tab and verify your team first.';
       return {
         'ok': false,
         'message': msg,
@@ -1365,14 +1434,14 @@ class TeamService {
       };
     }
 
-    // Verify tournament game matches the selected squad's game when both specify a competition game
+    // Verify tournament game matches the selected squad's game when both specify a game
     final String tournGameKey = normalizeGameKey(tournGameRaw);
     final String teamGameKey = normalizeGameKey(resolvedTeam.game);
     if (tournGameRaw.isNotEmpty &&
         resolvedTeam.game.trim().isNotEmpty &&
         tournGameKey != teamGameKey) {
       final String msg =
-          'This Weekly Reward Tournament is for ${displayGameLabel(tournGameRaw)}, but your selected squad "${resolvedTeam.name}" is registered for ${displayGameLabel(resolvedTeam.game)}. Please create or select your ${displayGameLabel(tournGameRaw)} 4-player squad.';
+          'This Weekly Reward Tournament is for ${displayGameLabel(tournGameRaw)}, but your selected team "${resolvedTeam.name}" is registered for ${displayGameLabel(resolvedTeam.game)}. Please create or select your ${displayGameLabel(tournGameRaw)} team.';
       return {
         'ok': false,
         'message': msg,
@@ -1384,8 +1453,10 @@ class TeamService {
         ? resolvedTeam.cappedMembers
         : await resolveSquadMemberIds(resolvedTeam.id);
     if (allMembers.length < requiredSquadSize) {
+      final String formatLabel =
+          rawFormat.isNotEmpty ? rawFormat : 'Squad 4v4';
       final String msg =
-          'Weekly Reward Tournaments require a full 4-player squad ($totalRequiredFee G-Coins total • $feePerPlayer G-Coins per player in Team Wallet). Your squad "${resolvedTeam.name}" currently has ${allMembers.length}/$requiredSquadSize players.';
+          'Weekly Reward ($formatLabel) requires at least $requiredSquadSize player(s) ($totalRequiredFee G-Coins total in Team Wallet). Your team "${resolvedTeam.name}" currently has ${allMembers.length}/$requiredSquadSize players.';
       return {
         'ok': false,
         'message': msg,
@@ -1394,13 +1465,9 @@ class TeamService {
     }
 
     final List<String> squadMembers =
-        allMembers.take(requiredSquadSize).toList();
-    final String cleanActing = actingUserId.trim().toLowerCase();
-    final String cleanActingUuid = cleanActing.isNotEmpty
-        ? SupabaseService.toUuid(cleanActing).toLowerCase()
-        : '';
+        allMembers.take(maxTeamMembers).toList();
 
-    // 1. Fetch authoritative Team Wallet balance for EVERY squad member (same source as Team Profile Wallet)
+    // 1. Fetch authoritative live Team Wallet balances (exact same source as Team Profile Wallet)
     final Map<String, Map<String, int>> teamContribMap =
         await _getTeamsWeeklyContributionsByMember([resolvedTeam]);
     final String teamUuidLower =
@@ -1411,51 +1478,37 @@ class TeamService {
             teamContribMap[teamRawLower] ??
             const <String, int>{};
 
-    // Fetch sanitized handles for all 4 members for clear error reporting
-    final Map<String, Map<String, String>> handlesMap =
-        await _fetchPublicHandlesForUsers(squadMembers);
-
     final Map<String, int> verifiedMemberBalances = <String, int>{};
-    final List<String> insufficientLines = <String>[];
+    int totalTeamWalletCoins = 0;
 
     for (final memberUid in squadMembers) {
       final String mClean = memberUid.trim();
       final String mLower = mClean.toLowerCase();
       final String mUuidLower = SupabaseService.toUuid(mClean).toLowerCase();
-      final bool isSelf = cleanActing.isNotEmpty &&
-          (mLower == cleanActing || mUuidLower == cleanActingUuid);
 
       final int teamWalletBal = memberTeamWalletMap[mClean] ??
           memberTeamWalletMap[mLower] ??
           memberTeamWalletMap[mUuidLower] ??
           0;
       verifiedMemberBalances[mClean] = teamWalletBal;
-
-      final Map<String, String>? hInfo =
-          handlesMap[mLower] ?? handlesMap[mUuidLower];
-      String handle = (hInfo?['handle'] ?? '').trim();
-      if (handle.isEmpty) {
-        final fallbackInfo = await _fetchPlayerBalanceAndHandle(
-          mClean,
-          isCurrentUser: isSelf,
-        );
-        handle = (fallbackInfo['handle'] ?? 'Player').toString();
-      }
-
-      if (teamWalletBal < feePerPlayer) {
-        final int needed = feePerPlayer - teamWalletBal;
-        final String label = isSelf ? '@$handle (You)' : '@$handle';
-        insufficientLines.add(
-          '• $label: $teamWalletBal / $feePerPlayer G-Coins in Team Wallet (short by $needed)',
-        );
-      }
+      totalTeamWalletCoins += teamWalletBal;
     }
 
-    if (insufficientLines.isNotEmpty) {
+    // Include any valid team-scoped pool contributions from former/unlinked contributors
+    final int extraTeamPool =
+        (memberTeamWalletMap['__team_pool_extra__'] ?? 0).clamp(0, 999999999);
+    totalTeamWalletCoins += extraTeamPool;
+
+    // TEAM-POOL RULE: Check ONLY whether the Team Wallet total >= totalRequiredFee (8,000 G-Coins),
+    // regardless of whether those coins came from 1, 2, 3, or all 4 members.
+    if (totalTeamWalletCoins < totalRequiredFee) {
+      final int shortBy = totalRequiredFee - totalTeamWalletCoins;
       final String msg =
-          'Insufficient Team Wallet G-Coins for "${resolvedTeam.name}" ($feePerPlayer G-Coins/player • $totalRequiredFee G-Coins/squad required):\n'
-          '${insufficientLines.join('\n')}\n\n'
-          'Each short squad member must transfer G-Coins from their Personal Wallet into the Team Wallet first.';
+          'Insufficient Team Wallet G-Coins for "${resolvedTeam.name}".\n\n'
+          'Required Entry Fee: $totalRequiredFee G-Coins (Team Wallet total)\n'
+          'Current Team Wallet: $totalTeamWalletCoins G-Coins\n'
+          'Short by: $shortBy G-Coins\n\n'
+          'Any squad member(s) can transfer G-Coins from their Personal Wallet into the Team Wallet until the team total reaches $totalRequiredFee G-Coins.';
       return {
         'ok': false,
         'message': msg,
@@ -1463,36 +1516,89 @@ class TeamService {
       };
     }
 
-    // 2. All 4 squad members have >= feePerPlayer in their Team Wallet -> auto-deduct from each member's Team Wallet
-    final List<String> deductedSoFar = <String>[];
+    // 2. Plan exact Team Wallet deduction summing to `totalRequiredFee` (8,000 G-Coins)
+    //    via water-filling across contributing members so no member's balance goes negative.
+    final Map<String, int> deductionPlan = <String, int>{};
+    int remainingToDeduct = totalRequiredFee;
+    final Map<String, int> workingBalances =
+        Map<String, int>.from(verifiedMemberBalances);
+
+    while (remainingToDeduct > 0) {
+      final List<MapEntry<String, int>> active = workingBalances.entries
+          .where((e) => e.value > 0)
+          .toList()
+        ..sort((a, b) => a.value.compareTo(b.value));
+      if (active.isEmpty) break;
+
+      final int share = remainingToDeduct ~/ active.length;
+      if (share <= 0) {
+        active.sort((a, b) => b.value.compareTo(a.value));
+        for (final entry in active) {
+          if (remainingToDeduct <= 0) break;
+          final int take = remainingToDeduct.clamp(0, entry.value);
+          if (take > 0) {
+            deductionPlan[entry.key] = (deductionPlan[entry.key] ?? 0) + take;
+            workingBalances[entry.key] = entry.value - take;
+            remainingToDeduct -= take;
+          }
+        }
+        break;
+      }
+
+      final int smallestBal = active.first.value;
+      final int takeEach = smallestBal < share ? smallestBal : share;
+      for (final entry in active) {
+        deductionPlan[entry.key] = (deductionPlan[entry.key] ?? 0) + takeEach;
+        workingBalances[entry.key] = entry.value - takeEach;
+        remainingToDeduct -= takeEach;
+      }
+    }
+
+    // If any remainder came from unlinked/former-member extra team pool, record it on leader/acting user
+    if (remainingToDeduct > 0) {
+      final String fallbackUid = resolvedTeam.leaderId.trim().isNotEmpty
+          ? resolvedTeam.leaderId.trim()
+          : (actingUserId.trim().isNotEmpty
+              ? actingUserId.trim()
+              : squadMembers.first.trim());
+      if (fallbackUid.isNotEmpty) {
+        deductionPlan[fallbackUid] =
+            (deductionPlan[fallbackUid] ?? 0) + remainingToDeduct;
+        remainingToDeduct = 0;
+      }
+    }
+
+    // 3. Persist each Team Wallet deduction cleanly with full rollback on any failure
+    final Map<String, int> deductedSoFar = <String, int>{};
     try {
-      for (final memberUid in squadMembers) {
+      for (final entry in deductionPlan.entries) {
+        if (entry.value <= 0) continue;
         final bool recorded = await _recordTeamWalletLedgerMutation(
           team: resolvedTeam,
-          memberUid: memberUid,
-          feeAmount: feePerPlayer,
+          memberUid: entry.key,
+          feeAmount: entry.value,
           tournamentId: tournId,
           tournamentTitle: tournTitle,
           isRefund: false,
         );
         if (!recorded) {
           throw Exception(
-            'Could not persist Team Wallet deduction for member $memberUid.',
+            'Could not persist Team Wallet deduction (${entry.value} G-Coins) for member ${entry.key}.',
           );
         }
-        deductedSoFar.add(memberUid);
+        deductedSoFar[entry.key] = entry.value;
       }
 
-      // 3. Update local SharedPreferences & in-memory Team Wallet caches immediately
+      // 4. Update local SharedPreferences & in-memory Team Wallet caches immediately
       final String weekKey = getWeekCycleKey();
       final String teamGameKeyNorm = normalizeGameKey(resolvedTeam.game);
       try {
         final prefs = await SharedPreferences.getInstance();
-        for (final memberUid in deductedSoFar) {
+        for (final entry in deductedSoFar.entries) {
           final String mUuidLower =
-              SupabaseService.toUuid(memberUid.trim()).toLowerCase();
-          final int prevBal = verifiedMemberBalances[memberUid.trim()] ?? 0;
-          final int newBal = (prevBal - feePerPlayer).clamp(0, 999999999);
+              SupabaseService.toUuid(entry.key.trim()).toLowerCase();
+          final int prevBal = verifiedMemberBalances[entry.key.trim()] ?? 0;
+          final int newBal = (prevBal - entry.value).clamp(0, 999999999);
           final String exactLocalKey =
               'weekly_exact_contrib_v3_${weekKey}_${teamUuidLower}_${teamGameKeyNorm}_$mUuidLower';
           await prefs.setInt(exactLocalKey, newBal);
@@ -1504,46 +1610,55 @@ class TeamService {
       _teamWeeklyStatsCache.remove(teamUuidLower);
       _gameLeaderboardCache.clear();
 
-      // Refresh team weekly stats in background so Team Profile Wallet & Coin Wallet show deducted totals immediately
+      // Refresh team weekly stats cleanly so Team Profile Wallet & Coin Wallet show deducted totals immediately
+      try {
+        await getTeamWeeklyCoinStats(resolvedTeam);
+      } catch (_) {}
+      notifyTeamWalletChanged();
       Future<void>(() async {
         try {
-          await getTeamWeeklyCoinStats(resolvedTeam);
           await getUserTeams(actingUserId);
         } catch (_) {}
       });
 
+      final int remainingTeamWallet =
+          (totalTeamWalletCoins - totalRequiredFee).clamp(0, 999999999);
       final String okMsg =
-          'Deducted $feePerPlayer G-Coins from each member\'s Team Wallet ($totalRequiredFee G-Coins total).';
+          'Deducted $totalRequiredFee G-Coins from ${resolvedTeam.name}\'s Team Wallet (Remaining: $remainingTeamWallet G-Coins).';
       return {
         'ok': true,
         'isWeeklyReward': true,
         'feePerPlayer': feePerPlayer,
         'totalDeducted': totalRequiredFee,
-        'deductedUserIds': deductedSoFar,
-        'deductedMemberIds': deductedSoFar,
+        'remainingTeamWallet': remainingTeamWallet,
+        'deductedUserIds': deductedSoFar.keys.toList(),
+        'deductedMemberIds': deductedSoFar.keys.toList(),
+        'deductedAmounts': deductedSoFar,
         'message': okMsg,
       };
     } catch (e) {
       debugPrint('[TeamService] Team Wallet tournament deduction error: $e');
-      // Roll back every already-deducted player's Team Wallet on failure
-      for (final refundedUid in deductedSoFar) {
+      // Roll back every already-deducted amount cleanly on failure
+      for (final entry in deductedSoFar.entries) {
         try {
           await _recordTeamWalletLedgerMutation(
             team: resolvedTeam,
-            memberUid: refundedUid,
-            feeAmount: feePerPlayer,
+            memberUid: entry.key,
+            feeAmount: entry.value,
             tournamentId: tournId,
             tournamentTitle: tournTitle,
             isRefund: true,
-            customReason: 'Automatic rollback after Team Wallet entry deduction error',
+            customReason:
+                'Automatic rollback after Team Wallet entry deduction error',
           );
         } catch (_) {}
       }
       _teamWeeklyStatsCache.remove(resolvedTeam.id);
       _teamWeeklyStatsCache.remove(teamUuidLower);
       _gameLeaderboardCache.clear();
-      const String errMsg =
-          'Could not complete Team Wallet entry fee deduction for all 4 squad members. Any partial deductions were automatically rolled back. Please try again.';
+      notifyTeamWalletChanged();
+      final String errMsg =
+          'Could not complete the $totalRequiredFee G-Coins Team Wallet deduction ($e). Any partial deductions were automatically rolled back. Please try again.';
       return {
         'ok': false,
         'message': errMsg,
@@ -1552,17 +1667,25 @@ class TeamService {
     }
   }
 
-  /// Refunds Weekly Reward Tournament entry fees (`2,000 G-Coins/player`) back to
-  /// each deducted squad member's Team Wallet.
+  /// Refunds Weekly Reward Tournament entry fees back to the Team Wallet.
+  /// Uses exact per-member [deductedAmounts] when provided (supporting team-pool deductions),
+  /// falling back to [feePerPlayer] per member in [memberIds] for legacy callers.
   Future<void> refundTournamentEntryFees({
     required Map<String, dynamic> tournament,
     required List<String> memberIds,
+    Map<String, int>? deductedAmounts,
     String? teamId,
     String reason = 'Tournament cancelled or registration failed',
   }) async {
-    if (!isWeeklyRewardTournament(tournament) || memberIds.isEmpty) return;
+    final bool hasExactAmounts =
+        deductedAmounts != null && deductedAmounts.isNotEmpty;
+    if (!isWeeklyRewardTournament(tournament) ||
+        (!hasExactAmounts && memberIds.isEmpty)) {
+      return;
+    }
     final int feePerPlayer = parseTournamentEntryFeePerPlayer(tournament);
-    if (feePerPlayer <= 0) return;
+    if (!hasExactAmounts && feePerPlayer <= 0) return;
+
     final String tournId = (tournament['id'] ?? '').toString().trim();
     final String tournTitle =
         (tournament['title'] ?? 'Weekly Reward Tournament').toString().trim();
@@ -1579,15 +1702,33 @@ class TeamService {
       );
     }
 
-    for (final uid in memberIds) {
-      final cleanUid = uid.trim();
-      if (cleanUid.isEmpty) continue;
+    final Map<String, int> refundPlan = <String, int>{};
+    if (hasExactAmounts) {
+      deductedAmounts.forEach((uid, amt) {
+        final cleanUid = uid.trim();
+        if (cleanUid.isNotEmpty && amt > 0) {
+          refundPlan[cleanUid] = (refundPlan[cleanUid] ?? 0) + amt;
+        }
+      });
+    } else {
+      for (final uid in memberIds) {
+        final cleanUid = uid.trim();
+        if (cleanUid.isNotEmpty) {
+          refundPlan[cleanUid] = feePerPlayer;
+        }
+      }
+    }
+
+    for (final entry in refundPlan.entries) {
+      final cleanUid = entry.key;
+      final refundAmt = entry.value;
+      if (cleanUid.isEmpty || refundAmt <= 0) continue;
       try {
         if (resolvedTeam != null) {
           await _recordTeamWalletLedgerMutation(
             team: resolvedTeam,
             memberUid: cleanUid,
-            feeAmount: feePerPlayer,
+            feeAmount: refundAmt,
             tournamentId: tournId,
             tournamentTitle: tournTitle,
             isRefund: true,
@@ -1596,10 +1737,10 @@ class TeamService {
         } else {
           await CoinWalletService.updateCoins(
             userId: cleanUid,
-            amount: feePerPlayer,
+            amount: refundAmt,
             type: 'tournament_refund',
             title: 'Weekly Entry Refund: $tournTitle',
-            description: '$reason — refunded $feePerPlayer G-Coins: $tournTitle',
+            description: '$reason — refunded $refundAmt G-Coins: $tournTitle',
             roomId: tournId,
             teamId: teamId,
           );
@@ -1619,6 +1760,7 @@ class TeamService {
       try {
         await getTeamWeeklyCoinStats(resolvedTeam);
       } catch (_) {}
+      notifyTeamWalletChanged();
     }
   }
 
@@ -1860,16 +2002,23 @@ class TeamService {
   /// Consistent reward label for a given [gameName] and [shareAmountPkr].
   static String getConsistentRewardLabelForShare(String gameName, int shareAmountPkr) {
     final bool isPubg = matchesGameName(gameName, 'PUBG Mobile');
+    final bool isFreeFire = matchesGameName(gameName, 'Free Fire');
     if (isPubg) {
       if (shareAmountPkr >= 1500) return '660 UC (1,500 PKR Share)';
       if (shareAmountPkr >= 750) return '325 UC (750 PKR Share)';
       if (shareAmountPkr >= 500) return '180 UC (500 PKR Share)';
       return '165 UC (375 PKR Share)';
-    } else {
+    } else if (isFreeFire) {
       if (shareAmountPkr >= 1500) return '520 Diamonds (1,500 PKR Share)';
       if (shareAmountPkr >= 750) return '310 Diamonds (750 PKR Share)';
       if (shareAmountPkr >= 500) return '200 Diamonds (500 PKR Share)';
       return '130 Diamonds (375 PKR Share)';
+    } else {
+      final String cleanGame = displayGameLabel(gameName).trim();
+      final int effectiveShare = shareAmountPkr > 0 ? shareAmountPkr : 375;
+      return cleanGame.isNotEmpty
+          ? '$effectiveShare PKR Share ($cleanGame Reward)'
+          : '$effectiveShare PKR Reward Share';
     }
   }
 
@@ -5235,166 +5384,271 @@ class TeamService {
         'success': true,
         'contributed': 0,
         'keptInWallet': true,
-        'message': '0 G-Coins contributed. Your coins remain safely stored in your Personal Wallet.',
+        'message':
+            '0 G-Coins contributed. Your coins remain safely stored in your Personal Wallet.',
       };
     }
 
-    final wallet = await CoinWalletService().getOrCreateWallet(cleanUid);
+    // 1. Fetch authoritative Personal Wallet from backend so balance checks are never stale
+    CoinWallet wallet;
+    try {
+      wallet = await WalletRepository.instance.fetchOrSyncWalletFromSupabase(cleanUid);
+    } catch (_) {
+      wallet = await CoinWalletService().getOrCreateWallet(cleanUid);
+    }
     if (wallet.coins < amount) {
       return {
         'success': false,
         'contributed': 0,
-        'message': 'Insufficient Personal Wallet balance. Available: ${wallet.coins} G-Coins.',
+        'message':
+            'Insufficient Personal Wallet balance. Available: ${wallet.coins} G-Coins.',
       };
     }
 
+    // Resolve fresh authoritative team metadata & roster so team_id and game_name match DB exactly
+    final TeamModel resolvedTeam =
+        await _resolveAuthoritativeTeamForEntry(team.id, fallbackGame: team.game) ??
+            team;
+
     final weekKey = getWeekCycleKey();
     final weekLabel = getWeekRangeLabel();
-    final rawTeamId = team.id.trim();
+    final rawTeamId = resolvedTeam.id.trim();
     final teamUuid = SupabaseService.toUuid(rawTeamId);
     final userUuid = SupabaseService.toUuid(cleanUid);
-    final gameKey = normalizeGameKey(team.game); // strictly 'free_fire' or 'pubg_mobile'
-    final gameDisplay = displayGameLabel(team.game); // 'Free Fire' or 'PUBG Mobile'
-    final int contribUtcMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final gameKey = normalizeGameKey(resolvedTeam.game); // strictly 'free_fire' or 'pubg_mobile'
+    final gameDisplay = displayGameLabel(resolvedTeam.game); // 'Free Fire' or 'PUBG Mobile'
+    final DateTime nowUtc = DateTime.now().toUtc();
+    final int contribUtcMs = nowUtc.millisecondsSinceEpoch;
+    final String nowUtcIso = nowUtc.toIso8601String();
+    final int newPersonalCoins = (wallet.coins - amount).clamp(0, 999999999);
+    final int newLifetimeSpent = wallet.lifetimeSpent + amount;
 
     final structuredRoomId =
         'team_contrib|$weekKey|$teamUuid|$gameKey|$userUuid|$contribUtcMs';
     final structuredMeta =
         '[team_id:$teamUuid|raw_team_id:$rawTeamId|user_id:$userUuid|raw_user_id:$cleanUid|game_name:$gameKey|week_key:$weekKey|contrib_utc_ms:$contribUtcMs]';
+    final String txTitle =
+        '🛡️ Team Weekly Contribution (${resolvedTeam.name} [${resolvedTeam.tag}])';
+    final String txDesc =
+        'Transferred $amount G-Coins from Personal Wallet to Team "${resolvedTeam.name} [${resolvedTeam.tag}]" for $gameDisplay Weekly Competition ($weekLabel) $structuredMeta';
+    final String combinedDesc = '$txTitle — $txDesc';
 
-    // 1. Deduct from Personal Wallet & record exact (team_id, user_id, game_name) contribution in history
-    await CoinWalletService.updateCoins(
-      userId: cleanUid,
-      amount: -amount,
-      type: 'team_weekly_contribution',
-      roomId: structuredRoomId,
-      teamId: teamUuid,
-      gameName: gameKey,
-      title: '🛡️ Team Weekly Contribution (${team.name} [${team.tag}])',
-      description:
-          'Transferred $amount G-Coins from Personal Wallet to Team "${team.name} [${team.tag}]" for $gameDisplay Weekly Competition ($weekLabel) $structuredMeta',
-    );
+    // 2. AWAIT verified Team Wallet ledger insert FIRST before deducting Personal Wallet,
+    //    so a failed DB write NEVER loses Personal Wallet coins silently.
+    bool txSaved = false;
+    bool contribTableSaved = false;
+    String lastDbError = '';
 
-    // 1b. Also persist into team_coin_contributions in the background if that table is provisioned
-    Future<void>(() async {
+    final String authUid =
+        (SupabaseService.client.auth.currentUser?.id ?? '').trim();
+    final List<String> candidateUserIds = <String>[
+      userUuid,
+      if (cleanUid != userUuid) cleanUid,
+      if (authUid.isNotEmpty && authUid != userUuid && authUid != cleanUid)
+        authUid,
+    ];
+
+    // Try exact `public.coin_transactions` schema first across candidate user_id formats
+    for (final txUid in candidateUserIds) {
+      if (txSaved) break;
       try {
-        await SupabaseService.client.from('team_coin_contributions').insert({
-          'team_id': teamUuid,
-          'user_id': userUuid,
-          'member_id': userUuid,
-          'game_name': gameKey,
-          'week_key': weekKey,
-          'amount': amount,
-          'created_at': DateTime.fromMillisecondsSinceEpoch(contribUtcMs, isUtc: true)
-              .toIso8601String(),
+        await SupabaseService.client.from('coin_transactions').insert({
+          'user_id': txUid,
+          'amount': -amount,
+          'type': 'team_weekly_contribution',
+          'description': combinedDesc,
+          'balance_after': newPersonalCoins,
+          'reference_id': structuredRoomId,
+          'created_at': nowUtcIso,
         });
-      } catch (_) {}
-    });
-
-    // 2. Increment local weekly contribution counter strictly scoped to (weekKey, teamUuid, gameKey, userUuid)
-    int newMemberExactTotal = amount;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      // Remove any legacy cross-team per-user keys so old fallback totals never leak across teams
-      await prefs.remove('weekly_user_contrib_${weekKey}_$cleanUid');
-      await prefs.remove('weekly_user_contrib_${weekKey}_$userUuid');
-      await prefs.remove('weekly_team_member_${weekKey}_${team.id}_$cleanUid');
-
-      final exactLocalKey =
-          'weekly_exact_contrib_v3_${weekKey}_${teamUuid.toLowerCase()}_${gameKey}_${userUuid.toLowerCase()}';
-      final currentExact = prefs.getInt(exactLocalKey) ?? 0;
-      newMemberExactTotal = currentExact + amount;
-      await prefs.setInt(exactLocalKey, newMemberExactTotal);
-    } catch (e) {
-      debugPrint('[TeamService] contributePersonalCoinsToTeam prefs note: $e');
-    }
-
-    // 3. Optimistically update cached weekly stats for this team so UI updates instantaneously
-    final prevCached = getCachedTeamWeeklyStats(team.id);
-    _gameLeaderboardCache.clear();
-    int optimisticTeamWeeklyCoins =
-        ((prevCached?['weeklyCoins'] as num?)?.toInt() ?? team.weeklyCoins) + amount;
-    int optimisticWeeklyRank =
-        (prevCached?['weeklyRank'] as num?)?.toInt() ?? (team.weeklyRank > 0 ? team.weeklyRank : 1);
-
-    final Map<String, int> optimisticMemberCoins = {};
-    if (prevCached?['memberCoins'] is Map) {
-      (prevCached!['memberCoins'] as Map).forEach((k, v) {
-        optimisticMemberCoins[k.toString()] = (v as num?)?.toInt() ?? 0;
-      });
-    } else {
-      team.memberWeeklyCoins.forEach((k, v) {
-        optimisticMemberCoins[k] = v;
-      });
-    }
-    final cleanLower = cleanUid.toLowerCase();
-    final userUuidLower = userUuid.toLowerCase();
-    optimisticMemberCoins[cleanUid] = newMemberExactTotal;
-    optimisticMemberCoins[cleanLower] = newMemberExactTotal;
-    optimisticMemberCoins[userUuidLower] = newMemberExactTotal;
-
-    final List<Map<String, dynamic>> optimisticBreakdown = [];
-    if (prevCached?['memberBreakdown'] is List) {
-      for (final item in (prevCached!['memberBreakdown'] as List)) {
-        if (item is Map) {
-          final m = Map<String, dynamic>.from(item);
-          final mUid = (m['userId'] ?? '').toString().trim();
-          final mLower = mUid.toLowerCase();
-          final mUuid = mUid.isNotEmpty ? SupabaseService.toUuid(mUid).toLowerCase() : '';
-          if (mUid == cleanUid || mLower == cleanLower || mUuid == userUuidLower) {
-            m['weeklyCoins'] = newMemberExactTotal;
-            m['coins'] = newMemberExactTotal;
-          }
-          optimisticBreakdown.add(m);
+        txSaved = true;
+        break;
+      } catch (e1) {
+        lastDbError = e1.toString();
+        debugPrint(
+          '[TeamService] contributePersonalCoinsToTeam coin_transactions primary error ($txUid): $e1',
+        );
+        try {
+          await SupabaseService.client.from('coin_transactions').insert({
+            'user_id': txUid,
+            'amount': -amount,
+            'type': 'team_weekly_contribution',
+            'description': combinedDesc,
+            'created_at': nowUtcIso,
+          });
+          txSaved = true;
+          break;
+        } catch (e2) {
+          lastDbError = e2.toString();
+          debugPrint(
+            '[TeamService] contributePersonalCoinsToTeam coin_transactions minimal error ($txUid): $e2',
+          );
         }
       }
     }
 
-    if (optimisticBreakdown.isNotEmpty) {
-      final sumBreakdown = optimisticBreakdown.fold<int>(
-        0,
-        (sum, m) => sum + ((m['weeklyCoins'] as num?)?.toInt() ?? 0),
-      );
-      if (sumBreakdown > 0) {
-        optimisticTeamWeeklyCoins = sumBreakdown;
-      }
+    // Also persist into `public.team_coin_contributions` if that table is provisioned
+    try {
+      await SupabaseService.client.from('team_coin_contributions').insert({
+        'team_id': teamUuid,
+        'user_id': userUuid,
+        'member_id': userUuid,
+        'game_name': gameKey,
+        'week_key': weekKey,
+        'amount': amount,
+        'created_at': nowUtcIso,
+      });
+      contribTableSaved = true;
+    } catch (e3) {
+      if (lastDbError.isEmpty) lastDbError = e3.toString();
     }
 
-    final optimisticStats = <String, dynamic>{
-      if (prevCached != null) ...prevCached,
-      'teamId': team.id,
-      'teamName': team.name,
-      'teamTag': team.tag,
-      'game': gameDisplay,
-      'weeklyCoins': optimisticTeamWeeklyCoins,
-      'weeklyRank': optimisticWeeklyRank,
-      'memberCoins': optimisticMemberCoins,
-      if (optimisticBreakdown.isNotEmpty) 'memberBreakdown': optimisticBreakdown,
-      'weekRangeLabel': weekLabel,
-      'weekKey': weekKey,
-      // Contributing coins in the active weekly cycle NEVER unlocks reward claiming immediately
-      'isClaimWindowOpen': prevCached?['isClaimWindowOpen'] ?? isWeeklyClaimWindowOpen(),
-      'isClaimEligible': prevCached?['isClaimEligible'] == true,
-    };
-    _storeTeamWeeklyStatsCache(team.id, optimisticStats);
+    if (!txSaved && !contribTableSaved) {
+      final String errDetail = lastDbError.isNotEmpty ? ' ($lastDbError)' : '';
+      return {
+        'success': false,
+        'contributed': 0,
+        'message':
+            'Could not save Team Wallet transfer to database$errDetail. Your Personal Wallet was not charged. Please try again.',
+      };
+    }
 
-    // 4. Refresh exact leaderboard & user teams in the background without blocking button completion
+    // 3. Persist Personal Wallet deduction to Supabase and update local notifiers immediately
+    try {
+      await WalletRepository.instance.persistWalletToSupabase(
+        userId: cleanUid,
+        gCoins: newPersonalCoins,
+        escrowCoins: wallet.escrowCoins,
+        lifetimeEarned: wallet.lifetimeEarned,
+        lifetimeSpent: newLifetimeSpent,
+        trustScore: wallet.trustScore,
+        bypassSyncGuard: true,
+      );
+    } catch (e) {
+      debugPrint(
+        '[TeamService] contributePersonalCoinsToTeam Personal Wallet persist error: $e',
+      );
+    }
+
+    final CoinWallet updatedPersonalWallet = wallet.copyWith(
+      coins: newPersonalCoins,
+      lifetimeSpent: newLifetimeSpent,
+      updatedAt: DateTime.now(),
+    );
+    CoinWalletService.applyLocalWalletSnapshot(updatedPersonalWallet);
+
+    // Best-effort mirror to legacy `transactions` table in background
     Future<void>(() async {
       try {
-        await getTeamWeeklyCoinStats(team);
+        await SupabaseService.client.from('transactions').insert({
+          'user_id': userUuid,
+          'amount': -amount,
+          'type': 'team_weekly_contribution',
+          'title': txTitle,
+          'description': txDesc,
+          'status': 'completed',
+          'room_id': structuredRoomId,
+          'team_id': teamUuid,
+          'game_name': gameKey,
+          'created_at': nowUtcIso,
+        });
+      } catch (_) {}
+    });
+
+    // 4. Clear stale caches and AWAIT authoritative Team Wallet stats read directly from DB
+    final String teamUuidLower = teamUuid.toLowerCase();
+    final String userUuidLower = userUuid.toLowerCase();
+    final String cleanLower = cleanUid.toLowerCase();
+
+    _teamWeeklyStatsCache.remove(team.id);
+    _teamWeeklyStatsCache.remove(team.id.toLowerCase());
+    _teamWeeklyStatsCache.remove(resolvedTeam.id);
+    _teamWeeklyStatsCache.remove(resolvedTeam.id.toLowerCase());
+    _teamWeeklyStatsCache.remove(teamUuidLower);
+    _gameLeaderboardCache.clear();
+
+    Map<String, dynamic> freshStats;
+    try {
+      freshStats = await getTeamWeeklyCoinStats(resolvedTeam);
+    } catch (e) {
+      debugPrint(
+        '[TeamService] contributePersonalCoinsToTeam freshStats fallback note: $e',
+      );
+      freshStats = <String, dynamic>{
+        'teamId': resolvedTeam.id,
+        'teamName': resolvedTeam.name,
+        'teamTag': resolvedTeam.tag,
+        'game': gameDisplay,
+        'weeklyCoins': resolvedTeam.weeklyCoins + amount,
+        'weeklyRank': resolvedTeam.weeklyRank > 0 ? resolvedTeam.weeklyRank : 1,
+        'weekRangeLabel': weekLabel,
+        'weekKey': weekKey,
+      };
+    }
+
+    // Read verified member balance & combined team total directly from freshStats
+    int verifiedMemberBalance = 0;
+    if (freshStats['memberCoins'] is Map) {
+      final mc = freshStats['memberCoins'] as Map;
+      verifiedMemberBalance = (mc[cleanUid] as num?)?.toInt() ??
+          (mc[cleanLower] as num?)?.toInt() ??
+          (mc[userUuidLower] as num?)?.toInt() ??
+          0;
+    }
+    if (verifiedMemberBalance <= 0 && freshStats['memberBreakdown'] is List) {
+      for (final item in (freshStats['memberBreakdown'] as List)) {
+        if (item is Map) {
+          final mUid = (item['userId'] ?? '').toString().trim();
+          if (mUid == cleanUid ||
+              mUid.toLowerCase() == cleanLower ||
+              SupabaseService.toUuid(mUid).toLowerCase() == userUuidLower) {
+            verifiedMemberBalance = (item['weeklyCoins'] as num?)?.toInt() ?? 0;
+            break;
+          }
+        }
+      }
+    }
+    final int verifiedTeamWeeklyCoins =
+        (freshStats['weeklyCoins'] as num?)?.toInt() ?? amount;
+    final int verifiedWeeklyRank =
+        (freshStats['weeklyRank'] as num?)?.toInt() ?? 1;
+
+    // Persist exact local cache in sync with verified live balance
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final exactLocalKey =
+          'weekly_exact_contrib_v3_${weekKey}_${teamUuidLower}_${gameKey}_$userUuidLower';
+      await prefs.setInt(
+        exactLocalKey,
+        verifiedMemberBalance > 0 ? verifiedMemberBalance : amount,
+      );
+    } catch (_) {}
+
+    // Notify Team Profile Screen, Coin Wallet Screen, and Tournament flows to refresh live
+    notifyTeamWalletChanged();
+
+    // Refresh user teams list in background without blocking return
+    Future<void>(() async {
+      try {
         await getUserTeams(cleanUid);
       } catch (_) {}
     });
+
+    final String memberBalSuffix = verifiedMemberBalance > 0
+        ? ' Your Team Wallet: $verifiedMemberBalance G-Coins.'
+        : '';
 
     return {
       'success': true,
       'contributed': amount,
       'keptInWallet': false,
-      'newPersonalBalance': (wallet.coins - amount).clamp(0, 999999999),
-      'teamWeeklyCoins': optimisticTeamWeeklyCoins,
-      'weeklyRank': optimisticWeeklyRank,
+      'newPersonalBalance': newPersonalCoins,
+      'memberTeamWalletBalance': verifiedMemberBalance,
+      'teamWeeklyCoins': verifiedTeamWeeklyCoins,
+      'weeklyRank': verifiedWeeklyRank,
+      'stats': freshStats,
       'message':
-          'Successfully contributed $amount G-Coins from your Personal Wallet to ${team.name} [${team.tag}] ($gameDisplay)!',
+          'Transferred $amount G-Coins to ${resolvedTeam.name} [${resolvedTeam.tag}] ($gameDisplay)!$memberBalSuffix',
     };
   }
 
@@ -5603,14 +5857,104 @@ class TeamService {
 
     if (allUserLookupIds.isEmpty) return resultByTeam;
 
+    // Resolve `users.id` <-> `users.uid` aliases so Team Wallet balances match identically
+    // regardless of whether `teams.members` stored `users.id` or `users.uid`.
+    final Map<String, String> aliasToCanonicalUuid = {};
+    final Set<String> rosterCanonicalUuids = {};
+    for (final t in teams) {
+      final rosterIds = <String>[
+        if (t.leaderId.trim().isNotEmpty) t.leaderId.trim(),
+        ...t.cappedMembers.map((m) => m.trim()).where((m) => m.isNotEmpty),
+      ];
+      for (final rawId in rosterIds) {
+        final String cUuid = SupabaseService.toUuid(rawId).toLowerCase();
+        rosterCanonicalUuids.add(cUuid);
+        aliasToCanonicalUuid[rawId.toLowerCase()] = cUuid;
+        aliasToCanonicalUuid[cUuid] = cUuid;
+      }
+    }
+
+    try {
+      final List<String> uuidLookups =
+          allUserLookupIds.where((id) => isValidUuid(id)).toList();
+      final List<dynamic> aliasRows = [];
+      await Future.wait([
+        if (uuidLookups.isNotEmpty)
+          Future(() async {
+            try {
+              final rows = await SupabaseService.client
+                  .from('users')
+                  .select('id, uid')
+                  .inFilter('id', uuidLookups);
+              aliasRows.addAll(rows);
+            } catch (_) {}
+          }),
+        Future(() async {
+          try {
+            final rows = await SupabaseService.client
+                .from('users')
+                .select('id, uid')
+                .inFilter('uid', allUserLookupIds);
+            aliasRows.addAll(rows);
+          } catch (_) {}
+        }),
+      ]);
+
+      for (final raw in aliasRows) {
+        if (raw is! Map) continue;
+        final String idVal = (raw['id'] ?? '').toString().trim();
+        final String uidVal = (raw['uid'] ?? '').toString().trim();
+        if (idVal.isEmpty && uidVal.isEmpty) continue;
+        if (idVal.isNotEmpty) registerUserLookupId(idVal);
+        if (uidVal.isNotEmpty) registerUserLookupId(uidVal);
+
+        final String idUuid =
+            idVal.isNotEmpty ? SupabaseService.toUuid(idVal).toLowerCase() : '';
+        final String uidUuid =
+            uidVal.isNotEmpty ? SupabaseService.toUuid(uidVal).toLowerCase() : '';
+        String canonical = '';
+        if (idUuid.isNotEmpty && rosterCanonicalUuids.contains(idUuid)) {
+          canonical = idUuid;
+        } else if (uidUuid.isNotEmpty && rosterCanonicalUuids.contains(uidUuid)) {
+          canonical = uidUuid;
+        } else {
+          canonical = idUuid.isNotEmpty ? idUuid : uidUuid;
+        }
+        if (canonical.isNotEmpty) {
+          if (idVal.isNotEmpty) {
+            aliasToCanonicalUuid[idVal.toLowerCase()] = canonical;
+            aliasToCanonicalUuid[idUuid] = canonical;
+          }
+          if (uidVal.isNotEmpty) {
+            aliasToCanonicalUuid[uidVal.toLowerCase()] = canonical;
+            aliasToCanonicalUuid[uidUuid] = canonical;
+          }
+        }
+      }
+    } catch (_) {}
+
+    String canonicalizeUserUuid(String rawUserId) {
+      final clean = rawUserId.trim();
+      if (clean.isEmpty) return '';
+      final lower = clean.toLowerCase();
+      final uuidLower = SupabaseService.toUuid(clean).toLowerCase();
+      return aliasToCanonicalUuid[lower] ??
+          aliasToCanonicalUuid[uuidLower] ??
+          uuidLower;
+    }
+
     // 0, 1, 2: Query reward_claims, team_coin_contributions, and coin_transactions in parallel!
     final Map<String, bool> teamHasDeliveredReset = {};
     final Map<String, int> teamResetCutoffMs = {};
     bool dbQuerySucceeded = false;
     final int weekStartMs = weekStart.millisecondsSinceEpoch;
     final int weekEndMs = weekEnd.millisecondsSinceEpoch;
-    final DateTime queryEndBound =
-        forDate != null ? weekEnd : weekEnd.add(const Duration(hours: 2));
+    // Use generous +/-14h timezone buffer and NO upper bound on the active week so
+    // transfers recorded with any local/UTC timezone offset are never dropped on Sunday.
+    final DateTime queryStartBound =
+        weekStart.subtract(const Duration(hours: 14));
+    final DateTime? queryEndBound =
+        forDate != null ? weekEnd.add(const Duration(hours: 14)) : null;
 
     List<dynamic> rawDbClaims = const [];
     List<dynamic> rawContribRows = const [];
@@ -5635,8 +5979,24 @@ class TeamService {
         } catch (_) {}
       }),
       Future(() async {
+        final List<dynamic> mergedTx = [];
+        final Set<String> seenTxKeys = {};
+        void addTxRows(List<dynamic> rows) {
+          for (final row in rows) {
+            if (row is! Map) continue;
+            final String rowId = (row['id'] ?? '').toString().trim();
+            final String dedupKey = rowId.isNotEmpty
+                ? 'id:$rowId'
+                : '${row['user_id']}|${row['type']}|${row['amount']}|${row['reference_id']}|${row['created_at']}';
+            if (seenTxKeys.add(dedupKey)) {
+              mergedTx.add(row);
+            }
+          }
+        }
+
+        // Query A: Filtered by user_id (tries all IDs; retries UUID-only if DB column is UUID -> 22P02)
         try {
-          rawTxRows = await SupabaseService.client
+          var txQuery = SupabaseService.client
               .from('coin_transactions')
               .select()
               .inFilter('user_id', allUserLookupIds)
@@ -5645,12 +6005,68 @@ class TeamService {
                 'team_wallet_tournament_entry',
                 'team_wallet_tournament_refund',
               ])
-              .gte('created_at', weekStart.toIso8601String())
-              .lte('created_at', queryEndBound.toIso8601String());
+              .gte('created_at', queryStartBound.toIso8601String());
+          if (queryEndBound != null) {
+            txQuery = txQuery.lte('created_at', queryEndBound.toIso8601String());
+          }
+          final rows = await txQuery;
+          addTxRows(rows);
           dbQuerySucceeded = true;
         } catch (e) {
-          debugPrint('[TeamService] _getTeamsWeeklyContributionsByMember Supabase query note: $e');
+          debugPrint(
+            '[TeamService] _getTeamsWeeklyContributionsByMember user_id query fallback: $e',
+          );
+          final List<String> uuidOnly =
+              allUserLookupIds.where((id) => isValidUuid(id)).toList();
+          if (uuidOnly.isNotEmpty) {
+            try {
+              var txUuidQuery = SupabaseService.client
+                  .from('coin_transactions')
+                  .select()
+                  .inFilter('user_id', uuidOnly)
+                  .inFilter('type', const [
+                    'team_weekly_contribution',
+                    'team_wallet_tournament_entry',
+                    'team_wallet_tournament_refund',
+                  ])
+                  .gte('created_at', queryStartBound.toIso8601String());
+              if (queryEndBound != null) {
+                txUuidQuery =
+                    txUuidQuery.lte('created_at', queryEndBound.toIso8601String());
+              }
+              final rows = await txUuidQuery;
+              addTxRows(rows);
+              dbQuerySucceeded = true;
+            } catch (_) {}
+          }
         }
+
+        // Query B: Supplemental team-activity query by `type` alone so contributions recorded
+        // under any user_id alias format (or by any team contributor) are NEVER missed.
+        try {
+          var txTypeQuery = SupabaseService.client
+              .from('coin_transactions')
+              .select()
+              .inFilter('type', const [
+                'team_weekly_contribution',
+                'team_wallet_tournament_entry',
+                'team_wallet_tournament_refund',
+              ])
+              .gte('created_at', queryStartBound.toIso8601String());
+          if (queryEndBound != null) {
+            txTypeQuery =
+                txTypeQuery.lte('created_at', queryEndBound.toIso8601String());
+          }
+          final rows = await txTypeQuery.limit(1000);
+          addTxRows(rows);
+          dbQuerySucceeded = true;
+        } catch (eType) {
+          debugPrint(
+            '[TeamService] _getTeamsWeeklyContributionsByMember type query note: $eType',
+          );
+        }
+
+        rawTxRows = mergedTx;
       }),
     ]);
 
@@ -5707,7 +6123,7 @@ class TeamService {
         if (rTeamId.isEmpty || rUserId.isEmpty || rGameRaw.isEmpty) continue;
 
         final rTeamUuid = SupabaseService.toUuid(rTeamId).toLowerCase();
-        final rUserUuid = SupabaseService.toUuid(rUserId).toLowerCase();
+        final rUserUuid = canonicalizeUserUuid(rUserId);
         final rGameKey = normalizeGameKey(rGameRaw);
 
         // If this team completed a delivered reward cycle, only count activity strictly AFTER cutoffMs
@@ -5781,6 +6197,7 @@ class TeamService {
         String? extractedWeekKey;
         int? extractedContribUtcMs;
 
+        String? extractedRawUserId;
         // Parse structured metadata tag:
         // [team_id:<teamUuid>|raw_team_id:<rawTeamId>|user_id:<userUuid>|raw_user_id:<cleanUid>|game_name:<gameKey>|week_key:<weekKey>|contrib_utc_ms:<ms>]
         final teamTagMatch = RegExp(r'team_id:([^\|\]]+)').firstMatch(desc);
@@ -5790,6 +6207,10 @@ class TeamService {
         final userTagMatch = RegExp(r'user_id:([^\|\]]+)').firstMatch(desc);
         if (userTagMatch != null) {
           extractedUserId = userTagMatch.group(1)!.trim();
+        }
+        final rawUserTagMatch = RegExp(r'raw_user_id:([^\|\]]+)').firstMatch(desc);
+        if (rawUserTagMatch != null) {
+          extractedRawUserId = rawUserTagMatch.group(1)!.trim();
         }
         final gameTagMatch = RegExp(r'game_name:([^\|\]]+)').firstMatch(desc);
         if (gameTagMatch != null) {
@@ -5905,10 +6326,23 @@ class TeamService {
           if (txMs > 0 && (txMs < weekStartMs || txMs > weekEndMs)) {
             continue;
           }
+        } else if (extractedWeekKey == null || extractedWeekKey.isEmpty) {
+          final int txMs = extractedContribUtcMs ?? parseUtcMs(r['created_at']);
+          if (txMs > 0 && txMs < weekStartMs) {
+            continue;
+          }
         }
 
         final txTeamUuid = SupabaseService.toUuid(extractedTeamId).toLowerCase();
-        final txUserUuid = SupabaseService.toUuid(extractedUserId).toLowerCase();
+        String txUserUuid = canonicalizeUserUuid(extractedUserId);
+        if (!rosterCanonicalUuids.contains(txUserUuid) &&
+            extractedRawUserId != null &&
+            extractedRawUserId.isNotEmpty) {
+          final String altUuid = canonicalizeUserUuid(extractedRawUserId);
+          if (rosterCanonicalUuids.contains(altUuid)) {
+            txUserUuid = altUuid;
+          }
+        }
         final txGameKey = normalizeGameKey(extractedGameRaw);
 
         // If this team has already completed a delivered reward cycle in this week,
@@ -5916,12 +6350,9 @@ class TeamService {
         final bool hasReset = teamHasDeliveredReset[txTeamUuid] == true;
         final int cutoffMs = teamResetCutoffMs[txTeamUuid] ?? 0;
         if (hasReset) {
-          if (extractedContribUtcMs != null) {
-            if (extractedContribUtcMs <= cutoffMs) {
-              continue;
-            }
-          } else {
-            // Legacy contribution row before contrib_utc_ms tag was added belongs to the already-delivered cycle
+          final int effectiveTxMs =
+              extractedContribUtcMs ?? parseUtcMs(r['created_at']);
+          if (effectiveTxMs <= 0 || effectiveTxMs <= cutoffMs) {
             continue;
           }
         }
@@ -5976,9 +6407,12 @@ class TeamService {
         }
       }
 
+      final Set<String> rosterMatchedCanonicalUuids = <String>{};
       for (final uid in roster) {
         final uidLower = uid.toLowerCase();
-        final userUuid = SupabaseService.toUuid(uid).toLowerCase();
+        final rawUuidLower = SupabaseService.toUuid(uid).toLowerCase();
+        final userUuid = canonicalizeUserUuid(uid);
+        rosterMatchedCanonicalUuids.add(userUuid);
         final tupleKey = '$teamUuid|$teamGameKey|$userUuid';
 
         final int txContrib = txContribByExactTuple[tupleKey] ?? 0;
@@ -6015,7 +6449,34 @@ class TeamService {
 
         memberMap[uid] = resolvedCoins;
         memberMap[uidLower] = resolvedCoins;
+        memberMap[rawUuidLower] = resolvedCoins;
         memberMap[userUuid] = resolvedCoins;
+      }
+
+      // Track any extra net positive contributions credited to this team by a former/unlinked user
+      // so the team's pooled Team Wallet balance never loses credited G-Coins.
+      final String teamGamePrefix = '$teamUuid|$teamGameKey|';
+      final Set<String> extraUserTuples = <String>{
+        ...txContribByExactTuple.keys.where((k) => k.startsWith(teamGamePrefix)),
+        ...tableContribByExactTuple.keys.where((k) => k.startsWith(teamGamePrefix)),
+      };
+      int extraTeamPoolCoins = 0;
+      for (final tupleKey in extraUserTuples) {
+        final String uPart = tupleKey.substring(teamGamePrefix.length);
+        if (rosterMatchedCanonicalUuids.contains(uPart)) continue;
+        final int txC = txContribByExactTuple[tupleKey] ?? 0;
+        final int tbC = tableContribByExactTuple[tupleKey] ?? 0;
+        final int baseC = txC > 0 ? txC : tbC;
+        final int txD = txDeductByExactTuple[tupleKey] ?? 0;
+        final int txR = txRefundByExactTuple[tupleKey] ?? 0;
+        final bool hasSpend = txD > 0 || txR > 0;
+        final int spent = hasSpend
+            ? (txD - txR).clamp(0, 999999999)
+            : (tableDeductByExactTuple[tupleKey] ?? 0).clamp(0, 999999999);
+        extraTeamPoolCoins += (baseC - spent).clamp(0, 999999999);
+      }
+      if (extraTeamPoolCoins > 0) {
+        memberMap['__team_pool_extra__'] = extraTeamPoolCoins;
       }
     }
 
@@ -6029,10 +6490,18 @@ class TeamService {
     TeamModel team, {
     DateTime? forDate,
   }) async {
-    final normalizedGameDisplay = displayGameLabel(team.game);
-    final leaderboard = await getGameWeeklyLeaderboard(normalizedGameDisplay, forDate: forDate);
-    final teamIdLower = team.id.trim().toLowerCase();
-    final teamUuidLower = SupabaseService.toUuid(team.id).toLowerCase();
+    final TeamModel authoritativeTeam = forDate == null
+        ? (await _resolveAuthoritativeTeamForEntry(team.id, fallbackGame: team.game) ??
+            team)
+        : team;
+    final normalizedGameDisplay = displayGameLabel(authoritativeTeam.game);
+    final leaderboard = await getGameWeeklyLeaderboard(
+      normalizedGameDisplay,
+      forDate: forDate,
+      priorityTeam: authoritativeTeam,
+    );
+    final teamIdLower = authoritativeTeam.id.trim().toLowerCase();
+    final teamUuidLower = SupabaseService.toUuid(authoritativeTeam.id).toLowerCase();
 
     Map<String, dynamic>? matchedEntry;
     for (final entry in leaderboard) {
@@ -6115,9 +6584,11 @@ class TeamService {
           );
         }
       } catch (_) {}
+    }
 
-      // Weekly reward claims are strictly unlocked ONLY for a qualifying Weekly Reward Tournament win
-      // with uploaded Win Proof (never from weekly G-Coins rank alone or Regular/Daily tournaments).
+    // Weekly reward claims are strictly unlocked ONLY for a qualifying Weekly Reward Tournament win
+    // with uploaded Win Proof across ANY game (never from weekly G-Coins rank alone or Regular/Daily tournaments).
+    if (forDate == null) {
       try {
         final String currentUid = (await SupabaseService.getCurrentUserId() ?? '').trim();
         await SupabaseService.warmTournamentsCache();
@@ -6278,6 +6749,7 @@ class TeamService {
     String game, {
     DateTime? forDate,
     bool sortByWeeklyCoinsFirst = false,
+    TeamModel? priorityTeam,
   }) async {
     try {
       final String? filterArg = (game.isEmpty || game == 'All') ? null : game;
@@ -6289,12 +6761,32 @@ class TeamService {
         // Trigger background refresh of _allTeamsCache without blocking leaderboard rendering
         unawaited(_fetchAllTeamsEnriched(gameFilter: filterArg));
       }
-      if (rawTeams.isEmpty) return [];
+      if (rawTeams.isEmpty && priorityTeam == null) return [];
 
       // Normalize every team's display game label ('PUBG Mobile' instead of 'BGMI', 'Free Fire')
       final allTeams = rawTeams
           .map((t) => t.copyWith(game: displayGameLabel(t.game)))
           .toList();
+
+      // Inject/override with fresh authoritative priorityTeam so newly joined squad members
+      // (e.g., 4th player) are NEVER missing from Team Wallet & Leaderboard calculations.
+      if (priorityTeam != null) {
+        final normalizedPriority =
+            priorityTeam.copyWith(game: displayGameLabel(priorityTeam.game));
+        final pIdLower = normalizedPriority.id.trim().toLowerCase();
+        final pUuidLower =
+            SupabaseService.toUuid(normalizedPriority.id.trim()).toLowerCase();
+        final int idx = allTeams.indexWhere((t) {
+          final tidLower = t.id.trim().toLowerCase();
+          return tidLower == pIdLower ||
+              SupabaseService.toUuid(t.id.trim()).toLowerCase() == pUuidLower;
+        });
+        if (idx >= 0) {
+          allTeams[idx] = normalizedPriority;
+        } else {
+          allTeams.add(normalizedPriority);
+        }
+      }
 
       final allMemberIds = <String>{};
       for (final t in allTeams) {
@@ -6373,6 +6865,8 @@ class TeamService {
             'weeklyCoins': earned,
           });
         }
+        teamWeeklyTotal +=
+            (teamMemberContribs['__team_pool_extra__'] ?? 0).clamp(0, 999999999);
 
         final mCount = roster.isNotEmpty ? roster.length : 1;
         final displayGame = displayGameLabel(t.game);

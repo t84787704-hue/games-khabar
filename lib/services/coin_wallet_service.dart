@@ -483,7 +483,7 @@ class CoinWalletService extends ChangeNotifier {
                   'description': combinedDesc,
                   'balance_after': newCoins,
                   if (roomId != null && roomId.isNotEmpty) 'reference_id': roomId,
-                  'created_at': now.toIso8601String(),
+                  'created_at': now.toUtc().toIso8601String(),
                 });
           } catch (e2) {
             debugPrint('updateCoins: fallback coin_transactions insert error: $e2, trying minimal schema');
@@ -495,7 +495,7 @@ class CoinWalletService extends ChangeNotifier {
                     'amount': amount,
                     'type': type,
                     'description': combinedDesc,
-                    'created_at': now.toIso8601String(),
+                    'created_at': now.toUtc().toIso8601String(),
                   });
             } catch (e3) {
               debugPrint('updateCoins: minimal coin_transactions insert error: $e3');
@@ -518,6 +518,23 @@ class CoinWalletService extends ChangeNotifier {
     } catch (e) {
       debugPrint('CoinWalletService updateCoins error: $e');
     }
+  }
+
+  /// Synchronously updates the active user's in-memory wallet notifiers and local cache
+  /// after a verified backend balance change (e.g. Personal Wallet -> Team Wallet transfer).
+  static void applyLocalWalletSnapshot(CoinWallet updatedWallet) {
+    final cleanUid = updatedWallet.userId.trim();
+    _instance._currentWallet = updatedWallet;
+    WalletRepository.instance.publishLiveBalance(
+      updatedWallet.coins,
+      userId: cleanUid,
+      wallet: updatedWallet,
+    );
+    _instance.notifyListeners();
+    _instance._saveToLocal(updatedWallet);
+    try {
+      CoinRewardService().coinsNotifier.value = updatedWallet.coins;
+    } catch (_) {}
   }
 
   static Future<int> recalculateCoins(String userId) async {

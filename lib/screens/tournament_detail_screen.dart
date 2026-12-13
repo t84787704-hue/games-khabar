@@ -767,6 +767,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                     teamTag: _winnerTeamTag ?? '',
                     gameName: tournGame,
                     memberIds: _winnerMemberIds,
+                    tournamentRow: _tournament,
                   )
                   .catchError((_) {}),
             );
@@ -860,7 +861,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
     final isWeeklyReward = TeamService.isWeeklyRewardTournament(_tournament);
     final entryFeeCoins = TeamService.parseTournamentEntryFeeTotal(_tournament);
-    final effectiveSoloMatch = isSoloMatch && !isWeeklyReward;
+    final bool isSoloOnlyFormat = format.toLowerCase().contains('solo');
+    final effectiveSoloMatch = isWeeklyReward ? isSoloOnlyFormat : isSoloMatch;
 
     if (_isWithinEntryLock(matchTime) || rawStatus == 'cancelled') {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -892,6 +894,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
     setState(() => _isRegistering = true);
     List<String> deductedMemberIds = const [];
+    Map<String, int> deductedAmounts = const {};
 
     try {
       if (!effectiveSoloMatch) {
@@ -941,7 +944,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         final deductRes =
             await TeamService().validateAndDeductTournamentEntryFees(
           tournament: _tournament!,
-          teamId: _myTeamId!,
+          teamId: _myTeamId ?? '',
           actingUserId: uid,
         );
         if (deductRes['ok'] != true) {
@@ -949,7 +952,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             setState(() => _isRegistering = false);
             final String errMsg = (deductRes['message'] ??
                     deductRes['error'] ??
-                    'Insufficient Team Wallet G-Coins! Each of the 4 squad members needs 2,000 G-Coins in their Team Wallet (8,000 G-Coins per squad).')
+                    'Insufficient Team Wallet G-Coins! Your squad\'s Team Wallet needs at least 8,000 G-Coins in total to join.')
                 .toString();
             await showDialog(
               context: context,
@@ -1006,6 +1009,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               deductRes['deductedUserIds'] ??
               const <String>[],
         );
+        if (deductRes['deductedAmounts'] is Map) {
+          deductedAmounts = (deductRes['deductedAmounts'] as Map).map(
+            (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
+          );
+        }
       }
 
       final nextSlot = currentTeams + 1;
@@ -1086,7 +1094,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         SnackBar(
           content: Text(
             isWeeklyReward
-                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet (2,000/player). 🎉'
+                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet. 🎉'
                 : (effectiveSoloMatch
                     ? 'Registered Successfully! (Free Entry) 🎉'
                     : 'Squad Registered Successfully! (Free Entry) 🎉'),
@@ -1098,10 +1106,12 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       await _loadTournamentData();
     } catch (e) {
       debugPrint('[TournamentDetail] Registration error: $e');
-      if (deductedMemberIds.isNotEmpty && _tournament != null) {
+      if ((deductedAmounts.isNotEmpty || deductedMemberIds.isNotEmpty) &&
+          _tournament != null) {
         await TeamService().refundTournamentEntryFees(
           tournament: _tournament!,
           memberIds: deductedMemberIds,
+          deductedAmounts: deductedAmounts,
           teamId: _myTeamId,
           reason: 'Auto-refund: registration failed',
         );
@@ -1111,8 +1121,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            deductedMemberIds.isNotEmpty
-                ? 'Registration failed and 2,000 G-Coins/player was auto-refunded to Team Wallet: $e'
+            (deductedAmounts.isNotEmpty || deductedMemberIds.isNotEmpty)
+                ? 'Registration failed and 8,000 G-Coins were auto-refunded to Team Wallet: $e'
                 : 'Registration Error: $e',
           ),
           backgroundColor: const Color(0xFFFF4655),
@@ -3147,7 +3157,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                       : isEntryWindowClosed
                                                           ? 'Entry Locked (2–3m Before Start)'
                                                           : (isWeeklyReward
-                                                              ? 'Join Weekly Reward (8,000 G-Coins • 2,000/player)'
+                                                              ? 'Join Weekly Reward (8,000 G-Coins • Team Wallet)'
                                                               : (isSoloMatch
                                                                   ? 'Register / Join Match (Free Entry)'
                                                                   : 'Register / Join Squad (Free Entry)')),
@@ -3557,6 +3567,122 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                 ),
                                               ],
                                             ),
+                                          ),
+                                        ],
+                                        if (isWeeklyReward &&
+                                            currentUid.isNotEmpty) ...[
+                                          const SizedBox(height: 10),
+                                          Builder(
+                                            builder: (ctx) {
+                                              final bool isAlreadyClaimed =
+                                                  SupabaseService
+                                                      .isTournamentClaimLockedForUser(
+                                                userId: currentUid,
+                                                tournamentId:
+                                                    effectiveTournamentId,
+                                              );
+                                              if (isAlreadyClaimed) {
+                                                return const SizedBox.shrink();
+                                              }
+                                              return SizedBox(
+                                                width: double.infinity,
+                                                child: ElevatedButton.icon(
+                                                  style:
+                                                      ElevatedButton.styleFrom(
+                                                    backgroundColor:
+                                                        const Color(0xFF00FF88),
+                                                    foregroundColor:
+                                                        Colors.black,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      vertical: 11,
+                                                    ),
+                                                    shape:
+                                                        RoundedRectangleBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              10),
+                                                    ),
+                                                    elevation: 2,
+                                                  ),
+                                                  icon: const Icon(
+                                                    Icons.redeem_rounded,
+                                                    size: 18,
+                                                  ),
+                                                  label: Text(
+                                                    'Redeem / Claim Reward ($ucDiamondsMemberShareLabel)',
+                                                    style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.w900,
+                                                      fontSize: 12.2,
+                                                    ),
+                                                  ),
+                                                  onPressed: () async {
+                                                    final String tournGame =
+                                                        (_tournament?[
+                                                                    'game_name'] ??
+                                                                _tournament?[
+                                                                    'game'] ??
+                                                                'Free Fire')
+                                                            .toString()
+                                                            .trim();
+                                                    final TeamModel? winTeam =
+                                                        (_winnerTeamId !=
+                                                                    null &&
+                                                                _winnerTeamId!
+                                                                    .isNotEmpty)
+                                                            ? TeamService()
+                                                                .getCachedTeam(
+                                                                    _winnerTeamId!)
+                                                            : (_myTeamId !=
+                                                                        null &&
+                                                                    _myTeamId!
+                                                                        .isNotEmpty
+                                                                ? TeamService()
+                                                                    .getCachedTeam(
+                                                                        _myTeamId!)
+                                                                : null);
+                                                    if (winTeam != null) {
+                                                      await CoinWalletScreen
+                                                          .openWinnerTeamMemberClaimDialog(
+                                                        context: context,
+                                                        activeTeam: winTeam,
+                                                        userId: currentUid,
+                                                        isTournamentReward:
+                                                            true,
+                                                        tournamentWeekKey:
+                                                            'tourn_$effectiveTournamentId',
+                                                        requestedGame:
+                                                            tournGame,
+                                                        onClaimSubmitted: () {
+                                                          if (mounted) {
+                                                            setState(() {});
+                                                          }
+                                                        },
+                                                      );
+                                                    } else {
+                                                      await Navigator.push(
+                                                        context,
+                                                        MaterialPageRoute(
+                                                          builder: (_) =>
+                                                              CoinWalletScreen(
+                                                            initialPage: 1,
+                                                            userId: currentUid,
+                                                            initialGameTab:
+                                                                tournGame,
+                                                            initialTournamentGameTab:
+                                                                tournGame,
+                                                          ),
+                                                        ),
+                                                      );
+                                                      if (mounted) {
+                                                        setState(() {});
+                                                      }
+                                                    }
+                                                  },
+                                                ),
+                                              );
+                                            },
                                           ),
                                         ],
                                         const SizedBox(height: 12),

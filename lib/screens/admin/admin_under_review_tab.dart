@@ -2062,6 +2062,19 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     );
                   }
 
+                  final List<Map<String, dynamic>> weeklyRewardProofs =
+                      pendingTournaments
+                          .where(TeamService.isWeeklyRewardTournament)
+                          .toList();
+                  final List<Map<String, dynamic>> regularFreeProofs =
+                      pendingTournaments
+                          .where((t) => !TeamService.isWeeklyRewardTournament(t))
+                          .toList();
+                  final bool isDark = ThemeService.isDarkMode;
+                  final Color goldAccent = isDark
+                      ? const Color(0xFFFFB800)
+                      : const Color(0xFFD97706);
+
                   return ListView(
                     padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
                     children: [
@@ -2090,8 +2103,177 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                         ],
                       ),
                       _buildTournamentWinProofBatchBar(pendingTournaments),
+                      const SizedBox(height: 10),
+                      // ========================================================
+                      // HIGHLIGHTED WEEKLY TOURNAMENT REWARD SECTION (PAYOUTS)
+                      // ========================================================
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: isDark
+                                ? [
+                                    const Color(0xFFFFB800).withOpacity(0.16),
+                                    const Color(0xFFFF6B00).withOpacity(0.08),
+                                  ]
+                                : [
+                                    const Color(0xFFFFFBEB),
+                                    const Color(0xFFFEF3C7),
+                                  ],
+                          ),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: goldAccent.withOpacity(0.8),
+                            width: 1.6,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: goldAccent.withOpacity(0.22),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: goldAccent.withOpacity(0.6),
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    Icons.workspace_premium_rounded,
+                                    color: goldAccent,
+                                    size: 20,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Weekly Tournament Reward (${weeklyRewardProofs.length})',
+                                        style: TextStyle(
+                                          color: goldAccent,
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Payable reward tournament proofs • Verify before approving reward payout',
+                                        style: TextStyle(
+                                          color: ThemeService.textSecondary,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: goldAccent,
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: const Text(
+                                    'PAYOUT',
+                                    style: TextStyle(
+                                      color: Colors.black,
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            if (weeklyRewardProofs.isEmpty)
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: ThemeService.card.withOpacity(0.85),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: goldAccent.withOpacity(0.32),
+                                  ),
+                                ),
+                                child: Text(
+                                  'No Weekly Tournament Reward proofs waiting for review right now.',
+                                  style: TextStyle(
+                                    color: ThemeService.textSecondary,
+                                    fontSize: 11.8,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              )
+                            else
+                              ...weeklyRewardProofs.map(
+                                (t) => _buildTournamentProofReviewCard(
+                                  t,
+                                  isWeeklyRewardHighlighted: true,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      // ========================================================
+                      // REGULAR / FREE DAILY TOURNAMENT PROOFS (POINTS ONLY)
+                      // ========================================================
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.sports_esports_rounded,
+                            color: ThemeService.textSecondary,
+                            size: 17,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              'Regular / Free Tournament Proofs (${regularFreeProofs.length})',
+                              style: TextStyle(
+                                color: ThemeService.textPrimary,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 13.2,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF38BDF8).withOpacity(0.14),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Text(
+                              'FREE • NO PAYOUT',
+                              style: TextStyle(
+                                color: Color(0xFF38BDF8),
+                                fontSize: 9.8,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                       const SizedBox(height: 8),
-                      if (pendingTournaments.isEmpty)
+                      if (regularFreeProofs.isEmpty)
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(
@@ -2113,7 +2295,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  'No pending tournament win proofs awaiting review.',
+                                  'No pending regular / free tournament win proofs awaiting review.',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 12.5,
@@ -2125,7 +2307,12 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                           ),
                         )
                       else
-                        ...pendingTournaments.map(_buildTournamentProofReviewCard),
+                        ...regularFreeProofs.map(
+                          (t) => _buildTournamentProofReviewCard(
+                            t,
+                            isWeeklyRewardHighlighted: false,
+                          ),
+                        ),
                     ],
                   );
                 },
@@ -2954,11 +3141,20 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     );
   }
 
-  Widget _buildTournamentProofReviewCard(Map<String, dynamic> t) {
+  Widget _buildTournamentProofReviewCard(
+    Map<String, dynamic> t, {
+    bool? isWeeklyRewardHighlighted,
+  }) {
+    final bool isWeeklyReward =
+        isWeeklyRewardHighlighted ?? TeamService.isWeeklyRewardTournament(t);
+    final bool isDark = ThemeService.isDarkMode;
+    final Color cardAccent = isWeeklyReward
+        ? (isDark ? const Color(0xFFFFB800) : const Color(0xFFD97706))
+        : const Color(0xFFFF8A00);
     final String id = (t['id'] ?? '').toString().trim();
     final String title = (t['title'] ?? 'Tournament Match').toString();
     final String gameName =
-        _formatGameName((t['game_mode'] ?? t['game_name'] ?? '').toString());
+        _formatGameName((t['game_name'] ?? t['game'] ?? t['game_mode'] ?? '').toString());
     final String teamId =
         (t['proof_team_id'] ?? t['submitted_team_id'] ?? t['winner_team_id'] ?? '')
             .toString()
@@ -3001,18 +3197,62 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: ThemeService.card,
+        color: isWeeklyReward
+            ? (isDark ? const Color(0xFF1E1A10) : const Color(0xFFFFFDF5))
+            : ThemeService.card,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isProofSelected
               ? const Color(0xFFFF4655)
-              : const Color(0xFFFF8A00).withOpacity(0.5),
-          width: isProofSelected ? 1.8 : 1.2,
+              : cardAccent.withOpacity(isWeeklyReward ? 0.85 : 0.45),
+          width: isProofSelected ? 1.8 : (isWeeklyReward ? 1.6 : 1.15),
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: isWeeklyReward
+                  ? cardAccent.withOpacity(0.18)
+                  : const Color(0xFF38BDF8).withOpacity(0.10),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: isWeeklyReward
+                    ? cardAccent.withOpacity(0.65)
+                    : const Color(0xFF38BDF8).withOpacity(0.35),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  isWeeklyReward
+                      ? Icons.workspace_premium_rounded
+                      : Icons.sports_esports_rounded,
+                  size: 15,
+                  color: isWeeklyReward ? cardAccent : const Color(0xFF38BDF8),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    isWeeklyReward
+                        ? 'WEEKLY TOURNAMENT REWARD • ${TeamService.getTournamentRewardDisplayLabel(t, compact: true, includePoints: false)}'
+                        : 'REGULAR / FREE TOURNAMENT • POINTS ONLY (NO REWARD PAYOUT)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: isWeeklyReward ? cardAccent : const Color(0xFF38BDF8),
+                      fontWeight: FontWeight.w900,
+                      fontSize: 10.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

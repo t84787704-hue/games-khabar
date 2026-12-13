@@ -735,7 +735,8 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
     final isWeeklyReward = TeamService.isWeeklyRewardTournament(tournament);
     final entryFeeCoins = TeamService.parseTournamentEntryFeeTotal(tournament);
-    final effectiveSoloMatch = isSoloMatch && !isWeeklyReward;
+    final bool isSoloOnlyFormat = format.toLowerCase().contains('solo');
+    final effectiveSoloMatch = isWeeklyReward ? isSoloOnlyFormat : isSoloMatch;
 
     if (isEntryLocked || rawStatus == 'cancelled') {
       if (!mounted) return;
@@ -812,11 +813,12 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     }
 
     List<String> deductedMemberIds = const [];
+    Map<String, int> deductedAmounts = const {};
     if (isWeeklyReward && entryFeeCoins > 0) {
       final deductRes =
           await TeamService().validateAndDeductTournamentEntryFees(
         tournament: tournament,
-        teamId: selectedTeamId!,
+        teamId: selectedTeamId ?? '',
         actingUserId: user.id,
       );
       if (deductRes['ok'] != true) {
@@ -824,7 +826,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           setState(() => _registeringTournamentId = null);
           final String errMsg = (deductRes['message'] ??
                   deductRes['error'] ??
-                  'Insufficient Team Wallet G-Coins! Each of the 4 squad members needs 2,000 G-Coins in their Team Wallet (8,000 G-Coins per team).')
+                  'Insufficient Team Wallet G-Coins! Your squad\'s Team Wallet needs at least 8,000 G-Coins in total to join.')
               .toString();
           await showDialog(
             context: context,
@@ -880,9 +882,15 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
             deductRes['deductedUserIds'] ??
             const <String>[],
       );
+      if (deductRes['deductedAmounts'] is Map) {
+        deductedAmounts = (deductRes['deductedAmounts'] as Map).map(
+          (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
+        );
+      }
     }
 
     try {
+      final String regTeamId = (selectedTeamId ?? _myTeamId ?? '').trim();
       if (effectiveSoloMatch) {
         await _supabase.from('tournament_registrations').insert({
           'tournament_id': tournamentId,
@@ -892,14 +900,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         try {
           await _supabase.from('tournament_registrations').insert({
             'tournament_id': tournamentId,
-            'team_id': _myTeamId,
+            'team_id': regTeamId,
             'leader_id': user.id,
           });
         } catch (e) {
           if (e.toString().contains('leader_id')) {
             await _supabase.from('tournament_registrations').insert({
               'tournament_id': tournamentId,
-              'team_id': _myTeamId,
+              'team_id': regTeamId,
               'user_id': user.id,
             });
           } else {
@@ -960,7 +968,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         SnackBar(
           content: Text(
             isWeeklyReward
-                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet (2,000/player). 🎉'
+                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet. 🎉'
                 : (effectiveSoloMatch
                     ? 'Registered Successfully! (Free Entry) 🎉'
                     : 'Squad Registered Successfully! (Free Entry) 🎉'),
@@ -972,10 +980,11 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       _fetchTournaments(forceRefresh: true);
     } catch (e) {
       debugPrint('CRITICAL REGISTRATION ERROR: $e');
-      if (deductedMemberIds.isNotEmpty) {
+      if (deductedAmounts.isNotEmpty || deductedMemberIds.isNotEmpty) {
         await TeamService().refundTournamentEntryFees(
           tournament: tournament,
           memberIds: deductedMemberIds,
+          deductedAmounts: deductedAmounts,
           teamId: selectedTeamId ?? _myTeamId,
           reason: 'Auto-refund: registration failed',
         );
@@ -984,8 +993,8 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            deductedMemberIds.isNotEmpty
-                ? 'Registration failed and 2,000 G-Coins/player was automatically refunded to Team Wallet: $e'
+            (deductedAmounts.isNotEmpty || deductedMemberIds.isNotEmpty)
+                ? 'Registration failed and 8,000 G-Coins were automatically refunded to Team Wallet: $e'
                 : 'Registration Error: $e',
           ),
           backgroundColor: const Color(0xFFFF4655),
@@ -1368,7 +1377,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                         Expanded(
                                           child: Text(
                                             isWeeklyReward
-                                                ? '$kLastTeamStandingRule 4-player squad required (2,000 G-Coins/player = 8,000 G-Coins/team). Min 2 squads • Max $maxTeams slots.'
+                                                ? '$kLastTeamStandingRule 4-player squad required (8,000 G-Coins total from Team Wallet). Min 2 squads • Max $maxTeams slots.'
                                                 : 'Regular / Daily Match (Free Entry): Last team standing wins +25 Leaderboard Points${TeamService.parseRegularTournamentGCoinsReward(item) > 0 ? " + ${TeamService.parseRegularTournamentGCoinsReward(item)} G-Coins" : ""} (No PKR/UC/Diamonds reward). Min 2 squads • Max $maxTeams slots.',
                                             style: TextStyle(
                                               color: ThemeService.textPrimary,
@@ -1574,7 +1583,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                               : isEntryWindowClosed
                                                                   ? 'Entry Locked (2–3m Before Start • Match Proceeding)'
                                                                   : (isWeeklyReward
-                                                                      ? 'Join Weekly Reward (8,000 G-Coins • 2,000/player)'
+                                                                      ? 'Join Weekly Reward (8,000 G-Coins • Team Wallet)'
                                                                       : 'Register / Join Squad (Free Entry)'),
                                               style: TextStyle(
                                                 fontWeight: FontWeight.w900,

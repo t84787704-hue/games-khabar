@@ -2401,7 +2401,11 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         const SizedBox(height: 16),
 
                         // Weekly Team Coins & Per-Game Rank Summary Card (4-Member Breakdown)
-                        _buildWeeklyTeamCoinsSection(team),
+                        ValueListenableBuilder<int>(
+                          valueListenable: TeamService.teamWalletRefreshTick,
+                          builder: (context, _, __) =>
+                              _buildWeeklyTeamCoinsSection(team),
+                        ),
                         const SizedBox(height: 16),
 
                         if (team.description.isNotEmpty) ...[

@@ -3219,12 +3219,17 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDState) {
-          final List<String> availableGames =
-              isWeeklyRewardMode ? TeamService.supportedGames : allGames;
+          final List<String> availableGames = allGames;
           if (!availableGames.contains(selectedGame)) {
             selectedGame = availableGames.first;
           }
-          if (isWeeklyRewardMode) {
+          const List<String> allowedFormats = [
+            'Solo',
+            'Duo',
+            'Squad 4v4',
+            'Single Match',
+          ];
+          if (!allowedFormats.contains(mode)) {
             mode = 'Squad 4v4';
           }
 
@@ -3261,10 +3266,6 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                           selectedColor: const Color(0xFFFFB800).withOpacity(0.25),
                           onSelected: (_) => setDState(() {
                             isWeeklyRewardMode = true;
-                            if (!TeamService.supportedGames.contains(selectedGame)) {
-                              selectedGame = TeamService.supportedGames.first;
-                            }
-                            mode = 'Squad 4v4';
                           }),
                         ),
                       ),
@@ -3287,9 +3288,9 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                     value: selectedGame,
                     dropdownColor: const Color(0xFF161A22),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: InputDecoration(
-                      labelText: isWeeklyRewardMode ? 'Select Game (FF / PUBG)' : 'Select Game',
-                      labelStyle: const TextStyle(color: Colors.white60),
+                    decoration: const InputDecoration(
+                      labelText: 'Select Game',
+                      labelStyle: TextStyle(color: Colors.white60),
                     ),
                     items: availableGames
                         .map((g) => DropdownMenuItem(value: g, child: Text(g)))
@@ -3305,23 +3306,18 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                     dropdownColor: const Color(0xFF161A22),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
                     decoration: const InputDecoration(
-                      labelText: 'Match Mode',
+                      labelText: 'Format',
                       labelStyle: TextStyle(color: Colors.white60),
                     ),
-                    items: isWeeklyRewardMode
-                        ? const [
-                            DropdownMenuItem(value: 'Squad 4v4', child: Text('Squad 4v4 (4 Players)')),
-                          ]
-                        : const [
-                            DropdownMenuItem(value: 'Squad 4v4', child: Text('Squad 4v4')),
-                            DropdownMenuItem(value: 'Duo 2v2', child: Text('Duo 2v2')),
-                            DropdownMenuItem(value: 'Solo 1v1', child: Text('Solo 1v1')),
-                          ],
-                    onChanged: isWeeklyRewardMode
-                        ? null
-                        : (val) {
-                            if (val != null) setDState(() => mode = val);
-                          },
+                    items: const [
+                      DropdownMenuItem(value: 'Solo', child: Text('Solo (1 Player/Slot)')),
+                      DropdownMenuItem(value: 'Duo', child: Text('Duo (2 Players/Slot)')),
+                      DropdownMenuItem(value: 'Squad 4v4', child: Text('Squad 4v4 (4 Players/Slot)')),
+                      DropdownMenuItem(value: 'Single Match', child: Text('Single Match (1 Team/Slot)')),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setDState(() => mode = val);
+                    },
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -3436,7 +3432,8 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                       payload: {
                         'title': title,
                         'game_name': selectedGame,
-                        'game_mode': isWeeklyRewardMode ? 'Squad 4v4' : mode,
+                        'game_mode': mode,
+                        'match_format': mode,
                         'tournament_type': isWeeklyRewardMode
                             ? TeamService.tournamentModeWeeklyReward
                             : TeamService.tournamentModeRegular,
