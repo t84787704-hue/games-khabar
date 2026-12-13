@@ -187,7 +187,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   Future<void> _warmTournamentRewardCache() async {
     try {
       await SupabaseService.ensurePersistentClaimStateLoaded();
-      final uid = _authService.currentUserId?.trim() ?? '';
+      final uid = _authService.currentUid?.trim() ?? '';
       if (uid.isNotEmpty) {
         unawaited(
           SupabaseService.fetchTournamentClaimLocks(userId: uid)
