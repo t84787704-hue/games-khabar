@@ -895,6 +895,19 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
     try {
       if (!effectiveSoloMatch) {
+        try {
+          if (_tournament != null) {
+            final matchedTeam = await TeamService().resolveUserTeamForTournament(
+              userId: uid,
+              tournament: _tournament!,
+              preferredTeamId: _myTeamId,
+            );
+            if (matchedTeam != null && matchedTeam.id.trim().isNotEmpty) {
+              _myTeamId = matchedTeam.id.trim();
+              _myTeamName = matchedTeam.name;
+            }
+          }
+        } catch (_) {}
         if (_myTeamId == null || _myTeamId!.isEmpty) {
           await _resolveMyTeam();
         }
@@ -935,7 +948,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           if (mounted) {
             setState(() => _isRegistering = false);
             final String errMsg = (deductRes['message'] ??
-                    'Insufficient G-Coins! Each of the 4 squad members needs 2,000 G-Coins (8,000 G-Coins per squad).')
+                    deductRes['error'] ??
+                    'Insufficient Team Wallet G-Coins! Each of the 4 squad members needs 2,000 G-Coins in their Team Wallet (8,000 G-Coins per squad).')
                 .toString();
             await showDialog(
               context: context,
@@ -962,12 +976,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                     ),
                   ],
                 ),
-                content: Text(
-                  errMsg,
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontSize: 13,
-                    height: 1.4,
+                content: SingleChildScrollView(
+                  child: Text(
+                    errMsg,
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
                   ),
                 ),
                 actions: [
@@ -985,8 +1001,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           }
           return;
         }
-        deductedMemberIds =
-            List<String>.from(deductRes['deductedMemberIds'] ?? const []);
+        deductedMemberIds = List<String>.from(
+          deductRes['deductedMemberIds'] ??
+              deductRes['deductedUserIds'] ??
+              const <String>[],
+        );
       }
 
       final nextSlot = currentTeams + 1;
@@ -1067,7 +1086,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         SnackBar(
           content: Text(
             isWeeklyReward
-                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted (2,000/player). 🎉'
+                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet (2,000/player). 🎉'
                 : (effectiveSoloMatch
                     ? 'Registered Successfully! (Free Entry) 🎉'
                     : 'Squad Registered Successfully! (Free Entry) 🎉'),
@@ -1093,7 +1112,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         SnackBar(
           content: Text(
             deductedMemberIds.isNotEmpty
-                ? 'Registration failed and 2,000 G-Coins/player was auto-refunded: $e'
+                ? 'Registration failed and 2,000 G-Coins/player was auto-refunded to Team Wallet: $e'
                 : 'Registration Error: $e',
           ),
           backgroundColor: const Color(0xFFFF4655),

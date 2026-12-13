@@ -769,31 +769,24 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
     setState(() => _registeringTournamentId = tournamentId);
 
+    String? selectedTeamId = _myTeamId;
     if (!effectiveSoloMatch) {
-      if (_myTeamId == null) {
-        try {
-          final leaderTeamRes = await _supabase
-              .from('teams')
-              .select('id')
-              .eq('leader_id', user.id)
-              .maybeSingle();
-          _myTeamId = leaderTeamRes?['id']?.toString();
-
-          if (_myTeamId == null) {
-            final memberRes = await _supabase
-                .from('team_members')
-                .select('team_id')
-                .eq('user_id', user.id)
-                .maybeSingle();
-            _myTeamId = memberRes?['team_id']?.toString();
-          }
-          _cachedMyTeamId = _myTeamId;
-        } catch (e) {
-          debugPrint('Team fetch error: $e');
+      try {
+        final matchedTeam = await TeamService().resolveUserTeamForTournament(
+          userId: user.id,
+          tournament: tournament,
+          preferredTeamId: _myTeamId,
+        );
+        if (matchedTeam != null && matchedTeam.id.trim().isNotEmpty) {
+          selectedTeamId = matchedTeam.id.trim();
+          _myTeamId = selectedTeamId;
+          _cachedMyTeamId = selectedTeamId;
         }
+      } catch (e) {
+        debugPrint('Team resolve error: $e');
       }
 
-      if (_myTeamId == null) {
+      if (selectedTeamId == null || selectedTeamId.isEmpty) {
         setState(() => _registeringTournamentId = null);
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -823,14 +816,15 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       final deductRes =
           await TeamService().validateAndDeductTournamentEntryFees(
         tournament: tournament,
-        teamId: _myTeamId!,
+        teamId: selectedTeamId!,
         actingUserId: user.id,
       );
       if (deductRes['ok'] != true) {
         if (mounted) {
           setState(() => _registeringTournamentId = null);
           final String errMsg = (deductRes['message'] ??
-                  'Insufficient G-Coins! Each of the 4 squad members needs 2,000 G-Coins (8,000 G-Coins per team).')
+                  deductRes['error'] ??
+                  'Insufficient Team Wallet G-Coins! Each of the 4 squad members needs 2,000 G-Coins in their Team Wallet (8,000 G-Coins per team).')
               .toString();
           await showDialog(
             context: context,
@@ -856,12 +850,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                   ),
                 ],
               ),
-              content: Text(
-                errMsg,
-                style: TextStyle(
-                  color: ThemeService.textPrimary,
-                  fontSize: 13,
-                  height: 1.4,
+              content: SingleChildScrollView(
+                child: Text(
+                  errMsg,
+                  style: TextStyle(
+                    color: ThemeService.textPrimary,
+                    fontSize: 13,
+                    height: 1.4,
+                  ),
                 ),
               ),
               actions: [
@@ -879,8 +875,11 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         }
         return;
       }
-      deductedMemberIds =
-          List<String>.from(deductRes['deductedMemberIds'] ?? const []);
+      deductedMemberIds = List<String>.from(
+        deductRes['deductedMemberIds'] ??
+            deductRes['deductedUserIds'] ??
+            const <String>[],
+      );
     }
 
     try {
@@ -961,7 +960,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         SnackBar(
           content: Text(
             isWeeklyReward
-                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted (2,000/player). 🎉'
+                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet (2,000/player). 🎉'
                 : (effectiveSoloMatch
                     ? 'Registered Successfully! (Free Entry) 🎉'
                     : 'Squad Registered Successfully! (Free Entry) 🎉'),
@@ -977,7 +976,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         await TeamService().refundTournamentEntryFees(
           tournament: tournament,
           memberIds: deductedMemberIds,
-          teamId: _myTeamId,
+          teamId: selectedTeamId ?? _myTeamId,
           reason: 'Auto-refund: registration failed',
         );
       }
@@ -986,7 +985,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         SnackBar(
           content: Text(
             deductedMemberIds.isNotEmpty
-                ? 'Registration failed and 2,000 G-Coins/player was automatically refunded: $e'
+                ? 'Registration failed and 2,000 G-Coins/player was automatically refunded to Team Wallet: $e'
                 : 'Registration Error: $e',
           ),
           backgroundColor: const Color(0xFFFF4655),

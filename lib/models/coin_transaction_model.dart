@@ -92,6 +92,12 @@ class CoinTransaction {
         case 'entry_fee':
           title = 'Room Entry Fee 🎮';
           break;
+        case 'team_wallet_tournament_entry':
+          title = 'Weekly Tournament Entry (Team Wallet) 🏆';
+          break;
+        case 'team_wallet_tournament_refund':
+          title = 'Tournament Entry Refund (Team Wallet) ↩️';
+          break;
         case 'refund':
           title = 'Coins Refunded ↩️';
           break;
