@@ -1012,6 +1012,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
               (c['week_key'] ?? '').toString().trim().toLowerCase() ==
               targetProofWkLower,
         );
+        if (status == 'rejected') {
+          await TeamService()
+              .revokeUnclaimedTournamentRewardsForRejectedProof(tournamentId);
+        }
       } catch (_) {}
 
       // Immediately update local tournament caches so Under Review UI and badges reflect the approval or rejection
@@ -1049,7 +1053,11 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         }
       }
 
-      // Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward
+      final bool isWeeklyRewardMatch =
+          TeamService.isWeeklyRewardTournament(tournData);
+
+      // Award Tournament Winner: +1 win, +25 points to team & leaderboard;
+      // 1,500 PKR UC/Diamonds claim is unlocked ONLY for Weekly Reward Tournaments.
       if (status == 'approved' &&
           winningTeamId != null &&
           winningTeamId.isNotEmpty) {
@@ -1063,7 +1071,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         await TeamService().awardTournamentWinner(
           tournamentId: tournamentId,
           teamId: winningTeamId,
-          prizePool: prizePool,
+          prizePool: isWeeklyRewardMatch ? TeamService.weeklyRewardPoolPkr : prizePool,
           tournamentTitle: tournamentTitle,
           gameName: resolvedTournamentGame,
         );
@@ -1105,7 +1113,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           SnackBar(
             content: Text(
               status == 'approved'
-                  ? '✅ Tournament Proof Approved! +25 Points & Winner Reward Claim Unlocked!'
+                  ? (isWeeklyRewardMatch
+                      ? '✅ Weekly Reward Proof Approved! +25 Points & 1,500 PKR Reward Claim Unlocked!'
+                      : '✅ Regular Tournament Proof Approved! +25 Leaderboard Points Awarded!')
                   : 'Proof Rejected.',
             ),
             backgroundColor: status == 'approved'
@@ -1725,26 +1735,31 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       }
 
       if (userId.isNotEmpty) {
-        try {
-          await NotificationService().createNotification(
-            userId: userId,
-            title: isDelivering
-                ? 'Tournament Reward Delivered! 🏆 ($claimCode)'
-                : 'Tournament Reward Claim Update ($claimCode)',
-            body: isDelivering
-                ? 'Reward Sent! آپ کا ٹورنامنٹ ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ اور ڈیلیوری پروف چیک کر لیں۔ (Claim: $claimCode • Game UID: $playerUid)'
-                : 'Your tournament reward claim $claimCode status was updated to $newStatus.${adminNote.isNotEmpty ? ' Note: $adminNote' : ''}',
-            type: 'reward_claim_$newStatus',
-            additionalData: {
-              if (claimId.isNotEmpty) 'claim_id': claimId,
-              'claim_code': claimCode,
-              'player_uid': playerUid,
-              if (rawWeekKey.isNotEmpty) 'week_key': rawWeekKey,
-              if (rawGameName.isNotEmpty) 'game_name': rawGameName,
-              if (finalProofUrl.isNotEmpty) 'proof_image_url': finalProofUrl,
-            },
-          );
-        } catch (_) {}
+        final bool isEligibleWeeklyTournDelivery = !isDelivering ||
+            !rawWeekKey.toLowerCase().startsWith('tourn_') ||
+            await TeamService.isTournamentIdWeeklyReward(rawWeekKey);
+        if (isEligibleWeeklyTournDelivery) {
+          try {
+            await NotificationService().createNotification(
+              userId: userId,
+              title: isDelivering
+                  ? 'Tournament Reward Delivered! 🏆 ($claimCode)'
+                  : 'Tournament Reward Claim Update ($claimCode)',
+              body: isDelivering
+                  ? 'Reward Sent! آپ کا ٹورنامنٹ ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ اور ڈیلیوری پروف چیک کر لیں۔ (Claim: $claimCode • Game UID: $playerUid)'
+                  : 'Your tournament reward claim $claimCode status was updated to $newStatus.${adminNote.isNotEmpty ? ' Note: $adminNote' : ''}',
+              type: 'reward_claim_$newStatus',
+              additionalData: {
+                if (claimId.isNotEmpty) 'claim_id': claimId,
+                'claim_code': claimCode,
+                'player_uid': playerUid,
+                if (rawWeekKey.isNotEmpty) 'week_key': rawWeekKey,
+                if (rawGameName.isNotEmpty) 'game_name': rawGameName,
+                if (finalProofUrl.isNotEmpty) 'proof_image_url': finalProofUrl,
+              },
+            );
+          } catch (_) {}
+        }
       }
 
       if (mounted) {

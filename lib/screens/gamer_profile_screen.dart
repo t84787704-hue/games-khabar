@@ -8,6 +8,7 @@
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -178,6 +179,24 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     WalletRepository.instance.gCoinsBalance.addListener(_onWalletBalanceChanged);
     NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     WalletRepository.instance.refreshForCurrentUser();
+    if (_isOwnProfile) {
+      unawaited(_warmTournamentRewardCache());
+    }
+  }
+
+  Future<void> _warmTournamentRewardCache() async {
+    try {
+      await SupabaseService.ensurePersistentClaimStateLoaded();
+      final uid = _authService.currentUserId?.trim() ?? '';
+      if (uid.isNotEmpty) {
+        unawaited(
+          SupabaseService.fetchTournamentClaimLocks(userId: uid)
+              .catchError((_) {}),
+        );
+      }
+      await SupabaseService.warmTournamentsCache(force: true);
+      if (mounted) setState(() {});
+    } catch (_) {}
   }
 
   void _onGlobalRetry() {
@@ -2916,10 +2935,12 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               ),
                             ],
 
-                            // Early Bird Banner for own profile
+                            // Early Bird Banner & Personal Reward Claim Card for own profile
                             if (isMe) ...[
                               const SizedBox(height: 10),
                               EarlyBirdBannerWidget(userId: user.uid),
+                              const SizedBox(height: 10),
+                              _buildPersonalTournamentRewardCard(user.uid),
                             ],
 
                             // Leader & Member Eligibility Banner & G-Coins badge
@@ -3762,6 +3783,21 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
             final String baseW = TeamService.normalizeBaseTournamentWeekKey(cWeek);
             final String baseLower = baseW.toLowerCase();
             if (baseLower.contains('_w')) continue;
+            final bool isTournClaim = baseLower.startsWith('tourn_');
+            if (isTournClaim) {
+              // Fail closed: Regular / Daily tournaments NEVER unlock the Profile Redeem button,
+              // and admin-enabled Reward Tournaments stay blurred until Win Proof is uploaded.
+              final bool? isRewardEnabled =
+                  TeamService.isCachedTournamentWeeklyReward(baseW);
+              final bool? hasProofUploaded =
+                  TeamService.isCachedTournamentProofUploaded(
+                baseW,
+                allClaims: allClaims,
+              );
+              if (isRewardEnabled != true || hasProofUploaded != true) {
+                continue;
+              }
+            }
             final String resolvedNormGame =
                 TeamService.resolveClaimOrTournamentGame(
               c,
@@ -3792,20 +3828,93 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         });
 
         final bool isDark = ThemeService.isDarkMode;
+        final bool canRedeemReward = myUnclaimedRewards.isNotEmpty;
+        final Map<String, dynamic>? primaryUnclaimed =
+            canRedeemReward ? myUnclaimedRewards.first : null;
+        final String primaryUnclaimedNormGame = primaryUnclaimed != null
+            ? TeamService.resolveClaimOrTournamentGame(
+                primaryUnclaimed,
+                userTeams: TeamService().getCachedUserTeams(cleanUid),
+                fallback:
+                    (primaryUnclaimed['game_name'] ?? 'Free Fire').toString(),
+              )
+            : 'free_fire';
+        final String primaryUnclaimedGameLabel =
+            TeamService.displayGameLabel(primaryUnclaimedNormGame);
+
+        Future<void> openRedeemForClaim(Map<String, dynamic> unclaimed) async {
+          final String cWeek = (unclaimed['week_key'] ?? '').toString().trim();
+          final bool isTourn = cWeek.toLowerCase().startsWith('tourn_');
+          final String normGame = TeamService.resolveClaimOrTournamentGame(
+            unclaimed,
+            userTeams: TeamService().getCachedUserTeams(cleanUid),
+            fallback: (unclaimed['game_name'] ?? 'Free Fire').toString(),
+          );
+          final String gLabel = TeamService.displayGameLabel(normGame);
+          final List<TeamModel> cachedTeams =
+              TeamService().getCachedUserTeams(cleanUid) ??
+                  await TeamService().getUserTeams(cleanUid);
+          TeamModel? matchingTeam;
+          final String cTeamId = (unclaimed['team_id'] ?? '').toString().trim();
+          for (final t in cachedTeams) {
+            if (cTeamId.isNotEmpty &&
+                (t.id.trim().toLowerCase() == cTeamId.toLowerCase() ||
+                    SupabaseService.toUuid(t.id).toLowerCase() ==
+                        SupabaseService.toUuid(cTeamId).toLowerCase())) {
+              matchingTeam = t;
+              break;
+            }
+            if (TeamService.isSameNormalizedGame(t.game, normGame)) {
+              matchingTeam ??= t;
+            }
+          }
+          if (!mounted) return;
+          if (matchingTeam != null) {
+            await CoinWalletScreen.openWinnerTeamMemberClaimDialog(
+              context: context,
+              activeTeam: matchingTeam,
+              userId: cleanUid,
+              specificUnclaimedClaim: unclaimed,
+              isTournamentReward: isTourn,
+              tournamentWeekKey: cWeek,
+              requestedGame: gLabel,
+              onClaimSubmitted: () {
+                if (mounted) setState(() {});
+              },
+            );
+          } else {
+            await Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => CoinWalletScreen(
+                  initialPage: 1,
+                  userId: cleanUid,
+                  initialGameTab: gLabel,
+                  initialTournamentGameTab: gLabel,
+                ),
+              ),
+            );
+            if (mounted) setState(() {});
+          }
+        }
 
         return Padding(
-          padding: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.only(bottom: 6),
           child: Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: isDark
-                  ? const Color(0xFF00FF88).withOpacity(0.08)
-                  : const Color(0xFFECFDF5),
+              color: canRedeemReward
+                  ? (isDark
+                      ? const Color(0xFF00FF88).withOpacity(0.10)
+                      : const Color(0xFFECFDF5))
+                  : ThemeService.card,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: const Color(0xFF00FF88).withOpacity(0.5),
-                width: 1.2,
+                color: canRedeemReward
+                    ? const Color(0xFF00FF88).withOpacity(0.65)
+                    : ThemeService.border,
+                width: canRedeemReward ? 1.4 : 1.0,
               ),
             ),
             child: Column(
@@ -3816,15 +3925,25 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFFFD700).withOpacity(0.18),
+                        color: (canRedeemReward
+                                ? const Color(0xFFFFD700)
+                                : ThemeService.textSecondary)
+                            .withOpacity(0.16),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color: const Color(0xFFFFD700).withOpacity(0.6),
+                          color: (canRedeemReward
+                                  ? const Color(0xFFFFD700)
+                                  : ThemeService.border)
+                              .withOpacity(0.6),
                         ),
                       ),
-                      child: const Icon(
-                        Icons.card_giftcard_rounded,
-                        color: Color(0xFFFFD700),
+                      child: Icon(
+                        canRedeemReward
+                            ? Icons.card_giftcard_rounded
+                            : Icons.lock_outline_rounded,
+                        color: canRedeemReward
+                            ? const Color(0xFFFFD700)
+                            : ThemeService.textSecondary,
                         size: 20,
                       ),
                     ),
@@ -3834,7 +3953,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '🎁 Giveaway Reward',
+                            '🎁 Tournament Reward Claim',
                             style: TextStyle(
                               color: ThemeService.textPrimary,
                               fontWeight: FontWeight.w900,
@@ -3843,70 +3962,159 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            myClaimedRewards.isEmpty
-                                ? 'Claim your eligible share inside Redeem Game Currency or Tournament Winner Rewards'
-                                : '${myClaimedRewards.length} Claimed Reward${myClaimedRewards.length == 1 ? "" : "s"} • UC & Diamonds',
+                            canRedeemReward
+                                ? 'Win Proof verified for Reward Tournament! Redeem your $primaryUnclaimedGameLabel share now.'
+                                : (myClaimedRewards.isNotEmpty
+                                    ? '${myClaimedRewards.length} Claimed Reward${myClaimedRewards.length == 1 ? "" : "s"} • Locked until next Reward Tournament win & proof'
+                                    : 'Locked by default • Unlocks after uploading Win Proof on an admin-enabled Reward Tournament'),
                             style: TextStyle(
-                              color: isDark
-                                  ? const Color(0xFF00FF88)
-                                  : const Color(0xFF047857),
-                              fontWeight: FontWeight.w800,
-                              fontSize: 11.2,
+                              color: canRedeemReward
+                                  ? (isDark
+                                      ? const Color(0xFF00FF88)
+                                      : const Color(0xFF047857))
+                                  : ThemeService.textSecondary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 11,
                             ),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(width: 6),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF00FF88).withOpacity(0.16),
+                        color: (canRedeemReward
+                                ? const Color(0xFF00FF88)
+                                : ThemeService.textSecondary)
+                            .withOpacity(0.14),
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
-                          color: const Color(0xFF00FF88).withOpacity(0.55),
+                          color: (canRedeemReward
+                                  ? const Color(0xFF00FF88)
+                                  : ThemeService.border)
+                              .withOpacity(0.55),
                         ),
                       ),
                       child: Text(
-                        myUnclaimedRewards.isNotEmpty
-                            ? '${myUnclaimedRewards.length} Ready to Claim'
-                            : '${myClaimedRewards.length} Claimed',
+                        canRedeemReward
+                            ? '${myUnclaimedRewards.length} Unlocked'
+                            : (myClaimedRewards.isNotEmpty
+                                ? '${myClaimedRewards.length} Claimed'
+                                : 'Locked'),
                         style: TextStyle(
-                          color: isDark
-                              ? const Color(0xFF00FF88)
-                              : const Color(0xFF047857),
+                          color: canRedeemReward
+                              ? (isDark
+                                  ? const Color(0xFF00FF88)
+                                  : const Color(0xFF047857))
+                              : ThemeService.textSecondary,
                           fontWeight: FontWeight.w900,
-                          fontSize: 10.5,
+                          fontSize: 10.2,
                         ),
                       ),
                     ),
                   ],
                 ),
+                const SizedBox(height: 10),
+                // Primary Redeem / Claim Reward Button:
+                // Blurred & disabled by default, for Regular/Daily matches, before Win Proof upload,
+                // and after claiming; automatically unblurred & enabled ONLY when Win Proof is uploaded
+                // for an admin-enabled Reward Tournament.
+                IgnorePointer(
+                  ignoring: !canRedeemReward,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: ImageFiltered(
+                      imageFilter: ImageFilter.blur(
+                        sigmaX: canRedeemReward ? 0.0 : 2.2,
+                        sigmaY: canRedeemReward ? 0.0 : 2.2,
+                      ),
+                      child: Opacity(
+                        opacity: canRedeemReward ? 1.0 : 0.50,
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 42,
+                          child: ElevatedButton.icon(
+                            onPressed: canRedeemReward && primaryUnclaimed != null
+                                ? () => openRedeemForClaim(primaryUnclaimed)
+                                : null,
+                            icon: Icon(
+                              canRedeemReward
+                                  ? Icons.redeem_rounded
+                                  : Icons.lock_rounded,
+                              size: 17,
+                              color: canRedeemReward
+                                  ? Colors.black
+                                  : ThemeService.textSecondary,
+                            ),
+                            label: Text(
+                              canRedeemReward
+                                  ? (myUnclaimedRewards.length > 1
+                                      ? 'Redeem / Claim Reward (${myUnclaimedRewards.length} Ready)'
+                                      : 'Redeem / Claim Reward')
+                                  : 'Redeem / Claim Reward',
+                              style: TextStyle(
+                                color: canRedeemReward
+                                    ? Colors.black
+                                    : ThemeService.textSecondary,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: canRedeemReward
+                                  ? const Color(0xFF00FF88)
+                                  : ThemeService.cardSecondary,
+                              disabledBackgroundColor:
+                                  ThemeService.cardSecondary,
+                              foregroundColor: Colors.black,
+                              disabledForegroundColor:
+                                  ThemeService.textSecondary,
+                              elevation: canRedeemReward ? 2 : 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(
+                                  color: canRedeemReward
+                                      ? const Color(0xFF00FF88)
+                                      : ThemeService.border,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
                 if (myUnclaimedRewards.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   ...myUnclaimedRewards.map((unclaimed) {
-                    final String cWeek =
-                        (unclaimed['week_key'] ?? '').toString().trim();
                     final String resolvedUnclaimedNormGame =
                         TeamService.resolveClaimOrTournamentGame(
                       unclaimed,
                       userTeams: TeamService().getCachedUserTeams(cleanUid),
-                      fallback: (unclaimed['game_name'] ?? 'Free Fire').toString(),
+                      fallback:
+                          (unclaimed['game_name'] ?? 'Free Fire').toString(),
                     );
                     final String gameName =
                         TeamService.displayGameLabel(resolvedUnclaimedNormGame);
-                    final int sharePkr =
-                        int.tryParse((unclaimed['share_amount_pkr'] ?? unclaimed['share_pkr'] ?? '375').toString()) ??
-                            375;
+                    final int sharePkr = int.tryParse(
+                            (unclaimed['share_amount_pkr'] ??
+                                    unclaimed['share_pkr'] ??
+                                    '375')
+                                .toString()) ??
+                        375;
                     final String rawLabel =
                         (unclaimed['reward_label'] ?? '').toString().trim();
-                    final bool labelMatchesCurrency = resolvedUnclaimedNormGame == 'pubg'
-                        ? (rawLabel.toLowerCase().contains('uc') &&
-                            !rawLabel.toLowerCase().contains('diamond'))
-                        : (rawLabel.toLowerCase().contains('diamond') &&
-                            !rawLabel.toLowerCase().contains('uc'));
+                    final bool labelMatchesCurrency =
+                        resolvedUnclaimedNormGame == 'pubg'
+                            ? (rawLabel.toLowerCase().contains('uc') &&
+                                !rawLabel.toLowerCase().contains('diamond'))
+                            : (rawLabel.toLowerCase().contains('diamond') &&
+                                !rawLabel.toLowerCase().contains('uc'));
                     final String displayRewardLabel =
                         (rawLabel.isNotEmpty && labelMatchesCurrency)
                             ? rawLabel
@@ -3915,7 +4123,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                 sharePkr,
                               );
                     final String teamName =
-                        (unclaimed['team_name'] ?? 'Winning Team').toString().trim();
+                        (unclaimed['team_name'] ?? 'Winning Team')
+                            .toString()
+                            .trim();
                     return Container(
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(10),
@@ -3935,7 +4145,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '🏆 Tournament Win • $gameName ($displayRewardLabel)',
+                                  '🏆 Reward Tournament • $gameName ($displayRewardLabel)',
                                   style: TextStyle(
                                     color: ThemeService.textPrimary,
                                     fontWeight: FontWeight.w900,
@@ -3956,28 +4166,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                           ),
                           const SizedBox(width: 8),
                           ElevatedButton.icon(
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => CoinWalletScreen(
-                                    initialPage: 1,
-                                    userId: cleanUid,
-                                    initialGameTab: gameName,
-                                    initialTournamentGameTab: gameName,
-                                  ),
-                                ),
-                              ).then((_) {
-                                if (mounted) setState(() {});
-                              });
-                            },
+                            onPressed: () => openRedeemForClaim(unclaimed),
                             icon: const Icon(
                               Icons.redeem_rounded,
                               size: 14,
                               color: Colors.black,
                             ),
                             label: const Text(
-                              'Claim',
+                              'Redeem',
                               style: TextStyle(
                                 color: Colors.black,
                                 fontWeight: FontWeight.w900,

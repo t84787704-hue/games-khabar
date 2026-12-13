@@ -85,6 +85,9 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
     _rewardClaimsStream = SupabaseService.getRealtimeRewardClaims();
 
     _loadTeamDirectly();
+    SupabaseService.warmTournamentsCache().then((_) {
+      if (mounted) setState(() {});
+    });
     if (uid.isNotEmpty) {
       DirectMessageService().getOwnerPerUserDmPermissions(uid).then((_) {
         if (mounted) setState(() {});
@@ -3579,6 +3582,18 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               !cId.startsWith('tourn_win_')) {
                             continue;
                           }
+                          if (cWeek.toLowerCase().startsWith('tourn_') &&
+                              (TeamService.isCachedTournamentWeeklyReward(
+                                        cWeek,
+                                      ) !=
+                                      true ||
+                                  TeamService.isCachedTournamentProofUploaded(
+                                        cWeek,
+                                        allClaims: allClaims,
+                                      ) !=
+                                      true)) {
+                            continue;
+                          }
                           final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
                           if (cGame.isNotEmpty && cGame != normalizedTeamGameKey) continue;
                           final String status =
@@ -3740,7 +3755,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           hasViewerPermanentTournLock;
                       final bool canViewerClaimTournamentWin = isViewerTeamMember &&
                           !effectiveViewerClaimedTournament &&
-                          (hasViewerUnclaimedTournamentWin || team.wins > 0);
+                          hasViewerUnclaimedTournamentWin;
                       final String totalPoolCurrencyLabel =
                           TeamService.matchesGameName(team.game, 'Free Fire')
                               ? '520 Free Fire Diamonds'
@@ -4262,7 +4277,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                 ),
                                 const SizedBox(height: 10),
                                 Text(
-                                  'Weekly #1 & Tournament Win rewards for ${team.name} [${team.tag}] are calculated on the 1,500 PKR scale ($primaryRewardAmount per member • +25 Pts/Win • 0 Coins).',
+                                  'Weekly #1 & Weekly Reward Tournament claims for ${team.name} [${team.tag}] use the 1,500 PKR pool ($primaryRewardAmount per member). Regular / Daily tournaments award leaderboard points & G-Coins only.',
                                   style: TextStyle(
                                     color: textSec,
                                     fontSize: 11.3,
@@ -4953,7 +4968,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           Text(
-                                            'Tournament Win Reward (1,500 Scale)',
+                                            'Weekly Reward Tournament (1,500 PKR Pool)',
                                             style: TextStyle(
                                               color: textPri,
                                               fontWeight: FontWeight.w900,
@@ -4962,7 +4977,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                           ),
                                           const SizedBox(height: 2),
                                           Text(
-                                            '$primaryRewardAmount / Member • +25 Leaderboard Pts (No Coins)',
+                                            '$primaryRewardAmount / Member • Weekly Reward Matches Only',
                                             style: TextStyle(
                                               color: (canViewerClaimTournamentWin ||
                                                       effectiveViewerClaimedTournament)
@@ -4998,7 +5013,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                 ),
                                 const SizedBox(height: 10),
                                 Text(
-                                  'Winning a tournament awards +25 Leaderboard Points to ${team.name} (0 G-Coins) and unlocks a 1,500 PKR scale $totalPoolCurrencyLabel pool ($primaryRewardAmount per member).',
+                                  'Winning a Weekly Reward $displayGameLabel Tournament (8,000 G-Coins/squad) unlocks a 1,500 PKR $totalPoolCurrencyLabel pool ($primaryRewardAmount per member). Regular / Daily tournaments award +25 Leaderboard Points (and optional G-Coins) with no PKR/UC/Diamonds claim.',
                                   style: TextStyle(
                                     color: textSec,
                                     fontSize: 11.3,
@@ -5030,11 +5045,11 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                     isViewerTeamMember &&
                                             effectiveViewerClaimedTournament
                                         ? (isViewerTournamentWinDelivered
-                                            ? 'Tournament Win Reward Delivered ✅'
-                                            : 'Claimed Tournament Reward (Top-up within 4 hrs)')
+                                            ? 'Weekly Reward Tournament Delivered ✅'
+                                            : 'Claimed Weekly Tournament Reward (Top-up within 4 hrs)')
                                         : (canViewerClaimTournamentWin
-                                            ? '🏆 Tournament Win Reward Unlocked! Claim your individual share ($primaryRewardAmount) in your personal Profile -> Rewards section.'
-                                            : 'Win an official $displayGameLabel tournament (+25 Pts) to unlock $primaryRewardAmount per member (claimable in personal Profile -> Rewards)'),
+                                            ? '🏆 Weekly Reward Tournament Unlocked! Claim your individual share ($primaryRewardAmount) in your personal Profile -> Rewards section.'
+                                            : 'Win a Weekly Reward $displayGameLabel Tournament to unlock $primaryRewardAmount per member (claimable in personal Profile -> Rewards)'),
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                       color: (canViewerClaimTournamentWin ||

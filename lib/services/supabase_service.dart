@@ -2120,6 +2120,31 @@ class SupabaseService {
   static List<Map<String, dynamic>> get cachedRooms => _cachedRooms;
   static List<Map<String, dynamic>> get cachedActiveMatches => _cachedActiveMatches;
   static List<Map<String, dynamic>> get cachedTournaments => _cachedTournaments;
+  static set cachedTournaments(List<Map<String, dynamic>> value) {
+    _cachedTournaments = value;
+  }
+
+  /// Fetches recent tournaments into [_cachedTournaments] when empty (or when [force] is true)
+  /// so fail-closed tournament reward-mode and Win Proof checks have live metadata.
+  static Future<List<Map<String, dynamic>>> warmTournamentsCache({
+    bool force = false,
+  }) async {
+    if (!force && _cachedTournaments.isNotEmpty) {
+      return _cachedTournaments;
+    }
+    try {
+      final rows = await client
+          .from('tournaments')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(120);
+      if (rows is List) {
+        _cachedTournaments =
+            rows.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return _cachedTournaments;
+  }
   static List<Map<String, dynamic>> get cachedProofHistory => _cachedProofHistory;
   static List<Map<String, dynamic>> get cachedRewardClaims => _cachedRewardClaims;
   static const String _persistentTournClaimsPrefsKey = 'persistent_tourn_reward_claims_v1';

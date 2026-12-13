@@ -19,6 +19,13 @@ class TeamService {
   static const int weeklyGameRewardPool = 1500; // 1,500 PKR equivalent prize pool per game
   static const int tournamentWinRewardScaleBasis = 1500; // 1,500 scale calculation basis for UC / Diamonds tournament win rewards
   static const int tournamentWinPointsAward = 25; // +25 points awarded to the winning team per tournament win
+  static const String tournamentModeRegular = 'regular';
+  static const String tournamentModeWeeklyReward = 'weekly_reward';
+  static const int weeklyRewardEntryFeePerPlayer = 2000;
+  static const int weeklyRewardEntryFeePerSquad = 8000; // 4-player team (2,000 G-Coins per player)
+  static const int weeklyRewardPoolPkr = 1500;
+  static const String weeklyRewardRulesMarker = '[WEEKLY_REWARD_1500]';
+  static const String regularModeRulesMarker = '[REGULAR_DAILY_TOURNAMENT]';
   static const List<String> supportedGames = [
     'Free Fire',
     'PUBG Mobile',
@@ -154,6 +161,886 @@ class TeamService {
   /// Checks whether [game] is one of the two weekly competition games (Free Fire or PUBG)
   static bool isWeeklyCompetitionGame(String game) {
     return matchesGameName(game, 'Free Fire') || matchesGameName(game, 'PUBG Mobile');
+  }
+
+  static final RegExp _gCoinsRewardMarkerRegex =
+      RegExp(r'\[GCOINS_REWARD:(\d+)\]', caseSensitive: false);
+
+  /// Strips internal tournament mode markers before showing rules text to users.
+  static String stripInternalTournamentMarkers(String rawRules) {
+    return rawRules
+        .replaceAll(weeklyRewardRulesMarker, '')
+        .replaceAll(regularModeRulesMarker, '')
+        .replaceAll(_gCoinsRewardMarkerRegex, '')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+  }
+
+  /// Appends clean internal mode markers so tournament mode survives even if optional
+  /// Supabase schema columns (`tournament_type`, `is_weekly_reward`, `reward_g_coins`)
+  /// have not yet been migrated on `public.tournaments`.
+  static String encodeRulesWithTournamentMode({
+    required String rawRules,
+    required bool isWeeklyReward,
+    int regularGCoinsReward = 0,
+  }) {
+    final cleaned = stripInternalTournamentMarkers(rawRules);
+    final marker = isWeeklyReward
+        ? weeklyRewardRulesMarker
+        : (regularGCoinsReward > 0
+            ? '$regularModeRulesMarker [GCOINS_REWARD:$regularGCoinsReward]'
+            : regularModeRulesMarker);
+    if (cleaned.isEmpty) return marker;
+    return '$cleaned\n$marker';
+  }
+
+  /// Authoritative check: returns true ONLY when [tournament] is a Weekly Reward Tournament
+  /// (Free Fire / PUBG Mobile, 1,500 PKR reward pool, 8,000 G-Coins/squad or 2,000/player).
+  /// Regular / Daily tournaments (default, Free entry) ALWAYS return false.
+  static bool isWeeklyRewardTournament(Map<String, dynamic>? tournament) {
+    if (tournament == null) return false;
+
+    final dynamic rawBool = tournament['is_weekly_reward'];
+    if (rawBool is bool) return rawBool;
+    if (rawBool != null) {
+      final s = rawBool.toString().trim().toLowerCase();
+      if (s == 'true' || s == '1') return true;
+      if (s == 'false' || s == '0') return false;
+    }
+
+    final String rawType = (tournament['tournament_type'] ??
+            tournament['mode_type'] ??
+            tournament['reward_type'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (rawType.isNotEmpty) {
+      if (rawType == tournamentModeRegular ||
+          rawType.contains('regular') ||
+          rawType.contains('daily') ||
+          rawType == 'free' ||
+          rawType == 'points_only') {
+        return false;
+      }
+      if (rawType == tournamentModeWeeklyReward ||
+          rawType.contains('weekly') ||
+          rawType.contains('reward')) {
+        return true;
+      }
+    }
+
+    final String rules = (tournament['rules'] ?? '').toString();
+    if (rules.contains(regularModeRulesMarker)) return false;
+    if (rules.contains(weeklyRewardRulesMarker)) return true;
+
+    // Legacy fallback: NEVER treat a Free / Regular tournament as Weekly Reward.
+    // Only consider legacy rows Weekly Reward if game is FF/PUBG AND entry fee >= 2,000 G-Coins AND prize >= 1,500.
+    final String rawGame = (tournament['game_name'] ??
+            tournament['game'] ??
+            tournament['game_mode'] ??
+            tournament['title'] ??
+            '')
+        .toString();
+    if (!isWeeklyCompetitionGame(rawGame)) return false;
+
+    final int parsedFee = _parseRawNumericValue(tournament['entry_fee']);
+    final int parsedPrize = _parseRawNumericValue(tournament['prize_pool']);
+    return parsedFee >= weeklyRewardEntryFeePerPlayer &&
+        parsedPrize >= weeklyRewardPoolPkr;
+  }
+
+  static int _parseRawNumericValue(dynamic raw) {
+    if (raw == null) return 0;
+    if (raw is num) return raw.toInt();
+    final str = raw.toString().trim().toLowerCase();
+    if (str.isEmpty || str == 'free' || str == '0') return 0;
+    final match = RegExp(r'\d[\d,]*').firstMatch(str);
+    if (match == null) return 0;
+    return int.tryParse(match.group(0)!.replaceAll(',', '')) ?? 0;
+  }
+
+  /// Total squad entry fee in G-Coins (`8000` for Weekly Reward, `0` for Regular/Daily).
+  static int parseTournamentEntryFeeTotal(Map<String, dynamic>? tournament) {
+    if (!isWeeklyRewardTournament(tournament)) return 0;
+    final int perTeam = _parseRawNumericValue(tournament?['entry_fee_per_team']);
+    if (perTeam >= weeklyRewardEntryFeePerPlayer) return perTeam;
+    final int rawFee = _parseRawNumericValue(tournament?['entry_fee']);
+    if (rawFee >= weeklyRewardEntryFeePerSquad) return rawFee;
+    return weeklyRewardEntryFeePerSquad;
+  }
+
+  /// Per-player entry fee in G-Coins (`2000` for Weekly Reward, `0` for Regular/Daily).
+  static int parseTournamentEntryFeePerPlayer(Map<String, dynamic>? tournament) {
+    if (!isWeeklyRewardTournament(tournament)) return 0;
+    final int perPlayer =
+        _parseRawNumericValue(tournament?['entry_fee_per_player']);
+    if (perPlayer > 0) return perPlayer;
+    return weeklyRewardEntryFeePerPlayer;
+  }
+
+  /// Optional G-Coins reward configured on a Regular / Daily tournament (`0` by default).
+  static int parseRegularTournamentGCoinsReward(Map<String, dynamic>? tournament) {
+    if (tournament == null || isWeeklyRewardTournament(tournament)) return 0;
+    final int explicit = _parseRawNumericValue(tournament['reward_g_coins']);
+    if (explicit > 0) return explicit;
+    final String rules = (tournament['rules'] ?? '').toString();
+    final markerMatch = _gCoinsRewardMarkerRegex.firstMatch(rules);
+    if (markerMatch != null) {
+      return int.tryParse(markerMatch.group(1) ?? '0') ?? 0;
+    }
+    final String prizeStr = (tournament['prize_pool'] ?? '').toString().toLowerCase();
+    if (prizeStr.contains('coin')) {
+      return _parseRawNumericValue(prizeStr);
+    }
+    return 0;
+  }
+
+  static String getTournamentModeLabel(Map<String, dynamic>? tournament) {
+    return isWeeklyRewardTournament(tournament)
+        ? 'Weekly Reward'
+        : 'Regular / Daily';
+  }
+
+  static String getTournamentEntryFeeDisplayLabel(
+    Map<String, dynamic>? tournament, {
+    bool compact = false,
+  }) {
+    if (isWeeklyRewardTournament(tournament)) {
+      final int perSquad = parseTournamentEntryFeeTotal(tournament);
+      final int perPlayer = parseTournamentEntryFeePerPlayer(tournament);
+      final String squadStr = perSquad == 8000 ? '8,000' : '$perSquad';
+      final String playerStr = perPlayer == 2000 ? '2,000' : '$perPlayer';
+      return compact
+          ? '$squadStr G-Coins ($playerStr/player)'
+          : '$squadStr G-Coins / Squad ($playerStr G-Coins / player)';
+    }
+    return compact ? 'Free' : 'Free (0 G-Coins)';
+  }
+
+  /// Clean reward display text for cards, detail screens, and ceremonies.
+  /// NEVER shows 1,500 PKR / UC / Diamonds for Regular / Daily tournaments.
+  static String getTournamentRewardDisplayLabel(
+    Map<String, dynamic>? tournament, {
+    bool includePoints = true,
+    bool compact = false,
+  }) {
+    if (isWeeklyRewardTournament(tournament)) {
+      final String game = (tournament?['game_name'] ??
+              tournament?['game'] ??
+              tournament?['title'] ??
+              'Free Fire')
+          .toString();
+      final bool isPubg = matchesGameName(game, 'PUBG Mobile');
+      final String currencyPool = isPubg ? '660 UC' : '520 Diamonds';
+      if (compact) {
+        return includePoints
+            ? '1,500 PKR ($currencyPool) • +$tournamentWinPointsAward Pts'
+            : '1,500 PKR ($currencyPool)';
+      }
+      return includePoints
+          ? 'Weekly Pool: 1,500 PKR ($currencyPool) • +$tournamentWinPointsAward Pts'
+          : '1,500 PKR ($currencyPool)';
+    }
+
+    final int gCoins = parseRegularTournamentGCoinsReward(tournament);
+    if (gCoins > 0) {
+      return includePoints
+          ? '+$gCoins G-Coins • +$tournamentWinPointsAward Pts'
+          : '+$gCoins G-Coins';
+    }
+    return '+$tournamentWinPointsAward Leaderboard Pts';
+  }
+
+  /// Synchronous cache lookup to test if a tournament ID / weekKey belongs to a Weekly Reward Tournament.
+  /// Returns `null` if tournament is not yet in cache.
+  static bool? isCachedTournamentWeeklyReward(String rawTournamentIdOrWeekKey) {
+    final String cleanTid =
+        SupabaseService.extractTournamentIdFromKey(rawTournamentIdOrWeekKey)
+            .trim()
+            .toLowerCase();
+    if (cleanTid.isEmpty) return false;
+    for (final t in SupabaseService.cachedTournaments) {
+      final String tid = (t['id'] ?? '').toString().trim().toLowerCase();
+      if (tid == cleanTid) {
+        return isWeeklyRewardTournament(t);
+      }
+    }
+    return null;
+  }
+
+  /// Async authoritative lookup for whether a tournament ID / `tourn_<id>` weekKey
+  /// is a Weekly Reward Tournament. Fails closed (`false`) if Regular or unknown.
+  static Future<bool> isTournamentIdWeeklyReward(
+    String rawTournamentIdOrWeekKey, {
+    Map<String, dynamic>? tournamentRow,
+  }) async {
+    if (tournamentRow != null && tournamentRow.isNotEmpty) {
+      return isWeeklyRewardTournament(tournamentRow);
+    }
+    final String cleanTid =
+        SupabaseService.extractTournamentIdFromKey(rawTournamentIdOrWeekKey)
+            .trim();
+    if (cleanTid.isEmpty || cleanTid.toLowerCase().contains('_w')) {
+      return false;
+    }
+
+    final bool? cached = isCachedTournamentWeeklyReward(cleanTid);
+    if (cached != null) return cached;
+
+    try {
+      final row = await SupabaseService.client
+          .from('tournaments')
+          .select()
+          .eq('id', cleanTid)
+          .maybeSingle();
+      if (row != null) {
+        return isWeeklyRewardTournament(Map<String, dynamic>.from(row));
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Returns `true` when [tournament] has an active (non-rejected) Win Proof uploaded,
+  /// either on the tournament row (`proof_url` / `proof_status`) or via a matching
+  /// `tourn_proof_<id>` row in [allClaims] / `SupabaseService.cachedRewardClaims`.
+  static bool hasTournamentWinProofUploaded(
+    Map<String, dynamic>? tournament, {
+    String? tournamentId,
+    Iterable<Map<String, dynamic>>? allClaims,
+  }) {
+    final String proofStatus =
+        (tournament?['proof_status'] ?? '').toString().trim().toLowerCase();
+    if (proofStatus == 'rejected') return false;
+
+    final String proofUrl = (tournament?['proof_url'] ??
+            tournament?['win_proof_url'] ??
+            tournament?['proof_image_url'] ??
+            '')
+        .toString()
+        .trim();
+    if (proofUrl.isNotEmpty) return true;
+
+    if (proofStatus == 'under_review' ||
+        proofStatus == 'pending' ||
+        proofStatus == 'approved' ||
+        proofStatus == 'accepted') {
+      return true;
+    }
+
+    final String cleanTid = (tournamentId ?? tournament?['id'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (cleanTid.isNotEmpty) {
+      final String targetProofWk = 'tourn_proof_$cleanTid';
+      final Iterable<Map<String, dynamic>> claimsSource =
+          allClaims ?? SupabaseService.cachedRewardClaims;
+      for (final c in claimsSource) {
+        final String wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+        if (wk != targetProofWk) continue;
+        final String st = (c['status'] ?? '').toString().trim().toLowerCase();
+        if (st == 'rejected' ||
+            st == 'deleted' ||
+            SupabaseService.isRewardClaimDeletedInSession(c)) {
+          continue;
+        }
+        final String img = (c['proof_image_url'] ?? '').toString().trim();
+        final String note = (c['admin_note'] ?? '').toString().trim();
+        if (img.isNotEmpty || note.toUpperCase().startsWith('WIN_PROOF|')) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Synchronous cache check for whether Win Proof has been uploaded for [rawTournamentIdOrWeekKey].
+  /// Returns `null` if neither the tournament nor a `tourn_proof_<id>` row is in local cache yet.
+  static bool? isCachedTournamentProofUploaded(
+    String rawTournamentIdOrWeekKey, {
+    Iterable<Map<String, dynamic>>? allClaims,
+  }) {
+    final String cleanTid =
+        SupabaseService.extractTournamentIdFromKey(rawTournamentIdOrWeekKey)
+            .trim()
+            .toLowerCase();
+    if (cleanTid.isEmpty) return false;
+
+    Map<String, dynamic>? matchedTourn;
+    for (final t in SupabaseService.cachedTournaments) {
+      final String tid = (t['id'] ?? '').toString().trim().toLowerCase();
+      if (tid == cleanTid) {
+        matchedTourn = t;
+        break;
+      }
+    }
+
+    if (matchedTourn != null) {
+      return hasTournamentWinProofUploaded(
+        matchedTourn,
+        tournamentId: cleanTid,
+        allClaims: allClaims,
+      );
+    }
+
+    // Even if tournament row isn't cached yet, check if a live tourn_proof_<tid> row exists
+    if (hasTournamentWinProofUploaded(
+      null,
+      tournamentId: cleanTid,
+      allClaims: allClaims,
+    )) {
+      return true;
+    }
+
+    return null;
+  }
+
+  /// Authoritative async verification for whether a tournament qualifies for a redeemable
+  /// reward claim:
+  /// 1. Admin MUST have enabled rewards on this tournament (`isWeeklyRewardTournament == true`).
+  /// 2. Win Proof MUST have been uploaded and NOT rejected (`hasWinProof == true`).
+  /// Fails closed (`eligible: false`) whenever either condition is unmet.
+  static Future<Map<String, dynamic>> verifyTournamentRewardClaimEligibility(
+    String rawTournamentIdOrWeekKey, {
+    Map<String, dynamic>? tournamentRow,
+  }) async {
+    final String cleanTid =
+        SupabaseService.extractTournamentIdFromKey(rawTournamentIdOrWeekKey)
+            .trim();
+    if (cleanTid.isEmpty || cleanTid.toLowerCase().contains('_w')) {
+      return const {
+        'eligible': false,
+        'isRewardEnabled': false,
+        'hasWinProof': false,
+        'reason':
+            'This match does not qualify for a Reward Tournament claim.',
+      };
+    }
+
+    Map<String, dynamic>? resolvedTourn =
+        (tournamentRow != null && tournamentRow.isNotEmpty)
+            ? Map<String, dynamic>.from(tournamentRow)
+            : null;
+
+    if (resolvedTourn == null) {
+      try {
+        final row = await SupabaseService.client
+            .from('tournaments')
+            .select()
+            .eq('id', cleanTid)
+            .maybeSingle();
+        if (row != null) {
+          resolvedTourn = Map<String, dynamic>.from(row);
+        }
+      } catch (_) {}
+    }
+
+    if (resolvedTourn == null) {
+      for (final t in SupabaseService.cachedTournaments) {
+        if ((t['id'] ?? '').toString().trim().toLowerCase() ==
+            cleanTid.toLowerCase()) {
+          resolvedTourn = Map<String, dynamic>.from(t);
+          break;
+        }
+      }
+    }
+
+    if (resolvedTourn == null) {
+      return const {
+        'eligible': false,
+        'isRewardEnabled': false,
+        'hasWinProof': false,
+        'reason':
+            'Could not verify this tournament as an admin-enabled Reward Tournament.',
+      };
+    }
+
+    final bool isRewardEnabled = isWeeklyRewardTournament(resolvedTourn);
+    if (!isRewardEnabled) {
+      return const {
+        'eligible': false,
+        'isRewardEnabled': false,
+        'hasWinProof': false,
+        'reason':
+            'Regular / Daily tournaments award leaderboard points/G-Coins only and do not unlock Redeem / Claim Reward.',
+      };
+    }
+
+    final String proofStatus =
+        (resolvedTourn['proof_status'] ?? '').toString().trim().toLowerCase();
+    if (proofStatus == 'rejected') {
+      return const {
+        'eligible': false,
+        'isRewardEnabled': true,
+        'hasWinProof': false,
+        'reason':
+            'Win Proof for this Reward Tournament was rejected. Please upload a valid Win Proof first.',
+      };
+    }
+
+    bool hasWinProof = hasTournamentWinProofUploaded(
+      resolvedTourn,
+      tournamentId: cleanTid,
+    );
+
+    if (!hasWinProof) {
+      try {
+        final proofRow = await SupabaseService.client
+            .from('reward_claims')
+            .select('id, status, proof_image_url, admin_note')
+            .eq('week_key', 'tourn_proof_$cleanTid')
+            .maybeSingle();
+        if (proofRow != null) {
+          final st = (proofRow['status'] ?? '').toString().trim().toLowerCase();
+          final img = (proofRow['proof_image_url'] ?? '').toString().trim();
+          final note = (proofRow['admin_note'] ?? '').toString().trim();
+          if (st != 'rejected' &&
+              st != 'deleted' &&
+              (img.isNotEmpty || note.toUpperCase().startsWith('WIN_PROOF|'))) {
+            hasWinProof = true;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!hasWinProof) {
+      return const {
+        'eligible': false,
+        'isRewardEnabled': true,
+        'hasWinProof': false,
+        'reason':
+            'Win Proof has not been uploaded yet. Upload your Win Proof first to unlock Redeem / Claim Reward.',
+      };
+    }
+
+    return const {
+      'eligible': true,
+      'isRewardEnabled': true,
+      'hasWinProof': true,
+      'reason': '',
+    };
+  }
+
+  /// Revokes any `'unclaimed'` tournament reward rows for [tournamentId] when Admin
+  /// rejects the submitted Win Proof, returning the user's Redeem button back to blurred/disabled.
+  Future<void> revokeUnclaimedTournamentRewardsForRejectedProof(
+    String tournamentId,
+  ) async {
+    final String cleanTid =
+        SupabaseService.extractTournamentIdFromKey(tournamentId).trim();
+    if (cleanTid.isEmpty) return;
+    final String baseWk = 'tourn_$cleanTid'.toLowerCase();
+
+    try {
+      await SupabaseService.client
+          .from('reward_claims')
+          .delete()
+          .ilike('week_key', '$baseWk%')
+          .eq('status', 'unclaimed');
+    } catch (e) {
+      debugPrint(
+        '[TeamService] revokeUnclaimedTournamentRewardsForRejectedProof error: $e',
+      );
+    }
+
+    SupabaseService.cachedRewardClaims.removeWhere((c) {
+      final wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+      final st = (c['status'] ?? '').toString().trim().toLowerCase();
+      return wk.startsWith(baseWk) &&
+          !wk.startsWith('tourn_proof_') &&
+          st == 'unclaimed';
+    });
+
+    for (int i = 0; i < SupabaseService.cachedTournaments.length; i++) {
+      final t = SupabaseService.cachedTournaments[i];
+      if ((t['id'] ?? '').toString().trim().toLowerCase() ==
+          cleanTid.toLowerCase()) {
+        SupabaseService.cachedTournaments[i] = {
+          ...t,
+          'proof_status': 'rejected',
+          'proof_url': null,
+        };
+      }
+    }
+  }
+
+  /// Inserts or updates a tournament row in `public.tournaments` with automatic fallback
+  /// if optional mode columns (`tournament_type`, `is_weekly_reward`, `entry_fee_per_player`,
+  /// `entry_fee_per_team`, `reward_g_coins`) are not present in the remote schema yet.
+  static Future<Map<String, dynamic>?> insertOrUpdateTournamentSafely({
+    required Map<String, dynamic> payload,
+    String? existingId,
+  }) async {
+    const List<String> optionalCols = [
+      'tournament_type',
+      'is_weekly_reward',
+      'entry_fee_per_player',
+      'entry_fee_per_team',
+      'reward_g_coins',
+    ];
+
+    Future<Map<String, dynamic>?> runWrite(Map<String, dynamic> data) async {
+      if (existingId != null && existingId.trim().isNotEmpty) {
+        final res = await SupabaseService.client
+            .from('tournaments')
+            .update(data)
+            .eq('id', existingId.trim())
+            .select()
+            .maybeSingle();
+        return res != null ? Map<String, dynamic>.from(res) : data;
+      } else {
+        final res = await SupabaseService.client
+            .from('tournaments')
+            .insert(data)
+            .select()
+            .maybeSingle();
+        return res != null ? Map<String, dynamic>.from(res) : data;
+      }
+    }
+
+    try {
+      return await runWrite(payload);
+    } catch (e) {
+      final errLower = e.toString().toLowerCase();
+      if (errLower.contains('42703') ||
+          errLower.contains('pgrst204') ||
+          errLower.contains('column') ||
+          errLower.contains('schema cache')) {
+        final fallback = Map<String, dynamic>.from(payload);
+        for (final col in optionalCols) {
+          fallback.remove(col);
+        }
+        return await runWrite(fallback);
+      }
+      rethrow;
+    }
+  }
+
+  /// Resolves all active unique member IDs for [teamId] (leader first, then teammates).
+  Future<List<String>> resolveSquadMemberIds(String teamId) async {
+    final String cleanTeamId = teamId.trim();
+    if (cleanTeamId.isEmpty) return const <String>[];
+    final String teamUuid = SupabaseService.toUuid(cleanTeamId);
+
+    final List<String> ids = <String>[];
+    final Set<String> seenLower = <String>{};
+    void addUid(String raw) {
+      final u = raw.trim();
+      if (u.isEmpty) return;
+      final lower = u.toLowerCase();
+      final uuidLower = SupabaseService.toUuid(u).toLowerCase();
+      if (!seenLower.contains(lower) && !seenLower.contains(uuidLower)) {
+        seenLower.add(lower);
+        seenLower.add(uuidLower);
+        ids.add(u);
+      }
+    }
+
+    try {
+      final teamRow = await SupabaseService.client
+          .from('teams')
+          .select('id, leader_id, members')
+          .or('id.eq.$teamUuid,id.eq.$cleanTeamId')
+          .maybeSingle();
+      if (teamRow != null) {
+        addUid((teamRow['leader_id'] ?? '').toString());
+        final rawMembers = teamRow['members'];
+        if (rawMembers is List) {
+          for (final m in rawMembers) {
+            addUid((m ?? '').toString());
+          }
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final rows = await SupabaseService.client
+          .from('team_members')
+          .select('user_id')
+          .or('team_id.eq.$teamUuid,team_id.eq.$cleanTeamId');
+      for (final r in rows) {
+        addUid((r['user_id'] ?? '').toString());
+      }
+    } catch (_) {}
+
+    final cached = getCachedTeam(cleanTeamId);
+    if (cached != null) {
+      addUid(cached.leaderId);
+      for (final m in cached.members) {
+        addUid(m);
+      }
+    }
+
+    return ids;
+  }
+
+  /// Fetches a player's authoritative personal G-Coins balance and display handle.
+  static Future<Map<String, dynamic>> _fetchPlayerBalanceAndHandle(
+    String userId, {
+    required bool isCurrentUser,
+  }) async {
+    final String cleanUid = userId.trim();
+    final String targetUuid =
+        isValidUuid(cleanUid) ? cleanUid : SupabaseService.toUuid(cleanUid);
+    int balance = 0;
+    String handle = 'Player';
+
+    if (isCurrentUser) {
+      balance = CoinWalletService().gCoinsBalance.value;
+      if (balance <= 0) {
+        balance = CoinWalletService().currentWallet?.coins ?? 0;
+      }
+    }
+
+    try {
+      Map<String, dynamic>? walletRow = await SupabaseService.client
+          .from('coin_wallets')
+          .select('coins')
+          .eq('user_id', cleanUid)
+          .limit(1)
+          .maybeSingle();
+      if (walletRow == null && targetUuid != cleanUid) {
+        walletRow = await SupabaseService.client
+            .from('coin_wallets')
+            .select('coins')
+            .eq('user_id', targetUuid)
+            .limit(1)
+            .maybeSingle();
+      }
+      if (walletRow != null) {
+        final dbCoins = (walletRow['coins'] as num?)?.toInt() ?? 0;
+        if (!isCurrentUser || dbCoins > balance || balance == 0) {
+          balance = dbCoins;
+        }
+      }
+    } catch (_) {}
+
+    try {
+      Map<String, dynamic>? userRow;
+      if (isValidUuid(cleanUid)) {
+        userRow = await SupabaseService.client
+            .from('users')
+            .select('coins, username, name, full_name, display_name')
+            .eq('id', cleanUid)
+            .limit(1)
+            .maybeSingle();
+      }
+      userRow ??= await SupabaseService.client
+          .from('users')
+          .select('coins, username, name, full_name, display_name')
+          .eq('uid', cleanUid)
+          .limit(1)
+          .maybeSingle();
+      if (userRow != null) {
+        final uCoins = (userRow['coins'] as num?)?.toInt() ?? 0;
+        if (balance <= 0 && uCoins > 0) balance = uCoins;
+        final rawName = (userRow['username'] ??
+                userRow['display_name'] ??
+                userRow['name'] ??
+                userRow['full_name'] ??
+                '')
+            .toString()
+            .trim();
+        if (rawName.isNotEmpty) {
+          handle = TeamModel.sanitizePublicHandle(rawName, fallback: 'Player');
+        }
+      }
+    } catch (_) {}
+
+    return {'balance': balance, 'handle': handle};
+  }
+
+  /// Validates and deducts G-Coin entry fees for a tournament join.
+  /// - Regular / Daily Tournament: Free (0 G-Coins), returns ok=true immediately.
+  /// - Weekly Reward Tournament: Requires a full 4-player squad and verifies & deducts
+  ///   2,000 G-Coins per player (8,000 G-Coins total per squad).
+  Future<Map<String, dynamic>> validateAndDeductTournamentEntryFees({
+    required Map<String, dynamic> tournament,
+    required String teamId,
+    required String actingUserId,
+  }) async {
+    if (!isWeeklyRewardTournament(tournament)) {
+      return {
+        'ok': true,
+        'isWeeklyReward': false,
+        'feePerPlayer': 0,
+        'totalDeducted': 0,
+        'deductedUserIds': <String>[],
+      };
+    }
+
+    final int feePerPlayer = parseTournamentEntryFeePerPlayer(tournament);
+    final int requiredSquadSize = maxTeamMembers; // 4 players
+    final int totalRequiredFee = feePerPlayer * requiredSquadSize; // 8,000 G-Coins
+    final String tournId = (tournament['id'] ?? '').toString().trim();
+    final String tournTitle =
+        (tournament['title'] ?? 'Weekly Reward Tournament').toString().trim();
+
+    final List<String> allMembers = await resolveSquadMemberIds(teamId);
+    if (allMembers.length < requiredSquadSize) {
+      return {
+        'ok': false,
+        'error':
+            'Weekly Reward Tournaments require a full 4-player squad ($totalRequiredFee G-Coins total • $feePerPlayer G-Coins per player). Your squad currently has ${allMembers.length}/$requiredSquadSize players.',
+      };
+    }
+
+    final List<String> squadMembers = allMembers.take(requiredSquadSize).toList();
+    final String cleanActing = actingUserId.trim().toLowerCase();
+    final String cleanActingUuid = cleanActing.isNotEmpty
+        ? SupabaseService.toUuid(cleanActing).toLowerCase()
+        : '';
+
+    final List<String> insufficientLines = <String>[];
+    for (final memberUid in squadMembers) {
+      final bool isSelf = cleanActing.isNotEmpty &&
+          (memberUid.toLowerCase() == cleanActing ||
+              SupabaseService.toUuid(memberUid).toLowerCase() ==
+                  cleanActingUuid);
+      final info = await _fetchPlayerBalanceAndHandle(
+        memberUid,
+        isCurrentUser: isSelf,
+      );
+      final int bal = (info['balance'] as int?) ?? 0;
+      final String handle = (info['handle'] ?? 'Player').toString();
+      if (bal < feePerPlayer) {
+        final String label = isSelf ? '$handle (You)' : handle;
+        insufficientLines.add('• $label: $bal / $feePerPlayer G-Coins');
+      }
+    }
+
+    if (insufficientLines.isNotEmpty) {
+      return {
+        'ok': false,
+        'error':
+            'Insufficient G-Coins to join this Weekly Reward Tournament ($feePerPlayer G-Coins/player • $totalRequiredFee G-Coins/squad required):\n${insufficientLines.join('\n')}',
+      };
+    }
+
+    // Try atomic Supabase RPC first (if deployed via supabase_tournament_modes_migration.sql)
+    try {
+      final rpcRes = await SupabaseService.client.rpc(
+        'deduct_weekly_tournament_entry_fees',
+        params: {
+          'p_tournament_id': tournId,
+          'p_team_id': teamId,
+          'p_member_ids': squadMembers,
+          'p_fee_per_player': feePerPlayer,
+          'p_tournament_title': tournTitle,
+        },
+      );
+      if (rpcRes is Map) {
+        final ok = rpcRes['ok'] == true;
+        if (!ok) {
+          return {
+            'ok': false,
+            'error': (rpcRes['error'] ??
+                    'Insufficient G-Coins for one or more squad members ($feePerPlayer G-Coins/player required).')
+                .toString(),
+          };
+        }
+        // Sync current user's live coin wallet display
+        try {
+          await CoinWalletService().getOrCreateWallet(actingUserId);
+        } catch (_) {}
+        return {
+          'ok': true,
+          'isWeeklyReward': true,
+          'feePerPlayer': feePerPlayer,
+          'totalDeducted': totalRequiredFee,
+          'deductedUserIds': squadMembers,
+        };
+      }
+    } catch (rpcErr) {
+      final errStr = rpcErr.toString().toLowerCase();
+      if (errStr.contains('insufficient')) {
+        return {
+          'ok': false,
+          'error':
+              'Insufficient G-Coins in squad wallets ($feePerPlayer G-Coins per player / $totalRequiredFee per squad required).',
+        };
+      }
+      // RPC not installed yet -> proceed with transactional client-side deduction with rollback
+    }
+
+    final List<String> deductedSoFar = <String>[];
+    try {
+      for (final memberUid in squadMembers) {
+        await CoinWalletService.updateCoins(
+          userId: memberUid,
+          amount: -feePerPlayer,
+          type: 'tournament_entry',
+          title: 'Weekly Reward Entry: $tournTitle',
+          description:
+              'Weekly Reward Tournament entry fee (-$feePerPlayer G-Coins / player • $totalRequiredFee / squad): $tournTitle',
+          roomId: tournId,
+          teamId: teamId,
+        );
+        deductedSoFar.add(memberUid);
+      }
+      return {
+        'ok': true,
+        'isWeeklyReward': true,
+        'feePerPlayer': feePerPlayer,
+        'totalDeducted': totalRequiredFee,
+        'deductedUserIds': deductedSoFar,
+      };
+    } catch (e) {
+      // Roll back every already-deducted player on failure
+      for (final refundedUid in deductedSoFar) {
+        try {
+          await CoinWalletService.updateCoins(
+            userId: refundedUid,
+            amount: feePerPlayer,
+            type: 'tournament_refund',
+            title: 'Weekly Entry Rollback: $tournTitle',
+            description:
+                'Automatic rollback of Weekly Reward Tournament entry fee: $tournTitle',
+            roomId: tournId,
+            teamId: teamId,
+          );
+        } catch (_) {}
+      }
+      return {
+        'ok': false,
+        'error':
+            'Could not complete G-Coin entry fee deduction for all 4 squad members. Please try again.',
+      };
+    }
+  }
+
+  /// Refunds Weekly Reward Tournament entry fees (`2,000 G-Coins/player`) to all deducted squad members.
+  Future<void> refundTournamentEntryFees({
+    required Map<String, dynamic> tournament,
+    required List<String> memberIds,
+    String? teamId,
+    String reason = 'Tournament cancelled or registration failed',
+  }) async {
+    if (!isWeeklyRewardTournament(tournament) || memberIds.isEmpty) return;
+    final int feePerPlayer = parseTournamentEntryFeePerPlayer(tournament);
+    if (feePerPlayer <= 0) return;
+    final String tournId = (tournament['id'] ?? '').toString().trim();
+    final String tournTitle =
+        (tournament['title'] ?? 'Weekly Reward Tournament').toString().trim();
+
+    for (final uid in memberIds) {
+      final cleanUid = uid.trim();
+      if (cleanUid.isEmpty) continue;
+      try {
+        await CoinWalletService.updateCoins(
+          userId: cleanUid,
+          amount: feePerPlayer,
+          type: 'tournament_refund',
+          title: 'Weekly Entry Refund: $tournTitle',
+          description: '$reason — refunded $feePerPlayer G-Coins: $tournTitle',
+          roomId: tournId,
+          teamId: teamId,
+        );
+      } catch (e) {
+        debugPrint('[TeamService] refundTournamentEntryFees error for $cleanUid: $e');
+      }
+    }
   }
 
   final Map<String, List<TeamModel>> _userTeamsCache = {};
@@ -2592,18 +3479,15 @@ class TeamService {
         addMemberId(leaderId);
       }
 
-      // 5. Provision UC / Diamonds tournament win reward on the 1,500 scale calculation basis (NO coins awarded)
+      // 5. Mode-aware Tournament Win Reward Handling:
+      // - Weekly Reward Tournament: Provision 1,500 PKR scale UC / Diamonds claim records + notification.
+      // - Regular / Daily Tournament: NEVER create reward_claims or PKR/UC/Diamonds claim prompts;
+      //   award +25 Leaderboard Points (and optional configured G-Coins only).
       if (memberIds.isNotEmpty) {
+        final bool isWeeklyReward = isWeeklyRewardTournament(tournRow);
+        final int regularGCoinsReward =
+            isWeeklyReward ? 0 : parseRegularTournamentGCoinsReward(tournRow);
         final int memberCount = memberIds.length.clamp(1, maxTeamMembers);
-        final String memberRewardLabel = getTournamentUcDiamondsMemberShareLabel(
-          game,
-          memberCount: memberCount,
-          scaleBasis: tournamentWinRewardScaleBasis,
-        );
-        final String poolRewardLabel = getTournamentUcDiamondsPoolLabel(
-          game,
-          rawScaleOrPool: tournamentWinRewardScaleBasis,
-        );
         final String teamTag = (teamRow?['tag'] ?? '').toString().trim();
 
         // Remove any temporary win-proof backup row ('tourn_proof_<tournamentId>') from public.reward_claims
@@ -2617,39 +3501,109 @@ class TeamService {
           } catch (_) {}
         }
 
-        await ensurePersistentUnclaimedTournamentRewardRecords(
-          tournamentId: tournamentId,
-          tournamentTitle: tournamentTitle,
-          teamId: teamUuid,
-          teamName: teamName,
-          teamTag: teamTag,
-          gameName: game,
-          memberIds: memberIds,
-        );
+        if (isWeeklyReward) {
+          final String memberRewardLabel = getTournamentUcDiamondsMemberShareLabel(
+            game,
+            memberCount: memberCount,
+            scaleBasis: tournamentWinRewardScaleBasis,
+          );
+          final String poolRewardLabel = getTournamentUcDiamondsPoolLabel(
+            game,
+            rawScaleOrPool: tournamentWinRewardScaleBasis,
+          );
 
-        // Send win notification ONLY on the initial award (never re-send if already awarded!)
-        if (!alreadyAwarded) {
-          for (final uid in memberIds) {
-            try {
-              await NotificationService().sendNotification(
-                userId: uid,
-                type: 'tournament_result',
-                title: '🏆 Tournament Champion! (+$tournamentWinPointsAward Pts & $memberRewardLabel)',
-                body:
-                    'Your team "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Points added to Leaderboard & $memberRewardLabel ($poolRewardLabel Pool) unlocked.',
-                data: {
-                  'tournament_id': tournamentId,
-                  'tournament_title': tournamentTitle,
-                  'points_awarded': tournamentWinPointsAward,
-                  'reward_label': memberRewardLabel,
-                  'reward_scale': tournamentWinRewardScaleBasis,
-                  'team_id': teamId,
-                  'team_name': teamName,
-                  'game_name': normalizeGameKey(game),
-                },
-                priority: 'high',
-              );
-            } catch (_) {}
+          await ensurePersistentUnclaimedTournamentRewardRecords(
+            tournamentId: tournamentId,
+            tournamentTitle: tournamentTitle,
+            teamId: teamUuid,
+            teamName: teamName,
+            teamTag: teamTag,
+            gameName: game,
+            memberIds: memberIds,
+            tournamentRow: tournRow,
+          );
+
+          // Send win notification ONLY on the initial award (never re-send if already awarded!)
+          if (!alreadyAwarded) {
+            for (final uid in memberIds) {
+              try {
+                await NotificationService().sendNotification(
+                  userId: uid,
+                  type: 'tournament_result',
+                  title:
+                      '🏆 Weekly Reward Champion! (+$tournamentWinPointsAward Pts & $memberRewardLabel)',
+                  body:
+                      'Your squad "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Points added to Leaderboard & $memberRewardLabel ($poolRewardLabel Pool) unlocked to claim.',
+                  data: {
+                    'tournament_id': tournamentId,
+                    'tournament_title': tournamentTitle,
+                    'tournament_type': tournamentModeWeeklyReward,
+                    'is_weekly_reward': true,
+                    'points_awarded': tournamentWinPointsAward,
+                    'reward_label': memberRewardLabel,
+                    'reward_scale': tournamentWinRewardScaleBasis,
+                    'team_id': teamId,
+                    'team_name': teamName,
+                    'game_name': normalizeGameKey(game),
+                  },
+                  priority: 'high',
+                );
+              } catch (_) {}
+            }
+          }
+        } else {
+          // Regular / Daily Tournament: NO PKR/Diamonds/UC reward claims!
+          // Credit optional G-Coins reward (if admin configured G-Coins on this regular match) once only.
+          final int perMemberCoins = (!alreadyAwarded && regularGCoinsReward > 0)
+              ? (regularGCoinsReward / memberCount).floor()
+              : 0;
+          if (perMemberCoins > 0) {
+            for (final uid in memberIds) {
+              try {
+                await CoinWalletService.updateCoins(
+                  userId: uid,
+                  amount: perMemberCoins,
+                  type: 'tournament_reward',
+                  title: 'Tournament Win: $tournamentTitle',
+                  description:
+                      'Regular / Daily Tournament victory reward (+$perMemberCoins G-Coins): $tournamentTitle',
+                  roomId: tournamentId,
+                  teamId: teamId,
+                  gameName: game,
+                );
+              } catch (_) {}
+            }
+          }
+
+          if (!alreadyAwarded) {
+            final String notifTitle = perMemberCoins > 0
+                ? '🏆 Tournament Champion! (+$tournamentWinPointsAward Pts & +$perMemberCoins G-Coins)'
+                : '🏆 Tournament Champion! (+$tournamentWinPointsAward Leaderboard Pts)';
+            final String notifBody = perMemberCoins > 0
+                ? 'Your squad "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Leaderboard Points & +$perMemberCoins G-Coins have been awarded.'
+                : 'Your squad "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Leaderboard Points have been added to your Team Profile & Leaderboard.';
+            for (final uid in memberIds) {
+              try {
+                await NotificationService().sendNotification(
+                  userId: uid,
+                  type: 'tournament_result',
+                  title: notifTitle,
+                  body: notifBody,
+                  data: {
+                    'tournament_id': tournamentId,
+                    'tournament_title': tournamentTitle,
+                    'tournament_type': tournamentModeRegular,
+                    'is_weekly_reward': false,
+                    'points_awarded': tournamentWinPointsAward,
+                    if (perMemberCoins > 0) 'coins_awarded': perMemberCoins,
+                    'team_id': teamId,
+                    'team_name': teamName,
+                    'game_name': normalizeGameKey(game),
+                  },
+                  priority: 'high',
+                );
+              } catch (_) {}
+            }
           }
         }
       }
@@ -2970,8 +3924,9 @@ class TeamService {
               });
             } catch (_) {}
 
-            // Only provision initial unclaimed tournament reward rows if this tournament win was not already awarded/synced
-            if (!alreadyAwarded) {
+            // Only provision initial unclaimed tournament reward rows for Weekly Reward Tournaments
+            // (Regular / Daily tournaments NEVER create UC/Diamonds reward claims)
+            if (!alreadyAwarded && isWeeklyRewardTournament(t)) {
               await ensurePersistentUnclaimedTournamentRewardRecords(
                 tournamentId: tId,
                 tournamentTitle: tTitle,
@@ -2980,6 +3935,7 @@ class TeamService {
                 teamTag: teamTag,
                 gameName: resolvedTournGame,
                 memberIds: memberIds,
+                tournamentRow: t,
               );
             }
           }
@@ -3020,12 +3976,41 @@ class TeamService {
     required String gameName,
     required List<String> memberIds,
     bool skipIfAnyTournamentClaimExistsForUser = false,
+    Map<String, dynamic>? tournamentRow,
+    bool winProofVerified = false,
   }) async {
     final String cleanTournId = tournamentId.trim();
     if (cleanTournId.isEmpty ||
         memberIds.isEmpty ||
         cleanTournId.toLowerCase().contains('_w')) {
       return;
+    }
+
+    // Hard guard: Only admin-enabled Reward Tournaments WITH uploaded Win Proof
+    // can provision unclaimed reward_claims rows.
+    if (winProofVerified) {
+      final bool isWeeklyReward = await isTournamentIdWeeklyReward(
+        cleanTournId,
+        tournamentRow: tournamentRow,
+      );
+      if (!isWeeklyReward) {
+        debugPrint(
+          '[TeamService] Skipping reward_claims provisioning for Regular/Daily tournament: $cleanTournId',
+        );
+        return;
+      }
+    } else {
+      final Map<String, dynamic> elig =
+          await verifyTournamentRewardClaimEligibility(
+        cleanTournId,
+        tournamentRow: tournamentRow,
+      );
+      if (elig['eligible'] != true) {
+        debugPrint(
+          '[TeamService] Skipping reward_claims provisioning for $cleanTournId: ${elig['reason']}',
+        );
+        return;
+      }
     }
 
     await SupabaseService.ensurePersistentClaimStateLoaded();

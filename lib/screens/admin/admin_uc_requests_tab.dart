@@ -763,31 +763,36 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
       }
 
       if (userId.isNotEmpty) {
-        try {
-          await NotificationService().createNotification(
-            userId: userId,
-            title: isDelivering
-                ? (isTournClaim
-                    ? '🏆 Tournament Reward Delivered! ($claimCode)'
-                    : 'Reward Sent! 🎁 ($claimCode)')
-                : 'Reward Claim Update ($claimCode)',
-            body: isDelivering
-                ? 'Reward Sent! آپ کا ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ چیک کر لیں۔ (Claim: $claimCode • Game UID: $playerUid)'
-                : 'Your reward claim $claimCode status was updated to $newStatus.${adminNote.isNotEmpty ? ' Note: $adminNote' : ''}',
-            type: isDelivering && isTournClaim
-                ? 'tournament_reward_delivered'
-                : 'reward_claim_$newStatus',
-            additionalData: {
-              if (claimId.isNotEmpty) 'claim_id': claimId,
-              'claim_code': claimCode,
-              'player_uid': playerUid,
-              if (baseWeekKey.isNotEmpty) 'week_key': baseWeekKey,
-              if (rawGameName.isNotEmpty) 'game_name': rawGameName,
-              if (finalProofUrl.isNotEmpty) 'proof_image_url': finalProofUrl,
-              if (finalProofUrl.isNotEmpty) 'delivery_proof_url': finalProofUrl,
-            },
-          );
-        } catch (_) {}
+        final bool canSendDeliveryNotif = !(isDelivering && isTournClaim) ||
+            !baseWeekKey.toLowerCase().startsWith('tourn_') ||
+            await TeamService.isTournamentIdWeeklyReward(baseWeekKey);
+        if (canSendDeliveryNotif) {
+          try {
+            await NotificationService().createNotification(
+              userId: userId,
+              title: isDelivering
+                  ? (isTournClaim
+                      ? '🏆 Tournament Reward Delivered! ($claimCode)'
+                      : 'Reward Sent! 🎁 ($claimCode)')
+                  : 'Reward Claim Update ($claimCode)',
+              body: isDelivering
+                  ? 'Reward Sent! آپ کا ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ چیک کر لیں۔ (Claim: $claimCode • Game UID: $playerUid)'
+                  : 'Your reward claim $claimCode status was updated to $newStatus.${adminNote.isNotEmpty ? ' Note: $adminNote' : ''}',
+              type: isDelivering && isTournClaim
+                  ? 'tournament_reward_delivered'
+                  : 'reward_claim_$newStatus',
+              additionalData: {
+                if (claimId.isNotEmpty) 'claim_id': claimId,
+                'claim_code': claimCode,
+                'player_uid': playerUid,
+                if (baseWeekKey.isNotEmpty) 'week_key': baseWeekKey,
+                if (rawGameName.isNotEmpty) 'game_name': rawGameName,
+                if (finalProofUrl.isNotEmpty) 'proof_image_url': finalProofUrl,
+                if (finalProofUrl.isNotEmpty) 'delivery_proof_url': finalProofUrl,
+              },
+            );
+          } catch (_) {}
+        }
       }
 
       if (mounted) {

@@ -297,6 +297,30 @@ class CoinWalletScreen extends StatefulWidget {
       try {
         final String cleanUuid = SupabaseService.toUuid(cleanUid);
         if (effectiveIsTournament) {
+          final Map<String, dynamic> elig =
+              await TeamService.verifyTournamentRewardClaimEligibility(
+            targetClaimWeekKey,
+          );
+          if (elig['eligible'] != true) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    (elig['reason'] ??
+                            'This tournament is not eligible for Redeem / Claim Reward.')
+                        .toString(),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  backgroundColor: const Color(0xFFB45309),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            }
+            return;
+          }
           await SupabaseService.fetchTournamentClaimLocks(userId: cleanUid);
         }
         final List<Map<String, dynamic>> candidateRows = [];
@@ -705,11 +729,9 @@ class CoinWalletScreen extends StatefulWidget {
           (targetUnclaimedClaim['week_key'] ?? '').toString().trim(),
         );
     final bool isClaimEligible = effectiveIsTournament
-        ? (isTournamentReward ||
-            explicitTournKey.toLowerCase().startsWith('tourn_') ||
-            targetUnclaimedClaim != null ||
-            activeTeam.wins > 0 ||
-            activeTeam.points >= 25)
+        ? (targetUnclaimedClaim != null ||
+            (explicitTournKey.toLowerCase().startsWith('tourn_') &&
+                !explicitTournKey.toLowerCase().contains('_w')))
         : (hasConcludedTargetWeekly ||
             (teamStats['isClaimEligible'] == true) ||
             hasActiveTeamRewardCycle);
@@ -739,7 +761,7 @@ class CoinWalletScreen extends StatefulWidget {
               Expanded(
                 child: Text(
                   effectiveIsTournament
-                      ? 'Tournament Win Required (+25 Pts)'
+                      ? 'Weekly Reward Tournament Win Required'
                       : 'Weekly Claim Unlocks at Week End (Monday)',
                   style: TextStyle(
                     color: strongBodyTextColor,
@@ -752,7 +774,7 @@ class CoinWalletScreen extends StatefulWidget {
           ),
           content: Text(
             effectiveIsTournament
-                ? 'Win an official $gameName tournament to earn +25 Leaderboard Points and unlock the 1,500-scale $currencyLabel Tournament Win Reward for ${activeTeam.name} [${activeTeam.tag}]!'
+                ? 'Win a Weekly Reward $gameName Tournament (1,500 PKR pool • 8,000 G-Coins/squad) to unlock the $currencyLabel reward claim for ${activeTeam.name} [${activeTeam.tag}]. Regular / Daily tournaments award leaderboard points/G-Coins only.'
                 : (isLiveTopRank
                     ? 'Note: ${activeTeam.name} [${activeTeam.tag}] is currently Rank #1 in the active $gameName weekly cycle ($weekLabel) with ${NumberFormat('#,###').format(liveCoins)} G-Coins!\n\n'
                         'Weekly reward claims remain locked during the active weekly cycle and unlock at the end of the week if your team finishes at Rank #1 in $gameName. Once earned, your reward stays available until you redeem it.'
@@ -1138,6 +1160,33 @@ class CoinWalletScreen extends StatefulWidget {
 
       final bool isSyntheticRedeemTourn =
           isRedeemTourn && baseRedeemWeekKey.toLowerCase().contains('_w');
+
+      if (isRedeemTourn) {
+        final Map<String, dynamic> elig =
+            await TeamService.verifyTournamentRewardClaimEligibility(
+          baseRedeemWeekKey,
+        );
+        if (elig['eligible'] != true) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  (elig['reason'] ??
+                          'Reward claims are only allowed for admin-enabled Reward Tournaments with uploaded Win Proof.')
+                      .toString(),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                backgroundColor: const Color(0xFFB45309),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+          return;
+        }
+      }
 
       if (isRedeemTourn &&
           !isSyntheticRedeemTourn &&
@@ -1839,6 +1888,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
     }
     _initStreams();
     _initWalletAndTeamData();
+    SupabaseService.warmTournamentsCache().then((_) {
+      if (mounted) setState(() {});
+    });
     _refreshEarnSchedules();
     _earnCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) {
@@ -3558,6 +3610,32 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
         }
         final bool isRedeemTournInstance =
             activeRedeemWeekKey.toLowerCase().startsWith('tourn_');
+        if (isRedeemTournInstance) {
+          final Map<String, dynamic> elig =
+              await TeamService.verifyTournamentRewardClaimEligibility(
+            activeRedeemWeekKey,
+          );
+          if (elig['eligible'] != true) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    (elig['reason'] ??
+                            'Reward claims are only allowed for admin-enabled Reward Tournaments with uploaded Win Proof.')
+                        .toString(),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  backgroundColor: const Color(0xFFB45309),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            }
+            return;
+          }
+        }
         if (activeOrDeliveredDup != null) {
           final String dupStatus =
               (activeOrDeliveredDup['status'] ?? 'pending').toString().toLowerCase();
@@ -7874,8 +7952,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
               final String baseW =
                   TeamService.normalizeBaseTournamentWeekKey(cWeek);
               final String baseLower = baseW.toLowerCase();
-              // Never show synthetic `_w` team-win slots as unclaimed rewards
+              // Never show synthetic `_w` team-win slots, Regular/Daily tournaments,
+              // or Reward Tournaments without uploaded Win Proof as unclaimed rewards.
               if (baseLower.contains('_w')) continue;
+              if (TeamService.isCachedTournamentWeeklyReward(baseW) != true) {
+                continue;
+              }
+              if (TeamService.isCachedTournamentProofUploaded(
+                    baseW,
+                    allClaims: allClaims,
+                  ) !=
+                  true) {
+                continue;
+              }
               final String cNormGame = TeamService.resolveClaimOrTournamentGame(
                 c,
                 team: gameTeam,
@@ -7938,8 +8027,18 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                 final String baseW =
                     TeamService.normalizeBaseTournamentWeekKey(cWeek);
                 final String baseLower = baseW.toLowerCase();
-                // Skip synthetic `_w` rows
+                // Skip synthetic `_w` rows, Regular/Daily tournaments, and Reward Tournaments without uploaded Win Proof
                 if (baseLower.isEmpty || baseLower.contains('_w')) continue;
+                if (TeamService.isCachedTournamentWeeklyReward(baseW) != true) {
+                  continue;
+                }
+                if (TeamService.isCachedTournamentProofUploaded(
+                      baseW,
+                      allClaims: allClaims,
+                    ) !=
+                    true) {
+                  continue;
+                }
                 final String cNormGame = TeamService.resolveClaimOrTournamentGame(
                   c,
                   team: candTeam,
@@ -8410,7 +8509,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Tournament Winner Rewards',
+                          'Weekly Reward Tournament Claims',
                           style: TextStyle(
                             color: ThemeService.textPrimary,
                             fontWeight: FontWeight.w900,
@@ -8419,7 +8518,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Free Fire (Diamonds) • PUBG Mobile (UC) • +25 Pts/Win',
+                          'Weekly Reward Matches Only • Free Fire & PUBG Mobile (1,500 PKR)',
                           style: TextStyle(
                             color: ThemeService.textSecondary,
                             fontWeight: FontWeight.w700,
@@ -8462,12 +8561,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
               const SizedBox(height: 10),
               Text(
                 isClaimedTournInSelectedGame
-                    ? 'Your $_selectedTournamentGameTab tournament share (${NumberFormat('#,###').format(activeTournSharePkr)} PKR) has been claimed. Other unclaimed teammates can still claim their share independently.'
+                    ? 'Your $_selectedTournamentGameTab Weekly Reward Tournament share (${NumberFormat('#,###').format(activeTournSharePkr)} PKR) has been claimed. Other unclaimed teammates can still claim their share independently.'
                     : (canClaimTournInSelectedGame
-                        ? 'Your $_selectedTournamentGameTab tournament win proof is approved (+25 Pts)! Tap your matching ${NumberFormat('#,###').format(activeTournSharePkr)} PKR share tier card below to claim your reward.'
+                        ? 'Your $_selectedTournamentGameTab Weekly Reward Tournament win is approved! Tap your matching ${NumberFormat('#,###').format(activeTournSharePkr)} PKR share tier card below to claim your reward.'
                         : (targetTournTeam == null
-                            ? 'Winning an official $_selectedTournamentGameTab tournament awards +25 Leaderboard Points per win (0 G-Coins) and unlocks your member share tier on the 1,500 PKR pool (${_selectedTournamentGameTab == 'PUBG Mobile' ? '660 UC' : '520 Diamonds'}).'
-                            : 'Tournament Win rewards for ${targetTournTeam.name} [${targetTournTeam.tag}] in $_selectedTournamentGameTab unlock on your matching member share tier (${NumberFormat('#,###').format(activeTournSharePkr)} PKR share) once admin approves your tournament win proof (+25 Pts).')),
+                            ? 'Winning a Weekly Reward $_selectedTournamentGameTab Tournament (8,000 G-Coins/squad • 1,500 PKR pool) unlocks your member share (${_selectedTournamentGameTab == 'PUBG Mobile' ? '660 UC' : '520 Diamonds'}). Regular / Daily tournaments award leaderboard points & G-Coins only.'
+                            : 'Weekly Reward Tournament claims for ${targetTournTeam.name} [${targetTournTeam.tag}] in $_selectedTournamentGameTab unlock only for Weekly Reward matches (1,500 PKR pool). Regular / Daily matches award leaderboard points/G-Coins only.')),
                 style: TextStyle(
                   color: ThemeService.textSecondary,
                   fontSize: 11.5,
@@ -8904,9 +9003,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                   return Material(
                                     color: Colors.transparent,
                                     child: InkWell(
-                                      onTap: isThisTierClaimed
-                                          ? null
-                                          : handleTournTierTap,
+                                      onTap: canClaimThisTier
+                                          ? handleTournTierTap
+                                          : null,
                                       borderRadius: BorderRadius.circular(14),
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(
@@ -9069,23 +9168,23 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                               ),
                                             ],
                                             IgnorePointer(
-                                              ignoring: isThisTierClaimed,
+                                              ignoring: !canClaimThisTier,
                                               child: ClipRRect(
                                                 borderRadius:
                                                     BorderRadius.circular(8),
                                                 child: ImageFiltered(
                                                   imageFilter: ImageFilter.blur(
-                                                    sigmaX: isThisTierClaimed
-                                                        ? 1.5
-                                                        : 0.0,
-                                                    sigmaY: isThisTierClaimed
-                                                        ? 1.5
-                                                        : 0.0,
+                                                    sigmaX: canClaimThisTier
+                                                        ? 0.0
+                                                        : 2.0,
+                                                    sigmaY: canClaimThisTier
+                                                        ? 0.0
+                                                        : 2.0,
                                                   ),
                                                   child: Opacity(
-                                                    opacity: isThisTierClaimed
-                                                        ? 0.48
-                                                        : 1.0,
+                                                    opacity: canClaimThisTier
+                                                        ? 1.0
+                                                        : 0.48,
                                                     child: Container(
                                                       width: double.infinity,
                                                       padding: const EdgeInsets
@@ -9129,7 +9228,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                                                     ? Icons
                                                                         .redeem_rounded
                                                                     : Icons
-                                                                        .emoji_events_rounded),
+                                                                        .lock_rounded),
                                                             size: 11.5,
                                                             color:
                                                                 canClaimThisTier
@@ -9148,9 +9247,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                                                   : (canClaimThisTier
                                                                       ? (unclaimedTournCount >
                                                                               1
-                                                                          ? 'Claim $title ($unclaimedTournCount)'
-                                                                          : 'Claim $title')
-                                                                      : 'Win (+25 Pts)'),
+                                                                          ? 'Redeem $title ($unclaimedTournCount)'
+                                                                          : 'Redeem $title')
+                                                                      : 'Redeem / Claim'),
                                                               maxLines: 1,
                                                               softWrap: true,
                                                               style: TextStyle(

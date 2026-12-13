@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/network_resilience_service.dart';
+import '../services/team_service.dart';
 import '../services/theme_service.dart';
 import 'tournament_detail_screen.dart';
 
@@ -113,29 +114,13 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   String _formatEntryFeeBadge(dynamic rawFee) {
     final coins = _parseEntryFeeCoins(rawFee);
     if (coins <= 0) {
-      return 'Entry: Free Entry (0 G-Coins)';
+      return 'Entry: Free (0 G-Coins)';
     }
     return 'Entry: ${NumberFormat('#,###').format(coins)} G-Coins';
   }
 
-  String _formatPrizePoolBadge(
-    dynamic rawPrize,
-    dynamic rawFee, {
-    String gameName = 'Free Fire',
-  }) {
-    final prize = (rawPrize is num)
-        ? rawPrize.toInt()
-        : int.tryParse(rawPrize?.toString() ?? '0') ?? 0;
-    final String cleanGame = gameName.trim().toLowerCase();
-    final bool isPubg = cleanGame.contains('pubg') ||
-        cleanGame.contains('bgmi') ||
-        cleanGame.contains('battleground');
-    final int scaleBasis = (prize <= 0 || prize == 1000 || prize == 1500) ? 1500 : prize;
-    final int totalUnits = isPubg
-        ? ((660 * scaleBasis) / 1500).round()
-        : ((520 * scaleBasis) / 1500).round();
-    final String unitLabel = isPubg ? 'UC' : 'Diamonds';
-    return 'Win: $totalUnits $unitLabel (1,500 Scale) • +25 Pts';
+  String _formatPrizePoolBadge(Map<String, dynamic> item) {
+    return TeamService.getTournamentRewardDisplayLabel(item, compact: true);
   }
 
   DateTime? _parseMatchTimeUtc(dynamic rawMatchTime) {
@@ -210,37 +195,50 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
             }
           }
 
-          final entryFeeCoins = _parseEntryFeeCoins(item['entry_fee']);
-          if (entryFeeCoins > 0 && currentTeams > 0) {
+          final isWeeklyReward = TeamService.isWeeklyRewardTournament(item);
+          final entryFeeCoins = TeamService.parseTournamentEntryFeeTotal(item);
+          final entryFeePerPlayer =
+              TeamService.parseTournamentEntryFeePerPlayer(item);
+          if (isWeeklyReward && entryFeeCoins > 0 && currentTeams > 0) {
             final checkedKey = 'checked_refund_tourn_$tId';
             if (_persistedStatusByTournamentId[checkedKey] == 'done') continue;
             _persistedStatusByTournamentId[checkedKey] = 'done';
             try {
               final regs = await _supabase
                   .from('tournament_registrations')
-                  .select('leader_id, user_id')
+                  .select('team_id, leader_id, user_id')
                   .eq('tournament_id', tId);
               if (regs is Iterable) {
                 for (final r in regs) {
                   if (r is Map) {
+                    final regTeamId = (r['team_id'] ?? '').toString().trim();
                     final regUid = (r['leader_id'] ?? r['user_id'] ?? '')
                         .toString()
                         .trim();
-                    if (regUid.isEmpty) continue;
-                    final refundKey =
-                        'refunded_cancelled_tournament_${tId}_$regUid';
-                    if (prefs.getBool(refundKey) == true) continue;
+                    final List<String> membersToRefund = regTeamId.isNotEmpty
+                        ? await TeamService().resolveSquadMemberIds(regTeamId)
+                        : (regUid.isNotEmpty ? [regUid] : const []);
+                    final int refundEach = entryFeePerPlayer > 0
+                        ? entryFeePerPlayer
+                        : TeamService.weeklyRewardEntryFeePerPlayer;
+                    for (final memberUid in membersToRefund) {
+                      final cleanUid = memberUid.trim();
+                      if (cleanUid.isEmpty) continue;
+                      final refundKey =
+                          'refunded_cancelled_tournament_${tId}_$cleanUid';
+                      if (prefs.getBool(refundKey) == true) continue;
 
-                    await prefs.setBool(refundKey, true);
-                    await CoinWalletService.updateCoins(
-                      userId: regUid,
-                      amount: entryFeeCoins,
-                      type: 'refund',
-                      title: 'Tournament Cancelled Refund',
-                      description:
-                          'Auto-refunded $entryFeeCoins G-Coins: fewer than 2 teams joined "${item['title'] ?? 'Tournament'}" before entry lock (3m rule).',
-                      roomId: tId,
-                    );
+                      await prefs.setBool(refundKey, true);
+                      await CoinWalletService.updateCoins(
+                        userId: cleanUid,
+                        amount: refundEach,
+                        type: 'refund',
+                        title: 'Weekly Tournament Cancelled Refund',
+                        description:
+                            'Auto-refunded $refundEach G-Coins: fewer than 2 squads joined "${item['title'] ?? 'Weekly Reward Tournament'}" before entry lock (3m rule).',
+                        roomId: tId,
+                      );
+                    }
                   }
                 }
               }
@@ -735,7 +733,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       return;
     }
 
-    final entryFeeCoins = _parseEntryFeeCoins(tournament['entry_fee']);
+    final isWeeklyReward = TeamService.isWeeklyRewardTournament(tournament);
+    final entryFeeCoins = TeamService.parseTournamentEntryFeeTotal(tournament);
+    final effectiveSoloMatch = isSoloMatch && !isWeeklyReward;
 
     if (isEntryLocked || rawStatus == 'cancelled') {
       if (!mounted) return;
@@ -769,7 +769,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
     setState(() => _registeringTournamentId = tournamentId);
 
-    if (!isSoloMatch) {
+    if (!effectiveSoloMatch) {
       if (_myTeamId == null) {
         try {
           final leaderTeamRes = await _supabase
@@ -818,37 +818,73 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       }
     }
 
-    if (entryFeeCoins > 0) {
-      final wallet = await CoinWalletService().getOrCreateWallet(user.id);
-      if (wallet.gCoins < entryFeeCoins) {
+    List<String> deductedMemberIds = const [];
+    if (isWeeklyReward && entryFeeCoins > 0) {
+      final deductRes =
+          await TeamService().validateAndDeductTournamentEntryFees(
+        tournament: tournament,
+        teamId: _myTeamId!,
+        actingUserId: user.id,
+      );
+      if (deductRes['ok'] != true) {
         if (mounted) {
           setState(() => _registeringTournamentId = null);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Insufficient G-Coins! Entry fee is $entryFeeCoins G-Coins (Your balance: ${wallet.gCoins} G-Coins).',
+          final String errMsg = (deductRes['message'] ??
+                  'Insufficient G-Coins! Each of the 4 squad members needs 2,000 G-Coins (8,000 G-Coins per team).')
+              .toString();
+          await showDialog(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: ThemeService.card,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: const BorderSide(color: Color(0xFFFF4655), width: 1.2),
               ),
-              backgroundColor: const Color(0xFFFF4655),
+              title: const Row(
+                children: [
+                  Icon(Icons.monetization_on_rounded, color: Color(0xFFFF4655)),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Entry Fee Check Failed',
+                      style: TextStyle(
+                        color: Color(0xFFFF4655),
+                        fontWeight: FontWeight.w900,
+                        fontSize: 16,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: Text(
+                errMsg,
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 13,
+                  height: 1.4,
+                ),
+              ),
+              actions: [
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF4655),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('OK'),
+                ),
+              ],
             ),
           );
         }
         return;
       }
+      deductedMemberIds =
+          List<String>.from(deductRes['deductedMemberIds'] ?? const []);
     }
 
     try {
-      if (entryFeeCoins > 0) {
-        await CoinWalletService.updateCoins(
-          userId: user.id,
-          amount: -entryFeeCoins,
-          type: 'tournament_entry',
-          title: 'Tournament Entry Fee',
-          description: 'Entry fee for "${tournament['title'] ?? 'Tournament'}"',
-          roomId: tournamentId,
-        );
-      }
-
-      if (isSoloMatch) {
+      if (effectiveSoloMatch) {
         await _supabase.from('tournament_registrations').insert({
           'tournament_id': tournamentId,
           'leader_id': user.id,
@@ -924,9 +960,11 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            isSoloMatch
-                ? 'Registered Successfully! 🎉'
-                : 'Squad Registered Successfully! 🎉',
+            isWeeklyReward
+                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted (2,000/player). 🎉'
+                : (effectiveSoloMatch
+                    ? 'Registered Successfully! (Free Entry) 🎉'
+                    : 'Squad Registered Successfully! (Free Entry) 🎉'),
           ),
           backgroundColor: const Color(0xFF00FF88),
         ),
@@ -935,10 +973,22 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       _fetchTournaments(forceRefresh: true);
     } catch (e) {
       debugPrint('CRITICAL REGISTRATION ERROR: $e');
+      if (deductedMemberIds.isNotEmpty) {
+        await TeamService().refundTournamentEntryFees(
+          tournament: tournament,
+          memberIds: deductedMemberIds,
+          teamId: _myTeamId,
+          reason: 'Auto-refund: registration failed',
+        );
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Registration Error: $e'),
+          content: Text(
+            deductedMemberIds.isNotEmpty
+                ? 'Registration failed and 2,000 G-Coins/player was automatically refunded: $e'
+                : 'Registration Error: $e',
+          ),
           backgroundColor: const Color(0xFFFF4655),
         ),
       );
@@ -1083,18 +1133,16 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                           final slotMeaning = _getFormatSlotMeaning(format);
                           final maxSlotsHelper =
                               _getMaxSlotsHelperText(format, maxTeams);
+                          final isWeeklyReward =
+                              TeamService.isWeeklyRewardTournament(item);
                           final entryFeeCoins =
-                              _parseEntryFeeCoins(item['entry_fee']);
+                              TeamService.parseTournamentEntryFeeTotal(item);
                           final entryFeeBadge =
-                              _formatEntryFeeBadge(item['entry_fee']);
-                          final itemGameName =
-                              (item['game_name'] ?? item['game'] ?? widget.gameName ?? 'Free Fire')
-                                  .toString();
-                          final prizeBadge = _formatPrizePoolBadge(
-                            item['prize_pool'],
-                            item['entry_fee'],
-                            gameName: itemGameName,
+                              TeamService.getTournamentEntryFeeDisplayLabel(
+                            item,
+                            compact: true,
                           );
+                          final prizeBadge = _formatPrizePoolBadge(item);
 
                           final status = (item['status'] ?? 'upcoming')
                               .toString()
@@ -1161,6 +1209,39 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
+                                  Container(
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 3.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: (isWeeklyReward
+                                              ? const Color(0xFFFFD700)
+                                              : const Color(0xFF38BDF8))
+                                          .withOpacity(0.14),
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                        color: (isWeeklyReward
+                                                ? const Color(0xFFFFD700)
+                                                : const Color(0xFF38BDF8))
+                                            .withOpacity(0.42),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      isWeeklyReward
+                                          ? '🏆 WEEKLY REWARD • 1,500 PKR POOL'
+                                          : 'REGULAR / DAILY • FREE ENTRY',
+                                      style: TextStyle(
+                                        color: isWeeklyReward
+                                            ? const Color(0xFFFFD700)
+                                            : const Color(0xFF38BDF8),
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 0.4,
+                                      ),
+                                    ),
+                                  ),
                                   Row(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
@@ -1194,7 +1275,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                 : isCancelled
                                                     ? const Color(0xFFFF4655)
                                                         .withOpacity(0.15)
-                                                    : const Color(0xFF00FF88)
+                                                    : (isWeeklyReward
+                                                            ? const Color(0xFFFFD700)
+                                                            : const Color(0xFF00FF88))
                                                         .withOpacity(0.15),
                                             borderRadius:
                                                 BorderRadius.circular(20),
@@ -1205,8 +1288,10 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                   : isCancelled
                                                       ? const Color(0xFFFF4655)
                                                           .withOpacity(0.4)
-                                                      : const Color(0xFF00FF88)
-                                                          .withOpacity(0.3),
+                                                      : (isWeeklyReward
+                                                              ? const Color(0xFFFFD700)
+                                                              : const Color(0xFF00FF88))
+                                                          .withOpacity(0.35),
                                             ),
                                           ),
                                           child: Text(
@@ -1222,7 +1307,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                   ? const Color(0xFFFFD700)
                                                   : isCancelled
                                                       ? const Color(0xFFFF4655)
-                                                      : const Color(0xFF00FF88),
+                                                      : (isWeeklyReward
+                                                          ? const Color(0xFFFFD700)
+                                                          : const Color(0xFF00FF88)),
                                               fontWeight: FontWeight.bold,
                                               fontSize: 11.5,
                                             ),
@@ -1255,11 +1342,15 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                       vertical: 8,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFF00FF88)
+                                      color: (isWeeklyReward
+                                              ? const Color(0xFFFFD700)
+                                              : const Color(0xFF00FF88))
                                           .withOpacity(0.08),
                                       borderRadius: BorderRadius.circular(10),
                                       border: Border.all(
-                                        color: const Color(0xFF00FF88)
+                                        color: (isWeeklyReward
+                                                ? const Color(0xFFFFD700)
+                                                : const Color(0xFF00FF88))
                                             .withOpacity(0.28),
                                       ),
                                     ),
@@ -1267,15 +1358,19 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
-                                        const Icon(
+                                        Icon(
                                           Icons.emoji_events_rounded,
                                           size: 15,
-                                          color: Color(0xFF00FF88),
+                                          color: isWeeklyReward
+                                              ? const Color(0xFFFFD700)
+                                              : const Color(0xFF00FF88),
                                         ),
                                         const SizedBox(width: 6),
                                         Expanded(
                                           child: Text(
-                                            '$kLastTeamStandingRule Min 2 squads • Max $maxTeams slots (Room ID 10–15m before • Entry locks 2–3m before • Win Proof unlocks 20m after start).',
+                                            isWeeklyReward
+                                                ? '$kLastTeamStandingRule 4-player squad required (2,000 G-Coins/player = 8,000 G-Coins/team). Min 2 squads • Max $maxTeams slots.'
+                                                : 'Regular / Daily Match (Free Entry): Last team standing wins +25 Leaderboard Points${TeamService.parseRegularTournamentGCoinsReward(item) > 0 ? " + ${TeamService.parseRegularTournamentGCoinsReward(item)} G-Coins" : ""} (No PKR/UC/Diamonds reward). Min 2 squads • Max $maxTeams slots.',
                                             style: TextStyle(
                                               color: ThemeService.textPrimary,
                                               fontSize: 11.5,
@@ -1479,10 +1574,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                               ? 'Slots Full ($currentTeams / $maxTeams)'
                                                               : isEntryWindowClosed
                                                                   ? 'Entry Locked (2–3m Before Start • Match Proceeding)'
-                                                                  : (entryFeeCoins <=
-                                                                          0
-                                                                      ? 'Register / Join Squad (Free Entry)'
-                                                                      : 'Register / Join Squad ($entryFeeCoins G-Coins)'),
+                                                                  : (isWeeklyReward
+                                                                      ? 'Join Weekly Reward (8,000 G-Coins • 2,000/player)'
+                                                                      : 'Register / Join Squad (Free Entry)'),
                                               style: TextStyle(
                                                 fontWeight: FontWeight.w900,
                                                 fontSize: 12.5,

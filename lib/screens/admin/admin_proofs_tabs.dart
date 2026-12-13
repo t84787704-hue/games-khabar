@@ -858,21 +858,28 @@ class _AdminProofCardState extends State<AdminProofCard> {
         'winner_team_id': teamId,
       }).eq('id', tournamentId);
 
-      // 2. Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward
+      final bool isWeeklyReward =
+          TeamService.isWeeklyRewardTournament(widget.match);
+
+      // 2. Award Tournament Winner (+25 points; UC/Diamonds reward claim ONLY for Weekly Reward Tournaments)
       if (teamId != null && teamId.toString().isNotEmpty) {
         await TeamService().awardTournamentWinner(
           tournamentId: tournamentId,
           teamId: teamId.toString(),
-          prizePool: prize > 0 ? prize : 1500,
+          prizePool: isWeeklyReward ? TeamService.weeklyRewardPoolPkr : prize,
           tournamentTitle: widget.match['title']?.toString() ?? 'Tournament',
         );
       }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Tournament proof accepted! +25 Points & 1,500-Scale UC/Diamonds reward unlocked! 🎉'),
-            backgroundColor: Color(0xFF00FF88),
+          SnackBar(
+            content: Text(
+              isWeeklyReward
+                  ? 'Weekly Reward Tournament proof accepted! +25 Points & 1,500 PKR reward claim unlocked! 🎉'
+                  : 'Regular Tournament proof accepted! +25 Leaderboard Points awarded! 🎉',
+            ),
+            backgroundColor: const Color(0xFF00FF88),
           ),
         );
       }
@@ -915,6 +922,10 @@ class _AdminProofCardState extends State<AdminProofCard> {
         'proof_reject_reason': finalReason,
         'proof_url': null,
       }).eq('id', tournamentId);
+
+      // Revoke any unclaimed reward rows unlocked on upload so Redeem button returns to blurred/disabled
+      await TeamService()
+          .revokeUnclaimedTournamentRewardsForRejectedProof(tournamentId);
 
       // Log to proof_history table
       try {

@@ -3188,20 +3188,46 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
   }
 
   void _openCreateTournamentDialog() {
+    bool isWeeklyRewardMode = false; // Default: Regular / Daily Tournament
     final titleController = TextEditingController();
     final mapController = TextEditingController(text: 'Erangel');
-    final feeController = TextEditingController(text: '0');
-    final prizeController = TextEditingController(text: '1000');
+    final regularCoinsController = TextEditingController(text: '0');
     final roomController = TextEditingController();
     final passController = TextEditingController();
     int maxTeams = 25;
     String mode = 'Squad 4v4';
-    String selectedGame = 'Call Of Duty';
+    String selectedGame = 'Free Fire';
+
+    const List<String> allGames = [
+      'Free Fire',
+      'Garena Free Fire Max',
+      'PUBG Mobile',
+      'Call Of Duty',
+      'Clash Royale',
+      'Candy Crush',
+      'Clash of Clans',
+      'Minecraft',
+      'eFootball',
+      'Asphalt 9',
+      'Brawl Stars',
+      'Stumble Guys',
+      'Ludo',
+      '8 Ball Pool',
+    ];
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDState) {
+          final List<String> availableGames =
+              isWeeklyRewardMode ? TeamService.supportedGames : allGames;
+          if (!availableGames.contains(selectedGame)) {
+            selectedGame = availableGames.first;
+          }
+          if (isWeeklyRewardMode) {
+            mode = 'Squad 4v4';
+          }
+
           return AlertDialog(
             backgroundColor: const Color(0xFF161A22),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -3217,45 +3243,64 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ChoiceChip(
+                          label: const Text('Regular / Daily', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                          selected: !isWeeklyRewardMode,
+                          selectedColor: const Color(0xFF00FF88).withOpacity(0.25),
+                          onSelected: (_) => setDState(() => isWeeklyRewardMode = false),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: ChoiceChip(
+                          label: const Text('Weekly Reward', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                          selected: isWeeklyRewardMode,
+                          selectedColor: const Color(0xFFFFB800).withOpacity(0.25),
+                          onSelected: (_) => setDState(() {
+                            isWeeklyRewardMode = true;
+                            if (!TeamService.supportedGames.contains(selectedGame)) {
+                              selectedGame = TeamService.supportedGames.first;
+                            }
+                            mode = 'Squad 4v4';
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   TextField(
                     controller: titleController,
                     style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'Tournament Title',
-                      labelStyle: TextStyle(color: Colors.white60),
+                    decoration: InputDecoration(
+                      labelText: isWeeklyRewardMode
+                          ? 'Weekly Reward Tournament Title'
+                          : 'Regular / Daily Tournament Title',
+                      labelStyle: const TextStyle(color: Colors.white60),
                     ),
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    key: ValueKey('gdash_game_${isWeeklyRewardMode}_$selectedGame'),
                     value: selectedGame,
                     dropdownColor: const Color(0xFF161A22),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'Select Game',
-                      labelStyle: TextStyle(color: Colors.white60),
+                    decoration: InputDecoration(
+                      labelText: isWeeklyRewardMode ? 'Select Game (FF / PUBG)' : 'Select Game',
+                      labelStyle: const TextStyle(color: Colors.white60),
                     ),
-                    items: const [
-                      DropdownMenuItem(value: 'Free Fire', child: Text('Free Fire')),
-                      DropdownMenuItem(value: 'Garena Free Fire Max', child: Text('Garena Free Fire Max')),
-                      DropdownMenuItem(value: 'PUBG Mobile', child: Text('PUBG Mobile')),
-                      DropdownMenuItem(value: 'Call Of Duty', child: Text('Call Of Duty')),
-                      DropdownMenuItem(value: 'Clash Royale', child: Text('Clash Royale')),
-                      DropdownMenuItem(value: 'Candy Crush', child: Text('Candy Crush')),
-                      DropdownMenuItem(value: 'Clash of Clans', child: Text('Clash of Clans')),
-                      DropdownMenuItem(value: 'Minecraft', child: Text('Minecraft')),
-                      DropdownMenuItem(value: 'eFootball', child: Text('eFootball')),
-                      DropdownMenuItem(value: 'Asphalt 9', child: Text('Asphalt 9')),
-                      DropdownMenuItem(value: 'Brawl Stars', child: Text('Brawl Stars')),
-                      DropdownMenuItem(value: 'Stumble Guys', child: Text('Stumble Guys')),
-                      DropdownMenuItem(value: 'Ludo', child: Text('Ludo')),
-                      DropdownMenuItem(value: '8 Ball Pool', child: Text('8 Ball Pool')),
-                    ],
+                    items: availableGames
+                        .map((g) => DropdownMenuItem(value: g, child: Text(g)))
+                        .toList(),
                     onChanged: (val) {
                       if (val != null) setDState(() => selectedGame = val);
                     },
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    key: ValueKey('gdash_mode_${isWeeklyRewardMode}_$mode'),
                     value: mode,
                     dropdownColor: const Color(0xFF161A22),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -3263,14 +3308,20 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                       labelText: 'Match Mode',
                       labelStyle: TextStyle(color: Colors.white60),
                     ),
-                    items: const [
-                      DropdownMenuItem(value: 'Squad 4v4', child: Text('Squad 4v4')),
-                      DropdownMenuItem(value: 'Duo 2v2', child: Text('Duo 2v2')),
-                      DropdownMenuItem(value: 'Solo 1v1', child: Text('Solo 1v1')),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) setDState(() => mode = val);
-                    },
+                    items: isWeeklyRewardMode
+                        ? const [
+                            DropdownMenuItem(value: 'Squad 4v4', child: Text('Squad 4v4 (4 Players)')),
+                          ]
+                        : const [
+                            DropdownMenuItem(value: 'Squad 4v4', child: Text('Squad 4v4')),
+                            DropdownMenuItem(value: 'Duo 2v2', child: Text('Duo 2v2')),
+                            DropdownMenuItem(value: 'Solo 1v1', child: Text('Solo 1v1')),
+                          ],
+                    onChanged: isWeeklyRewardMode
+                        ? null
+                        : (val) {
+                            if (val != null) setDState(() => mode = val);
+                          },
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -3282,33 +3333,30 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: feeController,
-                          keyboardType: TextInputType.number,
-                          style: const TextStyle(color: Colors.white, fontSize: 13),
-                          decoration: const InputDecoration(
-                            labelText: 'Entry Fee 🪙 (0 = Free)',
-                            labelStyle: TextStyle(color: Colors.white60),
-                          ),
-                        ),
+                  if (isWeeklyRewardMode)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFB800).withOpacity(0.14),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFFFB800).withOpacity(0.5)),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: prizeController,
-                          keyboardType: TextInputType.number,
-                          style: const TextStyle(color: Colors.white, fontSize: 13),
-                          decoration: const InputDecoration(
-                            labelText: 'Prize Pool 🪙',
-                            labelStyle: TextStyle(color: Colors.white60),
-                          ),
-                        ),
+                      child: const Text(
+                        'Weekly Reward Pool: 1,500 PKR • Entry: 8,000 G-Coins/Squad (2,000/player)',
+                        style: TextStyle(color: Color(0xFFFFB800), fontSize: 11.5, fontWeight: FontWeight.bold),
                       ),
-                    ],
-                  ),
+                    )
+                  else
+                    TextField(
+                      controller: regularCoinsController,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: const InputDecoration(
+                        labelText: 'Optional G-Coins Reward (0 = Points Only, Free Entry)',
+                        labelStyle: TextStyle(color: Colors.white60),
+                      ),
+                    ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<int>(
                     value: maxTeams,
@@ -3372,33 +3420,63 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                   final title = titleController.text.trim();
                   if (title.isEmpty) return;
 
-                  final fee = int.tryParse(feeController.text.trim()) ?? 0;
-                  final prize = int.tryParse(prizeController.text.trim()) ?? 1000;
+                  final int regularGCoinsVal = isWeeklyRewardMode
+                      ? 0
+                      : (int.tryParse(regularCoinsController.text.trim()) ?? 0)
+                          .clamp(0, 1000000);
+                  final String encodedRules =
+                      TeamService.encodeRulesWithTournamentMode(
+                    rawRules: '',
+                    isWeeklyReward: isWeeklyRewardMode,
+                    regularGCoinsReward: regularGCoinsVal,
+                  );
 
                   try {
-                    await _supabase.from('tournaments').insert({
-                      'title': title,
-                      'game_name': selectedGame,
-                      'game_mode': mode,
-                      'map_name': mapController.text.trim().isEmpty ? 'Erangel' : mapController.text.trim(),
-                      'entry_fee': fee,
-                      'prize_pool': prize,
-                      'max_teams': maxTeams,
-                      'current_teams': 0,
-                      'match_time': DateTime.now().add(const Duration(hours: 24)).toIso8601String(),
-                      'room_id': roomController.text.trim(),
-                      'room_password': passController.text.trim(),
-                      'status': 'upcoming',
-                    });
+                    await TeamService.insertOrUpdateTournamentSafely(
+                      payload: {
+                        'title': title,
+                        'game_name': selectedGame,
+                        'game_mode': isWeeklyRewardMode ? 'Squad 4v4' : mode,
+                        'tournament_type': isWeeklyRewardMode
+                            ? TeamService.tournamentModeWeeklyReward
+                            : TeamService.tournamentModeRegular,
+                        'is_weekly_reward': isWeeklyRewardMode,
+                        'map_name': mapController.text.trim().isEmpty
+                            ? 'Erangel'
+                            : mapController.text.trim(),
+                        'entry_fee': isWeeklyRewardMode
+                            ? TeamService.weeklyRewardEntryFeePerSquad
+                            : 0,
+                        'entry_fee_per_player': isWeeklyRewardMode
+                            ? TeamService.weeklyRewardEntryFeePerPlayer
+                            : 0,
+                        'entry_fee_per_team': isWeeklyRewardMode
+                            ? TeamService.weeklyRewardEntryFeePerSquad
+                            : 0,
+                        'prize_pool': isWeeklyRewardMode
+                            ? TeamService.weeklyRewardPoolPkr
+                            : 0,
+                        'reward_g_coins': regularGCoinsVal,
+                        'rules': encodedRules,
+                        'max_teams': maxTeams,
+                        'current_teams': 0,
+                        'match_time': DateTime.now().add(const Duration(hours: 24)).toIso8601String(),
+                        'room_id': roomController.text.trim(),
+                        'room_password': passController.text.trim(),
+                        'status': 'upcoming',
+                      },
+                    );
 
                     if (context.mounted) Navigator.pop(ctx);
                     _loadTournaments();
 
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Tournament Created Successfully! 🎉'),
-                          backgroundColor: Color(0xFF00FF88),
+                        SnackBar(
+                          content: Text(isWeeklyRewardMode
+                              ? 'Weekly Reward Tournament Created (1,500 PKR Pool)! 🎉'
+                              : 'Regular / Daily Tournament Created (Free Entry)! 🎉'),
+                          backgroundColor: const Color(0xFF00FF88),
                         ),
                       );
                     }

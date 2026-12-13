@@ -1099,32 +1099,37 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
           ),
         );
       }
-      try {
-        await NotificationService().createNotification(
-          userId: userId,
-          title: isTournClaim
-              ? '🏆 Tournament Reward Delivered!'
-              : '🎁 Weekly Leaderboard Reward Delivered!',
-          body: isTournClaim
-              ? 'Your $displayGameName tournament reward ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.'
-              : 'Your $displayGameName reward ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.',
-          type: isTournClaim
-              ? 'tournament_reward_delivered'
-              : 'reward_delivered',
-          additionalData: {
-            if (claimId.isNotEmpty) 'claim_id': claimId,
-            if (claimCode.isNotEmpty) 'claim_code': claimCode,
-            if (playerUid.isNotEmpty) 'player_uid': playerUid,
-            if (weekKey.isNotEmpty) 'week_key': weekKey,
-            if (rawGameName.isNotEmpty) 'game_name': rawGameName,
-            'is_tournament_reward': isTournClaim,
-            if (effectiveProofUrl.isNotEmpty)
-              'proof_image_url': effectiveProofUrl,
-            if (effectiveProofUrl.isNotEmpty)
-              'delivery_proof_url': effectiveProofUrl,
-          },
-        );
-      } catch (_) {}
+      final bool canSendDeliveryNotification = !isTournClaim ||
+          !weekKey.toLowerCase().startsWith('tourn_') ||
+          await TeamService.isTournamentIdWeeklyReward(weekKey);
+      if (canSendDeliveryNotification) {
+        try {
+          await NotificationService().createNotification(
+            userId: userId,
+            title: isTournClaim
+                ? '🏆 Tournament Reward Delivered!'
+                : '🎁 Weekly Leaderboard Reward Delivered!',
+            body: isTournClaim
+                ? 'Your $displayGameName Weekly Reward Tournament prize ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.'
+                : 'Your $displayGameName reward ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.',
+            type: isTournClaim
+                ? 'tournament_reward_delivered'
+                : 'reward_delivered',
+            additionalData: {
+              if (claimId.isNotEmpty) 'claim_id': claimId,
+              if (claimCode.isNotEmpty) 'claim_code': claimCode,
+              if (playerUid.isNotEmpty) 'player_uid': playerUid,
+              if (weekKey.isNotEmpty) 'week_key': weekKey,
+              if (rawGameName.isNotEmpty) 'game_name': rawGameName,
+              'is_tournament_reward': isTournClaim,
+              if (effectiveProofUrl.isNotEmpty)
+                'proof_image_url': effectiveProofUrl,
+              if (effectiveProofUrl.isNotEmpty)
+                'delivery_proof_url': effectiveProofUrl,
+            },
+          );
+        } catch (_) {}
+      }
     }
 
     await _loadClaims();
