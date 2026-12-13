@@ -826,16 +826,26 @@ serve(async (req: Request) => {
               : "Gamers ID");
     const body = cleanBody;
 
+    const isChatAlert =
+      isDirectMessageTable ||
+      isGroupChat ||
+      notifType === "direct_message" ||
+      notifType === "group_message";
+
     const dataPayload = stringifyDataMap({
       ...extraData,
       id: recordId,
       notification_id: recordId,
-      message_id: recordId,
       user_id: targetUserId,
-      receiver_id: targetUserId,
       sender_id: senderId || extraData.sender_id || "",
       sender_name: senderName,
       sender_avatar: senderAvatar,
+      ...(isChatAlert
+        ? {
+            message_id: recordId,
+            receiver_id: targetUserId,
+          }
+        : {}),
       ...(isGroupChat
         ? {
             group_id: groupId,
@@ -849,11 +859,6 @@ serve(async (req: Request) => {
       click_action: "FLUTTER_NOTIFICATION_CLICK",
     });
 
-    const isChatAlert =
-      isDirectMessageTable ||
-      isGroupChat ||
-      notifType === "direct_message" ||
-      notifType === "group_message";
     const androidTag = isGroupChat
       ? `group_${groupId}`
       : isChatAlert && senderId

@@ -4365,29 +4365,44 @@ class _AdminCoinsVaultTabState extends State<_AdminCoinsVaultTab> {
 
       final sbAdminId = SupabaseService.client.auth.currentUser?.id ?? '';
 
-      final ok = await SupabaseService.awardCoins(
+      final res = await SupabaseService.adminAdjustUserCoins(
         userId: targetDocId,
-        amount: amount,
+        delta: amount,
         adminId: sbAdminId,
       );
 
-      if (!ok) {
+      if (res['ok'] != true) {
+        final String errMsg = (res['error'] ?? 'err_sending_coins'.tr()).toString();
         if (!mounted) return;
         setState(() {
           _isAwarding = false;
-          _errorMessage = 'err_sending_coins'.tr();
+          _errorMessage = errMsg;
         });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(errMsg),
+            backgroundColor: const Color(0xFFFF4655),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
         return;
       }
 
       final freshUser = await _findUser(target);
+      final Map<String, dynamic> updatedUserMap =
+          Map<String, dynamic>.from(freshUser ?? user);
+      if (res['newBalance'] is num) {
+        final int newBal = (res['newBalance'] as num).toInt();
+        updatedUserMap['coins'] = newBal;
+        updatedUserMap['g_coins'] = newBal;
+      }
 
       final successText = 'coins_sent_success'.tr(namedArgs: {'user': targetDisplayName, 'amount': amount.toString()});
 
       if (!mounted) return;
       setState(() {
         _isAwarding = false;
-        _foundUser = freshUser ?? user;
+        _foundUser = updatedUserMap;
         _foundDocId = targetDocId;
         _errorMessage = null;
         _successMessage = successText;

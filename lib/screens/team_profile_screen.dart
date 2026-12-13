@@ -48,6 +48,8 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
   final Set<String> _acceptedChallengeIds = {};
   final Set<String> _completedMatchIds = {};
   final Set<String> _autoCompletingMatchIds = {};
+  final Set<String> _processingJoinRequestUids = {};
+  final Set<String> _locallyClaimedRewardKeys = {};
   final List<Map<String, dynamic>> _optimisticActiveMatches = [];
   final Map<String, Map<String, String>> _profileCache = {};
   Stream<List<Map<String, dynamic>>>? _rewardClaimsStream;
@@ -155,146 +157,429 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
     }
   }
 
-  /// Privacy & Data Minimization (Play Policy):
-  /// Fetches only public gaming handles/IDs and avatars. Never exposes emails, phone numbers, or real names.
+  bool _isPlaceholderProfileName(String raw) {
+    final v = raw.trim();
+    if (v.isEmpty) return true;
+    final lower = v.toLowerCase();
+    if (lower == 'null' ||
+        lower == 'gamer' ||
+        lower == 'player' ||
+        lower == 'member' ||
+        lower == 'unknown' ||
+        lower.startsWith('user_')) {
+      return true;
+    }
+    if (RegExp(r'^gamer_\d{3,}$').hasMatch(lower)) {
+      return true;
+    }
+    // Reject pure phone-like 7+ digit sequences as a display name (Game IDs belong in gamerId)
+    final digitsOnly = v.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digitsOnly.length >= 7 && digitsOnly.length >= (v.length * 0.7)) {
+      return true;
+    }
+    return false;
+  }
+
+  String _cleanProfileName(dynamic raw) {
+    var s = (raw ?? '').toString().trim();
+    if (s.isEmpty || s.toLowerCase() == 'null') return '';
+    if (s.contains('@')) {
+      final beforeAt = s.split('@').first.trim();
+      s = beforeAt;
+    }
+    if (_isPlaceholderProfileName(s)) return '';
+    return s;
+  }
+
+  String _cleanRawGamerId(dynamic raw) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty || s.toLowerCase() == 'null' || s.contains('@')) {
+      return '';
+    }
+    return s;
+  }
+
+  /// Fetches requester/member profile details (real/profile name, @handle, raw Game ID, and avatar).
   Future<Map<String, String>> _fetchUserProfile(String uid) async {
     final cleanUid = uid.trim();
     if (cleanUid.isEmpty) {
-      return {'username': 'Gamer', 'gamerId': 'ID not set', 'avatar': ''};
+      return {
+        'displayName': 'Gamer',
+        'handle': '',
+        'username': 'Gamer',
+        'gamerId': '',
+        'avatar': '',
+      };
     }
     if (_profileCache.containsKey(cleanUid)) {
       return _profileCache[cleanUid]!;
     }
 
-    String username = 'Gamer';
-    String gamerId = 'ID not set';
+    String displayName = '';
+    String handle = '';
+    String gamerId = '';
     String avatar = '';
 
-    try {
-      Map<String, dynamic>? userRow;
-      final userUuid = SupabaseService.toUuid(cleanUid);
-      try {
-        final rows = await SupabaseService.client
-            .from('users')
-            .select()
-            .eq('id', TeamService.isValidUuid(cleanUid) ? cleanUid : userUuid)
-            .limit(1);
-        if (rows.isNotEmpty) {
-          userRow = Map<String, dynamic>.from(rows.first);
+    void absorbRow(Map<String, dynamic> row) {
+      if (displayName.isEmpty) {
+        for (final key in const ['full_name', 'display_name', 'name', 'username']) {
+          final cleaned = _cleanProfileName(row[key]);
+          if (cleaned.isNotEmpty) {
+            displayName = cleaned;
+            break;
+          }
         }
-      } catch (_) {}
-      if (userRow == null && !TeamService.isValidUuid(cleanUid)) {
+      }
+      if (handle.isEmpty) {
+        final rawUn = (row['username'] ?? '').toString().trim();
+        final cleanedUn = _cleanProfileName(rawUn.replaceFirst(RegExp(r'^@+'), ''));
+        if (cleanedUn.isNotEmpty) {
+          handle = cleanedUn;
+        }
+      }
+      if (gamerId.isEmpty) {
+        for (final key in const ['gamer_id', 'game_id', 'in_game_id', 'ff_id', 'pubg_id']) {
+          final cleanedId = _cleanRawGamerId(row[key]);
+          if (cleanedId.isNotEmpty) {
+            gamerId = cleanedId;
+            break;
+          }
+        }
+      }
+      if (avatar.isEmpty) {
+        for (final key in const ['avatar_url', 'photo_url', 'photoUrl', 'avatar']) {
+          final a = (row[key] ?? '').toString().trim();
+          if (a.isNotEmpty && a.toLowerCase() != 'null') {
+            avatar = a;
+            break;
+          }
+        }
+      }
+    }
+
+    final userUuid = SupabaseService.toUuid(cleanUid);
+    final cleanLower = cleanUid.toLowerCase();
+    final uuidLower = userUuid.toLowerCase();
+
+    // 1. Check in-memory cachedUsers first for instant resolution
+    for (final cached in SupabaseService.cachedUsers) {
+      final cid = (cached['id'] ?? '').toString().trim().toLowerCase();
+      final cuid = (cached['uid'] ?? '').toString().trim().toLowerCase();
+      if (cid == cleanLower ||
+          cid == uuidLower ||
+          cuid == cleanLower ||
+          cuid == uuidLower ||
+          (cid.isNotEmpty && SupabaseService.toUuid(cid).toLowerCase() == uuidLower)) {
+        absorbRow(cached);
+        break;
+      }
+    }
+
+    // 2. Query Supabase `users` table by UUID/raw ID and `uid`
+    if (displayName.isEmpty || gamerId.isEmpty || avatar.isEmpty) {
+      try {
+        Map<String, dynamic>? userRow;
         try {
           final rows = await SupabaseService.client
               .from('users')
               .select()
-              .eq('id', cleanUid)
+              .eq('id', TeamService.isValidUuid(cleanUid) ? cleanUid : userUuid)
               .limit(1);
           if (rows.isNotEmpty) {
             userRow = Map<String, dynamic>.from(rows.first);
           }
         } catch (_) {}
-      }
-      if (userRow != null) {
-        final un = (userRow['username'] ?? '').toString().trim();
-        final gid = (userRow['gamer_id'] ?? userRow['game_id'] ?? '').toString().trim();
-        final dn = (userRow['display_name'] ?? '').toString().trim();
 
-        for (final candidate in [un, dn, gid]) {
-          if (candidate.isNotEmpty &&
-              candidate.toLowerCase() != 'null' &&
-              !candidate.toLowerCase().startsWith('user_')) {
-            username = TeamModel.sanitizePublicHandle(candidate, fallback: 'Gamer');
-            break;
-          }
-        }
-        if (username == 'Gamer') {
-          for (final candidate in [un, dn, gid]) {
-            if (candidate.isNotEmpty && candidate.toLowerCase() != 'null') {
-              username = TeamModel.sanitizePublicHandle(candidate, fallback: 'Gamer');
-              break;
+        if (userRow == null && !TeamService.isValidUuid(cleanUid)) {
+          try {
+            final rows = await SupabaseService.client
+                .from('users')
+                .select()
+                .eq('id', cleanUid)
+                .limit(1);
+            if (rows.isNotEmpty) {
+              userRow = Map<String, dynamic>.from(rows.first);
             }
-          }
+          } catch (_) {}
         }
 
-        if (gid.isNotEmpty && gid.toLowerCase() != 'null') {
-          gamerId = TeamModel.sanitizePublicHandle(gid, fallback: 'ID not set');
+        if (userRow == null) {
+          try {
+            final rows = await SupabaseService.client
+                .from('users')
+                .select()
+                .eq('uid', cleanUid)
+                .limit(1);
+            if (rows.isNotEmpty) {
+              userRow = Map<String, dynamic>.from(rows.first);
+            }
+          } catch (_) {}
         }
 
-        final a = (userRow['avatar_url'] ?? '').toString().trim();
-        if (a.isNotEmpty && a.toLowerCase() != 'null') {
-          avatar = a;
+        if (userRow != null) {
+          absorbRow(userRow);
         }
+      } catch (e) {
+        debugPrint('[TeamProfileScreen] users table query error: $e');
       }
-    } catch (e) {
-      debugPrint('[TeamProfileScreen] users table query error: $e');
     }
 
-    if (username == 'Gamer' || gamerId == 'ID not set' || avatar.isEmpty) {
+    // 3. Query Supabase `profiles` table fallback
+    if (displayName.isEmpty || gamerId.isEmpty || avatar.isEmpty) {
       try {
-        final sbProfile = await SupabaseService.client
-            .from('profiles')
-            .select()
-            .eq('id', cleanUid)
-            .maybeSingle();
+        Map<String, dynamic>? sbProfile;
+        try {
+          sbProfile = await SupabaseService.client
+              .from('profiles')
+              .select()
+              .eq('id', TeamService.isValidUuid(cleanUid) ? cleanUid : userUuid)
+              .maybeSingle();
+        } catch (_) {}
+
+        if (sbProfile == null && !TeamService.isValidUuid(cleanUid)) {
+          try {
+            sbProfile = await SupabaseService.client
+                .from('profiles')
+                .select()
+                .eq('id', cleanUid)
+                .maybeSingle();
+          } catch (_) {}
+        }
 
         if (sbProfile != null) {
-          final u = (sbProfile['username'] ?? sbProfile['display_name'] ?? '').toString().trim();
-          final g = (sbProfile['gamer_id'] ?? sbProfile['game_id'] ?? '').toString().trim();
-
-          if (username == 'Gamer') {
-            for (final candidate in [u, g]) {
-              if (candidate.isNotEmpty &&
-                  candidate.toLowerCase() != 'null' &&
-                  !candidate.toLowerCase().startsWith('user_')) {
-                username = TeamModel.sanitizePublicHandle(candidate, fallback: 'Gamer');
-                break;
-              }
-            }
-          }
-          if (gamerId == 'ID not set' && g.isNotEmpty && g.toLowerCase() != 'null') {
-            gamerId = TeamModel.sanitizePublicHandle(g, fallback: 'ID not set');
-          }
-          final a = sbProfile['avatar_url']?.toString();
-          if (avatar.isEmpty && a != null && a.isNotEmpty) {
-            avatar = a;
-          }
+          absorbRow(Map<String, dynamic>.from(sbProfile));
         }
       } catch (e) {
         debugPrint('[TeamProfileScreen] Supabase profile query error: $e');
       }
     }
 
-    if (gamerId == 'ID not set' || username == 'Gamer') {
+    // 4. Fallback to GamerAuthService().getUserProfile
+    if (displayName.isEmpty || gamerId.isEmpty || avatar.isEmpty) {
       try {
         final gUser = await GamerAuthService().getUserProfile(cleanUid);
         if (gUser != null) {
-          if (username == 'Gamer') {
-            if (gUser.username.isNotEmpty) {
-              username = TeamModel.sanitizePublicHandle(gUser.username, fallback: 'Gamer');
-            } else if (gUser.displayName.isNotEmpty) {
-              username = TeamModel.sanitizePublicHandle(gUser.displayName, fallback: 'Gamer');
+          if (displayName.isEmpty) {
+            final dn = _cleanProfileName(gUser.displayName);
+            final un = _cleanProfileName(gUser.username);
+            if (dn.isNotEmpty) {
+              displayName = dn;
+            } else if (un.isNotEmpty) {
+              displayName = un;
             }
           }
-          if (gamerId == 'ID not set' && gUser.gameId.isNotEmpty) {
-            gamerId = TeamModel.sanitizePublicHandle(gUser.gameId, fallback: 'ID not set');
+          if (handle.isEmpty) {
+            final un = _cleanProfileName(
+              gUser.username.replaceFirst(RegExp(r'^@+'), ''),
+            );
+            if (un.isNotEmpty) {
+              handle = un;
+            }
           }
-          if (avatar.isEmpty && gUser.photoUrl.isNotEmpty) {
-            avatar = gUser.photoUrl;
+          if (gamerId.isEmpty) {
+            gamerId = _cleanRawGamerId(gUser.gameId);
+          }
+          if (avatar.isEmpty && gUser.photoUrl.trim().isNotEmpty) {
+            avatar = gUser.photoUrl.trim();
           }
         }
       } catch (_) {}
     }
 
+    final resolvedDisplayName = displayName.isNotEmpty
+        ? displayName
+        : (handle.isNotEmpty ? handle : 'Gamer');
+
     final result = {
-      'username': TeamModel.sanitizePublicHandle(username, fallback: 'Gamer'),
-      'gamerId': gamerId == 'ID not set'
-          ? 'ID not set'
-          : TeamModel.sanitizePublicHandle(gamerId, fallback: 'Gamer'),
+      'displayName': resolvedDisplayName,
+      'handle': handle,
+      'username': resolvedDisplayName,
+      'gamerId': gamerId,
       'avatar': avatar,
     };
-    _profileCache[cleanUid] = result;
+    if (resolvedDisplayName != 'Gamer' || gamerId.isNotEmpty || avatar.isNotEmpty) {
+      _profileCache[cleanUid] = result;
+    }
     return result;
+  }
+
+  Future<void> _handleAcceptJoinRequest({
+    required TeamModel team,
+    required String requesterUid,
+    required String requesterName,
+  }) async {
+    final cleanReqUid = requesterUid.trim();
+    if (cleanReqUid.isEmpty || _processingJoinRequestUids.contains(cleanReqUid)) {
+      return;
+    }
+
+    if (team.isFull) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Team is already at maximum capacity (4/4 members).'),
+          backgroundColor: Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _processingJoinRequestUids.add(cleanReqUid);
+    });
+
+    try {
+      final success = await _teamService.acceptJoinRequest(
+        teamId: team.id,
+        userId: cleanReqUid,
+        userName: requesterName,
+      );
+      if (!mounted) return;
+
+      if (success) {
+        final reqUuid = SupabaseService.toUuid(cleanReqUid).toLowerCase();
+        final reqLower = cleanReqUid.toLowerCase();
+        bool matchesReq(String id) {
+          final l = id.trim().toLowerCase();
+          return l == reqLower ||
+              l == reqUuid ||
+              SupabaseService.toUuid(l).toLowerCase() == reqUuid;
+        }
+
+        final updatedPending = team.pendingJoinRequests
+            .where((id) => !matchesReq(id))
+            .toList();
+        final updatedMembers = List<String>.from(team.members);
+        if (!updatedMembers.any(matchesReq) &&
+            updatedMembers.length < TeamModel.maxMembers) {
+          updatedMembers.add(cleanReqUid);
+        }
+        final updatedNames = Map<String, String>.from(team.memberNames);
+        if (requesterName.trim().isNotEmpty && requesterName != 'Gamer') {
+          updatedNames[cleanReqUid] = requesterName;
+        }
+
+        setState(() {
+          _processingJoinRequestUids.remove(cleanReqUid);
+          _resolvedTeam = team.copyWith(
+            pendingJoinRequests: updatedPending,
+            members: updatedMembers,
+            memberNames: updatedNames,
+          );
+          _teamStream = _teamService.getTeamStream(widget.teamId);
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$requesterName has been added to ${team.name}!'),
+            backgroundColor: const Color(0xFF00C853),
+          ),
+        );
+        unawaited(_loadTeamDirectly());
+      } else {
+        setState(() {
+          _processingJoinRequestUids.remove(cleanReqUid);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _teamService.lastJoinRequestError ??
+                  'Could not accept join request. Please try again.',
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _processingJoinRequestUids.remove(cleanReqUid);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to accept request: $e'),
+          backgroundColor: const Color(0xFFFF4655),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleRejectJoinRequest({
+    required TeamModel team,
+    required String requesterUid,
+    required String requesterName,
+  }) async {
+    final cleanReqUid = requesterUid.trim();
+    if (cleanReqUid.isEmpty || _processingJoinRequestUids.contains(cleanReqUid)) {
+      return;
+    }
+
+    setState(() {
+      _processingJoinRequestUids.add(cleanReqUid);
+    });
+
+    try {
+      final success = await _teamService.rejectJoinRequest(
+        teamId: team.id,
+        userId: cleanReqUid,
+      );
+      if (!mounted) return;
+
+      if (success) {
+        final reqUuid = SupabaseService.toUuid(cleanReqUid).toLowerCase();
+        final reqLower = cleanReqUid.toLowerCase();
+        bool matchesReq(String id) {
+          final l = id.trim().toLowerCase();
+          return l == reqLower ||
+              l == reqUuid ||
+              SupabaseService.toUuid(l).toLowerCase() == reqUuid;
+        }
+
+        final updatedPending = team.pendingJoinRequests
+            .where((id) => !matchesReq(id))
+            .toList();
+
+        setState(() {
+          _processingJoinRequestUids.remove(cleanReqUid);
+          _resolvedTeam = team.copyWith(
+            pendingJoinRequests: updatedPending,
+          );
+          _teamStream = _teamService.getTeamStream(widget.teamId);
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Join request from $requesterName rejected.'),
+            backgroundColor: const Color(0xFF475569),
+          ),
+        );
+        unawaited(_loadTeamDirectly());
+      } else {
+        setState(() {
+          _processingJoinRequestUids.remove(cleanReqUid);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _teamService.lastJoinRequestError ??
+                  'Could not reject join request. Please try again.',
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _processingJoinRequestUids.remove(cleanReqUid);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to reject request: $e'),
+          backgroundColor: const Color(0xFFFF4655),
+        ),
+      );
+    }
   }
 
   Future<void> _handleAcceptChallenge({
@@ -2179,95 +2464,183 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             child: Column(
                               children:
                                   team.pendingJoinRequests.map((uid) {
+                                final cleanUid = uid.trim();
+                                final isProcessing =
+                                    _processingJoinRequestUids.contains(cleanUid);
                                 return FutureBuilder<Map<String, String>>(
-                                  future: _fetchUserProfile(uid),
+                                  future: _fetchUserProfile(cleanUid),
                                   builder: (context, snap) {
                                     final userData = snap.data;
                                     final isLoading = snap.connectionState ==
-                                        ConnectionState.waiting;
-                                    final gamerId = userData?['gamerId'];
-                                    final displayGamerId = isLoading
-                                        ? 'Loading...'
-                                        : 'Gamer ID: ${gamerId != null && gamerId.isNotEmpty ? gamerId : 'ID not set'}';
-                                    final displayUsername =
-                                        userData?['username'] ?? 'Player';
+                                            ConnectionState.waiting &&
+                                        userData == null;
+                                    final displayName = isLoading
+                                        ? 'Loading player...'
+                                        : ((userData?['displayName'] ??
+                                                    userData?['username'] ??
+                                                    '')
+                                                .trim()
+                                                .isNotEmpty
+                                            ? (userData?['displayName'] ??
+                                                    userData?['username'] ??
+                                                    'Gamer')
+                                                .trim()
+                                            : 'Gamer');
+                                    final handle =
+                                        (userData?['handle'] ?? '').trim();
+                                    final gamerId =
+                                        (userData?['gamerId'] ?? '').trim();
+                                    final avatarUrl =
+                                        (userData?['avatar'] ?? '').trim();
+
+                                    final subtitleParts = <String>[];
+                                    if (!isLoading &&
+                                        handle.isNotEmpty &&
+                                        handle.toLowerCase() !=
+                                            displayName.toLowerCase()) {
+                                      subtitleParts.add('@$handle');
+                                    }
+                                    if (!isLoading && gamerId.isNotEmpty) {
+                                      subtitleParts.add('Game ID: $gamerId');
+                                    }
+                                    final subtitle = subtitleParts.join(' • ');
 
                                     return Padding(
                                       padding: const EdgeInsets.symmetric(
                                           vertical: 6),
                                       child: Row(
                                         children: [
-                                          CircleAvatar(
-                                            radius: 16,
-                                            backgroundColor: cardSec,
-                                            child: Icon(Icons.person,
-                                                color: textSec,
-                                                size: 18),
-                                          ),
-                                          const SizedBox(width: 10),
                                           Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  displayGamerId,
-                                                  style: TextStyle(
-                                                      color: textPri,
-                                                      fontWeight:
-                                                          FontWeight.bold,
-                                                      fontSize: 13),
-                                                ),
-                                                if (!isLoading &&
-                                                    displayUsername !=
-                                                        'Player') ...[
-                                                  const SizedBox(height: 2),
-                                                  Text(
-                                                    displayUsername,
-                                                    style: TextStyle(
-                                                        color: textSec,
-                                                        fontSize: 11),
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              onTap: cleanUid.isNotEmpty
+                                                  ? () {
+                                                      Navigator.push(
+                                                        context,
+                                                        MaterialPageRoute(
+                                                          builder: (_) =>
+                                                              GamerProfileScreen(
+                                                            userId: cleanUid,
+                                                          ),
+                                                        ),
+                                                      );
+                                                    }
+                                                  : null,
+                                              child: Row(
+                                                children: [
+                                                  CircleAvatar(
+                                                    radius: 18,
+                                                    backgroundColor: cardSec,
+                                                    backgroundImage:
+                                                        avatarUrl.isNotEmpty
+                                                            ? CachedNetworkImageProvider(
+                                                                avatarUrl)
+                                                            : null,
+                                                    child: avatarUrl.isEmpty
+                                                        ? Icon(Icons.person,
+                                                            color: textSec,
+                                                            size: 18)
+                                                        : null,
+                                                  ),
+                                                  const SizedBox(width: 10),
+                                                  Expanded(
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Text(
+                                                          displayName,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            color: textPri,
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                            fontSize: 13.5,
+                                                          ),
+                                                        ),
+                                                        if (subtitle
+                                                            .isNotEmpty) ...[
+                                                          const SizedBox(
+                                                              height: 2),
+                                                          Text(
+                                                            subtitle,
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              color: textSec,
+                                                              fontSize: 11.5,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ],
+                                                    ),
                                                   ),
                                                 ],
-                                              ],
+                                              ),
                                             ),
                                           ),
-                                          IconButton(
-                                            icon: const Icon(
+                                          if (isProcessing)
+                                            const Padding(
+                                              padding: EdgeInsets.symmetric(
+                                                  horizontal: 14),
+                                              child: SizedBox(
+                                                width: 18,
+                                                height: 18,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color: Color(0xFF00FF88),
+                                                ),
+                                              ),
+                                            )
+                                          else ...[
+                                            IconButton(
+                                              tooltip: 'Reject Request',
+                                              icon: const Icon(
                                                 Icons.close_rounded,
                                                 color: Color(0xFFFF4655),
-                                                size: 20),
-                                            onPressed: () =>
-                                                _teamService.rejectJoinRequest(
-                                                    teamId: team.id,
-                                                    userId: uid),
-                                          ),
-                                          IconButton(
-                                            icon: Icon(
+                                                size: 21,
+                                              ),
+                                              onPressed: () =>
+                                                  _handleRejectJoinRequest(
+                                                team: team,
+                                                requesterUid: cleanUid,
+                                                requesterName:
+                                                    displayName ==
+                                                            'Loading player...'
+                                                        ? 'Player'
+                                                        : displayName,
+                                              ),
+                                            ),
+                                            IconButton(
+                                              tooltip: team.isFull
+                                                  ? 'Team Full (4/4)'
+                                                  : 'Accept Request',
+                                              icon: Icon(
                                                 Icons.check_rounded,
                                                 color: team.isFull
                                                     ? Colors.grey
                                                     : const Color(0xFF00FF88),
-                                                size: 22),
-                                            onPressed: () async {
-                                              if (team.isFull) {
-                                                ScaffoldMessenger.of(context).showSnackBar(
-                                                  const SnackBar(
-                                                    content: Text(
-                                                      'Team is already at maximum capacity (4/4 members).',
-                                                    ),
-                                                    backgroundColor: Color(0xFFFF4655),
-                                                  ),
-                                                );
-                                                return;
-                                              }
-                                              await _teamService.acceptJoinRequest(
-                                                teamId: team.id,
-                                                userId: uid,
-                                                userName: displayUsername,
-                                              );
-                                            },
-                                          ),
+                                                size: 23,
+                                              ),
+                                              onPressed: () =>
+                                                  _handleAcceptJoinRequest(
+                                                team: team,
+                                                requesterUid: cleanUid,
+                                                requesterName:
+                                                    displayName ==
+                                                            'Loading player...'
+                                                        ? 'Player'
+                                                        : displayName,
+                                              ),
+                                            ),
+                                          ],
                                         ],
                                       ),
                                     );
@@ -4116,42 +4489,106 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           isClaimDeliveredAndExpired24h(rawViewerClaim);
                       final Map<String, dynamic>? viewerClaim =
                           isViewerDeliveredExpired24h ? null : rawViewerClaim;
-                      final bool hasViewerUnclaimedReward =
-                          TeamService.isUnclaimedRewardClaim(viewerClaim);
-                      final bool hasViewerClaimed =
-                          TeamService.isRedeemedOrSubmittedClaim(viewerClaim);
+
+                      // Strictly evaluate whether viewer has an unclaimed qualifying
+                      // Weekly Reward Tournament win WITH uploaded Win Proof in this team's game.
+                      final Map<String, dynamic> qualifyingWeeklyWin =
+                          TeamService.evaluateQualifyingWeeklyRewardWin(
+                        team: team,
+                        allClaims: allClaims,
+                        userId: viewerUid,
+                      );
+                      final Map<String, dynamic>? qualifyingUnclaimedClaim =
+                          qualifyingWeeklyWin['unclaimedClaim']
+                              as Map<String, dynamic>?;
+                      final String qualifyingWeekKey =
+                          (qualifyingWeeklyWin['weekKey'] ?? '').toString().trim();
+                      final String qualifyingBaseKey = qualifyingWeekKey
+                              .toLowerCase()
+                              .startsWith('tourn_')
+                          ? TeamService.normalizeBaseTournamentWeekKey(
+                              qualifyingWeekKey,
+                            ).toLowerCase()
+                          : qualifyingWeekKey.toLowerCase();
+                      final String teamGameClaimLatchKey =
+                          '${team.id.trim().toLowerCase()}|$normalizedTeamGameKey';
+                      final bool isLocallyClaimed =
+                          _locallyClaimedRewardKeys.contains(teamGameClaimLatchKey) ||
+                              (qualifyingWeekKey.isNotEmpty &&
+                                  _locallyClaimedRewardKeys
+                                      .contains(qualifyingWeekKey.toLowerCase())) ||
+                              (qualifyingBaseKey.isNotEmpty &&
+                                  _locallyClaimedRewardKeys
+                                      .contains(qualifyingBaseKey));
+
+                      final bool hasQualifyingUnclaimedReward = isViewerTeamMember &&
+                          qualifyingWeeklyWin['hasUnclaimed'] == true &&
+                          qualifyingUnclaimedClaim != null &&
+                          !isLocallyClaimed;
+                      final bool hasViewerClaimed = !hasQualifyingUnclaimedReward &&
+                          (isLocallyClaimed ||
+                              qualifyingWeeklyWin['hasClaimed'] == true ||
+                              effectiveViewerClaimedTournament ||
+                              TeamService.isRedeemedOrSubmittedClaim(viewerClaim));
                       final bool isViewerEligibleToRedeem = isViewerTeamMember &&
-                          !hasViewerClaimed &&
-                          (hasViewerUnclaimedReward || effectiveTeamClaimUnlocked);
-                      final bool isViewerClaimDelivered =
-                          (viewerClaim?['status'] ?? '').toString().toLowerCase() == 'delivered';
+                          hasQualifyingUnclaimedReward &&
+                          !hasViewerClaimed;
+                      final bool effectiveTeamClaimUnlockedStrict =
+                          isViewerEligibleToRedeem;
+                      final bool isViewerClaimDelivered = hasViewerClaimed &&
+                          (qualifyingWeeklyWin['isDelivered'] == true ||
+                              isViewerTournamentWinDelivered ||
+                              (viewerClaim?['status'] ?? '')
+                                      .toString()
+                                      .toLowerCase() ==
+                                  'delivered');
                       final bool isSectionUnlocked =
-                          effectiveTeamClaimUnlocked || isViewerEligibleToRedeem || hasViewerClaimed;
+                          effectiveTeamClaimUnlockedStrict ||
+                              isViewerEligibleToRedeem ||
+                              hasViewerClaimed;
                       final bool shouldHideWeeklyRedeemCard =
                           (isViewerDeliveredExpired24h || isTeamDeliveredRoundExpired24h) &&
-                              !effectiveTeamClaimUnlocked &&
+                              !effectiveTeamClaimUnlockedStrict &&
                               !isViewerEligibleToRedeem &&
                               !hasViewerClaimed;
 
+                      void markCurrentQualifyingClaimSubmitted() {
+                        if (!mounted) return;
+                        setState(() {
+                          _locallyClaimedRewardKeys.add(teamGameClaimLatchKey);
+                          if (qualifyingWeekKey.isNotEmpty) {
+                            _locallyClaimedRewardKeys
+                                .add(qualifyingWeekKey.toLowerCase());
+                          }
+                          if (qualifyingBaseKey.isNotEmpty) {
+                            _locallyClaimedRewardKeys.add(qualifyingBaseKey);
+                          }
+                          if (viewerTournWeekKey.isNotEmpty) {
+                            _locallyClaimedRewardKeys
+                                .add(viewerTournWeekKey.toLowerCase());
+                          }
+                        });
+                      }
+
                       final String statusBadgeLabel = hasViewerClaimed
-                          ? (isViewerClaimDelivered ? 'Delivered' : 'Claim Done (4 hrs)')
-                          : ((effectiveTeamClaimUnlocked || isViewerEligibleToRedeem)
-                              ? (isViewerTeamMember ? 'Claimable' : 'Unlocked')
-                              : (isTopRank ? 'Unlocks Week End' : 'Rank #1 Required'));
+                          ? (isViewerClaimDelivered ? 'Delivered' : 'Claimed (4 hrs)')
+                          : (isViewerEligibleToRedeem
+                              ? 'Claimable'
+                              : 'Weekly Reward Only');
 
                       final IconData statusBadgeIcon = hasViewerClaimed
                           ? Icons.check_circle_rounded
-                          : ((effectiveTeamClaimUnlocked || isViewerEligibleToRedeem)
+                          : (isViewerEligibleToRedeem
                               ? Icons.lock_open_rounded
                               : Icons.lock_outline_rounded);
 
                       final String conciseRewardSubtitle = hasViewerClaimed
                           ? (isViewerClaimDelivered
                               ? 'Your equal reward share for ${team.name} has been delivered.'
-                              : 'Your weekly #1 reward claim is submitted (Top-up within 4 hrs). Other eligible team members can still claim their own share.')
-                          : ((effectiveTeamClaimUnlocked || isViewerEligibleToRedeem)
-                              ? 'Rank #1 prize unlocked for all $memberCount/${TeamModel.maxMembers} team members! Each member claims their own $primaryRewardAmount ($pkrShareText).'
-                              : 'Finish Rank #1 on the $displayGameLabel weekly leaderboard to unlock $primaryRewardAmount ($pkrShareText) per member.');
+                              : 'Your Weekly Reward Tournament claim is submitted (Top-up within 4 hrs). Other eligible team members can still claim their own share.')
+                          : (isViewerEligibleToRedeem
+                              ? 'Weekly Reward Tournament win with Win Proof verified for ${team.name}! Claim your $primaryRewardAmount ($pkrShareText) share now.'
+                              : 'Unlocks ONLY after winning a qualifying Weekly Reward $displayGameLabel Tournament and uploading Win Proof. Regular / Daily tournaments do not unlock this reward.');
 
                       final bool isPubgTeam =
                           TeamService.matchesGameName(team.game, 'PUBG Mobile');
@@ -4328,22 +4765,28 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                         item['isTournament'] ==
                                                             true;
 
-                                                    final bool cardClaimed =
-                                                        isTeamGame &&
-                                                            (isTourn
-                                                                ? effectiveViewerClaimedTournament
-                                                                : hasViewerClaimed);
-                                                    final bool cardDelivered =
-                                                        isTeamGame &&
-                                                            (isTourn
-                                                                ? isViewerTournamentWinDelivered
-                                                                : isViewerClaimDelivered);
                                                     final bool cardCanClaim =
                                                         isTeamGame &&
                                                             !isTourn &&
                                                             (isViewerTeamMember &&
                                                                 isViewerEligibleToRedeem &&
                                                                 !hasViewerClaimed);
+                                                    final bool cardClaimed =
+                                                        isTeamGame &&
+                                                            !cardCanClaim &&
+                                                            (isTourn
+                                                                ? (effectiveViewerClaimedTournament ||
+                                                                    hasViewerClaimed)
+                                                                : hasViewerClaimed);
+                                                    final bool cardDelivered =
+                                                        isTeamGame &&
+                                                            cardClaimed &&
+                                                            (isTourn
+                                                                ? (isViewerTournamentWinDelivered ||
+                                                                    isViewerClaimDelivered)
+                                                                : isViewerClaimDelivered);
+                                                    final bool shouldBlurCardPill =
+                                                        cardClaimed || !cardCanClaim;
 
                                                     final Color pillTone =
                                                         (cardCanClaim ||
@@ -4360,7 +4803,9 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                         onTap: cardClaimed
                                                             ? null
                                                             : () {
-                                                                if (cardCanClaim) {
+                                                                if (cardCanClaim &&
+                                                                    qualifyingUnclaimedClaim !=
+                                                                        null) {
                                                                   CoinWalletScreen
                                                                       .openWinnerTeamMemberClaimDialog(
                                                                     context:
@@ -4369,21 +4814,20 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                                         team,
                                                                     userId:
                                                                         viewerUid,
+                                                                    specificUnclaimedClaim:
+                                                                        qualifyingUnclaimedClaim,
+                                                                    isTournamentReward:
+                                                                        true,
+                                                                    tournamentWeekKey:
+                                                                        qualifyingWeekKey,
+                                                                    requestedGame:
+                                                                        team.game,
                                                                     onClaimSubmitted:
-                                                                        () {
-                                                                      if (mounted) {
-                                                                        setState(
-                                                                            () {});
-                                                                      }
-                                                                    },
+                                                                        markCurrentQualifyingClaimSubmitted,
                                                                   );
                                                                 } else {
                                                                   final String msg = isTeamGame
-                                                                      ? (isTourn
-                                                                          ? (canViewerClaimTournamentWin
-                                                                              ? '🏆 Claim your individual Tournament Winner share ($primaryRewardAmount) in your personal Profile -> Rewards section!'
-                                                                              : '🏆 Win an official $displayGameLabel tournament (+25 Pts) to unlock $primaryRewardAmount per member.')
-                                                                          : '🥇 Finish Rank #1 on the $displayGameLabel weekly leaderboard to unlock $primaryRewardAmount ($pkrShareText) per member.')
+                                                                      ? '🏆 Win a qualifying Weekly Reward $displayGameLabel Tournament and upload Win Proof to unlock $primaryRewardAmount ($pkrShareText) per member.'
                                                                       : '🎮 ${team.name} [${team.tag}] competes in $displayGameLabel. Join a $gName team to compete for $gTitle rewards!';
                                                                   ScaffoldMessenger.of(
                                                                       context)
@@ -4535,7 +4979,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                                   height: 10),
                                                               IgnorePointer(
                                                                 ignoring:
-                                                                    cardClaimed,
+                                                                    shouldBlurCardPill,
                                                                 child:
                                                                     ClipRRect(
                                                                   borderRadius:
@@ -4547,17 +4991,17 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                                     imageFilter:
                                                                         ImageFilter
                                                                             .blur(
-                                                                      sigmaX: cardClaimed
-                                                                          ? 1.5
+                                                                      sigmaX: shouldBlurCardPill
+                                                                          ? 1.8
                                                                           : 0.0,
-                                                                      sigmaY: cardClaimed
-                                                                          ? 1.5
+                                                                      sigmaY: shouldBlurCardPill
+                                                                          ? 1.8
                                                                           : 0.0,
                                                                     ),
                                                                     child:
                                                                         Opacity(
-                                                                      opacity: cardClaimed
-                                                                          ? 0.48
+                                                                      opacity: shouldBlurCardPill
+                                                                          ? 0.45
                                                                           : 1.0,
                                                                       child:
                                                                           Container(
@@ -4592,7 +5036,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                                             Icon(
                                                                               cardClaimed
                                                                                   ? (cardDelivered ? Icons.verified_rounded : Icons.check_circle_rounded)
-                                                                                  : (cardCanClaim ? Icons.redeem_rounded : (isTourn ? Icons.emoji_events_rounded : Icons.lock_clock_rounded)),
+                                                                                  : (cardCanClaim ? Icons.redeem_rounded : (isTourn ? Icons.emoji_events_rounded : Icons.lock_outline_rounded)),
                                                                               size: 11.5,
                                                                               color: cardCanClaim ? Colors.black : pillTone,
                                                                             ),
@@ -4601,7 +5045,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                                               child: Text(
                                                                                 cardClaimed
                                                                                     ? (cardDelivered ? 'Delivered' : 'Claimed (4h)')
-                                                                                    : (cardCanClaim ? 'Claim $primaryRewardAmount' : (isTeamGame ? (isTourn ? 'Win (+25 Pts)' : statusBadgeLabel) : '1,500 PKR Pool')),
+                                                                                    : (cardCanClaim ? 'Claim $primaryRewardAmount' : (isTeamGame ? (isTourn ? 'Win (+25 Pts)' : 'Locked') : '1,500 PKR Pool')),
                                                                                 maxLines: 1,
                                                                                 softWrap: true,
                                                                                 style: TextStyle(
@@ -4752,7 +5196,10 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                     ),
                                   ),
                                   const SizedBox(height: 12),
-                                  if (isViewerTeamMember && isViewerEligibleToRedeem && !hasViewerClaimed)
+                                  if (isViewerTeamMember &&
+                                      isViewerEligibleToRedeem &&
+                                      !hasViewerClaimed &&
+                                      qualifyingUnclaimedClaim != null)
                                     SizedBox(
                                       width: double.infinity,
                                       child: ElevatedButton.icon(
@@ -4761,9 +5208,13 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                           context: context,
                                           activeTeam: team,
                                           userId: viewerUid,
-                                          onClaimSubmitted: () {
-                                            if (mounted) setState(() {});
-                                          },
+                                          specificUnclaimedClaim:
+                                              qualifyingUnclaimedClaim,
+                                          isTournamentReward: true,
+                                          tournamentWeekKey: qualifyingWeekKey,
+                                          requestedGame: team.game,
+                                          onClaimSubmitted:
+                                              markCurrentQualifyingClaimSubmitted,
                                         ),
                                         icon: const Icon(
                                           Icons.redeem_rounded,
@@ -4801,9 +5252,9 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       child: ClipRRect(
                                         borderRadius: BorderRadius.circular(10),
                                         child: ImageFiltered(
-                                          imageFilter: ImageFilter.blur(sigmaX: 1.5, sigmaY: 1.5),
+                                          imageFilter: ImageFilter.blur(sigmaX: 1.8, sigmaY: 1.8),
                                           child: Opacity(
-                                            opacity: 0.48,
+                                            opacity: 0.45,
                                             child: SizedBox(
                                               width: double.infinity,
                                               child: ElevatedButton.icon(
@@ -4846,54 +5297,60 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                         ),
                                       ),
                                     )
-                                  else if (!effectiveTeamClaimUnlocked && !isViewerEligibleToRedeem)
-                                    SizedBox(
-                                      width: double.infinity,
-                                      child: OutlinedButton.icon(
-                                        onPressed: () {
-                                          final String lockMsg = isTopRank
-                                              ? '${team.name} [${team.tag}] is currently Rank #1 in $displayGameLabel! Weekly reward claims unlock when your team finishes at Rank #1 at week\'s end.'
-                                              : 'Contribute G-Coins to help ${team.name} [${team.tag}] finish Rank #1 in $displayGameLabel at week\'s end to unlock $primaryRewardAmount ($pkrShareText) per member.';
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                lockMsg,
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                  fontWeight: FontWeight.w700,
+                                  else if (!effectiveTeamClaimUnlockedStrict &&
+                                      !isViewerEligibleToRedeem)
+                                    IgnorePointer(
+                                      ignoring: true,
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: ImageFiltered(
+                                          imageFilter: ImageFilter.blur(
+                                            sigmaX: 1.8,
+                                            sigmaY: 1.8,
+                                          ),
+                                          child: Opacity(
+                                            opacity: 0.48,
+                                            child: SizedBox(
+                                              width: double.infinity,
+                                              child: OutlinedButton.icon(
+                                                onPressed: null,
+                                                icon: Icon(
+                                                  Icons.lock_outline_rounded,
+                                                  size: 15,
+                                                  color: goldText,
+                                                ),
+                                                label: Text(
+                                                  'Weekly Reward Tournament + Proof Required',
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(
+                                                    color: goldText,
+                                                    fontWeight: FontWeight.w900,
+                                                    fontSize: 11.5,
+                                                  ),
+                                                ),
+                                                style: OutlinedButton.styleFrom(
+                                                  backgroundColor: goldBg,
+                                                  disabledForegroundColor:
+                                                      goldText,
+                                                  minimumSize: const Size(
+                                                      double.infinity, 40),
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    horizontal: 12,
+                                                    vertical: 10,
+                                                  ),
+                                                  side: BorderSide(
+                                                    color: goldBorder,
+                                                    width: 1.1,
+                                                  ),
+                                                  shape: RoundedRectangleBorder(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            10),
+                                                  ),
                                                 ),
                                               ),
-                                              backgroundColor: const Color(0xFF92400E),
-                                              behavior: SnackBarBehavior.floating,
                                             ),
-                                          );
-                                        },
-                                        icon: Icon(
-                                          Icons.lock_outline_rounded,
-                                          size: 15,
-                                          color: goldText,
-                                        ),
-                                        label: Text(
-                                          isTopRank
-                                              ? 'Unlocks Week End • $primaryRewardAmount ($pkrShareText)'
-                                              : 'Finish Rank #1 to Claim $primaryRewardAmount',
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                            color: goldText,
-                                            fontWeight: FontWeight.w900,
-                                            fontSize: 11.8,
-                                          ),
-                                        ),
-                                        style: OutlinedButton.styleFrom(
-                                          backgroundColor: goldBg,
-                                          minimumSize: const Size(double.infinity, 40),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 10,
-                                          ),
-                                          side: BorderSide(color: goldBorder, width: 1.1),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(10),
                                           ),
                                         ),
                                       ),

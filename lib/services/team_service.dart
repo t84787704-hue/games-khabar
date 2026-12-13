@@ -74,6 +74,12 @@ class TeamService {
       if (baseWk.isNotEmpty) {
         _claimedUserCycleKeys.add(_buildUserCycleClaimKey(cleanUid, gameKey, baseWk));
       }
+      if (cleanWk.toLowerCase().startsWith('tourn_')) {
+        final String normTournBase = normalizeBaseTournamentWeekKey(cleanWk);
+        if (normTournBase.isNotEmpty) {
+          _claimedUserCycleKeys.add(_buildUserCycleClaimKey(cleanUid, gameKey, normTournBase));
+        }
+      }
     }
   }
 
@@ -101,8 +107,200 @@ class TeamService {
           _claimedUserCycleKeys.contains(_buildUserCycleClaimKey(cleanUid, gameKey, baseWk))) {
         return true;
       }
+      if (cleanWk.toLowerCase().startsWith('tourn_')) {
+        final String normTournBase = normalizeBaseTournamentWeekKey(cleanWk);
+        if (normTournBase.isNotEmpty &&
+            _claimedUserCycleKeys.contains(_buildUserCycleClaimKey(cleanUid, gameKey, normTournBase))) {
+          return true;
+        }
+      }
     }
     return false;
+  }
+
+  /// Strictly evaluates whether [userId] (or [team] when [userId] is empty) has a qualifying
+  /// Weekly Reward Tournament win WITH uploaded Win Proof in [team.game].
+  /// Never qualifies from Regular/Daily tournaments, synthetic `_w` rows, or weekly G-Coins rank alone.
+  static Map<String, dynamic> evaluateQualifyingWeeklyRewardWin({
+    required TeamModel team,
+    required List<Map<String, dynamic>> allClaims,
+    String userId = '',
+  }) {
+    final String cleanUid = userId.trim();
+    final String cleanUidLower = cleanUid.toLowerCase();
+    final String cleanUuidLower =
+        cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
+    final String teamIdLower = team.id.trim().toLowerCase();
+    final String teamUuidLower =
+        teamIdLower.isNotEmpty ? SupabaseService.toUuid(team.id.trim()).toLowerCase() : '';
+    final String teamNameLower = team.name.trim().toLowerCase();
+    final String teamFullNameLower = '${team.name.trim()} [${team.tag.trim()}]'.toLowerCase();
+    final String targetNormGame = normalizeGame(team.game);
+    final String normalizedGameKey = normalizeGameKey(team.game);
+
+    bool matchesUser(String rawUid) {
+      if (cleanUid.isEmpty) return true;
+      final u = rawUid.trim();
+      if (u.isEmpty) return false;
+      final uLower = u.toLowerCase();
+      return u == cleanUid ||
+          uLower == cleanUidLower ||
+          (cleanUuidLower.isNotEmpty && SupabaseService.toUuid(u).toLowerCase() == cleanUuidLower);
+    }
+
+    bool matchesTeam(Map<String, dynamic> c) {
+      final cTid = (c['team_id'] ?? '').toString().trim().toLowerCase();
+      final cTidUuid = cTid.isNotEmpty ? SupabaseService.toUuid(cTid).toLowerCase() : '';
+      final cTeamName = (c['team_name'] ?? '').toString().trim().toLowerCase();
+      if (cTid.isNotEmpty &&
+          (cTid == teamIdLower || (teamUuidLower.isNotEmpty && cTidUuid == teamUuidLower))) {
+        return true;
+      }
+      if (cTeamName.isNotEmpty &&
+          (cTeamName == teamFullNameLower ||
+              cTeamName == teamNameLower ||
+              (teamNameLower.isNotEmpty && cTeamName.startsWith('$teamNameLower [')))) {
+        return true;
+      }
+      if (cleanUid.isNotEmpty && matchesUser((c['user_id'] ?? '').toString())) {
+        return team.isMember(cleanUid);
+      }
+      return false;
+    }
+
+    final Set<String> redeemedOrExcludedBaseKeys = <String>{};
+    final Set<String> excludedTournIds = <String>{};
+    Map<String, dynamic>? latestClaimed;
+
+    if (cleanUid.isNotEmpty) {
+      for (final lockedWk in SupabaseService.getLockedTournamentBaseWeekKeysForUser(
+        cleanUid,
+        gameName: normalizedGameKey,
+      )) {
+        final l = lockedWk.toLowerCase();
+        redeemedOrExcludedBaseKeys.add(l);
+        final tid = SupabaseService.extractTournamentIdFromKey(lockedWk).toLowerCase();
+        if (tid.isNotEmpty) excludedTournIds.add(tid);
+      }
+    }
+
+    for (final c in allClaims) {
+      if (isWinProofSubmissionRow(c)) continue;
+      final String cWeek = (c['week_key'] ?? '').toString().trim();
+      if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+      final String baseW = normalizeBaseTournamentWeekKey(cWeek);
+      final String baseLower = baseW.toLowerCase();
+      final String tidLower = SupabaseService.extractTournamentIdFromKey(baseW).toLowerCase();
+      final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
+
+      if (SupabaseService.isRewardClaimDeletedInSession(c) || status == 'deleted') {
+        if (baseLower.isNotEmpty) redeemedOrExcludedBaseKeys.add(baseLower);
+        if (tidLower.isNotEmpty) excludedTournIds.add(tidLower);
+        continue;
+      }
+
+      if (cleanUid.isNotEmpty && !matchesUser((c['user_id'] ?? '').toString())) {
+        continue;
+      }
+
+      if (status == 'rejected' || isRedeemedOrSubmittedClaim(c)) {
+        if (baseLower.isNotEmpty) redeemedOrExcludedBaseKeys.add(baseLower);
+        if (tidLower.isNotEmpty) excludedTournIds.add(tidLower);
+        final cNormGame = resolveClaimOrTournamentGame(c, team: team);
+        if (status != 'rejected' &&
+            cNormGame == targetNormGame &&
+            isRedeemedOrSubmittedClaim(c) &&
+            isCachedTournamentWeeklyReward(baseW) == true) {
+          latestClaimed ??= c;
+        }
+      }
+    }
+
+    Map<String, dynamic>? unclaimedQualifying;
+    for (final c in allClaims) {
+      if (isWinProofSubmissionRow(c)) continue;
+      if (SupabaseService.isRewardClaimDeletedInSession(c)) continue;
+      final String cWeek = (c['week_key'] ?? '').toString().trim();
+      if (!cWeek.toLowerCase().startsWith('tourn_')) continue;
+      final String baseW = normalizeBaseTournamentWeekKey(cWeek);
+      final String baseLower = baseW.toLowerCase();
+      if (baseLower.isEmpty || baseLower.contains('_w')) continue;
+      // Strictly require an admin-marked Weekly Reward Tournament WITH uploaded Win Proof
+      if (isCachedTournamentWeeklyReward(baseW) != true) continue;
+      if (isCachedTournamentProofUploaded(baseW, allClaims: allClaims) != true) continue;
+
+      final cNormGame = resolveClaimOrTournamentGame(c, team: team);
+      if (cNormGame != targetNormGame) continue;
+      if (!matchesTeam(c)) continue;
+      if (!isUnclaimedRewardClaim(c)) continue;
+
+      final String tidLower = SupabaseService.extractTournamentIdFromKey(baseW).toLowerCase();
+      if (cleanUid.isNotEmpty) {
+        final bool sessionClaimed = hasUserClaimedInSession(
+          userId: cleanUid,
+          gameKey: normalizedGameKey,
+          weekKeys: [cWeek, baseW],
+        );
+        final bool locked = SupabaseService.isTournamentClaimLockedForUser(
+          userId: cleanUid,
+          weekKey: baseW,
+          gameName: normalizedGameKey,
+        );
+        if (sessionClaimed ||
+            locked ||
+            redeemedOrExcludedBaseKeys.contains(baseLower) ||
+            (tidLower.isNotEmpty && excludedTournIds.contains(tidLower))) {
+          continue;
+        }
+      }
+
+      // Prefer a row owned directly by cleanUid; otherwise allow teammate row to represent eligible squad win
+      if (cleanUid.isEmpty || matchesUser((c['user_id'] ?? '').toString())) {
+        unclaimedQualifying = c;
+        break;
+      } else {
+        unclaimedQualifying ??= {
+          ...Map<String, dynamic>.from(c),
+          'id': '',
+          'user_id': cleanUid,
+          'week_key': '${baseW}_u$cleanUid',
+          'status': 'unclaimed',
+        };
+      }
+    }
+
+    final bool hasUnclaimed = unclaimedQualifying != null;
+    final bool hasClaimed = !hasUnclaimed &&
+        (latestClaimed != null ||
+            (cleanUid.isNotEmpty &&
+                SupabaseService.getPermanentTournamentClaimLock(
+                      userId: cleanUid,
+                      gameName: normalizedGameKey,
+                    ) !=
+                    null));
+    final bool isDelivered = hasClaimed &&
+        ((latestClaimed?['status'] ?? '').toString().trim().toLowerCase() == 'delivered' ||
+            (cleanUid.isNotEmpty &&
+                (SupabaseService.getPermanentTournamentClaimLock(
+                          userId: cleanUid,
+                          gameName: normalizedGameKey,
+                        )?['status'] ??
+                        '')
+                    .toString()
+                    .trim()
+                    .toLowerCase() ==
+                    'delivered'));
+
+    return {
+      'unclaimedClaim': unclaimedQualifying,
+      'claimedClaim': latestClaimed,
+      'hasUnclaimed': hasUnclaimed,
+      'hasClaimed': hasClaimed,
+      'isDelivered': isDelivered,
+      'weekKey': (unclaimedQualifying?['week_key'] ?? latestClaimed?['week_key'] ?? '')
+          .toString()
+          .trim(),
+    };
   }
 
   /// Returns the in-game currency name for a supported weekly game
@@ -1111,6 +1309,35 @@ class TeamService {
     return _gameLeaderboardCache[clean] ?? _gameLeaderboardCache[clean.toLowerCase()];
   }
 
+  /// Last user-facing error from [acceptJoinRequest] or [rejectJoinRequest].
+  String? lastJoinRequestError;
+
+  /// Clears cached data for a single team (and user team lists) after membership/request mutations.
+  void invalidateTeamCache(String teamId, {String? userId}) {
+    final clean = teamId.trim();
+    if (clean.isNotEmpty) {
+      final uuid = SupabaseService.toUuid(clean);
+      _teamsByIdCache.remove(clean);
+      _teamsByIdCache.remove(clean.toLowerCase());
+      _teamsByIdCache.remove(uuid);
+      _teamsByIdCache.remove(uuid.toLowerCase());
+      _teamWeeklyStatsCache.remove(clean);
+      _teamWeeklyStatsCache.remove(clean.toLowerCase());
+      _teamWeeklyStatsCache.remove(uuid);
+      _teamWeeklyStatsCache.remove(uuid.toLowerCase());
+    }
+    if (userId != null && userId.trim().isNotEmpty) {
+      final cleanUser = userId.trim();
+      final userUuid = SupabaseService.toUuid(cleanUser);
+      _userTeamsCache.remove(cleanUser);
+      _userTeamsCache.remove(cleanUser.toLowerCase());
+      _userTeamsCache.remove(userUuid);
+      _userTeamsCache.remove(userUuid.toLowerCase());
+    } else {
+      _userTeamsCache.clear();
+    }
+  }
+
   /// Clears all weekly team stats, leaderboard, and user team caches so fresh post-reset totals load immediately.
   void invalidateWeeklyCaches() {
     _teamWeeklyStatsCache.clear();
@@ -1692,15 +1919,16 @@ class TeamService {
     }
 
     // 2. Fetch pending join requests from team_join_requests table
-    final pendingRequests = <String>[];
-    if (rawRow["pending_join_requests"] is List) {
-      for (final r in (rawRow["pending_join_requests"] as List)) {
-        final uid = r.toString().trim();
-        if (uid.isNotEmpty && !pendingRequests.contains(uid)) {
-          pendingRequests.add(uid);
-        }
-      }
+    final Set<String> memberIdKeys = {};
+    for (final m in members) {
+      final lower = m.trim().toLowerCase();
+      if (lower.isEmpty) continue;
+      memberIdKeys.add(lower);
+      memberIdKeys.add(SupabaseService.toUuid(m).toLowerCase());
     }
+
+    final Set<String> resolvedRequestKeys = {};
+    final List<String> tablePendingRequests = [];
     try {
       List<dynamic> reqRows = [];
       if (teamIdIsUuid) {
@@ -1725,17 +1953,49 @@ class TeamService {
         }
       }
       for (final r in reqRows) {
-        final status = (r["status"] ?? "pending").toString().toLowerCase();
+        final status = (r["status"] ?? "pending").toString().trim().toLowerCase();
         final uid = (r["user_id"] ?? "").toString().trim();
-        if (uid.isNotEmpty &&
-            status == "pending" &&
-            !members.contains(uid) &&
-            !pendingRequests.contains(uid)) {
-          pendingRequests.add(uid);
+        if (uid.isEmpty) continue;
+        final lower = uid.toLowerCase();
+        final uuidLower = SupabaseService.toUuid(uid).toLowerCase();
+        if (status == "pending") {
+          tablePendingRequests.add(uid);
+        } else {
+          resolvedRequestKeys.add(lower);
+          resolvedRequestKeys.add(uuidLower);
         }
       }
     } catch (e) {
       debugPrint("[TeamService] pending requests fetch error: $e");
+    }
+
+    final pendingRequests = <String>[];
+    final Set<String> seenPendingKeys = {};
+    void addPendingCandidate(String rawUid) {
+      final uid = rawUid.trim();
+      if (uid.isEmpty || uid.toLowerCase() == "null") return;
+      final lower = uid.toLowerCase();
+      final uuidLower = SupabaseService.toUuid(uid).toLowerCase();
+      if (memberIdKeys.contains(lower) ||
+          memberIdKeys.contains(uuidLower) ||
+          resolvedRequestKeys.contains(lower) ||
+          resolvedRequestKeys.contains(uuidLower) ||
+          seenPendingKeys.contains(lower) ||
+          seenPendingKeys.contains(uuidLower)) {
+        return;
+      }
+      seenPendingKeys.add(lower);
+      seenPendingKeys.add(uuidLower);
+      pendingRequests.add(uid);
+    }
+
+    if (rawRow["pending_join_requests"] is List) {
+      for (final r in (rawRow["pending_join_requests"] as List)) {
+        addPendingCandidate(r?.toString() ?? "");
+      }
+    }
+    for (final uid in tablePendingRequests) {
+      addPendingCandidate(uid);
     }
 
     // 3. Fetch public gaming handle & avatar from users table (Data Minimization: only public gaming handle)
@@ -2977,64 +3237,219 @@ class TeamService {
     }
   }
 
+  /// Helper: returns true when two user IDs match directly or via canonical UUID mapping.
+  bool _matchesUserId(String candidate, String rawUserId, String userUuid) {
+    final c = candidate.trim().toLowerCase();
+    if (c.isEmpty) return false;
+    final rLower = rawUserId.trim().toLowerCase();
+    final uLower = userUuid.trim().toLowerCase();
+    if (c == rLower || c == uLower) return true;
+    try {
+      return SupabaseService.toUuid(c).toLowerCase() == uLower;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Helper: fetches a single `teams` row safely without chaining non-UUID `.or()` clauses.
+  Future<Map<String, dynamic>?> _fetchRawTeamRow(String teamId) async {
+    final cleanTeamId = teamId.trim();
+    if (cleanTeamId.isEmpty) return null;
+    final teamUuid = SupabaseService.toUuid(cleanTeamId);
+
+    try {
+      final rows = await SupabaseService.client
+          .from("teams")
+          .select()
+          .eq("id", isValidUuid(cleanTeamId) ? cleanTeamId : teamUuid)
+          .limit(1);
+      if (rows.isNotEmpty) {
+        return Map<String, dynamic>.from(rows.first);
+      }
+    } catch (e) {
+      debugPrint("[TeamService] _fetchRawTeamRow primary lookup notice: $e");
+    }
+
+    if (!isValidUuid(cleanTeamId)) {
+      try {
+        final rows = await SupabaseService.client
+            .from("teams")
+            .select()
+            .eq("id", cleanTeamId)
+            .limit(1);
+        if (rows.isNotEmpty) {
+          return Map<String, dynamic>.from(rows.first);
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// Helper: deletes or updates matching rows in `team_join_requests` without chained `.or()` filters.
+  Future<bool> _clearJoinRequestRows({
+    required String teamId,
+    required String userId,
+    required String finalStatus,
+  }) async {
+    final cleanTeamId = teamId.trim();
+    final cleanUserId = userId.trim();
+    final teamUuid = SupabaseService.toUuid(cleanTeamId);
+    final userUuid = SupabaseService.toUuid(cleanUserId);
+
+    final teamCandidates = <String>[
+      isValidUuid(cleanTeamId) ? cleanTeamId : teamUuid,
+      if (!isValidUuid(cleanTeamId) && cleanTeamId != teamUuid) cleanTeamId,
+    ];
+    final userCandidates = <String>[
+      isValidUuid(cleanUserId) ? cleanUserId : userUuid,
+      if (!isValidUuid(cleanUserId) && cleanUserId != userUuid) cleanUserId,
+    ];
+
+    bool anySucceeded = false;
+    for (final tId in teamCandidates) {
+      for (final uId in userCandidates) {
+        bool deletedOk = false;
+        try {
+          await SupabaseService.client
+              .from("team_join_requests")
+              .delete()
+              .eq("team_id", tId)
+              .eq("user_id", uId);
+          deletedOk = true;
+          anySucceeded = true;
+        } catch (e) {
+          debugPrint(
+              "[TeamService] team_join_requests delete notice ($tId / $uId): $e");
+        }
+
+        // If DELETE was blocked (e.g. RLS allows UPDATE but not DELETE), mark row status cleanly.
+        if (!deletedOk) {
+          try {
+            await SupabaseService.client
+                .from("team_join_requests")
+                .update({"status": finalStatus})
+                .eq("team_id", tId)
+                .eq("user_id", uId);
+            anySucceeded = true;
+          } catch (e) {
+            debugPrint(
+                "[TeamService] team_join_requests status update notice ($tId / $uId): $e");
+          }
+        }
+      }
+    }
+    return anySucceeded;
+  }
+
   /// Accept join request (enforces max 4 members per team)
   Future<bool> acceptJoinRequest({
     required String teamId,
     required String userId,
     String? userName,
   }) async {
-    if (teamId.isEmpty || userId.isEmpty) return false;
+    lastJoinRequestError = null;
+    final cleanTeamId = teamId.trim();
+    final cleanUserId = userId.trim();
+    if (cleanTeamId.isEmpty || cleanUserId.isEmpty) {
+      lastJoinRequestError = "Invalid team or player ID.";
+      return false;
+    }
+
     try {
-      final currentTeam = await getTeam(teamId);
-      if (currentTeam != null && currentTeam.memberCount >= maxTeamMembers && !currentTeam.isMember(userId)) {
-        debugPrint("[TeamService] acceptJoinRequest blocked: Team is full ($maxTeamMembers/$maxTeamMembers)");
+      final currentTeam = await getTeam(cleanTeamId);
+      if (currentTeam != null &&
+          currentTeam.memberCount >= maxTeamMembers &&
+          !currentTeam.isMember(cleanUserId)) {
+        lastJoinRequestError =
+            "Team is already at maximum capacity ($maxTeamMembers/$maxTeamMembers members).";
+        debugPrint(
+            "[TeamService] acceptJoinRequest blocked: Team is full ($maxTeamMembers/$maxTeamMembers)");
         return false;
       }
 
-      final teamUuid = SupabaseService.toUuid(teamId);
-      final userUuid = SupabaseService.toUuid(userId);
+      final teamUuid = SupabaseService.toUuid(cleanTeamId);
+      final userUuid = SupabaseService.toUuid(cleanUserId);
+      final targetTeamKey = isValidUuid(cleanTeamId) ? cleanTeamId : teamUuid;
+      final targetUserKey = isValidUuid(cleanUserId) ? cleanUserId : userUuid;
       final nowIso = DateTime.now().toIso8601String();
 
-      // 1. Check if already in team_members
-      final existingMember = await SupabaseService.client
-          .from("team_members")
-          .select("user_id")
-          .eq("team_id", teamUuid)
-          .eq("user_id", userUuid)
-          .maybeSingle();
+      // 1. Ensure user is added to team_members table
+      bool memberRowReady = false;
+      String? memberInsertError;
+      try {
+        final existingMember = await SupabaseService.client
+            .from("team_members")
+            .select("user_id")
+            .eq("team_id", targetTeamKey)
+            .eq("user_id", targetUserKey)
+            .maybeSingle();
 
-      if (existingMember == null) {
-        await SupabaseService.client.from("team_members").insert({
-          "team_id": teamUuid,
-          "user_id": userUuid,
-          "role": "member",
-          "joined_at": nowIso,
-        });
+        if (existingMember != null) {
+          memberRowReady = true;
+        } else {
+          try {
+            await SupabaseService.client.from("team_members").insert({
+              "team_id": targetTeamKey,
+              "user_id": targetUserKey,
+              "role": "member",
+              "joined_at": nowIso,
+            });
+            memberRowReady = true;
+          } catch (e1) {
+            final msg1 = e1.toString().toLowerCase();
+            if (msg1.contains("23505") || msg1.contains("duplicate")) {
+              memberRowReady = true;
+            } else {
+              // Retry minimal payload in case joined_at or role column differs
+              try {
+                await SupabaseService.client.from("team_members").insert({
+                  "team_id": targetTeamKey,
+                  "user_id": targetUserKey,
+                  "role": "member",
+                });
+                memberRowReady = true;
+              } catch (e2) {
+                final msg2 = e2.toString().toLowerCase();
+                if (msg2.contains("23505") || msg2.contains("duplicate")) {
+                  memberRowReady = true;
+                } else {
+                  memberInsertError = e2.toString();
+                  debugPrint(
+                      "[TeamService] acceptJoinRequest team_members insert error: $e2");
+                }
+              }
+            }
+          }
+        }
+      } catch (e) {
+        memberInsertError = e.toString();
+        debugPrint("[TeamService] acceptJoinRequest team_members error: $e");
       }
 
-      // 2. Delete from team_join_requests
-      await SupabaseService.client
-          .from("team_join_requests")
-          .delete()
-          .or("team_id.eq.$teamUuid,team_id.eq.$teamId")
-          .or("user_id.eq.$userUuid,user_id.eq.$userId");
+      // 2. Delete or mark accepted in team_join_requests
+      final requestCleared = await _clearJoinRequestRows(
+        teamId: cleanTeamId,
+        userId: cleanUserId,
+        finalStatus: "accepted",
+      );
 
-      // 3. Sync teams table columns if present
-      String teamName = "Team";
+      // 3. Sync teams table columns (pending_join_requests + members)
+      String teamName = currentTeam?.name ?? "Team";
+      bool teamRowUpdated = false;
       try {
-        final teamRow = await SupabaseService.client
-            .from("teams")
-            .select()
-            .or("id.eq.$teamUuid,id.eq.$teamId")
-            .maybeSingle();
+        final teamRow = await _fetchRawTeamRow(cleanTeamId);
         if (teamRow != null) {
-          teamName = (teamRow["name"] ?? "Team").toString();
+          final matchedRowId = (teamRow["id"] ?? targetTeamKey).toString().trim();
+          teamName = (teamRow["name"] ?? teamName).toString();
           final updates = <String, dynamic>{};
 
           if (teamRow.containsKey("pending_join_requests")) {
             final pendingList = List<String>.from(
-              (teamRow["pending_join_requests"] as List? ?? []).map((e) => e.toString()),
-            )..removeWhere((id) => id == userUuid || id == userId);
+              (teamRow["pending_join_requests"] as List? ?? [])
+                  .map((e) => e.toString()),
+            )..removeWhere(
+                (id) => _matchesUserId(id, cleanUserId, userUuid),
+              );
             updates["pending_join_requests"] = pendingList;
           }
 
@@ -3042,8 +3457,10 @@ class TeamService {
             final membersList = List<String>.from(
               (teamRow["members"] as List? ?? []).map((e) => e.toString()),
             );
-            if (!membersList.contains(userUuid) && membersList.length < maxTeamMembers) {
-              membersList.add(userUuid);
+            final alreadyInList = membersList
+                .any((id) => _matchesUserId(id, cleanUserId, userUuid));
+            if (!alreadyInList && membersList.length < maxTeamMembers) {
+              membersList.add(targetUserKey);
             }
             updates["members"] = membersList.length > maxTeamMembers
                 ? membersList.sublist(0, maxTeamMembers)
@@ -3054,26 +3471,47 @@ class TeamService {
             await SupabaseService.client
                 .from("teams")
                 .update(updates)
-                .eq("id", teamUuid);
+                .eq("id", matchedRowId);
+            teamRowUpdated = true;
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint("[TeamService] acceptJoinRequest teams sync error: $e");
+      }
 
-      // 4. Notify accepted player
+      if (!memberRowReady && !teamRowUpdated) {
+        lastJoinRequestError = (memberInsertError != null &&
+                memberInsertError.toLowerCase().contains("policy"))
+            ? "Permission denied while adding member to team."
+            : "Could not add player to team. Please try again.";
+        return false;
+      }
+
+      if (!requestCleared && !teamRowUpdated) {
+        lastJoinRequestError =
+            "Added member, but could not clear the pending request.";
+      }
+
+      // 4. Invalidate team & user caches immediately so UI refreshes with fresh data
+      invalidateTeamCache(cleanTeamId, userId: cleanUserId);
+      _userTeamsCache.clear();
+
+      // 5. Notify accepted player (non-blocking)
       try {
         await SupabaseService.client.from("notifications").insert({
-          "user_id": userUuid,
+          "user_id": targetUserKey,
           "type": "team_join_accepted",
           "title": "Team Request Accepted! 🎉",
           "body": "You are now a member of $teamName.",
           "is_read": false,
-          "data": {"team_id": teamUuid},
+          "data": {"team_id": targetTeamKey},
           "created_at": nowIso,
         });
       } catch (_) {}
 
       return true;
     } catch (e) {
+      lastJoinRequestError = "Failed to accept join request. Please try again.";
       debugPrint("[TeamService] acceptJoinRequest error: $e");
       return false;
     }
@@ -3084,36 +3522,61 @@ class TeamService {
     required String teamId,
     required String userId,
   }) async {
-    if (teamId.isEmpty || userId.isEmpty) return false;
+    lastJoinRequestError = null;
+    final cleanTeamId = teamId.trim();
+    final cleanUserId = userId.trim();
+    if (cleanTeamId.isEmpty || cleanUserId.isEmpty) {
+      lastJoinRequestError = "Invalid team or player ID.";
+      return false;
+    }
+
     try {
-      final teamUuid = SupabaseService.toUuid(teamId);
-      final userUuid = SupabaseService.toUuid(userId);
+      final userUuid = SupabaseService.toUuid(cleanUserId);
 
-      await SupabaseService.client
-          .from("team_join_requests")
-          .delete()
-          .or("team_id.eq.$teamUuid,team_id.eq.$teamId")
-          .or("user_id.eq.$userUuid,user_id.eq.$userId");
+      // 1. Delete or mark rejected in team_join_requests
+      final requestCleared = await _clearJoinRequestRows(
+        teamId: cleanTeamId,
+        userId: cleanUserId,
+        finalStatus: "rejected",
+      );
 
+      // 2. Also remove from teams.pending_join_requests if column exists
+      bool teamRowUpdated = false;
+      bool hasPendingColumn = false;
       try {
-        final teamRow = await SupabaseService.client
-            .from("teams")
-            .select()
-            .or("id.eq.$teamUuid,id.eq.$teamId")
-            .maybeSingle();
+        final teamRow = await _fetchRawTeamRow(cleanTeamId);
         if (teamRow != null && teamRow.containsKey("pending_join_requests")) {
+          hasPendingColumn = true;
+          final matchedRowId =
+              (teamRow["id"] ?? SupabaseService.toUuid(cleanTeamId))
+                  .toString()
+                  .trim();
           final pendingList = List<String>.from(
-            (teamRow["pending_join_requests"] as List? ?? []).map((e) => e.toString()),
-          )..removeWhere((id) => id == userUuid || id == userId);
+            (teamRow["pending_join_requests"] as List? ?? [])
+                .map((e) => e.toString()),
+          )..removeWhere(
+              (id) => _matchesUserId(id, cleanUserId, userUuid),
+            );
           await SupabaseService.client
               .from("teams")
               .update({"pending_join_requests": pendingList})
-              .eq("id", teamUuid);
+              .eq("id", matchedRowId);
+          teamRowUpdated = true;
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint("[TeamService] rejectJoinRequest teams sync error: $e");
+      }
 
+      if (!requestCleared && (!hasPendingColumn || !teamRowUpdated)) {
+        lastJoinRequestError =
+            "Could not reject this request. Please check your permissions and try again.";
+        return false;
+      }
+
+      invalidateTeamCache(cleanTeamId, userId: cleanUserId);
       return true;
     } catch (e) {
+      lastJoinRequestError = "Failed to reject join request. Please try again.";
       debugPrint("[TeamService] rejectJoinRequest error: $e");
       return false;
     }
@@ -5212,98 +5675,40 @@ class TeamService {
         }
       } catch (_) {}
 
-      // Weekly #1 claim is unlocked ONLY for a strictly concluded weekly cycle where this team
-      // finished Rank #1 (or already holds a concluded-week unclaimed weekly reward record).
-      // Winning a regular tournament NEVER unlocks Weekly #1 rewards.
-      bool isTeamCycleClaimUnlocked = isConcludedWeeklyCycleKey(concludedWeekKey) &&
-          concludedWeekRank == 1 &&
-          concludedWeekCoins > 0;
+      // Weekly reward claims are strictly unlocked ONLY for a qualifying Weekly Reward Tournament win
+      // with uploaded Win Proof (never from weekly G-Coins rank alone or Regular/Daily tournaments).
       try {
         final String currentUid = (await SupabaseService.getCurrentUserId() ?? '').trim();
-        final List<Map<String, dynamic>> fetchedUnclaimed =
-            await getUnclaimedWeeklyRewardsForTeamOrUser(
-          team: team,
-          gameName: normalizedGameDisplay,
-          userId: currentUid,
-        );
-        unclaimedRewardsForTeam.addAll(fetchedUnclaimed);
-
-        // Also inspect public.reward_claims for this game to see if any teammate (e.g. leader)
-        // has already claimed for this team in a strictly concluded weekly cycle.
-        final List<Map<String, dynamic>> gameClaims = [];
+        await SupabaseService.warmTournamentsCache();
+        final List<Map<String, dynamic>> allRewardRows = [];
         try {
           final rows = await SupabaseService.client
               .from('reward_claims')
               .select()
-              .eq('game_name', normalizeGameKey(normalizedGameDisplay))
               .order('created_at', ascending: false)
-              .limit(100);
+              .limit(120);
           for (final r in rows) {
             final map = Map<String, dynamic>.from(r);
             SupabaseService.upsertCachedRewardClaim(map);
-            if (!isWinProofSubmissionRow(map) && !isTournamentRewardClaimRow(map)) {
-              gameClaims.add(map);
-            }
+            allRewardRows.add(map);
           }
         } catch (_) {}
         for (final c in SupabaseService.cachedRewardClaims) {
-          if (!isWinProofSubmissionRow(c) && !isTournamentRewardClaimRow(c)) {
-            gameClaims.add(Map<String, dynamic>.from(c));
-          }
+          allRewardRows.add(Map<String, dynamic>.from(c));
         }
 
-        final cycleEval = evaluateTeamRewardCycleReset(
+        final qualifying = evaluateQualifyingWeeklyRewardWin(
           team: team,
-          allClaims: gameClaims,
-          weekKey: getWeekCycleKey(forDate),
+          allClaims: allRewardRows,
+          userId: currentUid,
         );
-        final String evalCycleWk =
-            (cycleEval['activeCycleWeekKey'] ?? '').toString().trim();
-        if (cycleEval['hasActiveTeamRewardCycle'] == true &&
-            isConcludedWeeklyCycleKey(evalCycleWk)) {
-          isTeamCycleClaimUnlocked = true;
-        }
-        final String activeCycleWk = isConcludedWeeklyCycleKey(evalCycleWk)
-            ? evalCycleWk
-            : concludedWeekKey;
-
-        if (currentUid.isNotEmpty) {
-          final String currentUuidLower = SupabaseService.toUuid(currentUid).toLowerCase();
-          final bool viewerHasUnclaimed = unclaimedRewardsForTeam.any((c) {
-            final cWeek = (c['week_key'] ?? '').toString().trim();
-            if (!isConcludedWeeklyCycleKey(cWeek)) return false;
-            final cUid = (c['user_id'] ?? '').toString().trim();
-            if (cUid.isEmpty) return false;
-            return cUid.toLowerCase() == currentUid.toLowerCase() ||
-                SupabaseService.toUuid(cUid).toLowerCase() == currentUuidLower;
-          });
-          if (viewerHasUnclaimed) {
-            isClaimEligible = true;
-            isTeamCycleClaimUnlocked = true;
-          } else if (isTeamCycleClaimUnlocked &&
-              isConcludedWeeklyCycleKey(activeCycleWk)) {
-            final bool viewerAlreadyRedeemed =
-                await hasUserRedeemedWeeklyReward(
-              userId: currentUid,
-              gameName: normalizedGameDisplay,
-              weekKey: activeCycleWk,
-            );
-            if (!viewerAlreadyRedeemed) {
-              isClaimEligible = true;
-              // Ensure persistent 'unclaimed' record exists for this logged-in member too
-              if (team.isMember(currentUid)) {
-                await ensurePersistentUnclaimedWeeklyRewardRecords(
-                  teamId: team.id,
-                  teamName: '${team.name} [${team.tag}]',
-                  gameName: normalizedGameDisplay,
-                  weekKey: activeCycleWk,
-                  memberIds: [currentUid],
-                );
-              }
-            }
-          }
-        } else if (unclaimedRewardsForTeam.isNotEmpty || isTeamCycleClaimUnlocked) {
+        if (qualifying['hasUnclaimed'] == true) {
           isClaimEligible = true;
+          final Map<String, dynamic>? uClaim =
+              qualifying['unclaimedClaim'] as Map<String, dynamic>?;
+          if (uClaim != null) {
+            unclaimedRewardsForTeam.add(uClaim);
+          }
         }
       } catch (_) {}
     }

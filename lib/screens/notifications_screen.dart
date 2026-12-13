@@ -12,13 +12,16 @@ import '../models/notification_model.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/notification_service.dart';
+import '../services/dm_group_chat_service.dart';
 import '../services/live_stream_service.dart';
 import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
 import '../widgets/gamer_avatar.dart';
 import '../widgets/reward_currency_icon.dart';
+import 'gamer_chat_screen.dart';
 import 'gamer_profile_screen.dart';
 import 'team_match_room_screen.dart';
+import 'team_profile_screen.dart';
 import 'teams_screen.dart';
 import 'coin_wallet_screen.dart';
 import 'coin_store_screen.dart';
@@ -543,6 +546,25 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               ),
             ),
             actions: [
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const CoinWalletScreen(initialPage: 1),
+                    ),
+                  );
+                },
+                child: Text(
+                  'View Rewards History',
+                  style: TextStyle(
+                    color: accentGreen,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: GamerTheme.neonGreen,
@@ -588,12 +610,57 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
     if (!mounted) return;
 
+    final lowerType = notif.type.trim().toLowerCase();
+    final String groupId =
+        (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
+
     if (_isRewardSentNotification(notif)) {
       _showRewardSentPopupDialog(notif);
       return;
     }
 
-    if (notif.type.startsWith('live_stream') || (streamId != null && streamId.isNotEmpty)) {
+    if (lowerType == 'group_message' && groupId.isNotEmpty) {
+      final group = DmGroupChatService().getCachedGroup(groupId);
+      if (group != null) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => GamerChatScreen(groupChat: group)),
+        );
+        return;
+      }
+    }
+
+    if (lowerType == 'direct_message' ||
+        lowerType == 'chat' ||
+        lowerType == 'message' ||
+        lowerType == 'dm') {
+      final chatPartnerId = (senderId ??
+              data['sender_id'] ??
+              data['senderId'] ??
+              '')
+          .toString()
+          .trim();
+      if (chatPartnerId.isNotEmpty &&
+          chatPartnerId != 'admin' &&
+          chatPartnerId != _currentUid) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => GamerChatScreen(
+              otherUserId: chatPartnerId,
+              otherUserName: (notif.senderName ?? data['sender_name'] ?? 'Gamer')
+                  .toString()
+                  .trim(),
+              otherUserPhoto:
+                  (notif.senderAvatar ?? data['sender_avatar'] ?? '').toString(),
+            ),
+          ),
+        );
+        return;
+      }
+    }
+
+    if (lowerType.startsWith('live_stream') || (streamId != null && streamId.isNotEmpty)) {
       final fallbackHostId = (data['host_id'] ??
               data['hostId'] ??
               data['sender_id'] ??
@@ -640,39 +707,51 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       return;
     }
 
-    if (notif.type.contains('coin') ||
-        notif.type.contains('bonus') ||
-        notif.type.contains('reward') ||
-        notif.type == 'welcome_bonus') {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => const CoinWalletScreen()));
-      return;
-    }
-
-    if (notif.type == 'store_purchase' || notif.type == 'perk_expiry') {
+    if (lowerType == 'store_purchase' || lowerType == 'perk_expiry') {
       Navigator.push(context, MaterialPageRoute(builder: (_) => const CoinStoreScreen()));
       return;
     }
 
-    if (notif.type.contains('tournament') || tournamentId != null) {
-      _navigateToTournament(notif);
-      return;
-    }
-
-    if (notif.type.contains('team') || (teamId != null && teamId.isNotEmpty)) {
+    if (lowerType.contains('reward') ||
+        lowerType.contains('claim') ||
+        lowerType.contains('coin') ||
+        lowerType.contains('bonus') ||
+        lowerType == 'welcome_bonus') {
+      final bool openRewardsPage =
+          lowerType.contains('reward') || lowerType.contains('claim');
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (_) => TeamsScreen(
-            highlightTeamId: (teamId != null && teamId.isNotEmpty) ? teamId : null,
-          ),
+          builder: (_) => CoinWalletScreen(initialPage: openRewardsPage ? 1 : 0),
         ),
       );
       return;
     }
 
-    if (notif.type.contains('dispute') ||
-        notif.type.contains('room') ||
-        notif.type.contains('proof')) {
+    if (lowerType.contains('tournament') ||
+        (tournamentId != null && tournamentId.toString().trim().isNotEmpty)) {
+      _navigateToTournament(notif);
+      return;
+    }
+
+    if (lowerType.contains('team') || (teamId != null && teamId.isNotEmpty)) {
+      if (teamId != null && teamId.isNotEmpty) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => TeamProfileScreen(teamId: teamId)),
+        );
+      } else {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const TeamsScreen()),
+        );
+      }
+      return;
+    }
+
+    if (lowerType.contains('dispute') ||
+        lowerType.contains('room') ||
+        lowerType.contains('proof')) {
       Navigator.push(context, MaterialPageRoute(builder: (_) => const GamerRoomsScreen()));
       return;
     }

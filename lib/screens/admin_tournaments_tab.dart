@@ -619,10 +619,18 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final int existingGCoinsReward = isEdit && !isWeeklyRewardMode
         ? TeamService.parseRegularTournamentGCoinsReward(existingData)
         : 0;
+    final int existingWeeklyFeePerPlayer = isEdit && isWeeklyRewardMode
+        ? ((int.tryParse((existingData['entry_fee_per_player'] ?? '').toString()) ??
+                TeamService.weeklyRewardEntryFeePerPlayer)
+            .clamp(0, 100000))
+        : TeamService.weeklyRewardEntryFeePerPlayer;
 
     final titleController = TextEditingController(text: existingData?['title'] ?? '');
     final regularGCoinsController = TextEditingController(
       text: existingGCoinsReward > 0 ? '$existingGCoinsReward' : '0',
+    );
+    final weeklyEntryFeeController = TextEditingController(
+      text: '$existingWeeklyFeePerPlayer',
     );
     final slotsController = TextEditingController(text: existingData?['max_slots']?.toString() ?? '16');
     final rulesController = TextEditingController(
@@ -691,6 +699,11 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
           final maxSlotsHelperText = _getMaxSlotsHelperText(selectedFormat, parsedSlots);
           final int parsedRegularCoins =
               (int.tryParse(regularGCoinsController.text.trim()) ?? 0).clamp(0, 1000000);
+          final int parsedWeeklyFeePerPlayer =
+              (int.tryParse(weeklyEntryFeeController.text.trim()) ??
+                      TeamService.weeklyRewardEntryFeePerPlayer)
+                  .clamp(0, 100000);
+          final int parsedWeeklyFeePerTeam = parsedWeeklyFeePerPlayer * 4;
 
           return Padding(
             padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 20),
@@ -787,8 +800,13 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           value: selectedFormat,
                           isExpanded: true,
                           dropdownColor: ThemeService.card,
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                           decoration: InputDecoration(
-                            labelText: 'Format',
+                            labelText: isWeeklyRewardMode ? 'Format (Squad)' : 'Format',
                             helperText: slotMeaningText,
                             helperMaxLines: 2,
                             helperStyle: const TextStyle(
@@ -796,6 +814,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                             ),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
                             filled: true,
                             fillColor: ThemeService.cardSecondary,
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -803,17 +822,29 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           items: (isWeeklyRewardMode
                                   ? ['Squad 4v4']
                                   : ['Solo', 'Duo', 'Squad 4v4', 'Single Match'])
-                              .map((f) => DropdownMenuItem(value: f, child: Text(f)))
+                              .map(
+                                (f) => DropdownMenuItem(
+                                  value: f,
+                                  child: Text(
+                                    f,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
                               .toList(),
-                          onChanged: isWeeklyRewardMode
-                              ? null
-                              : (val) => setModalState(() => selectedFormat = val!),
+                          onChanged: (val) {
+                            if (val == null) return;
+                            setModalState(() {
+                              selectedFormat = isWeeklyRewardMode ? 'Squad 4v4' : val;
+                            });
+                          },
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  if (isWeeklyRewardMode)
+                  if (isWeeklyRewardMode) ...[
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(10),
@@ -823,11 +854,30 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                         border: Border.all(color: const Color(0xFFFFB800).withOpacity(0.5)),
                       ),
                       child: Text(
-                        'Weekly Reward Pool: 1,500 PKR (${selectedGame == "PUBG Mobile" ? "660 UC" : "520 Diamonds"}) • Entry: 8,000 G-Coins/Squad (2,000/player)',
+                        'Weekly Reward Pool: 1,500 PKR (${selectedGame == "PUBG Mobile" ? "660 UC" : "520 Diamonds"}) • Entry: $parsedWeeklyFeePerTeam G-Coins/Squad ($parsedWeeklyFeePerPlayer/player)',
                         style: const TextStyle(color: Color(0xFFFFB800), fontWeight: FontWeight.w800, fontSize: 11.5),
                       ),
-                    )
-                  else
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: weeklyEntryFeeController,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setModalState(() {}),
+                      style: TextStyle(color: ThemeService.textPrimary, fontSize: 13),
+                      decoration: InputDecoration(
+                        labelText: 'Entry Fee (G-Coins / Player)',
+                        helperText: 'Squad Total: $parsedWeeklyFeePerTeam G-Coins ($parsedWeeklyFeePerPlayer/player)',
+                        helperStyle: const TextStyle(
+                          color: Color(0xFFFFB800),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                  ] else
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -856,16 +906,38 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                         ),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: InputDecorator(
-                            decoration: InputDecoration(
-                              labelText: 'Entry Fee',
-                              filled: true,
-                              fillColor: ThemeService.cardSecondary,
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                            child: const Text(
-                              'Free (0 G-Coins)',
-                              style: TextStyle(color: Color(0xFF00FF88), fontWeight: FontWeight.w900, fontSize: 13),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () {
+                              ScaffoldMessenger.of(ctx).hideCurrentSnackBar();
+                              ScaffoldMessenger.of(ctx).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Entry Fee is locked to Free (0 G-Coins) in Regular / Daily mode. Switch to Weekly Reward mode to configure entry fee.',
+                                  ),
+                                  behavior: SnackBarBehavior.floating,
+                                  duration: Duration(seconds: 3),
+                                ),
+                              );
+                            },
+                            child: InputDecorator(
+                              decoration: InputDecoration(
+                                labelText: 'Entry Fee',
+                                suffixIcon: Icon(
+                                  Icons.lock_outline_rounded,
+                                  size: 16,
+                                  color: ThemeService.textSecondary,
+                                ),
+                                filled: true,
+                                fillColor: ThemeService.cardSecondary,
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              child: const Text(
+                                'Free (0 G-Coins)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: Color(0xFF00FF88), fontWeight: FontWeight.w900, fontSize: 13),
+                              ),
                             ),
                           ),
                         ),
@@ -1064,6 +1136,11 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           isWeeklyReward: isWeeklyRewardMode,
                           regularGCoinsReward: regularGCoinsVal,
                         );
+                        final int effectiveWeeklyPerPlayer =
+                            (int.tryParse(weeklyEntryFeeController.text.trim()) ??
+                                    TeamService.weeklyRewardEntryFeePerPlayer)
+                                .clamp(0, 100000);
+                        final int effectiveWeeklyPerTeam = effectiveWeeklyPerPlayer * 4;
                         // 🔒 SECURE PAYLOAD: Sending both 'game_name' and 'game' + tournament mode
                         final payload = <String, dynamic>{
                           'title': title,
@@ -1078,13 +1155,13 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                               ? '${TeamService.weeklyRewardPoolPkr}'
                               : (regularGCoinsVal > 0 ? '$regularGCoinsVal G-Coins' : '0'),
                           'entry_fee': isWeeklyRewardMode
-                              ? '${TeamService.weeklyRewardEntryFeePerSquad}'
+                              ? '$effectiveWeeklyPerTeam'
                               : 'Free',
                           'entry_fee_per_player': isWeeklyRewardMode
-                              ? TeamService.weeklyRewardEntryFeePerPlayer
+                              ? effectiveWeeklyPerPlayer
                               : 0,
                           'entry_fee_per_team': isWeeklyRewardMode
-                              ? TeamService.weeklyRewardEntryFeePerSquad
+                              ? effectiveWeeklyPerTeam
                               : 0,
                           'reward_g_coins': regularGCoinsVal,
                           'max_slots': maxSlotsVal,

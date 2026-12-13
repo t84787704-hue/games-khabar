@@ -22,10 +22,16 @@ import 'gamer_auth_service.dart';
 import '../screens/news_detail_screen.dart';
 import '../screens/notifications_screen.dart';
 import '../screens/coin_wallet_screen.dart';
+import '../screens/coin_store_screen.dart';
 import '../screens/gamer_chat_screen.dart';
 import '../screens/gamer_main_navigation_screen.dart';
+import '../screens/gamer_profile_screen.dart';
+import '../screens/gamer_rooms_screen.dart';
 import '../screens/live_stream_room_screen.dart';
 import '../screens/live_streams_discovery_screen.dart';
+import '../screens/team_match_room_screen.dart';
+import '../screens/team_profile_screen.dart';
+import '../screens/tournament_detail_screen.dart';
 
 class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
@@ -323,16 +329,16 @@ class NotificationService {
         lower == 'dm') {
       return true;
     }
+    // Any explicit non-chat notification type (tournament, reward, team, social,
+    // news, system, etc.) must NEVER be misclassified as a chat notification even
+    // if backend payloads include message_id/sender_id/receiver_id fields.
+    if (lower.isNotEmpty) {
+      return false;
+    }
     if (data != null) {
       final gId = (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
-      final mId = (data['message_id'] ?? data['messageId'] ?? '').toString().trim();
       final cId = (data['chat_id'] ?? data['chatId'] ?? '').toString().trim();
-      final sId = (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
-      final rId = (data['receiver_id'] ?? data['receiverId'] ?? '').toString().trim();
-      if (gId.isNotEmpty ||
-          mId.isNotEmpty ||
-          cId.isNotEmpty ||
-          (sId.isNotEmpty && rId.isNotEmpty)) {
+      if (gId.isNotEmpty || cId.isNotEmpty) {
         return true;
       }
     }
@@ -3373,6 +3379,22 @@ class NotificationService {
         .trim()
         .toLowerCase();
     final titleStr = (data['title'] ?? '').toString();
+    final lowerTitle = titleStr.toLowerCase();
+    final lowerBody = (data['body'] ?? '').toString().toLowerCase();
+    final String streamId =
+        (data['stream_id'] ?? data['streamId'] ?? '').toString().trim();
+    final String groupId =
+        (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
+    final String chatId =
+        (data['chat_id'] ?? data['chatId'] ?? '').toString().trim();
+    final String tournamentId =
+        (data['tournament_id'] ?? data['tournamentId'] ?? '').toString().trim();
+    final String teamId =
+        (data['team_id'] ?? data['teamId'] ?? '').toString().trim();
+    final String matchId =
+        (data['match_id'] ?? data['matchId'] ?? '').toString().trim();
+    final String senderId =
+        (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
 
     // Return to the root tab shell first so we don't stack duplicate screens
     navigator.popUntil((route) => route.isFirst);
@@ -3380,12 +3402,9 @@ class NotificationService {
     // 1. Live Stream notifications -> switch to Teams tab & open stream or Live discovery
     final bool isLiveStreamNotif = type == 'live_stream_started' ||
         type.startsWith('live_stream') ||
-        data.containsKey('stream_id') ||
-        data.containsKey('streamId');
+        streamId.isNotEmpty;
     if (isLiveStreamNotif) {
       GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabTeams);
-      final String streamId =
-          (data['stream_id'] ?? data['streamId'] ?? '').toString().trim();
       final String fallbackHostId = (data['host_id'] ??
               data['hostId'] ??
               data['sender_id'] ??
@@ -3437,18 +3456,17 @@ class NotificationService {
       return;
     }
 
-    // 2. Direct & Group Message notifications -> switch to Messages tab & open exact chat
-    final String groupId =
-        (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
-    final bool isGroupChatNotif =
-        type == 'group_message' || groupId.isNotEmpty;
-    final bool isChatNotif = isGroupChatNotif ||
-        type == 'direct_message' ||
+    // 2. Direct & Group Message notifications (STRICT: only explicit chat types,
+    //    or untyped payloads with explicit group_id/chat_id — never generic message_id)
+    final bool isExplicitChatType = type == 'direct_message' ||
+        type == 'group_message' ||
         type == 'chat' ||
         type == 'message' ||
-        type == 'dm' ||
-        data.containsKey('chat_id') ||
-        data.containsKey('message_id');
+        type == 'dm';
+    final bool isGroupChatNotif =
+        type == 'group_message' || (type.isEmpty && groupId.isNotEmpty);
+    final bool isChatNotif =
+        isExplicitChatType || (type.isEmpty && (groupId.isNotEmpty || chatId.isNotEmpty));
     if (isChatNotif) {
       GamerMainNavigationScreen.switchToMessagesTab(
         preferGroups: isGroupChatNotif,
@@ -3461,16 +3479,10 @@ class NotificationService {
         return;
       }
 
-      final String senderId =
-          (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
       final String senderName =
-          (data['sender_name'] ?? data['senderName'] ?? '')
-              .toString()
-              .trim();
+          (data['sender_name'] ?? data['senderName'] ?? '').toString().trim();
       final String senderAvatar =
-          (data['sender_avatar'] ?? data['senderAvatar'] ?? '')
-              .toString()
-              .trim();
+          (data['sender_avatar'] ?? data['senderAvatar'] ?? '').toString().trim();
       if (senderId.isNotEmpty) {
         unawaited(
           _openDirectChatFromNotification(
@@ -3483,52 +3495,104 @@ class NotificationService {
       return;
     }
 
-    // 3. Team notifications -> switch directly to Teams tab
-    final bool isTeamNotif = type.startsWith('team_') ||
-        data.containsKey('team_id') ||
-        data.containsKey('teamId');
-    if (isTeamNotif && type != 'weekly_team_reward') {
-      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabTeams);
+    // 3. Coin Store / Perks notifications -> open CoinStoreScreen
+    if (type == 'store_purchase' || type == 'perk_expiry') {
+      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabProfile);
+      navigator.push(
+        MaterialPageRoute(builder: (_) => const CoinStoreScreen()),
+      );
       return;
     }
 
-    // 4. Weekly Team Rewards / Coin Rewards -> switch to Profile tab & open CoinWalletScreen
-    final isRewardOrTeamNotif = type == 'weekly_team_reward' ||
-        type.startsWith('reward_claim_') ||
-        type == 'coin_reward' ||
-        type == 'store_purchase' ||
-        type == 'perk_expiry' ||
-        titleStr.contains('Weekly #1 Team') ||
-        titleStr.contains('Reward Sent!') ||
+    // 4. Rewards / Claims / Coins / Bonus -> open CoinWalletScreen on matching tab
+    final bool isRewardClaimOrDelivery = type == 'weekly_team_reward' ||
+        type.contains('reward_claim') ||
+        type.contains('reward_delivered') ||
+        type == 'tournament_reward_delivered' ||
+        type.contains('claim') ||
+        lowerTitle.contains('reward delivered') ||
+        lowerTitle.contains('reward sent') ||
+        lowerTitle.contains('weekly #1 team') ||
+        lowerBody.contains('reward delivered') ||
+        lowerBody.contains('reward has been sent');
+    final bool isCoinsOrBonusNotif = isRewardClaimOrDelivery ||
+        type.contains('reward') ||
+        type.contains('coin') ||
+        type.contains('bonus') ||
+        type == 'welcome_bonus' ||
         titleStr.contains('ہفتہ وار #1 ٹیم');
 
-    if (isRewardOrTeamNotif) {
+    if (isCoinsOrBonusNotif) {
       GamerMainNavigationScreen.switchToTab(
         GamerMainNavigationScreen.tabProfile,
       );
       navigator.push(
-        MaterialPageRoute(builder: (_) => const CoinWalletScreen()),
+        MaterialPageRoute(
+          builder: (_) => CoinWalletScreen(
+            initialPage: isRewardClaimOrDelivery ? 1 : 0,
+          ),
+        ),
       );
       return;
     }
 
-    // 5. Tournament / Challenge / Proof updates -> switch to Games tab & open NotificationsScreen
-    final bool isGameOrTournamentNotif = type == 'tournament_update' ||
-        type.startsWith('proof_') ||
-        type.startsWith('challenge_') ||
-        data.containsKey('room_id') ||
-        data.containsKey('roomId') ||
-        data.containsKey('challenge_id') ||
-        data.containsKey('challengeId');
-    if (isGameOrTournamentNotif) {
+    // 5. Tournament notifications -> open exact TournamentDetailScreen (or Games tab)
+    final bool isTournamentNotif = type.contains('tournament') ||
+        tournamentId.isNotEmpty ||
+        lowerTitle.contains('tournament');
+    if (isTournamentNotif) {
       GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabGames);
-      navigator.push(
-        MaterialPageRoute(builder: (_) => const NotificationsScreen()),
-      );
+      if (tournamentId.isNotEmpty) {
+        unawaited(_openTournamentFromNotification(tournamentId));
+      } else {
+        navigator.push(
+          MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+        );
+      }
       return;
     }
 
-    // 6. News notifications -> switch to Feed tab & open NewsDetailScreen
+    // 6. Team / Squad notifications -> open exact TeamProfileScreen when teamId exists, else Teams tab
+    final bool isTeamNotif = type.startsWith('team') ||
+        type.contains('team_') ||
+        type.contains('squad') ||
+        teamId.isNotEmpty;
+    if (isTeamNotif) {
+      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabTeams);
+      if (teamId.isNotEmpty) {
+        navigator.push(
+          MaterialPageRoute(
+            builder: (_) => TeamProfileScreen(teamId: teamId),
+          ),
+        );
+      }
+      return;
+    }
+
+    // 7. Match / Challenge / Room / Proof / Dispute -> exact match room or GamerRoomsScreen
+    final bool isMatchOrRoomNotif = matchId.isNotEmpty ||
+        type.contains('challenge') ||
+        type.contains('match') ||
+        type.contains('dispute') ||
+        type.contains('room') ||
+        type.contains('proof');
+    if (isMatchOrRoomNotif) {
+      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabGames);
+      if (matchId.isNotEmpty) {
+        navigator.push(
+          MaterialPageRoute(
+            builder: (_) => TeamMatchRoomScreen(matchId: matchId),
+          ),
+        );
+      } else {
+        navigator.push(
+          MaterialPageRoute(builder: (_) => const GamerRoomsScreen()),
+        );
+      }
+      return;
+    }
+
+    // 8. News notifications -> switch to Feed tab & open NewsDetailScreen
     final explicitNewsId = data['newsId']?.toString().trim() ?? '';
     final isNewsNotification = (type == 'news' || data.containsKey('newsId')) &&
         explicitNewsId.isNotEmpty;
@@ -3545,11 +3609,67 @@ class NotificationService {
       return;
     }
 
-    // 7. All other in-app notifications (squad, follows, likes, comments, announcements) -> Feed tab + NotificationsScreen
+    // 9. Social (follow / like / comment) -> open sender profile if valid
+    final bool isSocialNotif = type == 'follow' ||
+        type.contains('like') ||
+        type.contains('comment') ||
+        type == 'mention';
+    final String myUid = (SupabaseService.client.auth.currentUser?.id ??
+            GamerAuthService().currentUid ??
+            '')
+        .trim();
+    if (isSocialNotif &&
+        senderId.isNotEmpty &&
+        senderId.toLowerCase() != 'admin' &&
+        senderId != myUid) {
+      GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabFeed);
+      navigator.push(
+        MaterialPageRoute(
+          builder: (_) => GamerProfileScreen(userId: senderId),
+        ),
+      );
+      return;
+    }
+
+    // 10. All other notifications -> Feed tab + NotificationsScreen (never DM)
     GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabFeed);
     navigator.push(
       MaterialPageRoute(builder: (_) => const NotificationsScreen()),
     );
+  }
+
+  Future<void> _openTournamentFromNotification(String tournamentId) async {
+    final cleanId = tournamentId.trim();
+    if (cleanId.isEmpty) return;
+    Map<String, dynamic>? tournamentMap;
+    try {
+      final row = await SupabaseService.client
+          .from('tournaments')
+          .select()
+          .eq('id', cleanId)
+          .maybeSingle();
+      if (row != null) {
+        tournamentMap = Map<String, dynamic>.from(row);
+      }
+    } catch (_) {}
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+    if (tournamentMap != null) {
+      navigator.push(
+        MaterialPageRoute(
+          builder: (_) => TournamentDetailScreen(
+            tournamentId: cleanId,
+            tournament: tournamentMap,
+            initialData: tournamentMap,
+            isRegistered: false,
+          ),
+        ),
+      );
+    } else {
+      navigator.push(
+        MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+      );
+    }
   }
 
   Future<void> _openDirectChatFromNotification({

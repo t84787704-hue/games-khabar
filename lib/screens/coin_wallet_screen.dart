@@ -296,6 +296,31 @@ class CoinWalletScreen extends StatefulWidget {
       final Set<String> redeemedExactWeeks = <String>{};
       try {
         final String cleanUuid = SupabaseService.toUuid(cleanUid);
+        if (!effectiveIsTournament) {
+          final qualifying = TeamService.evaluateQualifyingWeeklyRewardWin(
+            team: activeTeam,
+            allClaims: SupabaseService.cachedRewardClaims,
+            userId: cleanUid,
+          );
+          if (qualifying['hasUnclaimed'] != true) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Weekly rewards unlock only after winning a qualifying Weekly Reward Tournament and uploading Win Proof.',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  backgroundColor: Color(0xFFB45309),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            }
+            return;
+          }
+        }
         if (effectiveIsTournament) {
           final Map<String, dynamic> elig =
               await TeamService.verifyTournamentRewardClaimEligibility(
@@ -1696,6 +1721,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
   final GlobalKey _walletTargetKey = GlobalKey();
   final GlobalKey _watchAdButtonKey = GlobalKey();
   final GlobalKey _dailyButtonKey = GlobalKey();
+  final Set<String> _locallyClaimedKeys = <String>{};
 
   Timer? _earnCountdownTimer;
   Timer? _adWatchSafetyTimer;
@@ -6954,74 +6980,47 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
         if (cWeek.isNotEmpty) redeemedSelectedGameWeeks.add(cWeek);
       }
     }
-    final bool hasUnclaimedRewardInSelectedGame =
-        SupabaseService.cachedRewardClaims.any((c) {
-      if (TeamService.isWinProofSubmissionRow(c) ||
-          TeamService.isTournamentRewardClaimRow(c)) {
-        return false;
-      }
-      final String wKey = (c['week_key'] ?? '').toString().trim();
-      if (!TeamService.isConcludedWeeklyCycleKey(wKey)) return false;
-      if (!TeamService.isUnclaimedRewardClaim(c)) return false;
-      final cUid = (c['user_id'] ?? '').toString().trim();
-      final bool userMatches = cUid == cleanUid ||
-          cUid.toLowerCase() == cleanUidLower ||
-          (cleanUuidLower.isNotEmpty &&
-              cUid.isNotEmpty &&
-              SupabaseService.toUuid(cUid).toLowerCase() == cleanUuidLower);
-      if (!userMatches) return false;
-      final String cNormGame = TeamService.resolveClaimOrTournamentGame(
-        c,
-        team: matchingGameTeam,
-        userTeams: activeTeams,
-      );
-      if (cNormGame != selectedNormGame) return false;
-      final baseW = wKey.contains('_r') ? wKey.split('_r').first.trim() : wKey;
-      return !redeemedSelectedGameWeeks.contains(baseW) &&
-          !redeemedSelectedGameWeeks.contains(wKey);
-    });
-
-    final Map<String, dynamic>? teamCycleEval = (hasTeamInSelectedGame &&
-            TeamService.isSameNormalizedGame(evaluatedTeam.game, selectedNormGame))
-        ? TeamService.evaluateTeamRewardCycleReset(
+    final Map<String, dynamic>? qualifyingWeeklyEval = evaluatedTeam != null
+        ? TeamService.evaluateQualifyingWeeklyRewardWin(
             team: evaluatedTeam,
             allClaims: SupabaseService.cachedRewardClaims,
-            weekKey: TeamService.getWeekCycleKey(),
+            userId: cleanUid,
           )
         : null;
+    final Map<String, dynamic>? qualifyingUnclaimedClaim =
+        qualifyingWeeklyEval?['unclaimedClaim'] as Map<String, dynamic>?;
+    final String qualifyingWk =
+        (qualifyingWeeklyEval?['weekKey'] ?? '').toString().trim();
+    final String qualifyingBaseWk = qualifyingWk.toLowerCase().startsWith('tourn_')
+        ? TeamService.normalizeBaseTournamentWeekKey(qualifyingWk).toLowerCase()
+        : qualifyingWk.toLowerCase();
 
-    final String evalActiveCycleWeek =
-        (teamCycleEval?['activeCycleWeekKey'] ?? '').toString().trim();
-    final String concludedWk = TeamService.getConcludedWeekKey();
-    final String activeCycleWeekInSelectedGame =
-        TeamService.isConcludedWeeklyCycleKey(evalActiveCycleWeek)
-            ? evalActiveCycleWeek
-            : concludedWk;
-    final String currentWk = TeamService.getWeekCycleKey();
+    final bool isLocallyClaimedSelectedGame =
+        _locallyClaimedKeys.contains('weekly|$normalizedSelectedGameKey') ||
+            (qualifyingWk.isNotEmpty &&
+                _locallyClaimedKeys.contains(qualifyingWk.toLowerCase())) ||
+            (qualifyingBaseWk.isNotEmpty &&
+                _locallyClaimedKeys.contains(qualifyingBaseWk));
+
+    final bool hasQualifyingUnclaimedInSelectedGame = evaluatedTeam != null &&
+        qualifyingWeeklyEval?['hasUnclaimed'] == true &&
+        qualifyingUnclaimedClaim != null &&
+        !isLocallyClaimedSelectedGame;
+
     final bool hasCurrentUserClaimedCurrentCycleInSelectedGame =
-        (activeCycleWeekInSelectedGame.isNotEmpty &&
-                redeemedSelectedGameWeeks.contains(activeCycleWeekInSelectedGame)) ||
-            (concludedWk.isNotEmpty &&
-                redeemedSelectedGameWeeks.contains(concludedWk)) ||
-            TeamService.hasUserClaimedInSession(
-              userId: cleanUid,
-              gameKey: normalizedSelectedGameKey,
-              weekKeys: [activeCycleWeekInSelectedGame, concludedWk],
-            );
-
-    final bool hasConcludedTeamCycleInSelectedGame =
-        ((teamCycleEval?['hasActiveTeamRewardCycle'] as bool?) ?? false) &&
-            TeamService.isConcludedWeeklyCycleKey(evalActiveCycleWeek);
+        !hasQualifyingUnclaimedInSelectedGame &&
+            (isLocallyClaimedSelectedGame ||
+                qualifyingWeeklyEval?['hasClaimed'] == true ||
+                (qualifyingWk.isNotEmpty &&
+                    TeamService.hasUserClaimedInSession(
+                      userId: cleanUid,
+                      gameKey: normalizedSelectedGameKey,
+                      weekKeys: [qualifyingWk, qualifyingBaseWk],
+                    )));
 
     final bool isClaimUnlockedInSelectedGame =
         !hasCurrentUserClaimedCurrentCycleInSelectedGame &&
-            (hasUnclaimedRewardInSelectedGame ||
-                hasConcludedTeamCycleInSelectedGame ||
-                (hasTeam &&
-                    evaluatedTeam != null &&
-                    TeamService.matchesGameName(
-                        evaluatedTeam.game, _selectedGameTab) &&
-                    (cachedTeamStats?['isClaimEligible'] == true)));
+            hasQualifyingUnclaimedInSelectedGame;
 
     final bool isDark = ThemeService.isDarkMode;
     final Color amberText =
@@ -7351,22 +7350,43 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                       ? greenText
                                       : amberText);
 
-                              return Material(
-                                color: Colors.transparent,
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(14),
-                                  onTap: (isLoadingTeams ||
-                                          hasCurrentUserClaimedCurrentCycleInSelectedGame ||
-                                          (isClaimUnlockedInSelectedGame &&
-                                              !isMatchingShareTier))
-                                      ? null
-                                      : () => _redeemPack(
-                                            _selectedGameTab,
-                                            fullTitle,
-                                            cost,
-                                            wallet,
-                                            activeTeams,
-                                          ),
+                                return Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(14),
+                                    onTap: (!canRedeem ||
+                                            evaluatedTeam == null ||
+                                            qualifyingUnclaimedClaim == null)
+                                        ? null
+                                        : () => CoinWalletScreen
+                                                .openWinnerTeamMemberClaimDialog(
+                                              context: context,
+                                              activeTeam: evaluatedTeam,
+                                              userId: cleanUid,
+                                              specificUnclaimedClaim:
+                                                  qualifyingUnclaimedClaim,
+                                              isTournamentReward: true,
+                                              tournamentWeekKey: qualifyingWk,
+                                              requestedGame: _selectedGameTab,
+                                              onClaimSubmitted: () {
+                                                if (!mounted) return;
+                                                setState(() {
+                                                  _locallyClaimedKeys.add(
+                                                    'weekly|$normalizedSelectedGameKey',
+                                                  );
+                                                  if (qualifyingWk.isNotEmpty) {
+                                                    _locallyClaimedKeys.add(
+                                                      qualifyingWk.toLowerCase(),
+                                                    );
+                                                  }
+                                                  if (qualifyingBaseWk
+                                                      .isNotEmpty) {
+                                                    _locallyClaimedKeys
+                                                        .add(qualifyingBaseWk);
+                                                  }
+                                                });
+                                              },
+                                            ),
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,
@@ -7455,20 +7475,17 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                         ),
                                         const SizedBox(height: 10),
                                         IgnorePointer(
-                                          ignoring: isThisTierClaimed,
+                                          ignoring: !canRedeem,
                                           child: ClipRRect(
                                             borderRadius:
                                                 BorderRadius.circular(8),
                                             child: ImageFiltered(
                                               imageFilter: ImageFilter.blur(
-                                                sigmaX:
-                                                    isThisTierClaimed ? 1.5 : 0.0,
-                                                sigmaY:
-                                                    isThisTierClaimed ? 1.5 : 0.0,
+                                                sigmaX: canRedeem ? 0.0 : 1.8,
+                                                sigmaY: canRedeem ? 0.0 : 1.8,
                                               ),
                                               child: Opacity(
-                                                opacity:
-                                                    isThisTierClaimed ? 0.48 : 1.0,
+                                                opacity: canRedeem ? 1.0 : 0.45,
                                                 child: Container(
                                                   width: double.infinity,
                                                   padding:
@@ -8171,13 +8188,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                 !targetBaseTournWeekKey.toLowerCase().contains('_w');
 
             final bool sessionClaimed = TeamService.hasUserClaimedInSession(
-              userId: cleanUid,
-              gameKey: normalizedKey,
-              weekKeys: [
-                targetTournWeekKey,
-                targetBaseTournWeekKey,
-              ],
-            );
+                  userId: cleanUid,
+                  gameKey: normalizedKey,
+                  weekKeys: [
+                    targetTournWeekKey,
+                    targetBaseTournWeekKey,
+                  ],
+                ) ||
+                (targetTournWeekKey.isNotEmpty &&
+                    _locallyClaimedKeys
+                        .contains(targetTournWeekKey.toLowerCase())) ||
+                (targetBaseTournWeekKey.isNotEmpty &&
+                    _locallyClaimedKeys
+                        .contains(targetBaseTournWeekKey.toLowerCase()));
 
             final bool hasPermanentLockForTarget =
                 SupabaseService.isTournamentClaimLockedForUser(
@@ -8760,7 +8783,20 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                       requestedGame:
                                           _selectedTournamentGameTab,
                                       onClaimSubmitted: () {
-                                        if (mounted) setState(() {});
+                                        if (!mounted) return;
+                                        setState(() {
+                                          if (itemWk.isNotEmpty) {
+                                            _locallyClaimedKeys
+                                                .add(itemWk.toLowerCase());
+                                          }
+                                          if (baseWk.isNotEmpty) {
+                                            _locallyClaimedKeys
+                                                .add(baseWk.toLowerCase());
+                                          }
+                                          _locallyClaimedKeys.add(
+                                            'weekly|${CoinWalletScreen.normalizeGameKeyForClaim(_selectedTournamentGameTab)}',
+                                          );
+                                        });
                                       },
                                     );
                                   }
@@ -8955,7 +8991,28 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                         requestedGame:
                                             _selectedTournamentGameTab,
                                         onClaimSubmitted: () {
-                                          if (mounted) setState(() {});
+                                          if (!mounted) return;
+                                          final String wk =
+                                              (selectedTournState['weekKey'] ??
+                                                      '')
+                                                  .toString()
+                                                  .trim();
+                                          final String baseW = TeamService
+                                              .normalizeBaseTournamentWeekKey(
+                                                  wk);
+                                          setState(() {
+                                            if (wk.isNotEmpty) {
+                                              _locallyClaimedKeys
+                                                  .add(wk.toLowerCase());
+                                            }
+                                            if (baseW.isNotEmpty) {
+                                              _locallyClaimedKeys
+                                                  .add(baseW.toLowerCase());
+                                            }
+                                            _locallyClaimedKeys.add(
+                                              'weekly|${CoinWalletScreen.normalizeGameKeyForClaim(_selectedTournamentGameTab)}',
+                                            );
+                                          });
                                         },
                                       );
                                     } else if (canClaimTournInSelectedGame &&
@@ -9313,12 +9370,32 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                   ? SupabaseService.getRealtimeRewardClaims(userId: _userId)
                   : Stream.value(const <Map<String, dynamic>>[]).asBroadcastStream()),
           builder: (context, claimsSnap) {
-            final rawClaims = claimsSnap.data ?? const <Map<String, dynamic>>[];
+            final cleanUid = _userId.trim();
+            final userUuid = cleanUid.isNotEmpty
+                ? SupabaseService.toUuid(cleanUid).toLowerCase()
+                : '';
+            final rawClaims = claimsSnap.data ??
+                SupabaseService.cachedRewardClaims.where((c) {
+                  final rowUid = (c['user_id'] ?? '').toString().trim().toLowerCase();
+                  return cleanUid.isNotEmpty &&
+                      (rowUid == cleanUid.toLowerCase() || rowUid == userUuid);
+                }).toList();
             final claims = rawClaims
                 .where((c) =>
                     !TeamService.isWinProofSubmissionRow(c) &&
                     !TeamService.isUnclaimedRewardClaim(c))
-                .toList();
+                .toList()
+              ..sort((a, b) {
+                final aTs = DateTime.tryParse(
+                        (a['delivered_at'] ?? a['updated_at'] ?? a['created_at'] ?? '')
+                            .toString()) ??
+                    DateTime.fromMillisecondsSinceEpoch(0);
+                final bTs = DateTime.tryParse(
+                        (b['delivered_at'] ?? b['updated_at'] ?? b['created_at'] ?? '')
+                            .toString()) ??
+                    DateTime.fromMillisecondsSinceEpoch(0);
+                return bTs.compareTo(aTs);
+              });
 
             if (claimsSnap.connectionState == ConnectionState.waiting &&
                 !claimsSnap.hasData &&
@@ -9356,7 +9433,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
 
             return Column(
               children: claims
-                  .take(15)
+                  .take(30)
                   .map((claim) => _buildRewardClaimHistoryCard(claim))
                   .toList(),
             );
@@ -9389,7 +9466,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
         ? ''
         : SupabaseService.extractProofImageUrlFromRow(claim);
 
-    final bool isDelivered = status == 'delivered';
+    final bool isDelivered = status == 'delivered' || status == 'completed';
     final bool isRejected = status == 'rejected';
     final bool isDark = ThemeService.isDarkMode;
 

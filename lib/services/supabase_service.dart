@@ -1639,75 +1639,628 @@ class SupabaseService {
     return await delete('posts', 'id', postId);
   }
 
+  static Future<List<Map<String, dynamic>>> fetchUsersWithWalletBalances({
+    int limit = 200,
+  }) async {
+    final List<Map<String, dynamic>> usersList = [];
+    final Map<String, int> walletBalanceByUid = {};
+
+    try {
+      final results = await Future.wait<dynamic>([
+        client
+            .from('users')
+            .select()
+            .order('created_at', ascending: false)
+            .limit(limit)
+            .timeout(const Duration(seconds: 6)),
+        client
+            .from('coin_wallets')
+            .select('user_id, g_coins, coins')
+            .limit(limit * 2)
+            .timeout(const Duration(seconds: 6))
+            .catchError((_) => <dynamic>[]),
+      ]);
+
+      final dynamic rawUsers = results[0];
+      final dynamic rawWallets = results[1];
+
+      if (rawWallets is List) {
+        for (final w in rawWallets) {
+          if (w is! Map) continue;
+          final String wUid = (w['user_id'] ?? '').toString().trim();
+          if (wUid.isEmpty) continue;
+          final int gVal = (w['g_coins'] as num?)?.toInt() ?? 0;
+          final int cVal = (w['coins'] as num?)?.toInt() ?? 0;
+          final int bal = gVal >= cVal ? gVal : cVal;
+          walletBalanceByUid[wUid] = bal;
+          walletBalanceByUid[wUid.toLowerCase()] = bal;
+        }
+      }
+
+      if (rawUsers is List) {
+        for (final item in rawUsers) {
+          if (item is! Map) continue;
+          final map = Map<String, dynamic>.from(item);
+          final String docId = (map['id'] ?? '').toString().trim();
+          final String altUid = (map['uid'] ?? '').toString().trim();
+          final String uuidDoc = docId.isNotEmpty ? toUuid(docId) : '';
+          final String uuidAlt = altUid.isNotEmpty ? toUuid(altUid) : '';
+
+          int? resolvedWallet;
+          for (final key in [
+            docId,
+            docId.toLowerCase(),
+            altUid,
+            altUid.toLowerCase(),
+            uuidDoc,
+            uuidAlt,
+          ]) {
+            if (key.isNotEmpty && walletBalanceByUid.containsKey(key)) {
+              resolvedWallet = walletBalanceByUid[key];
+              break;
+            }
+          }
+
+          if (resolvedWallet != null) {
+            map['coins'] = resolvedWallet;
+            map['g_coins'] = resolvedWallet;
+          } else {
+            final int uCoins = (map['coins'] as num?)?.toInt() ??
+                (map['g_coins'] as num?)?.toInt() ??
+                0;
+            map['coins'] = uCoins;
+            map['g_coins'] = uCoins;
+          }
+          usersList.add(map);
+        }
+      }
+
+      if (usersList.isNotEmpty) {
+        _cachedUsers = usersList;
+        _markCacheFresh('users');
+      }
+    } catch (e) {
+      debugPrint('fetchUsersWithWalletBalances error: $e');
+      if (_cachedUsers.isNotEmpty) {
+        return List<Map<String, dynamic>>.from(_cachedUsers);
+      }
+      rethrow;
+    }
+
+    return usersList;
+  }
+
+  static Future<Map<String, dynamic>> adminAdjustUserCoins({
+    required String userId,
+    required int delta,
+    required String adminId,
+    String? adminEmail,
+    String? reason,
+  }) async {
+    final String cleanUid = userId.trim();
+    if (cleanUid.isEmpty) {
+      return {
+        'ok': false,
+        'error': 'Invalid user ID.',
+      };
+    }
+    if (delta == 0) {
+      return {
+        'ok': false,
+        'error': 'Coin amount must be greater than zero.',
+      };
+    }
+
+    final RegExp uuidPattern = RegExp(
+      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+    );
+    final bool isCleanUuid = uuidPattern.hasMatch(cleanUid);
+    final String uuidUid = toUuid(cleanUid);
+    final String nowIso = DateTime.now().toUtc().toIso8601String();
+
+    try {
+      // 1. Resolve target user row (`users`)
+      Map<String, dynamic>? userRow;
+      String? userLookupError;
+      try {
+        if (isCleanUuid) {
+          userRow = await client
+              .from('users')
+              .select('id, uid, coins')
+              .eq('id', cleanUid)
+              .limit(1)
+              .maybeSingle();
+        }
+        userRow ??= await client
+            .from('users')
+            .select('id, uid, coins')
+            .eq('uid', cleanUid)
+            .limit(1)
+            .maybeSingle();
+      } catch (e) {
+        userLookupError = e.toString();
+      }
+
+      final String resolvedUserRowId = (userRow?['id'] ?? '').toString().trim();
+      final String resolvedUserRowUid = (userRow?['uid'] ?? '').toString().trim();
+      final int userTableCoins = (userRow?['coins'] as num?)?.toInt() ?? 0;
+
+      final List<String> candidateWalletIds = <String>[
+        cleanUid,
+        if (resolvedUserRowId.isNotEmpty && resolvedUserRowId != cleanUid)
+          resolvedUserRowId,
+        if (resolvedUserRowUid.isNotEmpty &&
+            resolvedUserRowUid != cleanUid &&
+            resolvedUserRowUid != resolvedUserRowId)
+          resolvedUserRowUid,
+        if (uuidUid != cleanUid &&
+            uuidUid != resolvedUserRowId &&
+            uuidUid != resolvedUserRowUid)
+          uuidUid,
+      ];
+
+      // 2. Resolve authoritative `coin_wallets` row
+      Map<String, dynamic>? walletRow;
+      String matchedWalletUserId = cleanUid;
+      for (final cid in candidateWalletIds) {
+        try {
+          final row = await client
+              .from('coin_wallets')
+              .select()
+              .eq('user_id', cid)
+              .limit(1)
+              .maybeSingle();
+          if (row != null) {
+            walletRow = Map<String, dynamic>.from(row);
+            matchedWalletUserId = (row['user_id'] ?? cid).toString().trim();
+            break;
+          }
+        } catch (_) {}
+      }
+
+      int walletBalance = 0;
+      int escrowCoins = 0;
+      int lifetimeEarned = 0;
+      int lifetimeSpent = 0;
+      int trustScore = 100;
+      if (walletRow != null) {
+        final int gVal = (walletRow['g_coins'] as num?)?.toInt() ?? 0;
+        final int cVal = (walletRow['coins'] as num?)?.toInt() ?? 0;
+        walletBalance = gVal > 0 ? gVal : (cVal > 0 ? cVal : 0);
+        if (gVal != cVal) {
+          walletBalance = gVal >= cVal ? gVal : cVal;
+        }
+        escrowCoins = (walletRow['escrow_coins'] as num?)?.toInt() ?? 0;
+        lifetimeEarned = (walletRow['lifetime_earned'] as num?)?.toInt() ?? 0;
+        lifetimeSpent = (walletRow['lifetime_spent'] as num?)?.toInt() ?? 0;
+        trustScore = (walletRow['trust_score'] as num?)?.toInt() ?? 100;
+      }
+
+      // 3. Check `coin_transactions` ledger sum (matches WalletRepository reconciliation)
+      int ledgerRowCount = 0;
+      int ledgerEarned = 0;
+      int ledgerSpent = 0;
+      int? ledgerBalance;
+      try {
+        final String orFilter = candidateWalletIds
+            .map((id) => 'user_id.eq.$id')
+            .join(',');
+        final dynamic txRows = await client
+            .from('coin_transactions')
+            .select('amount')
+            .or(orFilter);
+        if (txRows is List && txRows.isNotEmpty) {
+          ledgerRowCount = txRows.length;
+          for (final r in txRows) {
+            if (r is! Map) continue;
+            final int amt = (r['amount'] as num?)?.toInt() ?? 0;
+            if (amt > 0) {
+              ledgerEarned += amt;
+            } else if (amt < 0) {
+              ledgerSpent += amt.abs();
+            }
+          }
+          if (ledgerEarned > 0 || ledgerSpent > 0) {
+            ledgerBalance = (ledgerEarned - ledgerSpent).clamp(0, 999999999);
+          }
+        }
+      } catch (_) {}
+
+      int currentCoins;
+      if (walletRow != null) {
+        currentCoins = walletBalance;
+        if (ledgerBalance != null &&
+            ledgerBalance > 0 &&
+            currentCoins != ledgerBalance) {
+          currentCoins = ledgerBalance;
+          if (ledgerEarned > lifetimeEarned) lifetimeEarned = ledgerEarned;
+          if (ledgerSpent > lifetimeSpent) lifetimeSpent = ledgerSpent;
+        }
+      } else if (ledgerBalance != null) {
+        currentCoins = ledgerBalance;
+        lifetimeEarned = ledgerEarned;
+        lifetimeSpent = ledgerSpent;
+      } else {
+        currentCoins = userTableCoins;
+        lifetimeEarned = userTableCoins;
+      }
+
+      if (delta < 0 && currentCoins <= 0) {
+        return {
+          'ok': false,
+          'previousBalance': 0,
+          'newBalance': 0,
+          'error': 'User already has 0 G-Coins — nothing to deduct.',
+        };
+      }
+
+      final int newTotal = (currentCoins + delta).clamp(0, 999999999);
+      final int effectiveDelta = newTotal - currentCoins;
+      if (effectiveDelta == 0) {
+        return {
+          'ok': false,
+          'previousBalance': currentCoins,
+          'newBalance': currentCoins,
+          'error': 'No balance change to apply.',
+        };
+      }
+
+      final int newLifetimeEarned = effectiveDelta > 0
+          ? (lifetimeEarned + effectiveDelta)
+          : (lifetimeEarned >= newTotal ? lifetimeEarned : newTotal);
+      final int newLifetimeSpent = effectiveDelta < 0
+          ? (lifetimeSpent + effectiveDelta.abs())
+          : lifetimeSpent;
+
+      // 4. Verified write to `public.coin_wallets`
+      bool walletUpdated = false;
+      String? walletError;
+      final String targetWalletUid = matchedWalletUserId.isNotEmpty
+          ? matchedWalletUserId
+          : (resolvedUserRowId.isNotEmpty ? resolvedUserRowId : cleanUid);
+
+      final Map<String, dynamic> fullWalletPayload = {
+        'g_coins': newTotal,
+        'coins': newTotal,
+        'escrow_coins': escrowCoins,
+        'lifetime_earned': newLifetimeEarned,
+        'lifetime_spent': newLifetimeSpent,
+        'trust_score': trustScore,
+        'updated_at': nowIso,
+      };
+      final Map<String, dynamic> coreWalletPayload = {
+        'g_coins': newTotal,
+        'coins': newTotal,
+        'lifetime_earned': newLifetimeEarned,
+        'lifetime_spent': newLifetimeSpent,
+      };
+
+      if (walletRow != null) {
+        try {
+          final List<dynamic> updated = await client
+              .from('coin_wallets')
+              .update(fullWalletPayload)
+              .eq('user_id', targetWalletUid)
+              .select('user_id, g_coins, coins');
+          if (updated.isNotEmpty) {
+            walletUpdated = true;
+          }
+        } catch (e) {
+          walletError = e.toString();
+          try {
+            final List<dynamic> updatedMin = await client
+                .from('coin_wallets')
+                .update(coreWalletPayload)
+                .eq('user_id', targetWalletUid)
+                .select('user_id, g_coins, coins');
+            if (updatedMin.isNotEmpty) {
+              walletUpdated = true;
+              walletError = null;
+            }
+          } catch (e2) {
+            walletError = e2.toString();
+          }
+        }
+      }
+
+      if (!walletUpdated) {
+        try {
+          final List<dynamic> upserted = await client
+              .from('coin_wallets')
+              .upsert(
+                {
+                  'user_id': targetWalletUid,
+                  ...fullWalletPayload,
+                },
+                onConflict: 'user_id',
+              )
+              .select('user_id, g_coins, coins');
+          if (upserted.isNotEmpty) {
+            walletUpdated = true;
+            walletError = null;
+          }
+        } catch (e) {
+          walletError = e.toString();
+          try {
+            final List<dynamic> upsertedMin = await client
+                .from('coin_wallets')
+                .upsert(
+                  {
+                    'user_id': targetWalletUid,
+                    ...coreWalletPayload,
+                  },
+                  onConflict: 'user_id',
+                )
+                .select('user_id, g_coins, coins');
+            if (upsertedMin.isNotEmpty) {
+              walletUpdated = true;
+              walletError = null;
+            }
+          } catch (e2) {
+            walletError = e2.toString();
+          }
+        }
+      }
+
+      // 5. Verified write to `public.users`
+      bool usersUpdated = false;
+      String? usersError;
+      final String targetUsersId =
+          resolvedUserRowId.isNotEmpty ? resolvedUserRowId : cleanUid;
+      final bool isTargetUsersUuid = uuidPattern.hasMatch(targetUsersId);
+
+      Future<bool> tryUpdateUsers(Map<String, dynamic> payload) async {
+        if (isTargetUsersUuid) {
+          final List<dynamic> rows = await client
+              .from('users')
+              .update(payload)
+              .eq('id', targetUsersId)
+              .select('id, coins');
+          if (rows.isNotEmpty) return true;
+        }
+        if (resolvedUserRowUid.isNotEmpty) {
+          final List<dynamic> rows = await client
+              .from('users')
+              .update(payload)
+              .eq('uid', resolvedUserRowUid)
+              .select('id, coins');
+          if (rows.isNotEmpty) return true;
+        }
+        if (!isTargetUsersUuid) {
+          final List<dynamic> rows = await client
+              .from('users')
+              .update(payload)
+              .eq('uid', targetUsersId)
+              .select('id, coins');
+          if (rows.isNotEmpty) return true;
+        }
+        return false;
+      }
+
+      try {
+        usersUpdated = await tryUpdateUsers({
+          'coins': newTotal,
+          'updated_at': nowIso,
+        });
+      } catch (e) {
+        usersError = e.toString();
+        try {
+          usersUpdated = await tryUpdateUsers({'coins': newTotal});
+          if (usersUpdated) usersError = null;
+        } catch (e2) {
+          usersError = e2.toString();
+        }
+      }
+
+      // Best-effort sync of optional `users.g_coins` column
+      if (usersUpdated) {
+        try {
+          await tryUpdateUsers({'g_coins': newTotal});
+        } catch (_) {}
+      }
+
+      // 6. Verified ledger write to `public.coin_transactions`
+      bool ledgerRecorded = false;
+      String? ledgerError;
+      if (walletUpdated || usersUpdated) {
+        final String ledgerUid = targetWalletUid;
+        final String txType =
+            effectiveDelta >= 0 ? 'admin_grant' : 'admin_deduct';
+        final String txTitle = effectiveDelta >= 0
+            ? 'Admin Coins Added'
+            : 'Admin Coins Deducted';
+        final String txDesc = (reason != null && reason.trim().isNotEmpty)
+            ? reason.trim()
+            : (effectiveDelta >= 0
+                ? 'Admin added ${effectiveDelta.abs()} G-Coins'
+                : 'Admin deducted ${effectiveDelta.abs()} G-Coins');
+
+        // Ensure ledger sum matches `currentCoins` before appending the delta so
+        // WalletRepository ledger reconciliation never drifts from `newTotal`.
+        final int currentLedgerNet = ledgerRowCount > 0 ? (ledgerBalance ?? 0) : 0;
+        final int ledgerDrift = currentCoins - currentLedgerNet;
+        if (ledgerDrift != 0 && (ledgerRowCount == 0 ? currentCoins > 0 : true)) {
+          try {
+            await client.from('coin_transactions').insert({
+              'user_id': ledgerUid,
+              'type': 'wallet_sync',
+              'amount': ledgerDrift,
+              'status': 'completed',
+              'title': 'Wallet Balance Sync',
+              'description': 'Opening balance sync before admin adjustment',
+              'balance_after': currentCoins,
+              'created_at': DateTime.now()
+                  .toUtc()
+                  .subtract(const Duration(milliseconds: 500))
+                  .toIso8601String(),
+            });
+          } catch (_) {
+            try {
+              await client.from('coin_transactions').insert({
+                'user_id': ledgerUid,
+                'type': 'wallet_sync',
+                'amount': ledgerDrift,
+                'description': 'Opening balance sync before admin adjustment',
+                'balance_after': currentCoins,
+                'created_at': DateTime.now()
+                    .toUtc()
+                    .subtract(const Duration(milliseconds: 500))
+                    .toIso8601String(),
+              });
+            } catch (_) {}
+          }
+        }
+
+        final Map<String, dynamic> fullTx = {
+          'user_id': ledgerUid,
+          'type': txType,
+          'amount': effectiveDelta,
+          'status': 'completed',
+          'title': txTitle,
+          'description': txDesc,
+          'balance_after': newTotal,
+          if (adminId.trim().isNotEmpty) 'reference_id': 'admin_${adminId.trim()}',
+          'created_at': nowIso,
+        };
+
+        try {
+          final List<dynamic> inserted = await client
+              .from('coin_transactions')
+              .insert(fullTx)
+              .select('id');
+          if (inserted.isNotEmpty) ledgerRecorded = true;
+        } catch (e) {
+          ledgerError = e.toString();
+          try {
+            final List<dynamic> insertedFallback = await client
+                .from('coin_transactions')
+                .insert({
+                  'user_id': ledgerUid,
+                  'type': txType,
+                  'amount': effectiveDelta,
+                  'description': txDesc,
+                  'balance_after': newTotal,
+                  'created_at': nowIso,
+                })
+                .select('id');
+            if (insertedFallback.isNotEmpty) {
+              ledgerRecorded = true;
+              ledgerError = null;
+            }
+          } catch (e2) {
+            ledgerError = e2.toString();
+            try {
+              final List<dynamic> insertedMinimal = await client
+                  .from('coin_transactions')
+                  .insert({
+                    'user_id': ledgerUid,
+                    'type': txType,
+                    'amount': effectiveDelta,
+                    'description': txDesc,
+                    'created_at': nowIso,
+                  })
+                  .select('id');
+              if (insertedMinimal.isNotEmpty) {
+                ledgerRecorded = true;
+                ledgerError = null;
+              }
+            } catch (e3) {
+              ledgerError = e3.toString();
+            }
+          }
+        }
+
+        // Best-effort mirror to legacy `transactions` table
+        try {
+          await client.from('transactions').insert(fullTx);
+        } catch (_) {}
+      }
+
+      // 7. Never report success if wallet & ledger failed to persist
+      final bool succeeded =
+          walletUpdated || (usersUpdated && ledgerRecorded);
+      if (!succeeded) {
+        final List<String> details = <String>[
+          if (walletError != null && walletError.isNotEmpty)
+            'coin_wallets: $walletError',
+          if (usersError != null && usersError.isNotEmpty)
+            'users: $usersError',
+          if (ledgerError != null && ledgerError.isNotEmpty)
+            'coin_transactions: $ledgerError',
+          if (userLookupError != null && userLookupError.isNotEmpty)
+            'lookup: $userLookupError',
+        ];
+        final String errMsg = details.isNotEmpty
+            ? 'Failed to update coins (${details.join(' | ')})'
+            : 'Coin update was blocked or matched 0 records. Check Supabase RLS permissions for coin_wallets and users.';
+        return {
+          'ok': false,
+          'previousBalance': currentCoins,
+          'newBalance': currentCoins,
+          'walletUpdated': walletUpdated,
+          'usersUpdated': usersUpdated,
+          'ledgerRecorded': ledgerRecorded,
+          'error': errMsg,
+        };
+      }
+
+      // 8. Update in-memory user cache immediately & invalidate TTL
+      for (int i = 0; i < _cachedUsers.length; i++) {
+        final row = _cachedUsers[i];
+        final String rId = (row['id'] ?? '').toString().trim();
+        final String rUid = (row['uid'] ?? '').toString().trim();
+        if (rId == cleanUid ||
+            rUid == cleanUid ||
+            (resolvedUserRowId.isNotEmpty && rId == resolvedUserRowId) ||
+            (resolvedUserRowUid.isNotEmpty && rUid == resolvedUserRowUid)) {
+          final updatedRow = Map<String, dynamic>.from(row);
+          updatedRow['coins'] = newTotal;
+          updatedRow['g_coins'] = newTotal;
+          _cachedUsers[i] = updatedRow;
+        }
+      }
+      _cacheTimestamps.remove('users');
+
+      return {
+        'ok': true,
+        'previousBalance': currentCoins,
+        'newBalance': newTotal,
+        'effectiveDelta': effectiveDelta,
+        'walletUpdated': walletUpdated,
+        'usersUpdated': usersUpdated,
+        'ledgerRecorded': ledgerRecorded,
+        if (walletError != null || usersError != null || ledgerError != null)
+          'warning': [
+            if (walletError != null) 'wallet: $walletError',
+            if (usersError != null) 'users: $usersError',
+            if (ledgerError != null) 'ledger: $ledgerError',
+          ].join(' | '),
+      };
+    } catch (e) {
+      debugPrint('adminAdjustUserCoins error: $e');
+      return {
+        'ok': false,
+        'error': 'Failed to update coins: $e',
+      };
+    }
+  }
+
   static Future<bool> awardCoins({
     required String userId,
     required int amount,
     required String adminId,
     String? adminEmail,
   }) async {
-    try {
-      int currentCoins = 0;
-      int currentLifetimeEarned = 0;
-      try {
-        final walletRow = await client
-            .from('coin_wallets')
-            .select('g_coins, coins, lifetime_earned')
-            .eq('user_id', userId)
-            .maybeSingle();
-        if (walletRow != null) {
-          final int gVal = (walletRow['g_coins'] as num?)?.toInt() ?? 0;
-          final int cVal = (walletRow['coins'] as num?)?.toInt() ?? 0;
-          currentCoins = gVal > 0 ? gVal : cVal;
-          currentLifetimeEarned = (walletRow['lifetime_earned'] as num?)?.toInt() ?? 0;
-        }
-      } catch (_) {}
-
-      if (currentCoins == 0) {
-        final users = await query('users', select: 'coins', filters: {'id': 'eq.$userId'}, limit: 1);
-        if (users.isNotEmpty) {
-          currentCoins = (users.first['coins'] as num?)?.toInt() ?? 0;
-        }
-      }
-
-      final int newTotal = (currentCoins + amount).clamp(0, 9999999);
-      final int newLifetimeEarned = amount > 0
-          ? currentLifetimeEarned + amount
-          : currentLifetimeEarned;
-
-      try {
-        await client.from('coin_wallets').upsert({
-          'user_id': userId,
-          'g_coins': newTotal,
-          'coins': newTotal,
-          'lifetime_earned': newLifetimeEarned,
-          'updated_at': DateTime.now().toUtc().toIso8601String(),
-        }, onConflict: 'user_id');
-      } catch (_) {
-        try {
-          await client.from('coin_wallets').update({
-            'g_coins': newTotal,
-            'coins': newTotal,
-            'lifetime_earned': newLifetimeEarned,
-          }).eq('user_id', userId);
-        } catch (_) {}
-      }
-
-      final ok = await update('users', {
-        'coins': newTotal,
-        'updated_at': DateTime.now().toIso8601String(),
-      }, 'id', userId);
-
-      await recordCoinTransaction(
-        userId: userId,
-        amount: amount,
-        type: 'admin_grant',
-        description: 'admin_awarded_coins_desc'.tr(args: ['$amount']),
-        balanceAfter: newTotal,
-      );
-      return ok || newTotal >= 0;
-    } catch (e) {
-      return false;
-    }
+    final res = await adminAdjustUserCoins(
+      userId: userId,
+      delta: amount,
+      adminId: adminId,
+      adminEmail: adminEmail,
+      reason: amount >= 0
+          ? 'admin_awarded_coins_desc'.tr(args: ['$amount'])
+          : 'Admin deducted ${amount.abs()} G-Coins',
+    );
+    return res['ok'] == true;
   }
 
   static Future<List<Map<String, dynamic>>> getPendingProofs() async {
