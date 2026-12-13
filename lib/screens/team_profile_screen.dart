@@ -2657,153 +2657,294 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         ],
 
                         _buildSectionHeader('Team Members (${team.memberCount}/${TeamModel.maxMembers})'),
-                        Container(
-                          decoration: BoxDecoration(
-                            color: cardColor,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: borderColor),
-                          ),
-                          child: ListView.separated(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            itemCount: team.memberDetails.isNotEmpty
-                                ? team.memberDetails.length
-                                : team.members.length,
-                            separatorBuilder: (c, i) => Divider(
-                                color: borderColor, height: 1),
-                            itemBuilder: (context, index) {
-                              String memberId = '';
-                              String memberName = 'Member';
-                              String memberAvatar = '';
-                              String role = 'Member';
-
-                              if (team.memberDetails.isNotEmpty &&
-                                  index < team.memberDetails.length) {
-                                final d = team.memberDetails[index];
-                                memberId = (d['id'] ?? '').toString();
-                                memberName =
-                                    (d['name'] ?? 'Member').toString();
-                                memberAvatar =
-                                    (d['avatar'] ?? '').toString();
-                                role = (d['role'] ?? 'Member').toString();
-                              } else {
-                                memberId = team.members[index];
-                                memberName = memberId == team.leaderId
-                                    ? team.leaderName
-                                    : 'Member';
-                                role = memberId == team.leaderId
-                                    ? 'Leader'
-                                    : 'Member';
+                        FutureBuilder<Map<String, dynamic>>(
+                          initialData: _teamService.getCachedTeamWeeklyStats(team.id),
+                          future: _teamService.getTeamWeeklyCoinStats(team),
+                          builder: (context, weeklySnap) {
+                            final Map<String, dynamic>? weeklyData =
+                                weeklySnap.data ?? _teamService.getCachedTeamWeeklyStats(team.id);
+                            final List<Map<String, dynamic>> memberBreakdown =
+                                List<Map<String, dynamic>>.from(
+                                    weeklyData?['memberBreakdown'] ?? const []);
+                            final Map<String, int> memberCoinsMap = {};
+                            int breakdownSum = 0;
+                            for (final entry in memberBreakdown) {
+                              final String uidKey = (entry['userId'] ?? '').toString().trim();
+                              final int c = (entry['weeklyCoins'] as num?)?.toInt() ?? 0;
+                              if (c > 0) breakdownSum += c;
+                              if (uidKey.isNotEmpty) {
+                                final String lower = uidKey.toLowerCase();
+                                final String uuidLower =
+                                    SupabaseService.toUuid(uidKey).toLowerCase();
+                                memberCoinsMap[lower] = c;
+                                memberCoinsMap[uuidLower] = c;
                               }
+                            }
+                            final int rawWeeklyCoins =
+                                (weeklyData?['weeklyCoins'] as num?)?.toInt() ?? 0;
+                            final int totalTeamCoins =
+                                rawWeeklyCoins > breakdownSum ? rawWeeklyCoins : breakdownSum;
+                            final bool isDarkMembers =
+                                Theme.of(context).brightness == Brightness.dark;
+                            final Color memberGreen = isDarkMembers
+                                ? const Color(0xFF00FF88)
+                                : const Color(0xFF059669);
+                            final Color memberOrange = isDarkMembers
+                                ? const Color(0xFFFF9800)
+                                : const Color(0xFFD97706);
+                            final String viewerLower = currentUid.trim().toLowerCase();
+                            final String viewerUuidLower = currentUid.trim().isNotEmpty
+                                ? SupabaseService.toUuid(currentUid.trim()).toLowerCase()
+                                : '';
 
-                              final isThisLeader = memberId == team.leaderId;
-                              final bool isDefaultName = memberName == 'Player' ||
-                                  memberName == 'Member' ||
-                                  memberName.isEmpty ||
-                                  memberName.toLowerCase().startsWith('user_');
+                            return Container(
+                              decoration: BoxDecoration(
+                                color: cardColor,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: borderColor),
+                              ),
+                              child: ListView.separated(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: team.memberDetails.isNotEmpty
+                                    ? team.memberDetails.length
+                                    : team.members.length,
+                                separatorBuilder: (c, i) => Divider(
+                                    color: borderColor, height: 1),
+                                itemBuilder: (context, index) {
+                                  String memberId = '';
+                                  String memberName = 'Member';
+                                  String memberAvatar = '';
+                                  String role = 'Member';
 
-                              return FutureBuilder<Map<String, String>>(
-                                future: isDefaultName
-                                    ? _fetchUserProfile(memberId)
-                                    : Future.value({
-                                        'username': memberName,
-                                        'avatar': memberAvatar
-                                      }),
-                                builder: (context, snap) {
-                                  final snapData = snap.data;
-                                  final snapUsername = snapData?['username'];
-                                  final snapAvatar = snapData?['avatar'];
-                                  final resolvedName =
-                                      (snapUsername != null &&
-                                              snapUsername != 'Player')
-                                          ? snapUsername
-                                          : (isDefaultName
-                                              ? (snap.connectionState ==
-                                                      ConnectionState.waiting
-                                                  ? '...'
-                                                  : memberName)
-                                              : memberName);
-                                  final resolvedAvatar =
-                                      (snapAvatar != null &&
-                                              snapAvatar.isNotEmpty)
-                                          ? snapAvatar
-                                          : memberAvatar;
+                                  if (team.memberDetails.isNotEmpty &&
+                                      index < team.memberDetails.length) {
+                                    final d = team.memberDetails[index];
+                                    memberId = (d['id'] ?? '').toString();
+                                    memberName =
+                                        (d['name'] ?? 'Member').toString();
+                                    memberAvatar =
+                                        (d['avatar'] ?? '').toString();
+                                    role = (d['role'] ?? 'Member').toString();
+                                  } else {
+                                    memberId = team.members[index];
+                                    memberName = memberId == team.leaderId
+                                        ? team.leaderName
+                                        : 'Member';
+                                    role = memberId == team.leaderId
+                                        ? 'Leader'
+                                        : 'Member';
+                                  }
 
-                                  return ListTile(
-                                    onTap: memberId.isNotEmpty
-                                        ? () {
-                                            Navigator.push(
-                                              context,
-                                              MaterialPageRoute(
-                                                builder: (_) => GamerProfileScreen(userId: memberId),
-                                              ),
-                                            );
-                                          }
-                                        : null,
-                                    leading: CircleAvatar(
-                                      radius: 18,
-                                      backgroundColor: cardSec,
-                                      backgroundImage: resolvedAvatar.isNotEmpty
-                                          ? CachedNetworkImageProvider(
-                                              resolvedAvatar,
-                                              cacheKey: resolvedAvatar,
-                                              maxWidth: 128,
-                                              maxHeight: 128,
-                                            )
-                                          : null,
-                                      child: resolvedAvatar.isEmpty
-                                          ? Text(
-                                              resolvedName.isNotEmpty
-                                                  ? resolvedName[0]
-                                                      .toUpperCase()
-                                                  : 'M',
-                                              style: TextStyle(
-                                                  color: textPri,
-                                                  fontWeight:
-                                                      FontWeight.bold))
-                                          : null,
-                                    ),
-                                    title: Text(
-                                      resolvedName,
-                                      style: TextStyle(
-                                          color: textPri,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 13.5),
-                                    ),
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Container(
+                                  final String cleanMemberId = memberId.trim();
+                                  final String memberLower = cleanMemberId.toLowerCase();
+                                  final String memberUuidLower = cleanMemberId.isNotEmpty
+                                      ? SupabaseService.toUuid(cleanMemberId).toLowerCase()
+                                      : '';
+                                  final bool isThisLeader = memberId == team.leaderId;
+                                  final bool isCurrentUser = viewerLower.isNotEmpty &&
+                                      (memberLower == viewerLower ||
+                                          (memberUuidLower.isNotEmpty &&
+                                              memberUuidLower == viewerUuidLower));
+                                  final int memberCoins = memberCoinsMap[memberLower] ??
+                                      memberCoinsMap[memberUuidLower] ??
+                                      0;
+                                  final double shareRatio = totalTeamCoins > 0
+                                      ? (memberCoins / totalTeamCoins).clamp(0.0, 1.0)
+                                      : 0.0;
+                                  final bool isDefaultName = memberName == 'Player' ||
+                                      memberName == 'Member' ||
+                                      memberName.isEmpty ||
+                                      memberName.toLowerCase().startsWith('user_');
+
+                                  return FutureBuilder<Map<String, String>>(
+                                    future: isDefaultName
+                                        ? _fetchUserProfile(memberId)
+                                        : Future.value({
+                                            'username': memberName,
+                                            'avatar': memberAvatar
+                                          }),
+                                    builder: (context, snap) {
+                                      final snapData = snap.data;
+                                      final snapUsername = snapData?['username'];
+                                      final snapAvatar = snapData?['avatar'];
+                                      final resolvedName =
+                                          (snapUsername != null &&
+                                                  snapUsername != 'Player')
+                                              ? snapUsername
+                                              : (isDefaultName
+                                                  ? (snap.connectionState ==
+                                                          ConnectionState.waiting
+                                                      ? '...'
+                                                      : memberName)
+                                                  : memberName);
+                                      final resolvedAvatar =
+                                          (snapAvatar != null &&
+                                                  snapAvatar.isNotEmpty)
+                                              ? snapAvatar
+                                              : memberAvatar;
+
+                                      return InkWell(
+                                        onTap: memberId.isNotEmpty
+                                            ? () {
+                                                Navigator.push(
+                                                  context,
+                                                  MaterialPageRoute(
+                                                    builder: (_) =>
+                                                        GamerProfileScreen(userId: memberId),
+                                                  ),
+                                                );
+                                              }
+                                            : null,
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: Padding(
                                           padding: const EdgeInsets.symmetric(
-                                              horizontal: 8, vertical: 3),
-                                          decoration: BoxDecoration(
-                                            color: isThisLeader
-                                                ? const Color(0xFFFF6B00)
-                                                    .withOpacity(0.2)
-                                                : cardSec,
-                                            borderRadius:
-                                                BorderRadius.circular(6),
+                                            horizontal: 12,
+                                            vertical: 10,
                                           ),
-                                          child: Text(
-                                            isThisLeader
-                                                ? '👑 LEADER'
-                                                : role.toUpperCase(),
-                                            style: TextStyle(
-                                              color: isThisLeader
-                                                  ? const Color(0xFFFF6B00)
-                                                  : textSec,
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 10.5,
-                                            ),
+                                          child: Row(
+                                            crossAxisAlignment: CrossAxisAlignment.center,
+                                            children: [
+                                              CircleAvatar(
+                                                radius: 18,
+                                                backgroundColor: cardSec,
+                                                backgroundImage: resolvedAvatar.isNotEmpty
+                                                    ? CachedNetworkImageProvider(
+                                                        resolvedAvatar,
+                                                        cacheKey: resolvedAvatar,
+                                                        maxWidth: 128,
+                                                        maxHeight: 128,
+                                                      )
+                                                    : null,
+                                                child: resolvedAvatar.isEmpty
+                                                    ? Text(
+                                                        resolvedName.isNotEmpty
+                                                            ? resolvedName[0]
+                                                                .toUpperCase()
+                                                            : 'M',
+                                                        style: TextStyle(
+                                                            color: textPri,
+                                                            fontWeight:
+                                                                FontWeight.bold))
+                                                    : null,
+                                              ),
+                                              const SizedBox(width: 11),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Row(
+                                                      children: [
+                                                        Flexible(
+                                                          child: Text(
+                                                            resolvedName,
+                                                            maxLines: 1,
+                                                            overflow: TextOverflow.ellipsis,
+                                                            style: TextStyle(
+                                                              color: textPri,
+                                                              fontWeight: FontWeight.bold,
+                                                              fontSize: 13.5,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        if (isCurrentUser) ...[
+                                                          const SizedBox(width: 5),
+                                                          Container(
+                                                            padding: const EdgeInsets
+                                                                .symmetric(
+                                                              horizontal: 5,
+                                                              vertical: 1.5,
+                                                            ),
+                                                            decoration: BoxDecoration(
+                                                              color: memberGreen
+                                                                  .withOpacity(0.16),
+                                                              borderRadius:
+                                                                  BorderRadius.circular(4),
+                                                            ),
+                                                            child: Text(
+                                                              'YOU',
+                                                              style: TextStyle(
+                                                                color: memberGreen,
+                                                                fontSize: 9,
+                                                                fontWeight: FontWeight.w900,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                        const SizedBox(width: 6),
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets.symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 2,
+                                                          ),
+                                                          decoration: BoxDecoration(
+                                                            color: isThisLeader
+                                                                ? const Color(0xFFFF6B00)
+                                                                    .withOpacity(0.18)
+                                                                : cardSec,
+                                                            borderRadius:
+                                                                BorderRadius.circular(5),
+                                                          ),
+                                                          child: Text(
+                                                            isThisLeader
+                                                                ? '👑 LEADER'
+                                                                : role.toUpperCase(),
+                                                            style: TextStyle(
+                                                              color: isThisLeader
+                                                                  ? const Color(0xFFFF6B00)
+                                                                  : textSec,
+                                                              fontWeight: FontWeight.bold,
+                                                              fontSize: 9.5,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        const Spacer(),
+                                                        const SizedBox(width: 6),
+                                                        Text(
+                                                          '+${NumberFormat('#,###').format(memberCoins)} Coins',
+                                                          style: TextStyle(
+                                                            color: memberCoins > 0
+                                                                ? memberGreen
+                                                                : textSec,
+                                                            fontWeight: FontWeight.w800,
+                                                            fontSize: 11.5,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                    const SizedBox(height: 6),
+                                                    ClipRRect(
+                                                      borderRadius:
+                                                          BorderRadius.circular(4),
+                                                      child: LinearProgressIndicator(
+                                                        value: shareRatio,
+                                                        minHeight: 4.5,
+                                                        backgroundColor: isDarkMembers
+                                                            ? Colors.black26
+                                                            : const Color(0xFFE2E8F0),
+                                                        valueColor:
+                                                            AlwaysStoppedAnimation<Color>(
+                                                          isThisLeader
+                                                              ? memberOrange
+                                                              : memberGreen,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
-                                      ],
-                                    ),
+                                      );
+                                    },
                                   );
                                 },
-                              );
-                            },
-                          ),
+                              ),
+                            );
+                          },
                         ),
                         const SizedBox(height: 16),
 
@@ -4387,7 +4528,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          'Ads, Streaks, Spins & Quizzes',
+                                          'Ads, Check-In Streaks & Referrals',
                                           style: TextStyle(
                                             color: textPri,
                                             fontSize: 10.5,
@@ -4400,86 +4541,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                 ],
                               ),
                             ),
-                            const SizedBox(height: 14),
-
-                            Padding(
-                              padding: const EdgeInsets.only(left: 2, right: 6),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      'Member Weekly G-Coin Contributions ($memberCount/${TeamModel.maxMembers})',
-                                      style: TextStyle(
-                                        color: textPri,
-                                        fontWeight: FontWeight.w900,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: cardSec,
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: borderColor),
-                                    ),
-                                    child: Text(
-                                      'From Personal Wallet',
-                                      style: TextStyle(
-                                        color: textSec,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-
-                            ...rowsToRender.map((m) {
-                              final String mUid = (m['userId'] ?? '').toString().trim();
-                              final String mLower = mUid.toLowerCase();
-                              final String mUuidLower = mUid.isNotEmpty
-                                  ? SupabaseService.toUuid(mUid).toLowerCase()
-                                  : '';
-                              final bool isCurrentUser = viewerUid.isNotEmpty &&
-                                  (mUid == viewerUid ||
-                                      mLower == viewerLower ||
-                                      mUuidLower == viewerUuidLower);
-                              final String handle = TeamModel.sanitizePublicHandle(
-                                m['handle']?.toString(),
-                                fallback: 'Gamer',
-                              );
-                              final String role = (m['role'] ?? 'Member').toString();
-                              final int coins = (m['weeklyCoins'] as num?)?.toInt() ?? 0;
-
-                              return _buildMemberContributionRow(
-                                memberUid: mUid,
-                                handle: handle,
-                                role: role,
-                                coins: coins,
-                                totalTeamCoins: weeklyCoins,
-                                textPri: textPri,
-                                textSec: textSec,
-                                cardSec: cardSec,
-                                isTopRank: isTopRank,
-                                isClaimUnlocked: false,
-                                isViewerTeamMember: isViewerTeamMember,
-                                isCurrentUser: isCurrentUser,
-                                shareRewardLabel: shareRewardLabel,
-                                hasMemberClaimed: false,
-                                hasMemberUnclaimedReward: false,
-                                isMemberClaimDelivered: false,
-                                hideRewardShareSection: true,
-                                onTapClaim: null,
-                              );
-                            }),
                           ],
                         );
                       }

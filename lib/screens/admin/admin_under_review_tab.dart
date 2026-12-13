@@ -3194,18 +3194,18 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     );
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: isWeeklyReward
             ? (isDark ? const Color(0xFF1E1A10) : const Color(0xFFFFFDF5))
             : ThemeService.card,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(13),
         border: Border.all(
           color: isProofSelected
               ? const Color(0xFFFF4655)
               : cardAccent.withOpacity(isWeeklyReward ? 0.85 : 0.45),
-          width: isProofSelected ? 1.8 : (isWeeklyReward ? 1.6 : 1.15),
+          width: isProofSelected ? 1.6 : (isWeeklyReward ? 1.4 : 1.1),
         ),
       ),
       child: Column(
@@ -3213,13 +3213,13 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         children: [
           Container(
             width: double.infinity,
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            margin: const EdgeInsets.only(bottom: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
               color: isWeeklyReward
                   ? cardAccent.withOpacity(0.18)
                   : const Color(0xFF38BDF8).withOpacity(0.10),
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(7),
               border: Border.all(
                 color: isWeeklyReward
                     ? cardAccent.withOpacity(0.65)
@@ -3232,21 +3232,21 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   isWeeklyReward
                       ? Icons.workspace_premium_rounded
                       : Icons.sports_esports_rounded,
-                  size: 15,
+                  size: 13.5,
                   color: isWeeklyReward ? cardAccent : const Color(0xFF38BDF8),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
                 Expanded(
                   child: Text(
                     isWeeklyReward
                         ? 'WEEKLY TOURNAMENT REWARD • ${TeamService.getTournamentRewardDisplayLabel(t, compact: true, includePoints: false)}'
-                        : 'REGULAR / FREE TOURNAMENT • POINTS ONLY (NO REWARD PAYOUT)',
+                        : 'REGULAR / FREE TOURNAMENT • POINTS ONLY (NO PAYOUT)',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: isWeeklyReward ? cardAccent : const Color(0xFF38BDF8),
                       fontWeight: FontWeight.w900,
-                      fontSize: 10.5,
+                      fontSize: 10,
                     ),
                   ),
                 ),
@@ -3258,10 +3258,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             children: [
               if (id.isNotEmpty) ...[
                 Padding(
-                  padding: const EdgeInsets.only(top: 6, right: 8),
+                  padding: const EdgeInsets.only(top: 3, right: 6),
                   child: SizedBox(
-                    width: 24,
-                    height: 24,
+                    width: 20,
+                    height: 20,
                     child: Checkbox(
                       value: isProofSelected,
                       activeColor: const Color(0xFFFF4655),
@@ -3282,90 +3282,76 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                 ),
               ],
               Container(
-                padding: const EdgeInsets.all(9),
+                padding: const EdgeInsets.all(6.5),
                 decoration: BoxDecoration(
                   color: const Color(0xFFFF8A00).withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(8),
                 ),
                 child: const Icon(
                   Icons.emoji_events_rounded,
                   color: Color(0xFFFF8A00),
-                  size: 20,
+                  size: 17,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontWeight: FontWeight.w900,
-                        fontSize: 14,
+                        fontSize: 13,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 1.5),
                     Text(
-                      'Team: $teamDisplay • Game: $gameName',
+                      'Team: $teamDisplay • $gameName',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Color(0xFF00FF88),
                         fontWeight: FontWeight.w800,
-                        fontSize: 12,
+                        fontSize: 11.2,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 1.5),
                     Text(
-                      'Submitted by: $leaderName',
-                      style: TextStyle(
-                        color: ThemeService.textSecondary,
-                        fontSize: 11.3,
+                      'By: $leaderName • $dateText',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF38BDF8),
+                        fontSize: 10.4,
                         fontWeight: FontWeight.w700,
                       ),
-                    ),
-                    const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.schedule_rounded,
-                          size: 13,
-                          color: Color(0xFF38BDF8),
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            'Submitted: $dateText',
-                            style: const TextStyle(
-                              color: Color(0xFF38BDF8),
-                              fontSize: 11.2,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 4),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                 decoration: BoxDecoration(
                   color: const Color(0xFFFF8A00).withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(6),
                 ),
                 child: const Text(
                   'REVIEW ⏳',
                   style: TextStyle(
                     color: Color(0xFFFF8A00),
-                    fontSize: 10,
+                    fontSize: 9.2,
                     fontWeight: FontWeight.w900,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           if (proofUrl.isNotEmpty) ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -3425,10 +3411,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
               ),
               child: Container(
                 width: double.infinity,
-                height: 185,
+                height: 118,
                 decoration: BoxDecoration(
                   color: ThemeService.cardSecondary,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(9),
                   border: Border.all(
                     color: const Color(0xFFFF8A00).withOpacity(0.45),
                   ),
@@ -3511,15 +3497,15 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
           ] else ...[
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              margin: const EdgeInsets.only(bottom: 8),
               decoration: BoxDecoration(
                 color: ThemeService.cardSecondary,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: ThemeService.border),
               ),
               child: Row(
@@ -3527,15 +3513,15 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   const Icon(
                     Icons.image_not_supported_outlined,
                     color: Colors.orangeAccent,
-                    size: 20,
+                    size: 16,
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       'Proof image URL not available for this submission.',
                       style: TextStyle(
                         color: ThemeService.textSecondary,
-                        fontSize: 12,
+                        fontSize: 11,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -3554,18 +3540,20 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     foregroundColor: const Color(0xFFFF4655),
                     side: const BorderSide(color: Color(0xFFFF4655)),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
+                      borderRadius: BorderRadius.circular(8),
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    minimumSize: const Size(0, 34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  icon: const Icon(Icons.close_rounded, size: 16),
+                  icon: const Icon(Icons.close_rounded, size: 15),
                   label: const Text(
                     'Reject Proof',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.2),
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: ElevatedButton.icon(
                   onPressed: isBusy
@@ -3575,23 +3563,25 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                     backgroundColor: const Color(0xFF00FF88),
                     foregroundColor: Colors.black,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
+                      borderRadius: BorderRadius.circular(8),
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    minimumSize: const Size(0, 34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   icon: isBusy
                       ? const SizedBox(
-                          width: 14,
-                          height: 14,
+                          width: 13,
+                          height: 13,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
                             color: Colors.black,
                           ),
                         )
-                      : const Icon(Icons.verified_rounded, size: 16),
+                      : const Icon(Icons.verified_rounded, size: 15),
                   label: const Text(
                     'Approve (+25 Pts)',
-                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.2),
                   ),
                 ),
               ),

@@ -82,6 +82,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     if (userId == null || userId.trim().isEmpty) {
       _memoryProfileCache.clear();
       _memoryProfileCacheTime.clear();
+      _memoryStatsCache.clear();
       return;
     }
     final clean = userId.trim().toLowerCase();
@@ -90,6 +91,8 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     _memoryProfileCache.remove(uuid);
     _memoryProfileCacheTime.remove(clean);
     _memoryProfileCacheTime.remove(uuid);
+    _memoryStatsCache.remove(clean);
+    _memoryStatsCache.remove(uuid);
   }
 
   bool _isBlockedByMe = false;
@@ -104,9 +107,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   bool _profileNetworkError = false;
   Timer? _refreshTimer;
 
-  int _matchesPlayed = 0;
-  int _matchesWon = 0;
   int _tournamentsJoined = 0;
+  int _tournamentsWon = 0;
+  int _tournamentsLost = 0;
   int _postsRefreshVersion = 0;
   int? _livePostsCount;
   int _activeTabIndex = 0;
@@ -216,9 +219,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         _isBlockedByMe = false;
         _isBlockedByThem = false;
         _isViewerInOwnerSquad = false;
-        _matchesPlayed = 0;
-        _matchesWon = 0;
         _tournamentsJoined = 0;
+        _tournamentsWon = 0;
+        _tournamentsLost = 0;
         _livePostsCount = null;
       });
       _checkBlockStatus();
@@ -263,7 +266,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           _cachedUser = user;
           _isViewerInOwnerSquad = inSquad;
         });
-        unawaited(_fetchMatchSummaryStats(user.uid));
+        unawaited(_fetchMatchSummaryStats(user.uid, forceRefresh: true));
         if (_socialController.targetUid.isEmpty) {
           await _socialController.bindProfile(
             targetUserId: user.uid,
@@ -472,14 +475,14 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   Future<Map<String, int>?> _loadStatsFromDisk(String uid) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('cached_profile_stats_v1_${uid.toLowerCase()}');
+      final raw = prefs.getString('cached_profile_stats_v2_${uid.toLowerCase()}');
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is Map) {
           return {
-            'played': (decoded['played'] as num?)?.toInt() ?? 0,
+            'joined': (decoded['joined'] as num?)?.toInt() ?? 0,
             'won': (decoded['won'] as num?)?.toInt() ?? 0,
-            'tourneys': (decoded['tourneys'] as num?)?.toInt() ?? 0,
+            'lost': (decoded['lost'] as num?)?.toInt() ?? 0,
           };
         }
       }
@@ -512,9 +515,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         _cachedUser = memoryCached;
         _profileNetworkError = false;
         if (cachedStats != null) {
-          _matchesPlayed = cachedStats['played'] ?? 0;
-          _matchesWon = cachedStats['won'] ?? 0;
-          _tournamentsJoined = cachedStats['tourneys'] ?? 0;
+          _tournamentsJoined = cachedStats['joined'] ?? 0;
+          _tournamentsWon = cachedStats['won'] ?? 0;
+          _tournamentsLost = cachedStats['lost'] ?? 0;
         }
         _initialFetchDone = true;
       });
@@ -539,9 +542,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           _cachedUser = diskUser;
           _profileNetworkError = false;
           if (diskStats != null) {
-            _matchesPlayed = diskStats['played'] ?? 0;
-            _matchesWon = diskStats['won'] ?? 0;
-            _tournamentsJoined = diskStats['tourneys'] ?? 0;
+            _tournamentsJoined = diskStats['joined'] ?? 0;
+            _tournamentsWon = diskStats['won'] ?? 0;
+            _tournamentsLost = diskStats['lost'] ?? 0;
           }
           _initialFetchDone = true;
         });
@@ -595,7 +598,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     if (user != null) {
       final effectiveTargetId =
           user.uid.trim().isNotEmpty ? user.uid.trim() : uid;
-      unawaited(_fetchMatchSummaryStats(effectiveTargetId));
+      unawaited(_fetchMatchSummaryStats(effectiveTargetId, forceRefresh: true));
       await _socialController.bindProfile(
         targetUserId: effectiveTargetId,
         initialUser: user,
@@ -612,6 +615,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     if (cleanId.isEmpty) return;
 
     final uuidId = GamerSocialService.stringToUuid(cleanId);
+    final supabaseUuidId = SupabaseService.toUuid(cleanId);
     final statsKey = cleanId.toLowerCase();
     final uuidStatsKey = uuidId.toLowerCase();
     if (!forceRefresh &&
@@ -621,123 +625,474 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           _memoryStatsCache[statsKey] ?? _memoryStatsCache[uuidStatsKey]!;
       if (mounted) {
         setState(() {
-          _matchesPlayed = cached['played'] ?? 0;
-          _matchesWon = cached['won'] ?? 0;
-          _tournamentsJoined = cached['tourneys'] ?? 0;
+          _tournamentsJoined = cached['joined'] ?? 0;
+          _tournamentsWon = cached['won'] ?? 0;
+          _tournamentsLost = cached['lost'] ?? 0;
         });
       }
       return;
     }
 
-    int played = 0;
-    int won = 0;
-    int tourneysJoined = 0;
+    DateTime? parseIso(dynamic raw) {
+      if (raw == null) return null;
+      final str = raw.toString().trim();
+      if (str.isEmpty) return null;
+      return DateTime.tryParse(str)?.toUtc();
+    }
 
-    final candidateIds = <String>{
+    final candidateIdsSet = <String>{
       cleanId,
       if (uuidId.isNotEmpty) uuidId,
+      if (supabaseUuidId.isNotEmpty) supabaseUuidId,
       if (_cachedUser != null && _cachedUser!.uid.trim().isNotEmpty)
         _cachedUser!.uid.trim(),
-    }.toList();
+    };
+    final candidateIds = candidateIdsSet.toList();
+    final candidateIdLowers = <String>{
+      for (final id in candidateIds) id.toLowerCase(),
+      for (final id in candidateIds) SupabaseService.toUuid(id).toLowerCase(),
+    };
+
+    int tournamentsJoined = 0;
+    int tournamentsWon = 0;
+    int tournamentsLost = 0;
+    bool anyQuerySucceeded = false;
 
     try {
-      final teamIds = <String>{};
+      final allTeamIds = <String>{};
+      final isLeaderOfTeam = <String>{};
+      final Map<String, DateTime?> teamJoinedAtById = {};
+      final Map<String, String> teamNamesById = {};
 
-      // 1. Check teams led by this user
-      try {
-        final leaderTeams = await SupabaseService.client
-            .from('teams')
-            .select('id, wins, losses, draws')
-            .inFilter('leader_id', candidateIds)
-            .limit(15);
-        for (final row in (leaderTeams as List)) {
-          if (row is! Map) continue;
-          final tId = (row['id'] ?? '').toString();
-          if (tId.isNotEmpty) teamIds.add(tId);
-          final w = (row['wins'] as num?)?.toInt() ?? 0;
-          final l = (row['losses'] as num?)?.toInt() ?? 0;
-          final d = (row['draws'] as num?)?.toInt() ?? 0;
-          final mp = w + l + d;
-          won += w;
-          played += mp;
-        }
-      } catch (_) {}
+      void registerTeamMeta(
+        String rawTid, {
+        String? name,
+        bool isLeader = false,
+        DateTime? joinedAt,
+      }) {
+        final tid = rawTid.trim();
+        if (tid.isEmpty) return;
+        final tidLower = tid.toLowerCase();
+        final tidUuid = SupabaseService.toUuid(tid);
+        final tidUuidLower = tidUuid.toLowerCase();
+        allTeamIds.add(tid);
+        if (tidUuid.isNotEmpty) allTeamIds.add(tidUuid);
 
-      // 2. Check team_members for teams the user belongs to
-      try {
-        final memberRows = await SupabaseService.client
-            .from('team_members')
-            .select('team_id')
-            .inFilter('user_id', candidateIds)
-            .limit(15);
-        final extraTeamIds = <String>[];
-        for (final r in (memberRows as List)) {
-          if (r is! Map) continue;
-          final tid = (r['team_id'] ?? '').toString();
-          if (tid.isNotEmpty && !teamIds.contains(tid)) {
-            teamIds.add(tid);
-            extraTeamIds.add(tid);
+        if (name != null && name.trim().isNotEmpty) {
+          final cleanName = name.trim().toLowerCase();
+          teamNamesById[tidLower] = cleanName;
+          if (tidUuidLower.isNotEmpty) {
+            teamNamesById[tidUuidLower] = cleanName;
           }
         }
-        if (extraTeamIds.isNotEmpty && played == 0 && won == 0) {
-          try {
-            final tRows = await SupabaseService.client
-                .from('teams')
-                .select('id, wins, losses, draws')
-                .inFilter('id', extraTeamIds);
-            for (final tRow in (tRows as List)) {
-              if (tRow is! Map) continue;
-              final w = (tRow['wins'] as num?)?.toInt() ?? 0;
-              final l = (tRow['losses'] as num?)?.toInt() ?? 0;
-              final d = (tRow['draws'] as num?)?.toInt() ?? 0;
-              won += w;
-              played += (w + l + d);
-            }
-          } catch (_) {}
+
+        if (isLeader) {
+          isLeaderOfTeam.add(tidLower);
+          if (tidUuidLower.isNotEmpty) isLeaderOfTeam.add(tidUuidLower);
+          teamJoinedAtById[tidLower] = null;
+          if (tidUuidLower.isNotEmpty) teamJoinedAtById[tidUuidLower] = null;
+        } else if (!isLeaderOfTeam.contains(tidLower)) {
+          final existing = teamJoinedAtById[tidLower];
+          final resolved = (existing != null && joinedAt != null)
+              ? (joinedAt.isBefore(existing) ? joinedAt : existing)
+              : (existing ?? joinedAt);
+          teamJoinedAtById[tidLower] = resolved;
+          if (tidUuidLower.isNotEmpty) {
+            teamJoinedAtById[tidUuidLower] = resolved;
+          }
+        }
+      }
+
+      // 1. Teams led by this user
+      try {
+        List<dynamic> leaderTeams;
+        try {
+          leaderTeams = await SupabaseService.client
+              .from('teams')
+              .select('id, name, created_at')
+              .inFilter('leader_id', candidateIds)
+              .limit(30) as List;
+        } catch (_) {
+          leaderTeams = await SupabaseService.client
+              .from('teams')
+              .select('id, name')
+              .inFilter('leader_id', candidateIds)
+              .limit(30) as List;
+        }
+        anyQuerySucceeded = true;
+        for (final row in leaderTeams) {
+          if (row is! Map) continue;
+          registerTeamMeta(
+            (row['id'] ?? '').toString(),
+            name: row['name']?.toString(),
+            isLeader: true,
+          );
         }
       } catch (_) {}
 
-      // 3. Check tournament_registrations
+      // 2. Teams where this user is a member (with joined_at timestamp for presence checks)
       try {
-        final regRows = await SupabaseService.client
-            .from('tournament_registrations')
-            .select('id, tournament_id, team_id')
-            .inFilter('leader_id', candidateIds)
-            .limit(50);
-        tourneysJoined = (regRows as List).length;
+        List<dynamic> memberRows;
+        try {
+          memberRows = await SupabaseService.client
+              .from('team_members')
+              .select('team_id, joined_at, created_at')
+              .inFilter('user_id', candidateIds)
+              .limit(30) as List;
+        } catch (_) {
+          try {
+            memberRows = await SupabaseService.client
+                .from('team_members')
+                .select('team_id, joined_at')
+                .inFilter('user_id', candidateIds)
+                .limit(30) as List;
+          } catch (_) {
+            memberRows = await SupabaseService.client
+                .from('team_members')
+                .select('team_id')
+                .inFilter('user_id', candidateIds)
+                .limit(30) as List;
+          }
+        }
+        anyQuerySucceeded = true;
+        for (final r in memberRows) {
+          if (r is! Map) continue;
+          final tid = (r['team_id'] ?? '').toString().trim();
+          final joinedAt = parseIso(r['joined_at']) ?? parseIso(r['created_at']);
+          registerTeamMeta(tid, joinedAt: joinedAt);
+        }
       } catch (_) {}
 
-      if (tourneysJoined == 0 && teamIds.isNotEmpty) {
+      // 2b. Include any cached/fetched TeamService user teams (covers members stored in teams.members array)
+      try {
+        final cachedTeams = TeamService().getCachedUserTeams(cleanId) ??
+            await TeamService()
+                .getUserTeams(cleanId)
+                .timeout(const Duration(seconds: 4), onTimeout: () => const <TeamModel>[]);
+        for (final t in cachedTeams) {
+          final isLeader = candidateIdLowers.contains(t.leaderId.trim().toLowerCase()) ||
+              candidateIdLowers.contains(SupabaseService.toUuid(t.leaderId.trim()).toLowerCase());
+          registerTeamMeta(
+            t.id,
+            name: t.name,
+            isLeader: isLeader,
+          );
+        }
+      } catch (_) {}
+
+      // Fetch missing team names for fallback winner_team_name resolution
+      final missingNameTeamIds = <String>[];
+      for (final tid in allTeamIds) {
+        if (!teamNamesById.containsKey(tid.toLowerCase())) {
+          missingNameTeamIds.add(tid);
+        }
+      }
+      if (missingNameTeamIds.isNotEmpty) {
         try {
-          final regByTeam = await SupabaseService.client
-              .from('tournament_registrations')
-              .select('id')
-              .inFilter('team_id', teamIds.toList())
-              .limit(50);
-          tourneysJoined = (regByTeam as List).length;
+          final tRows = await SupabaseService.client
+              .from('teams')
+              .select('id, name')
+              .inFilter('id', missingNameTeamIds)
+              .limit(30);
+          for (final tRow in (tRows as List)) {
+            if (tRow is! Map) continue;
+            final tid = (tRow['id'] ?? '').toString().trim();
+            final name = (tRow['name'] ?? '').toString().trim().toLowerCase();
+            if (tid.isNotEmpty && name.isNotEmpty) {
+              teamNamesById[tid.toLowerCase()] = name;
+              final tidUuid = SupabaseService.toUuid(tid).toLowerCase();
+              if (tidUuid.isNotEmpty) teamNamesById[tidUuid] = name;
+            }
+          }
         } catch (_) {}
       }
 
-      if (tourneysJoined > played) {
-        played = tourneysJoined;
+      // 3. Collect tournament_registrations where this user or their team registered
+      final Map<String, Map<String, dynamic>> participationByTournament = {};
+      void recordRegistration(Map reg, {required bool isDirect}) {
+        final tid = (reg['tournament_id'] ?? '').toString().trim();
+        if (tid.isEmpty) return;
+        final tidLower = tid.toLowerCase();
+        final entry = participationByTournament.putIfAbsent(
+          tidLower,
+          () => <String, dynamic>{
+            'tournamentId': tid,
+            'directlyRegistered': false,
+            'teamIds': <String>{},
+            'registeredAt': null,
+          },
+        );
+        final leaderId = (reg['leader_id'] ?? '').toString().trim().toLowerCase();
+        final regUserId = (reg['user_id'] ?? '').toString().trim().toLowerCase();
+        final bool directMatch = isDirect ||
+            (leaderId.isNotEmpty &&
+                (candidateIdLowers.contains(leaderId) ||
+                    candidateIdLowers.contains(SupabaseService.toUuid(leaderId).toLowerCase()))) ||
+            (regUserId.isNotEmpty &&
+                (candidateIdLowers.contains(regUserId) ||
+                    candidateIdLowers.contains(SupabaseService.toUuid(regUserId).toLowerCase())));
+        if (directMatch) {
+          entry['directlyRegistered'] = true;
+        }
+        final regTeamId = (reg['team_id'] ?? '').toString().trim();
+        if (regTeamId.isNotEmpty) {
+          final Set<String> tSet = entry['teamIds'] as Set<String>;
+          tSet.add(regTeamId.toLowerCase());
+          final regTeamUuid = SupabaseService.toUuid(regTeamId).toLowerCase();
+          if (regTeamUuid.isNotEmpty) tSet.add(regTeamUuid);
+        }
+        final regAt = parseIso(reg['created_at']) ?? parseIso(reg['registered_at']);
+        final DateTime? prevAt = entry['registeredAt'] as DateTime?;
+        if (regAt != null && (prevAt == null || regAt.isBefore(prevAt))) {
+          entry['registeredAt'] = regAt;
+        }
       }
-      if (won > played) {
-        played = won;
+
+      try {
+        final directLeaderRegs = await SupabaseService.client
+            .from('tournament_registrations')
+            .select()
+            .inFilter('leader_id', candidateIds)
+            .limit(200);
+        anyQuerySucceeded = true;
+        for (final r in (directLeaderRegs as List)) {
+          if (r is Map) recordRegistration(r, isDirect: true);
+        }
+      } catch (_) {}
+
+      try {
+        final directUserRegs = await SupabaseService.client
+            .from('tournament_registrations')
+            .select()
+            .inFilter('user_id', candidateIds)
+            .limit(200);
+        anyQuerySucceeded = true;
+        for (final r in (directUserRegs as List)) {
+          if (r is Map) recordRegistration(r, isDirect: true);
+        }
+      } catch (_) {}
+
+      if (allTeamIds.isNotEmpty) {
+        try {
+          final teamRegs = await SupabaseService.client
+              .from('tournament_registrations')
+              .select()
+              .inFilter('team_id', allTeamIds.toList())
+              .limit(200);
+          anyQuerySucceeded = true;
+          for (final r in (teamRegs as List)) {
+            if (r is Map) recordRegistration(r, isDirect: false);
+          }
+        } catch (_) {}
+      }
+
+      // 3b. Also check tournament win reward_claims for this user (preserves wins even if user later left a squad)
+      final Set<String> wonTournamentIdsFromClaims = {};
+      try {
+        final claimRows = await SupabaseService.client
+            .from('reward_claims')
+            .select('week_key, team_id, status')
+            .inFilter('user_id', candidateIds)
+            .limit(200);
+        for (final c in (claimRows as List)) {
+          if (c is! Map) continue;
+          final wk = (c['week_key'] ?? '').toString().trim();
+          final wkLower = wk.toLowerCase();
+          if (!wkLower.startsWith('tourn_') || wkLower.startsWith('tourn_proof_')) {
+            continue;
+          }
+          final st = (c['status'] ?? '').toString().trim().toLowerCase();
+          if (st == 'rejected' || st == 'cancelled' || st == 'canceled') {
+            continue;
+          }
+          String rawTid = wk.substring(6).trim();
+          final int gIdx = rawTid.toLowerCase().indexOf('_g_');
+          if (gIdx > 0) {
+            rawTid = rawTid.substring(0, gIdx).trim();
+          }
+          if (rawTid.isEmpty) continue;
+          final tidLower = rawTid.toLowerCase();
+          wonTournamentIdsFromClaims.add(tidLower);
+          final entry = participationByTournament.putIfAbsent(
+            tidLower,
+            () => <String, dynamic>{
+              'tournamentId': rawTid,
+              'directlyRegistered': true,
+              'teamIds': <String>{},
+              'registeredAt': null,
+            },
+          );
+          final cTeamId = (c['team_id'] ?? '').toString().trim();
+          if (cTeamId.isNotEmpty) {
+            final Set<String> tSet = entry['teamIds'] as Set<String>;
+            tSet.add(cTeamId.toLowerCase());
+            final cTeamUuid = SupabaseService.toUuid(cTeamId).toLowerCase();
+            if (cTeamUuid.isNotEmpty) tSet.add(cTeamUuid);
+          }
+        }
+      } catch (_) {}
+
+      // 4. Fetch matching tournament rows to verify status, completion time, and winners
+      final Map<String, Map<String, dynamic>> tournamentsByIdLower = {};
+      bool tournamentsQuerySucceeded = false;
+      final List<String> tournamentIdList = participationByTournament.values
+          .map((e) => (e['tournamentId'] ?? '').toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+
+      if (tournamentIdList.isNotEmpty) {
+        try {
+          final tRows = await SupabaseService.client
+              .from('tournaments')
+              .select()
+              .inFilter('id', tournamentIdList);
+          tournamentsQuerySucceeded = true;
+          anyQuerySucceeded = true;
+          for (final t in (tRows as List)) {
+            if (t is! Map) continue;
+            final tMap = Map<String, dynamic>.from(t);
+            final id = (tMap['id'] ?? '').toString().trim().toLowerCase();
+            if (id.isNotEmpty) tournamentsByIdLower[id] = tMap;
+          }
+        } catch (_) {
+          // Fallback to cached tournaments when offline
+          for (final t in SupabaseService.cachedTournaments) {
+            final id = (t['id'] ?? '').toString().trim().toLowerCase();
+            if (id.isNotEmpty) tournamentsByIdLower[id] = t;
+          }
+        }
+      }
+
+      // 5. Evaluate each participated tournament for Joined / Won / Lost
+      for (final entry in participationByTournament.entries) {
+        final String tidLower = entry.key;
+        final Map<String, dynamic> p = entry.value;
+        final Map<String, dynamic>? t = tournamentsByIdLower[tidLower];
+
+        // Ignore orphaned registrations for tournaments that were deleted
+        if (tournamentsQuerySucceeded && t == null) continue;
+
+        final String rawStatus =
+            (t?['status'] ?? '').toString().trim().toLowerCase();
+        final String proofStatus =
+            (t?['proof_status'] ?? '').toString().trim().toLowerCase();
+        if (rawStatus == 'cancelled' || rawStatus == 'canceled') continue;
+
+        final bool isCompleted = rawStatus == 'completed' ||
+            rawStatus == 'finished' ||
+            rawStatus == 'ended' ||
+            proofStatus == 'approved';
+
+        final DateTime? registeredAt = p['registeredAt'] as DateTime?;
+        final DateTime? tournamentEventTime = parseIso(t?['completed_at']) ??
+            parseIso(t?['ended_at']) ??
+            parseIso(t?['updated_at']) ??
+            parseIso(t?['start_time']) ??
+            parseIso(t?['created_at']) ??
+            registeredAt;
+
+        final bool directlyRegistered = p['directlyRegistered'] == true;
+        final Set<String> participatingTeamIds =
+            (p['teamIds'] as Set<String>?) ?? <String>{};
+
+        // Presence check: user must have registered directly, earned a winner claim,
+        // led the team, or been a member of the team before the tournament finished.
+        bool wasPresent = directlyRegistered ||
+            wonTournamentIdsFromClaims.contains(tidLower);
+        if (!wasPresent) {
+          for (final regTeamIdLower in participatingTeamIds) {
+            if (isLeaderOfTeam.contains(regTeamIdLower)) {
+              wasPresent = true;
+              break;
+            }
+            final DateTime? joinedTeamAt = teamJoinedAtById[regTeamIdLower];
+            if (joinedTeamAt == null || !isCompleted) {
+              wasPresent = true;
+              break;
+            }
+            if (tournamentEventTime == null ||
+                !joinedTeamAt.isAfter(
+                    tournamentEventTime.add(const Duration(minutes: 10)))) {
+              wasPresent = true;
+              break;
+            }
+          }
+        }
+        if (!wasPresent) continue;
+
+        tournamentsJoined++;
+
+        String winnerIdRaw = (t?['winner_team_id'] ??
+                t?['winner_user_id'] ??
+                t?['winner_id'] ??
+                '')
+            .toString()
+            .trim();
+        if (winnerIdRaw.isEmpty && isCompleted) {
+          winnerIdRaw = (t?['proof_team_id'] ??
+                  t?['submitted_team_id'] ??
+                  t?['winner_team'] ??
+                  '')
+              .toString()
+              .trim();
+        }
+        final String winnerNameLower = (t?['winner_team_name'] ??
+                (isCompleted ? t?['proof_team_name'] : null) ??
+                '')
+            .toString()
+            .trim()
+            .toLowerCase();
+
+        final Set<String> participatingTeamNamesLower = {
+          for (final tid in participatingTeamIds)
+            if (teamNamesById[tid] != null && teamNamesById[tid]!.isNotEmpty)
+              teamNamesById[tid]!,
+        };
+
+        bool didWin = wonTournamentIdsFromClaims.contains(tidLower);
+        if (!didWin && winnerIdRaw.isNotEmpty) {
+          final wLower = winnerIdRaw.toLowerCase();
+          final wUuidLower = SupabaseService.toUuid(winnerIdRaw).toLowerCase();
+          if (participatingTeamIds.contains(wLower) ||
+              participatingTeamIds.contains(wUuidLower) ||
+              candidateIdLowers.contains(wLower) ||
+              candidateIdLowers.contains(wUuidLower)) {
+            didWin = true;
+          }
+        }
+        if (!didWin &&
+            winnerNameLower.isNotEmpty &&
+            participatingTeamNamesLower.contains(winnerNameLower)) {
+          didWin = true;
+        }
+
+        if (didWin &&
+            (isCompleted ||
+                winnerIdRaw.isNotEmpty ||
+                wonTournamentIdsFromClaims.contains(tidLower))) {
+          tournamentsWon++;
+        } else if (isCompleted) {
+          tournamentsLost++;
+        }
       }
     } catch (_) {}
 
-    // Avoid overwriting already-loaded stats with zeros when offline
-    if (played == 0 &&
-        won == 0 &&
-        tourneysJoined == 0 &&
-        (_matchesPlayed > 0 || _matchesWon > 0 || _tournamentsJoined > 0)) {
+    // Avoid overwriting already-loaded stats with zeros when offline/all queries failed
+    if (!anyQuerySucceeded &&
+        tournamentsJoined == 0 &&
+        tournamentsWon == 0 &&
+        tournamentsLost == 0 &&
+        (_tournamentsJoined > 0 ||
+            _tournamentsWon > 0 ||
+            _tournamentsLost > 0)) {
       return;
     }
 
     final statsPayload = {
-      'played': played,
-      'won': won,
-      'tourneys': tourneysJoined,
+      'joined': tournamentsJoined,
+      'won': tournamentsWon,
+      'lost': tournamentsLost,
     };
     _memoryStatsCache[statsKey] = statsPayload;
     if (uuidStatsKey.isNotEmpty) {
@@ -747,7 +1102,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(
-          'cached_profile_stats_v1_$statsKey',
+          'cached_profile_stats_v2_$statsKey',
           jsonEncode(statsPayload),
         );
       } catch (_) {}
@@ -755,9 +1110,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
     if (!mounted) return;
     setState(() {
-      _matchesPlayed = played;
-      _matchesWon = won;
-      _tournamentsJoined = tourneysJoined;
+      _tournamentsJoined = tournamentsJoined;
+      _tournamentsWon = tournamentsWon;
+      _tournamentsLost = tournamentsLost;
     });
   }
 
@@ -2115,102 +2470,133 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   Widget _buildMatchStatsSummaryCard() {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       decoration: BoxDecoration(
         color: ThemeService.card,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: ThemeService.border),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Column(
-              children: [
-                const Icon(
-                  Icons.sports_mma_rounded,
-                  color: Color(0xFF00E5FF),
-                  size: 18,
+          Row(
+            children: [
+              const Icon(
+                Icons.emoji_events_outlined,
+                color: Color(0xFF00E5FF),
+                size: 13,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                'TOURNAMENT STATS',
+                style: TextStyle(
+                  color: ThemeService.textSecondary,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.7,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '$_matchesPlayed',
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 16,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Matches Played',
-                  style: TextStyle(
-                    color: ThemeService.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-          Container(height: 28, width: 1, color: ThemeService.border),
-          Expanded(
-            child: Column(
-              children: [
-                const Icon(
-                  Icons.emoji_events_rounded,
-                  color: Color(0xFFFFD700),
-                  size: 18,
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.military_tech_rounded,
+                      color: Color(0xFF00E5FF),
+                      size: 18,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '$_tournamentsJoined',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 16,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Joined',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '$_matchesWon',
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 16,
-                  ),
+              ),
+              Container(height: 28, width: 1, color: ThemeService.border),
+              Expanded(
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.emoji_events_rounded,
+                      color: Color(0xFFFFD700),
+                      size: 18,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '$_tournamentsWon',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 16,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Won',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  'Wins',
-                  style: TextStyle(
-                    color: ThemeService.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
+              ),
+              Container(height: 28, width: 1, color: ThemeService.border),
+              Expanded(
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.highlight_off_rounded,
+                      color: Color(0xFFFF5252),
+                      size: 18,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '$_tournamentsLost',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 16,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Lost',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          Container(height: 28, width: 1, color: ThemeService.border),
-          Expanded(
-            child: Column(
-              children: [
-                const Icon(
-                  Icons.military_tech_rounded,
-                  color: Color(0xFF00FF88),
-                  size: 18,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '$_tournamentsJoined',
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 16,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Tournaments',
-                  style: TextStyle(
-                    color: ThemeService.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ],
       ),
@@ -3829,6 +4215,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
 
         final bool isDark = ThemeService.isDarkMode;
         final bool canRedeemReward = myUnclaimedRewards.isNotEmpty;
+        if (!canRedeemReward) {
+          return const SizedBox.shrink();
+        }
         final Map<String, dynamic>? primaryUnclaimed =
             canRedeemReward ? myUnclaimedRewards.first : null;
         final String primaryUnclaimedNormGame = primaryUnclaimed != null

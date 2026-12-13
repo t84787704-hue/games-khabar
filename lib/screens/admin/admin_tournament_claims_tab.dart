@@ -1755,33 +1755,17 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                           final List<Map<String, dynamic>> otherClaims = filtered
                               .where((c) => !_isWeeklyRewardTournamentClaim(c))
                               .toList();
-                          final int weeklyPendingCount = weeklyRewardClaims
-                              .where((c) =>
-                                  _normalizeClaimStatus(
-                                    _localStatusOverrides[_claimSelectionKey(c)] ??
-                                        c['status'],
-                                  ) ==
-                                  'pending')
-                              .length;
-                          final int weeklyDeliveredCount = weeklyRewardClaims
-                              .where((c) =>
-                                  _normalizeClaimStatus(
-                                    _localStatusOverrides[_claimSelectionKey(c)] ??
-                                        c['status'],
-                                  ) ==
-                                  'delivered')
-                              .length;
                           final Color goldAccent = isDark
                               ? const Color(0xFFFFB800)
                               : const Color(0xFFD97706);
 
                           return ListView(
-                            padding: const EdgeInsets.all(12),
+                            padding: const EdgeInsets.all(10),
                             children: [
                               // Highlighted "Weekly Tournament Reward" Section
                               Container(
-                                margin: const EdgeInsets.only(bottom: 14),
-                                padding: const EdgeInsets.all(12),
+                                margin: const EdgeInsets.only(bottom: 10),
+                                padding: const EdgeInsets.all(9),
                                 decoration: BoxDecoration(
                                   gradient: LinearGradient(
                                     begin: Alignment.topLeft,
@@ -1789,19 +1773,19 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                                     colors: isDark
                                         ? [
                                             const Color(0xFFFFB800)
-                                                .withOpacity(0.16),
+                                                .withOpacity(0.15),
                                             const Color(0xFFFF6B00)
-                                                .withOpacity(0.08),
+                                                .withOpacity(0.07),
                                           ]
                                         : [
                                             const Color(0xFFFFFBEB),
                                             const Color(0xFFFEF3C7),
                                           ],
                                   ),
-                                  borderRadius: BorderRadius.circular(16),
+                                  borderRadius: BorderRadius.circular(13),
                                   border: Border.all(
                                     color: goldAccent.withOpacity(0.75),
-                                    width: 1.6,
+                                    width: 1.4,
                                   ),
                                 ),
                                 child: Column(
@@ -1810,11 +1794,11 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                                     Row(
                                       children: [
                                         Container(
-                                          padding: const EdgeInsets.all(8),
+                                          padding: const EdgeInsets.all(6),
                                           decoration: BoxDecoration(
                                             color: goldAccent.withOpacity(0.22),
                                             borderRadius:
-                                                BorderRadius.circular(10),
+                                                BorderRadius.circular(8),
                                             border: Border.all(
                                               color:
                                                   goldAccent.withOpacity(0.6),
@@ -1823,10 +1807,10 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                                           child: Icon(
                                             Icons.workspace_premium_rounded,
                                             color: goldAccent,
-                                            size: 20,
+                                            size: 16,
                                           ),
                                         ),
-                                        const SizedBox(width: 10),
+                                        const SizedBox(width: 8),
                                         Expanded(
                                           child: Column(
                                             crossAxisAlignment:
@@ -1834,112 +1818,57 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                                             children: [
                                               Text(
                                                 'Weekly Tournament Reward',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
                                                   color: goldAccent,
                                                   fontWeight: FontWeight.w900,
-                                                  fontSize: 14.5,
+                                                  fontSize: 13,
                                                 ),
                                               ),
-                                              const SizedBox(height: 2),
                                               Text(
-                                                'Payable reward proofs, player claims, screenshots & payout tracking',
+                                                'Payable reward proofs, claims & payout tracking',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
                                                   color:
                                                       ThemeService.textSecondary,
-                                                  fontSize: 11,
+                                                  fontSize: 10.2,
                                                   fontWeight: FontWeight.w700,
                                                 ),
                                               ),
                                             ],
                                           ),
                                         ),
+                                        const SizedBox(width: 6),
                                         Container(
                                           padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
+                                            horizontal: 7,
+                                            vertical: 3,
                                           ),
                                           decoration: BoxDecoration(
                                             color: goldAccent,
                                             borderRadius:
-                                                BorderRadius.circular(20),
+                                                BorderRadius.circular(16),
                                           ),
                                           child: Text(
                                             '${weeklyRewardClaims.length} PAYABLE',
                                             style: const TextStyle(
                                               color: Colors.black,
                                               fontWeight: FontWeight.w900,
-                                              fontSize: 10,
+                                              fontSize: 9.5,
                                             ),
                                           ),
                                         ),
                                       ],
                                     ),
                                     const SizedBox(height: 8),
-                                    Wrap(
-                                      spacing: 6,
-                                      runSpacing: 6,
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFF59E0B)
-                                                .withOpacity(0.18),
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            border: Border.all(
-                                              color: const Color(0xFFF59E0B)
-                                                  .withOpacity(0.55),
-                                            ),
-                                          ),
-                                          child: Text(
-                                            '⏳ $weeklyPendingCount Pending Payout',
-                                            style: TextStyle(
-                                              color: isDark
-                                                  ? const Color(0xFFFBBF24)
-                                                  : const Color(0xFFB45309),
-                                              fontWeight: FontWeight.w800,
-                                              fontSize: 10.5,
-                                            ),
-                                          ),
-                                        ),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFF10B981)
-                                                .withOpacity(0.16),
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            border: Border.all(
-                                              color: const Color(0xFF10B981)
-                                                  .withOpacity(0.5),
-                                            ),
-                                          ),
-                                          child: Text(
-                                            '✅ $weeklyDeliveredCount Delivered',
-                                            style: TextStyle(
-                                              color: isDark
-                                                  ? const Color(0xFF34D399)
-                                                  : const Color(0xFF047857),
-                                              fontWeight: FontWeight.w800,
-                                              fontSize: 10.5,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 10),
                                     if (weeklyRewardClaims.isEmpty)
                                       Container(
                                         width: double.infinity,
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 10,
+                                          horizontal: 10,
+                                          vertical: 8,
                                         ),
                                         decoration: BoxDecoration(
                                           color: ThemeService.card
@@ -2049,16 +1978,20 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     final Color weeklyHighlightColor =
         isDark ? const Color(0xFFFFB800) : const Color(0xFFD97706);
 
+    final bool hasWinProof =
+        userWinProofUrl.isNotEmpty && userWinProofUrl != deliveryProofUrl;
+    final bool hasDeliveryProof = deliveryProofUrl.isNotEmpty;
+
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(13),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(9.5),
       decoration: BoxDecoration(
         color: isWeeklyRewardHighlighted
             ? (isDark
                 ? const Color(0xFF1E1A10)
                 : const Color(0xFFFFFDF5))
             : ThemeService.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(11),
         border: Border.all(
           color: isProofSelected
               ? const Color(0xFFFF4655)
@@ -2069,18 +2002,18 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                       : (isWeeklyRewardHighlighted
                           ? weeklyHighlightColor.withOpacity(0.85)
                           : const Color(0xFFFFD700).withOpacity(0.5)))),
-          width: isProofSelected ? 1.8 : (isWeeklyRewardHighlighted ? 1.5 : 1.2),
+          width: isProofSelected ? 1.6 : (isWeeklyRewardHighlighted ? 1.3 : 1.1),
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Top header row
+          // Compact top header row
           Row(
             children: [
               SizedBox(
-                width: 24,
-                height: 24,
+                width: 20,
+                height: 20,
                 child: Checkbox(
                   value: isProofSelected,
                   activeColor: const Color(0xFFFF4655),
@@ -2098,16 +2031,16 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   },
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
                 decoration: BoxDecoration(
                   color: (isTournamentClaim
                           ? const Color(0xFFFFD700)
                           : const Color(0xFF38BDF8))
                       .withOpacity(0.16),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   isWeeklyRewardHighlighted
@@ -2120,31 +2053,35 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                             ? const Color(0xFFFFD700)
                             : const Color(0xFF38BDF8)),
                     fontWeight: FontWeight.w900,
-                    fontSize: 10.5,
+                    fontSize: 9.5,
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF00FF88).withOpacity(0.14),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  _formatDisplayGameName(gameName, rewardLabel),
-                  style: const TextStyle(
-                    color: Color(0xFF00FF88),
-                    fontWeight: FontWeight.w900,
-                    fontSize: 10.5,
+              const SizedBox(width: 5),
+              Flexible(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF00FF88).withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    _formatDisplayGameName(gameName, rewardLabel),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFF00FF88),
+                      fontWeight: FontWeight.w900,
+                      fontSize: 9.5,
+                    ),
                   ),
                 ),
               ),
               const Spacer(),
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
                 decoration: BoxDecoration(
                   color: (isDelivered
                           ? const Color(0xFF10B981)
@@ -2152,7 +2089,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                               ? Colors.redAccent
                               : const Color(0xFFF59E0B)))
                       .withOpacity(0.18),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   isDelivered
@@ -2165,127 +2102,85 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                             ? Colors.redAccent
                             : const Color(0xFFF59E0B)),
                     fontWeight: FontWeight.w900,
-                    fontSize: 10,
+                    fontSize: 9.2,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
           Text(
             '$rewardLabel • $sharePkr PKR Share',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: ThemeService.textPrimary,
               fontWeight: FontWeight.w900,
-              fontSize: 14,
+              fontSize: 12.6,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '${tournamentTitle.isNotEmpty ? "$tournamentTitle • " : ""}Team: $teamName${claimCode.isNotEmpty ? " • $claimCode" : ""}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: isWeeklyRewardHighlighted
+                  ? weeklyHighlightColor
+                  : ThemeService.textSecondary,
+              fontWeight: FontWeight.w700,
+              fontSize: 10.6,
             ),
           ),
           const SizedBox(height: 3),
-          if (tournamentTitle.isNotEmpty) ...[
-            Text(
-              'Tournament: $tournamentTitle',
-              style: TextStyle(
-                color: isWeeklyRewardHighlighted
-                    ? weeklyHighlightColor
-                    : ThemeService.textPrimary,
-                fontWeight: FontWeight.w800,
-                fontSize: 11.8,
-              ),
-            ),
-            const SizedBox(height: 2),
-          ],
-          Text(
-            'Team: $teamName${claimCode.isNotEmpty ? " • Claim ID: $claimCode" : ""}',
-            style: TextStyle(
-              color: ThemeService.textSecondary,
-              fontWeight: FontWeight.w700,
-              fontSize: 11.5,
-            ),
-          ),
-          const SizedBox(height: 5),
           Row(
             children: [
               const Icon(
                 Icons.schedule_rounded,
-                size: 13.5,
+                size: 12,
                 color: Color(0xFF38BDF8),
               ),
               const SizedBox(width: 4),
               Expanded(
                 child: Text(
-                  'Submitted: ${SupabaseService.formatSubmissionDateTime(claim, keys: const ['redeemed_at', 'submitted_at', 'claimed_at', 'created_at', 'updated_at'], fallback: 'Recently')}',
+                  'Sub: ${SupabaseService.formatSubmissionDateTime(claim, keys: const ['redeemed_at', 'submitted_at', 'claimed_at', 'created_at', 'updated_at'], fallback: 'Recently')}${isDelivered && SupabaseService.parseTimestampToLocal(claim['delivered_at']) != null ? " • Del: ${SupabaseService.formatSubmissionDateTime(claim, keys: const ['delivered_at'])}" : ""}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: Color(0xFF38BDF8),
-                    fontWeight: FontWeight.w800,
-                    fontSize: 11.3,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 10.2,
                   ),
                 ),
               ),
             ],
           ),
-          if (isDelivered &&
-              SupabaseService.parseTimestampToLocal(claim['delivered_at']) !=
-                  null) ...[
-            const SizedBox(height: 3),
-            Row(
-              children: [
-                const Icon(
-                  Icons.verified_rounded,
-                  size: 13.5,
-                  color: Color(0xFF10B981),
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    'Delivered: ${SupabaseService.formatSubmissionDateTime(claim, keys: const ['delivered_at'])}',
-                    style: const TextStyle(
-                      color: Color(0xFF10B981),
-                      fontWeight: FontWeight.w800,
-                      fontSize: 11.3,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 8),
-          // Player UID & IGN box with copy button
+          const SizedBox(height: 6),
+          // Compact Player UID & IGN box with copy button
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             decoration: BoxDecoration(
               color: ThemeService.cardSecondary,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Game UID: ${playerUid.isNotEmpty ? playerUid : "-"}',
-                        style: TextStyle(
-                          color: ThemeService.textPrimary,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'In-Game Name (IGN): ${playerIgn.isNotEmpty ? playerIgn : "-"}',
-                        style: TextStyle(
-                          color: ThemeService.textSecondary,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    'UID: ${playerUid.isNotEmpty ? playerUid : "-"}  •  IGN: ${playerIgn.isNotEmpty ? playerIgn : "-"}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11,
+                    ),
                   ),
                 ),
                 if (playerUid.isNotEmpty)
-                  IconButton(
-                    tooltip: 'Copy Game UID',
-                    onPressed: () {
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () {
                       Clipboard.setData(ClipboardData(text: playerUid));
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -2294,206 +2189,212 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                         ),
                       );
                     },
-                    icon: const Icon(
-                      Icons.copy_rounded,
-                      size: 17,
-                      color: Color(0xFF00FF88),
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.copy_rounded,
+                        size: 15,
+                        color: Color(0xFF00FF88),
+                      ),
                     ),
                   ),
               ],
             ),
           ),
-          // User Win Proof Screenshot preview for Weekly Tournament Reward verification
-          if (userWinProofUrl.isNotEmpty && userWinProofUrl != deliveryProofUrl) ...[
-            const SizedBox(height: 10),
+          // Compact Proof Thumbnails (side-by-side when both exist)
+          if (hasWinProof || hasDeliveryProof) ...[
+            const SizedBox(height: 6),
             Row(
               children: [
-                Icon(
-                  Icons.emoji_events_rounded,
-                  color: weeklyHighlightColor,
-                  size: 15,
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  'Winner Win Proof Screenshot (Tap to zoom)',
-                  style: TextStyle(
-                    color: weeklyHighlightColor,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 11.2,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            GestureDetector(
-              onTap: () => _showFullScreenImage(
-                userWinProofUrl,
-                'Win Proof • $teamName',
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.network(
-                  userWinProofUrl,
-                  height: 115,
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                ),
-              ),
-            ),
-          ],
-          // Delivery Proof Image preview if uploaded
-          if (deliveryProofUrl.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Row(
-                  children: [
-                    Icon(
-                      Icons.verified_rounded,
-                      color: Color(0xFF10B981),
-                      size: 15,
-                    ),
-                    SizedBox(width: 5),
-                    Text(
-                      'Delivery Proof Screenshot:',
-                      style: TextStyle(
-                        color: Color(0xFF10B981),
-                        fontWeight: FontWeight.w900,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ],
-                ),
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: isBusy
-                      ? null
-                      : () => _confirmAndDeleteClaimProofImage(claim),
-                  icon: const Icon(
-                    Icons.delete_outline_rounded,
-                    size: 14,
-                    color: Color(0xFFFF4655),
-                  ),
-                  label: const Text(
-                    'Delete Image',
-                    style: TextStyle(
-                      color: Color(0xFFFF4655),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            GestureDetector(
-              onTap: () => _showFullScreenImage(
-                deliveryProofUrl,
-                'Delivery Proof • ${claimCode.isNotEmpty ? claimCode : teamName}',
-              ),
-              child: Container(
-                width: double.infinity,
-                height: 145,
-                decoration: BoxDecoration(
-                  color: ThemeService.cardSecondary,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: const Color(0xFF10B981).withOpacity(0.45),
-                  ),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Image.network(
-                        deliveryProofUrl,
-                        key: ValueKey('claim_proof_${selectionKey}_$deliveryProofUrl'),
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Center(
-                          child: Text(
-                            'Tap to View Delivery Proof',
-                            style: TextStyle(
-                              color: ThemeService.textSecondary,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
+                if (hasWinProof)
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.emoji_events_rounded,
+                              color: weeklyHighlightColor,
+                              size: 12.5,
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                'Win Proof',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: weeklyHighlightColor,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 10.2,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        GestureDetector(
+                          onTap: () => _showFullScreenImage(
+                            userWinProofUrl,
+                            'Win Proof • $teamName',
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.network(
+                              userWinProofUrl,
+                              height: 74,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) =>
+                                  const SizedBox.shrink(),
                             ),
                           ),
                         ),
-                      ),
-                      Positioned(
-                        right: 8,
-                        bottom: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black87,
-                            borderRadius: BorderRadius.circular(7),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.open_in_full_rounded,
-                                size: 12,
-                                color: Color(0xFF10B981),
+                      ],
+                    ),
+                  ),
+                if (hasWinProof && hasDeliveryProof) const SizedBox(width: 7),
+                if (hasDeliveryProof)
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Expanded(
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.verified_rounded,
+                                    color: Color(0xFF10B981),
+                                    size: 12.5,
+                                  ),
+                                  SizedBox(width: 3),
+                                  Expanded(
+                                    child: Text(
+                                      'Delivery Proof',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: Color(0xFF10B981),
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 10.2,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              SizedBox(width: 4),
-                              Text(
-                                'Tap to View Full Screen',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
+                            ),
+                            InkWell(
+                              onTap: isBusy
+                                  ? null
+                                  : () => _confirmAndDeleteClaimProofImage(claim),
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 2),
+                                child: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 14,
+                                  color: Color(0xFFFF4655),
                                 ),
                               ),
-                            ],
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        GestureDetector(
+                          onTap: () => _showFullScreenImage(
+                            deliveryProofUrl,
+                            'Delivery Proof • ${claimCode.isNotEmpty ? claimCode : teamName}',
+                          ),
+                          child: Container(
+                            width: double.infinity,
+                            height: 74,
+                            decoration: BoxDecoration(
+                              color: ThemeService.cardSecondary,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: const Color(0xFF10B981).withOpacity(0.45),
+                              ),
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(7),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Image.network(
+                                    deliveryProofUrl,
+                                    key: ValueKey(
+                                      'claim_proof_${selectionKey}_$deliveryProofUrl',
+                                    ),
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => Center(
+                                      child: Text(
+                                        'View Proof',
+                                        style: TextStyle(
+                                          color: ThemeService.textSecondary,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    right: 4,
+                                    bottom: 4,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black87,
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: const Icon(
+                                        Icons.open_in_full_rounded,
+                                        size: 10,
+                                        color: Color(0xFF10B981),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ),
+              ],
             ),
           ],
-          const SizedBox(height: 10),
-          // Action buttons row
+          const SizedBox(height: 7),
+          // Compact Action buttons row
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 6,
+            runSpacing: 5,
             children: [
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF10B981),
                   foregroundColor: Colors.white,
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(7),
                   ),
                 ),
                 onPressed: isBusy ? null : () => _openMarkDeliveredDialog(claim),
-                icon: const Icon(Icons.verified_rounded, size: 16),
+                icon: const Icon(Icons.verified_rounded, size: 14),
                 label: Text(
-                  isDelivered
-                      ? 'Delivered (Update Proof)'
-                      : 'Mark Delivered + Proof',
+                  isDelivered ? 'Delivered' : 'Mark Delivered',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
-                    fontSize: 11.5,
+                    fontSize: 10.5,
                   ),
                 ),
               ),
@@ -2502,9 +2403,11 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   foregroundColor: const Color(0xFF38BDF8),
                   side: const BorderSide(color: Color(0xFF38BDF8)),
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(7),
                   ),
                 ),
                 onPressed: isBusy
@@ -2512,19 +2415,19 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                     : () => _uploadProofAndMarkDelivered(claim),
                 icon: isBusy
                     ? const SizedBox(
-                        width: 14,
-                        height: 14,
+                        width: 12,
+                        height: 12,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
                           color: Color(0xFF38BDF8),
                         ),
                       )
-                    : const Icon(Icons.upload_file_rounded, size: 16),
+                    : const Icon(Icons.upload_file_rounded, size: 14),
                 label: Text(
-                  deliveryProofUrl.isEmpty ? 'Upload Proof' : 'Change Proof',
+                  deliveryProofUrl.isEmpty ? 'Proof' : 'Change Proof',
                   style: const TextStyle(
                     fontWeight: FontWeight.w800,
-                    fontSize: 11.5,
+                    fontSize: 10.5,
                   ),
                 ),
               ),
@@ -2533,20 +2436,22 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   backgroundColor: const Color(0xFFFF4655),
                   foregroundColor: Colors.white,
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(7),
                   ),
                 ),
                 onPressed: (isBusy || _isBatchDeletingProofs)
                     ? null
                     : () => _confirmAndDeleteClaimRequest(claim),
-                icon: const Icon(Icons.delete_forever_rounded, size: 16),
+                icon: const Icon(Icons.delete_forever_rounded, size: 14),
                 label: const Text(
                   'Delete',
                   style: TextStyle(
                     fontWeight: FontWeight.w900,
-                    fontSize: 11.5,
+                    fontSize: 10.5,
                   ),
                 ),
               ),
@@ -2555,7 +2460,9 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   style: TextButton.styleFrom(
                     foregroundColor: Colors.redAccent,
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   onPressed: isBusy
                       ? null
@@ -2563,12 +2470,12 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                             claim: claim,
                             newStatus: 'rejected',
                           ),
-                  icon: const Icon(Icons.cancel_outlined, size: 16),
+                  icon: const Icon(Icons.cancel_outlined, size: 14),
                   label: const Text(
                     'Reject',
                     style: TextStyle(
                       fontWeight: FontWeight.w800,
-                      fontSize: 11.5,
+                      fontSize: 10.5,
                     ),
                   ),
                 ),
