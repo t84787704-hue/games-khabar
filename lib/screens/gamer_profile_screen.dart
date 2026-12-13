@@ -1038,7 +1038,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
               .trim();
         }
         final String winnerNameLower = (t?['winner_team_name'] ??
-                (isCompleted ? t?['proof_team_name'] : null) ??
+                (isCompleted && t != null ? t['proof_team_name'] : null) ??
                 '')
             .toString()
             .trim()
