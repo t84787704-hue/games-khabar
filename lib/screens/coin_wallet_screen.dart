@@ -307,7 +307,7 @@ class CoinWalletScreen extends StatefulWidget {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
                   content: Text(
-                    'Weekly rewards unlock only after winning a qualifying Weekly Reward Tournament and uploading Win Proof.',
+                    'Weekly #1 Team Rewards unlock independently after finishing Rank #1 in a concluded weekly cycle.',
                     style: TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.w700,
@@ -7399,8 +7399,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                               userId: cleanUid,
                                               specificUnclaimedClaim:
                                                   qualifyingUnclaimedClaim,
-                                              isTournamentReward: true,
-                                              tournamentWeekKey: qualifyingWk,
+                                              isTournamentReward: false,
                                               requestedGame: _selectedGameTab,
                                               onClaimSubmitted: () {
                                                 if (!mounted) return;
@@ -8009,7 +8008,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
               if (TeamService.isCachedTournamentWeeklyReward(baseW) != true) {
                 continue;
               }
-              if (TeamService.isCachedTournamentProofUploaded(
+              if (TeamService.isCachedTournamentProofApproved(
                     baseW,
                     allClaims: allClaims,
                   ) !=
@@ -8083,7 +8082,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                 if (TeamService.isCachedTournamentWeeklyReward(baseW) != true) {
                   continue;
                 }
-                if (TeamService.isCachedTournamentProofUploaded(
+                if (TeamService.isCachedTournamentProofApproved(
                       baseW,
                       allClaims: allClaims,
                     ) !=
@@ -8827,9 +8826,6 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                             _locallyClaimedKeys
                                                 .add(baseWk.toLowerCase());
                                           }
-                                          _locallyClaimedKeys.add(
-                                            'weekly|${CoinWalletScreen.normalizeGameKeyForClaim(_selectedTournamentGameTab)}',
-                                          );
                                         });
                                       },
                                     );
@@ -9043,9 +9039,6 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                               _locallyClaimedKeys
                                                   .add(baseW.toLowerCase());
                                             }
-                                            _locallyClaimedKeys.add(
-                                              'weekly|${CoinWalletScreen.normalizeGameKeyForClaim(_selectedTournamentGameTab)}',
-                                            );
                                           });
                                         },
                                       );

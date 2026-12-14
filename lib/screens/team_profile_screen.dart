@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:intl/intl.dart';
 import '../constants/gamer_theme.dart';
@@ -11,6 +12,7 @@ import '../services/team_service.dart';
 import '../services/supabase_service.dart';
 import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
+import '../services/wallet_repository.dart';
 import '../widgets/send_team_match_challenge_dialog.dart';
 import '../widgets/end_match_dialog.dart';
 import 'coin_wallet_screen.dart';
@@ -91,6 +93,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
       if (mounted) setState(() {});
     });
     if (uid.isNotEmpty) {
+      unawaited(WalletRepository.instance.refreshForCurrentUser(userId: uid));
       DirectMessageService().getOwnerPerUserDmPermissions(uid).then((_) {
         if (mounted) setState(() {});
       });
@@ -3569,9 +3572,9 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                 buildRuleItem(
                   icon: Icons.autorenew_rounded,
                   iconColor: const Color(0xFF38BDF8),
-                  title: 'Weekly Reset & Coin Safety',
+                  title: 'Persistent Team Wallet & Coin Safety',
                   subtitle:
-                      'Weekly team coin scores reset to 0 each new week while your Personal Wallet balance remains safe.',
+                      'Your Personal Wallet and Team Wallet G-Coins remain safely preserved across app updates and weekly cycles until used for tournament entries.',
                 ),
                 buildRuleItem(
                   icon: Icons.lock_outline_rounded,
@@ -3609,6 +3612,521 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
         );
       },
     );
+  }
+
+  Future<void> _showContributeCoinsToTeamDialog(
+    TeamModel team, {
+    required int currentTeamCoins,
+  }) async {
+    final String uid = _uid.trim();
+    if (uid.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please sign in to transfer G-Coins to your Team Wallet.'),
+          backgroundColor: Color(0xFFFF4655),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    int livePersonalCoins = WalletRepository.instance.currentGCoins;
+    try {
+      final refreshed = await WalletRepository.instance
+          .refreshForCurrentUser(userId: uid, force: true)
+          .timeout(const Duration(seconds: 6));
+      livePersonalCoins = refreshed;
+    } catch (_) {
+      livePersonalCoins = WalletRepository.instance.currentGCoins;
+    }
+
+    if (!mounted) return;
+
+    final TextEditingController amountCtrl = TextEditingController(
+      text: livePersonalCoins >= 2000
+          ? '2000'
+          : (livePersonalCoins > 0 ? livePersonalCoins.toString() : ''),
+    );
+    bool isSubmitting = false;
+    String? inlineError;
+    final List<int> presets = [500, 1000, 2000, 5000, 8000];
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final bool dark = ThemeService.isDarkMode;
+            final Color surface = ThemeService.card;
+            final Color secBg = ThemeService.cardSecondary;
+            final Color borderCol = ThemeService.border;
+            final Color textPri = ThemeService.textPrimary;
+            final Color textSec = ThemeService.textSecondary;
+            final Color goldAccent =
+                dark ? const Color(0xFFFFD700) : const Color(0xFFB45309);
+            final Color greenAccent =
+                dark ? const Color(0xFF00FF88) : const Color(0xFF059669);
+
+            Future<void> submitTransfer() async {
+              if (isSubmitting) return;
+              FocusScope.of(ctx).unfocus();
+              final String rawText =
+                  amountCtrl.text.replaceAll(',', '').trim();
+              final int? parsed = int.tryParse(rawText);
+              if (parsed == null || parsed <= 0) {
+                setDialogState(() {
+                  inlineError = 'Enter a valid G-Coin amount greater than 0.';
+                });
+                return;
+              }
+              if (parsed > livePersonalCoins) {
+                setDialogState(() {
+                  inlineError =
+                      'Insufficient Personal Wallet balance (${NumberFormat('#,###').format(livePersonalCoins)} G-Coins available).';
+                });
+                return;
+              }
+
+              setDialogState(() {
+                isSubmitting = true;
+                inlineError = null;
+              });
+
+              try {
+                final res = await _teamService
+                    .contributePersonalCoinsToTeam(
+                      userId: uid,
+                      team: team,
+                      amount: parsed,
+                    )
+                    .timeout(
+                      const Duration(seconds: 15),
+                      onTimeout: () => <String, dynamic>{
+                        'success': false,
+                        'contributed': 0,
+                        'message':
+                            'Transfer timed out while contacting the server. Please refresh and check your balance before retrying.',
+                      },
+                    );
+
+                final bool ok = res['success'] == true;
+                final String msg = (res['message'] ??
+                        (ok
+                            ? 'Transferred ${NumberFormat('#,###').format(parsed)} G-Coins to ${team.name} Team Wallet!'
+                            : 'Could not transfer coins to Team Wallet.'))
+                    .toString();
+
+                if (ok) {
+                  try {
+                    await WalletRepository.instance
+                        .refreshForCurrentUser(userId: uid, force: true)
+                        .timeout(const Duration(seconds: 5));
+                  } catch (_) {}
+                  if (ctx.mounted) {
+                    Navigator.of(ctx).pop();
+                  }
+                  if (mounted) {
+                    setState(() {});
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            msg,
+                            style: const TextStyle(
+                              color: Colors.black,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          backgroundColor: const Color(0xFF00FF88),
+                          behavior: SnackBarBehavior.floating,
+                          duration: const Duration(seconds: 4),
+                        ),
+                      );
+                  }
+                } else {
+                  setDialogState(() {
+                    isSubmitting = false;
+                    inlineError = msg;
+                  });
+                }
+              } catch (e) {
+                setDialogState(() {
+                  isSubmitting = false;
+                  inlineError = 'Transfer failed: $e';
+                });
+              }
+            }
+
+            return Dialog(
+              backgroundColor: surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(color: borderCol, width: 1.2),
+              ),
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: 18,
+                vertical: 24,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: goldAccent.withOpacity(0.16),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: goldAccent.withOpacity(0.5),
+                            ),
+                          ),
+                          child: Icon(
+                            Icons.account_balance_wallet_rounded,
+                            color: goldAccent,
+                            size: 18,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Add G-Coins to Team Wallet',
+                                style: TextStyle(
+                                  color: textPri,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${team.name} [${team.tag}] • ${TeamService.displayGameLabel(team.game)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: textSec,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed:
+                              isSubmitting ? null : () => Navigator.of(ctx).pop(),
+                          icon: Icon(Icons.close_rounded, color: textSec),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: secBg,
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(color: borderCol),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'PERSONAL WALLET',
+                                  style: TextStyle(
+                                    color: textSec,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '${NumberFormat('#,###').format(livePersonalCoins)} G',
+                                  style: TextStyle(
+                                    color: greenAccent,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: secBg,
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(color: borderCol),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'TEAM WALLET',
+                                  style: TextStyle(
+                                    color: textSec,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '${NumberFormat('#,###').format(currentTeamCoins)} G',
+                                  style: TextStyle(
+                                    color: goldAccent,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Amount to transfer',
+                      style: TextStyle(
+                        color: textPri,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: amountCtrl,
+                      enabled: !isSubmitting,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      style: TextStyle(
+                        color: textPri,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'e.g. 2000',
+                        hintStyle: TextStyle(
+                          color: textSec.withOpacity(0.7),
+                          fontWeight: FontWeight.w600,
+                        ),
+                        prefixIcon: Icon(
+                          Icons.monetization_on_rounded,
+                          color: goldAccent,
+                          size: 19,
+                        ),
+                        suffixText: 'G-Coins',
+                        suffixStyle: TextStyle(
+                          color: textSec,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                        filled: true,
+                        fillColor: secBg,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: borderCol),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: borderCol),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: goldAccent, width: 1.4),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in presets)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: isSubmitting
+                                ? null
+                                : () {
+                                    setDialogState(() {
+                                      amountCtrl.text = preset.toString();
+                                      inlineError = null;
+                                    });
+                                  },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: secBg,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: goldAccent.withOpacity(0.45),
+                                ),
+                              ),
+                              child: Text(
+                                '+${NumberFormat('#,###').format(preset)}',
+                                style: TextStyle(
+                                  color: goldAccent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (livePersonalCoins > 0)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: isSubmitting
+                                ? null
+                                : () {
+                                    setDialogState(() {
+                                      amountCtrl.text =
+                                          livePersonalCoins.toString();
+                                      inlineError = null;
+                                    });
+                                  },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: greenAccent.withOpacity(0.14),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: greenAccent.withOpacity(0.55),
+                                ),
+                              ),
+                              child: Text(
+                                'Max',
+                                style: TextStyle(
+                                  color: greenAccent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (inlineError != null && inlineError!.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFF4655).withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: const Color(0xFFFF4655).withOpacity(0.45),
+                          ),
+                        ),
+                        child: Text(
+                          inlineError!,
+                          style: const TextStyle(
+                            color: Color(0xFFFF4655),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: isSubmitting
+                                ? null
+                                : () => Navigator.of(ctx).pop(),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: textSec,
+                              side: BorderSide(color: borderCol),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            child: const Text(
+                              'Cancel',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 2,
+                          child: ElevatedButton.icon(
+                            onPressed: isSubmitting ? null : submitTransfer,
+                            icon: isSubmitting
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.black,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.send_rounded,
+                                    size: 16,
+                                    color: Colors.black,
+                                  ),
+                            label: Text(
+                              isSubmitting
+                                  ? 'Transferring...'
+                                  : 'Transfer to Team',
+                              style: const TextStyle(
+                                color: Colors.black,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 13,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF00FF88),
+                              foregroundColor: Colors.black,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    amountCtrl.dispose();
   }
 
   Widget _buildWeeklyTeamCoinsSection(TeamModel team) {
@@ -4105,7 +4623,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                         cWeek,
                                       ) !=
                                       true ||
-                                  TeamService.isCachedTournamentProofUploaded(
+                                  TeamService.isCachedTournamentProofApproved(
                                         cWeek,
                                         allClaims: allClaims,
                                       ) !=
@@ -4473,7 +4991,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'COMBINED WEEKLY G-COINS',
+                                          'TEAM WALLET G-COINS',
                                           style: TextStyle(
                                             color: textSec,
                                             fontSize: 10,
@@ -4541,6 +5059,54 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                 ],
                               ),
                             ),
+                            if (isViewerTeamMember) ...[
+                              const SizedBox(height: 10),
+                              ValueListenableBuilder<int>(
+                                valueListenable:
+                                    WalletRepository.instance.gCoinsBalance,
+                                builder: (ctx, personalCoins, _) {
+                                  return SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      onPressed: () =>
+                                          _showContributeCoinsToTeamDialog(
+                                        team,
+                                        currentTeamCoins: weeklyCoins,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.add_circle_rounded,
+                                        size: 18,
+                                        color: Colors.black,
+                                      ),
+                                      label: Text(
+                                        'Add G-Coins to Team Wallet (${NumberFormat('#,###').format(personalCoins)} G available)',
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: Colors.black,
+                                          fontSize: 12.2,
+                                          fontWeight: FontWeight.w900,
+                                        ),
+                                      ),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(0xFF00FF88),
+                                        foregroundColor: Colors.black,
+                                        minimumSize:
+                                            const Size(double.infinity, 44),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 11,
+                                        ),
+                                        elevation: 0,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(11),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
                           ],
                         );
                       }
@@ -4555,8 +5121,8 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       final Map<String, dynamic>? viewerClaim =
                           isViewerDeliveredExpired24h ? null : rawViewerClaim;
 
-                      // Strictly evaluate whether viewer has an unclaimed qualifying
-                      // Weekly Reward Tournament win WITH uploaded Win Proof in this team's game.
+                      // 1. Strictly evaluate CONCLUDED Weekly #1 Team Rewards ONLY
+                      //    (completely decoupled from Tournament Rewards).
                       final Map<String, dynamic> qualifyingWeeklyWin =
                           TeamService.evaluateQualifyingWeeklyRewardWin(
                         team: team,
@@ -4568,32 +5134,21 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               as Map<String, dynamic>?;
                       final String qualifyingWeekKey =
                           (qualifyingWeeklyWin['weekKey'] ?? '').toString().trim();
-                      final String qualifyingBaseKey = qualifyingWeekKey
-                              .toLowerCase()
-                              .startsWith('tourn_')
-                          ? TeamService.normalizeBaseTournamentWeekKey(
-                              qualifyingWeekKey,
-                            ).toLowerCase()
-                          : qualifyingWeekKey.toLowerCase();
-                      final String teamGameClaimLatchKey =
-                          '${team.id.trim().toLowerCase()}|$normalizedTeamGameKey';
-                      final bool isLocallyClaimed =
-                          _locallyClaimedRewardKeys.contains(teamGameClaimLatchKey) ||
+                      final String weeklyLatchKey =
+                          'weekly|${team.id.trim().toLowerCase()}|$normalizedTeamGameKey';
+                      final bool isLocallyClaimedWeekly =
+                          _locallyClaimedRewardKeys.contains(weeklyLatchKey) ||
                               (qualifyingWeekKey.isNotEmpty &&
                                   _locallyClaimedRewardKeys
-                                      .contains(qualifyingWeekKey.toLowerCase())) ||
-                              (qualifyingBaseKey.isNotEmpty &&
-                                  _locallyClaimedRewardKeys
-                                      .contains(qualifyingBaseKey));
+                                      .contains(qualifyingWeekKey.toLowerCase()));
 
                       final bool hasQualifyingUnclaimedReward = isViewerTeamMember &&
                           qualifyingWeeklyWin['hasUnclaimed'] == true &&
                           qualifyingUnclaimedClaim != null &&
-                          !isLocallyClaimed;
+                          !isLocallyClaimedWeekly;
                       final bool hasViewerClaimed = !hasQualifyingUnclaimedReward &&
-                          (isLocallyClaimed ||
+                          (isLocallyClaimedWeekly ||
                               qualifyingWeeklyWin['hasClaimed'] == true ||
-                              effectiveViewerClaimedTournament ||
                               TeamService.isRedeemedOrSubmittedClaim(viewerClaim));
                       final bool isViewerEligibleToRedeem = isViewerTeamMember &&
                           hasQualifyingUnclaimedReward &&
@@ -4602,7 +5157,6 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           isViewerEligibleToRedeem;
                       final bool isViewerClaimDelivered = hasViewerClaimed &&
                           (qualifyingWeeklyWin['isDelivered'] == true ||
-                              isViewerTournamentWinDelivered ||
                               (viewerClaim?['status'] ?? '')
                                       .toString()
                                       .toLowerCase() ==
@@ -4617,16 +5171,72 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                               !isViewerEligibleToRedeem &&
                               !hasViewerClaimed;
 
-                      void markCurrentQualifyingClaimSubmitted() {
+                      // 2. Independently evaluate Admin-Approved Weekly Reward Tournament Wins
+                      //    (strictly gated on Admin Proof Approval; decoupled from Weekly #1).
+                      final Map<String, dynamic> approvedTournWin =
+                          TeamService.evaluateApprovedTournamentRewardWin(
+                        team: team,
+                        allClaims: allClaims,
+                        userId: viewerUid,
+                      );
+                      final Map<String, dynamic>? approvedTournUnclaimedClaim =
+                          approvedTournWin['unclaimedClaim']
+                              as Map<String, dynamic>?;
+                      final String approvedTournWeekKey =
+                          (approvedTournWin['weekKey'] ?? '').toString().trim();
+                      final String approvedTournBaseKey = approvedTournWeekKey
+                              .isNotEmpty
+                          ? TeamService.normalizeBaseTournamentWeekKey(
+                              approvedTournWeekKey,
+                            ).toLowerCase()
+                          : '';
+                      final String tournLatchKey =
+                          'tourn|${team.id.trim().toLowerCase()}|$normalizedTeamGameKey';
+                      final bool isLocallyClaimedTourn =
+                          _locallyClaimedRewardKeys.contains(tournLatchKey) ||
+                              (approvedTournWeekKey.isNotEmpty &&
+                                  _locallyClaimedRewardKeys.contains(
+                                    approvedTournWeekKey.toLowerCase(),
+                                  )) ||
+                              (approvedTournBaseKey.isNotEmpty &&
+                                  _locallyClaimedRewardKeys.contains(
+                                    approvedTournBaseKey,
+                                  ));
+                      final bool canClaimApprovedTournament = isViewerTeamMember &&
+                          approvedTournWin['hasUnclaimed'] == true &&
+                          approvedTournUnclaimedClaim != null &&
+                          !isLocallyClaimedTourn;
+                      final bool hasClaimedApprovedTournament =
+                          !canClaimApprovedTournament &&
+                              (isLocallyClaimedTourn ||
+                                  approvedTournWin['hasClaimed'] == true ||
+                                  effectiveViewerClaimedTournament);
+                      final bool isApprovedTournamentDelivered =
+                          hasClaimedApprovedTournament &&
+                              (approvedTournWin['isDelivered'] == true ||
+                                  isViewerTournamentWinDelivered);
+
+                      void markWeeklyClaimSubmitted() {
                         if (!mounted) return;
                         setState(() {
-                          _locallyClaimedRewardKeys.add(teamGameClaimLatchKey);
+                          _locallyClaimedRewardKeys.add(weeklyLatchKey);
                           if (qualifyingWeekKey.isNotEmpty) {
                             _locallyClaimedRewardKeys
                                 .add(qualifyingWeekKey.toLowerCase());
                           }
-                          if (qualifyingBaseKey.isNotEmpty) {
-                            _locallyClaimedRewardKeys.add(qualifyingBaseKey);
+                        });
+                      }
+
+                      void markTournamentClaimSubmitted() {
+                        if (!mounted) return;
+                        setState(() {
+                          _locallyClaimedRewardKeys.add(tournLatchKey);
+                          if (approvedTournWeekKey.isNotEmpty) {
+                            _locallyClaimedRewardKeys
+                                .add(approvedTournWeekKey.toLowerCase());
+                          }
+                          if (approvedTournBaseKey.isNotEmpty) {
+                            _locallyClaimedRewardKeys.add(approvedTournBaseKey);
                           }
                           if (viewerTournWeekKey.isNotEmpty) {
                             _locallyClaimedRewardKeys
@@ -4638,8 +5248,8 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       final String statusBadgeLabel = hasViewerClaimed
                           ? (isViewerClaimDelivered ? 'Delivered' : 'Claimed (4 hrs)')
                           : (isViewerEligibleToRedeem
-                              ? 'Claimable'
-                              : 'Weekly Reward Only');
+                              ? '#1 Unlocked'
+                              : 'Weekly #1 Only');
 
                       final IconData statusBadgeIcon = hasViewerClaimed
                           ? Icons.check_circle_rounded
@@ -4649,11 +5259,11 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
 
                       final String conciseRewardSubtitle = hasViewerClaimed
                           ? (isViewerClaimDelivered
-                              ? 'Your equal reward share for ${team.name} has been delivered.'
-                              : 'Your Weekly Reward Tournament claim is submitted (Top-up within 4 hrs). Other eligible team members can still claim their own share.')
+                              ? 'Your Weekly #1 reward share for ${team.name} has been delivered.'
+                              : 'Your Weekly #1 reward claim is submitted (Top-up within 4 hrs). Other eligible team members can still claim their own share.')
                           : (isViewerEligibleToRedeem
-                              ? 'Weekly Reward Tournament win with Win Proof verified for ${team.name}! Claim your $primaryRewardAmount ($pkrShareText) share now.'
-                              : 'Unlocks ONLY after winning a qualifying Weekly Reward $displayGameLabel Tournament and uploading Win Proof. Regular / Daily tournaments do not unlock this reward.');
+                              ? 'Weekly #1 Rank confirmed for ${team.name}! Claim your $primaryRewardAmount ($pkrShareText) share now.'
+                              : 'Unlocks ONLY when ${team.name} finishes Rank #1 at the end of a concluded weekly $displayGameLabel leaderboard cycle (independent of Tournament Rewards).');
 
                       final bool isPubgTeam =
                           TeamService.matchesGameName(team.game, 'PUBG Mobile');
@@ -4832,23 +5442,26 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
 
                                                     final bool cardCanClaim =
                                                         isTeamGame &&
-                                                            !isTourn &&
-                                                            (isViewerTeamMember &&
-                                                                isViewerEligibleToRedeem &&
-                                                                !hasViewerClaimed);
+                                                            isViewerTeamMember &&
+                                                            (isTourn
+                                                                ? (canClaimApprovedTournament &&
+                                                                    approvedTournUnclaimedClaim !=
+                                                                        null)
+                                                                : (isViewerEligibleToRedeem &&
+                                                                    !hasViewerClaimed &&
+                                                                    qualifyingUnclaimedClaim !=
+                                                                        null));
                                                     final bool cardClaimed =
                                                         isTeamGame &&
                                                             !cardCanClaim &&
                                                             (isTourn
-                                                                ? (effectiveViewerClaimedTournament ||
-                                                                    hasViewerClaimed)
+                                                                ? hasClaimedApprovedTournament
                                                                 : hasViewerClaimed);
                                                     final bool cardDelivered =
                                                         isTeamGame &&
                                                             cardClaimed &&
                                                             (isTourn
-                                                                ? (isViewerTournamentWinDelivered ||
-                                                                    isViewerClaimDelivered)
+                                                                ? isApprovedTournamentDelivered
                                                                 : isViewerClaimDelivered);
                                                     final bool shouldBlurCardPill =
                                                         cardClaimed || !cardCanClaim;
@@ -4869,6 +5482,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                             ? null
                                                             : () {
                                                                 if (cardCanClaim &&
+                                                                    !isTourn &&
                                                                     qualifyingUnclaimedClaim !=
                                                                         null) {
                                                                   CoinWalletScreen
@@ -4882,17 +5496,40 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                                     specificUnclaimedClaim:
                                                                         qualifyingUnclaimedClaim,
                                                                     isTournamentReward:
-                                                                        true,
-                                                                    tournamentWeekKey:
-                                                                        qualifyingWeekKey,
+                                                                        false,
                                                                     requestedGame:
                                                                         team.game,
                                                                     onClaimSubmitted:
-                                                                        markCurrentQualifyingClaimSubmitted,
+                                                                        markWeeklyClaimSubmitted,
+                                                                  );
+                                                                } else if (cardCanClaim &&
+                                                                    isTourn &&
+                                                                    approvedTournUnclaimedClaim !=
+                                                                        null) {
+                                                                  CoinWalletScreen
+                                                                      .openWinnerTeamMemberClaimDialog(
+                                                                    context:
+                                                                        context,
+                                                                    activeTeam:
+                                                                        team,
+                                                                    userId:
+                                                                        viewerUid,
+                                                                    specificUnclaimedClaim:
+                                                                        approvedTournUnclaimedClaim,
+                                                                    isTournamentReward:
+                                                                        true,
+                                                                    tournamentWeekKey:
+                                                                        approvedTournWeekKey,
+                                                                    requestedGame:
+                                                                        team.game,
+                                                                    onClaimSubmitted:
+                                                                        markTournamentClaimSubmitted,
                                                                   );
                                                                 } else {
                                                                   final String msg = isTeamGame
-                                                                      ? '🏆 Win a qualifying Weekly Reward $displayGameLabel Tournament and upload Win Proof to unlock $primaryRewardAmount ($pkrShareText) per member.'
+                                                                      ? (isTourn
+                                                                          ? '🏆 Win a qualifying Weekly Reward $displayGameLabel Tournament and have Admin approve your Win Proof to unlock $primaryRewardAmount ($pkrShareText) per member.'
+                                                                          : '🏆 Finish Rank #1 in the concluded weekly $displayGameLabel leaderboard to unlock $primaryRewardAmount ($pkrShareText) per member.')
                                                                       : '🎮 ${team.name} [${team.tag}] competes in $displayGameLabel. Join a $gName team to compete for $gTitle rewards!';
                                                                   ScaffoldMessenger.of(
                                                                       context)
@@ -5275,11 +5912,10 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                           userId: viewerUid,
                                           specificUnclaimedClaim:
                                               qualifyingUnclaimedClaim,
-                                          isTournamentReward: true,
-                                          tournamentWeekKey: qualifyingWeekKey,
+                                          isTournamentReward: false,
                                           requestedGame: team.game,
                                           onClaimSubmitted:
-                                              markCurrentQualifyingClaimSubmitted,
+                                              markWeeklyClaimSubmitted,
                                         ),
                                         icon: const Icon(
                                           Icons.redeem_rounded,
@@ -5385,7 +6021,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                   color: goldText,
                                                 ),
                                                 label: Text(
-                                                  'Weekly Reward Tournament + Proof Required',
+                                                  'Concluded Weekly #1 Rank Required',
                                                   textAlign: TextAlign.center,
                                                   style: TextStyle(
                                                     color: goldText,
@@ -5448,19 +6084,19 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             const SizedBox(height: 12),
                           ],
 
-                          // 2. Tournament Win Rewards Card (+25 Points/Win • 1,500 Scale UC/Diamonds • No Coins)
+                          // 2. Tournament Win Rewards Card (+25 Points/Win • 1,500 Scale UC/Diamonds • Admin Proof Approval Required)
                           Container(
                             width: double.infinity,
                             padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
-                              color: (canViewerClaimTournamentWin || effectiveViewerClaimedTournament)
+                              color: (canClaimApprovedTournament || hasClaimedApprovedTournament)
                                   ? (isDark
                                       ? const Color(0xFF00FF88).withOpacity(0.07)
                                       : const Color(0xFFECFDF5))
                                   : cardSec,
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(
-                                color: (canViewerClaimTournamentWin || effectiveViewerClaimedTournament)
+                                color: (canClaimApprovedTournament || hasClaimedApprovedTournament)
                                     ? greenBorder
                                     : goldBorder.withOpacity(0.75),
                                 width: 1.2,
@@ -5499,10 +6135,10 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                           ),
                                           const SizedBox(height: 2),
                                           Text(
-                                            '$primaryRewardAmount / Member • Weekly Reward Matches Only',
+                                            '$primaryRewardAmount / Member • Admin Proof Approval Required',
                                             style: TextStyle(
-                                              color: (canViewerClaimTournamentWin ||
-                                                      effectiveViewerClaimedTournament)
+                                              color: (canClaimApprovedTournament ||
+                                                      hasClaimedApprovedTournament)
                                                   ? greenBadgeText
                                                   : goldText,
                                               fontWeight: FontWeight.w800,
@@ -5535,7 +6171,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                 ),
                                 const SizedBox(height: 10),
                                 Text(
-                                  'Winning a Weekly Reward $displayGameLabel Tournament (8,000 G-Coins/squad) unlocks a 1,500 PKR $totalPoolCurrencyLabel pool ($primaryRewardAmount per member). Regular / Daily tournaments award +25 Leaderboard Points (and optional G-Coins) with no PKR/UC/Diamonds claim.',
+                                  'Winning a Weekly Reward $displayGameLabel Tournament (8,000 G-Coins/squad) unlocks a 1,500 PKR $totalPoolCurrencyLabel pool ($primaryRewardAmount per member) ONLY after Admin approves your uploaded Win Proof.',
                                   style: TextStyle(
                                     color: textSec,
                                     fontSize: 11.3,
@@ -5544,45 +6180,90 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 12),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 9,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: (canViewerClaimTournamentWin ||
-                                            effectiveViewerClaimedTournament)
-                                        ? greenBg
-                                        : goldBg,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: (canViewerClaimTournamentWin ||
-                                              effectiveViewerClaimedTournament)
-                                          ? greenBorder
-                                          : goldBorder,
+                                if (canClaimApprovedTournament &&
+                                    approvedTournUnclaimedClaim != null)
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      onPressed: () =>
+                                          CoinWalletScreen.openWinnerTeamMemberClaimDialog(
+                                        context: context,
+                                        activeTeam: team,
+                                        userId: viewerUid,
+                                        specificUnclaimedClaim:
+                                            approvedTournUnclaimedClaim,
+                                        isTournamentReward: true,
+                                        tournamentWeekKey: approvedTournWeekKey,
+                                        requestedGame: team.game,
+                                        onClaimSubmitted:
+                                            markTournamentClaimSubmitted,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.redeem_rounded,
+                                        size: 17,
+                                        color: Colors.black,
+                                      ),
+                                      label: Text(
+                                        'Claim Tournament Reward ($primaryRewardAmount)',
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: Colors.black,
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 12.2,
+                                        ),
+                                      ),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(0xFF00FF88),
+                                        foregroundColor: Colors.black,
+                                        minimumSize:
+                                            const Size(double.infinity, 42),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 10,
+                                        ),
+                                        elevation: 0,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 9,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: hasClaimedApprovedTournament
+                                          ? greenBg
+                                          : goldBg,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: hasClaimedApprovedTournament
+                                            ? greenBorder
+                                            : goldBorder,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      isViewerTeamMember &&
+                                              hasClaimedApprovedTournament
+                                          ? (isApprovedTournamentDelivered
+                                              ? 'Weekly Reward Tournament Delivered ✅'
+                                              : 'Claimed Weekly Tournament Reward (Top-up within 4 hrs)')
+                                          : 'Locked until a Weekly Reward $displayGameLabel Tournament win is approved by Admin (proof under review stays locked)',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: hasClaimedApprovedTournament
+                                            ? greenBadgeText
+                                            : goldText,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 11.2,
+                                      ),
                                     ),
                                   ),
-                                  child: Text(
-                                    isViewerTeamMember &&
-                                            effectiveViewerClaimedTournament
-                                        ? (isViewerTournamentWinDelivered
-                                            ? 'Weekly Reward Tournament Delivered ✅'
-                                            : 'Claimed Weekly Tournament Reward (Top-up within 4 hrs)')
-                                        : (canViewerClaimTournamentWin
-                                            ? '🏆 Weekly Reward Tournament Unlocked! Claim your individual share ($primaryRewardAmount) in your personal Profile -> Rewards section.'
-                                            : 'Win a Weekly Reward $displayGameLabel Tournament to unlock $primaryRewardAmount per member (claimable in personal Profile -> Rewards)'),
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: (canViewerClaimTournamentWin ||
-                                              effectiveViewerClaimedTournament)
-                                          ? greenBadgeText
-                                          : goldText,
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 11.2,
-                                    ),
-                                  ),
-                                ),
                                 if (isViewerTeamMember)
                                   buildTournDeliveryProofPreview(),
                               ],
@@ -5719,7 +6400,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Wallet stays safe • Resets weekly',
+                            'Team Wallet coins stay safe across cycles & updates',
                             style: TextStyle(
                               color: textSec,
                               fontSize: 11,

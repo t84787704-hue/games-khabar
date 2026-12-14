@@ -130,8 +130,9 @@ class TeamService {
   }
 
   /// Strictly evaluates whether [userId] (or [team] when [userId] is empty) has a qualifying
-  /// Weekly Reward Tournament win WITH uploaded Win Proof in [team.game].
-  /// Never qualifies from Regular/Daily tournaments, synthetic `_w` rows, or weekly G-Coins rank alone.
+  /// **concluded Weekly #1 Team Reward** in [team.game].
+  /// Completely decoupled from Tournament Rewards (`tourn_*`): tournament wins NEVER unlock
+  /// Weekly #1 Team Rewards, and Weekly #1 unlocks ONLY from concluded non-tournament weekly cycles.
   static Map<String, dynamic> evaluateQualifyingWeeklyRewardWin({
     required TeamModel team,
     required List<Map<String, dynamic>> allClaims,
@@ -156,7 +157,147 @@ class TeamService {
       final uLower = u.toLowerCase();
       return u == cleanUid ||
           uLower == cleanUidLower ||
-          (cleanUuidLower.isNotEmpty && SupabaseService.toUuid(u).toLowerCase() == cleanUuidLower);
+          (cleanUuidLower.isNotEmpty &&
+              SupabaseService.toUuid(u).toLowerCase() == cleanUuidLower);
+    }
+
+    bool matchesTeam(Map<String, dynamic> c) {
+      final cTid = (c['team_id'] ?? '').toString().trim().toLowerCase();
+      final cTidUuid = cTid.isNotEmpty ? SupabaseService.toUuid(cTid).toLowerCase() : '';
+      final cTeamName = (c['team_name'] ?? '').toString().trim().toLowerCase();
+      if (cTid.isNotEmpty &&
+          (cTid == teamIdLower || (teamUuidLower.isNotEmpty && cTidUuid == teamUuidLower))) {
+        return true;
+      }
+      if (cTeamName.isNotEmpty &&
+          (cTeamName == teamFullNameLower ||
+              cTeamName == teamNameLower ||
+              (teamNameLower.isNotEmpty && cTeamName.startsWith('$teamNameLower [')))) {
+        return true;
+      }
+      if (cleanUid.isNotEmpty && matchesUser((c['user_id'] ?? '').toString())) {
+        return team.isMember(cleanUid);
+      }
+      return false;
+    }
+
+    final Set<String> redeemedOrExcludedWeeks = <String>{};
+    Map<String, dynamic>? latestClaimed;
+
+    for (final c in allClaims) {
+      if (isWinProofSubmissionRow(c) || isTournamentRewardClaimRow(c)) continue;
+      final String cWeek = (c['week_key'] ?? '').toString().trim();
+      if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) continue;
+      final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
+      if (!isConcludedWeeklyCycleKey(baseW)) continue;
+
+      final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
+      if (SupabaseService.isRewardClaimDeletedInSession(c) || status == 'deleted') {
+        redeemedOrExcludedWeeks.add(baseW.toLowerCase());
+        continue;
+      }
+
+      if (cleanUid.isNotEmpty && !matchesUser((c['user_id'] ?? '').toString())) {
+        continue;
+      }
+
+      final String cNormGame = resolveClaimOrTournamentGame(c, team: team);
+      if (cNormGame != targetNormGame) continue;
+
+      if (status == 'rejected' || isRedeemedOrSubmittedClaim(c)) {
+        redeemedOrExcludedWeeks.add(baseW.toLowerCase());
+        if (status != 'rejected' && isRedeemedOrSubmittedClaim(c)) {
+          latestClaimed ??= c;
+        }
+      }
+    }
+
+    Map<String, dynamic>? unclaimedQualifying;
+    for (final c in allClaims) {
+      if (isWinProofSubmissionRow(c) || isTournamentRewardClaimRow(c)) continue;
+      if (SupabaseService.isRewardClaimDeletedInSession(c)) continue;
+      final String cWeek = (c['week_key'] ?? '').toString().trim();
+      if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) continue;
+      final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
+      final String baseLower = baseW.toLowerCase();
+      if (!isConcludedWeeklyCycleKey(baseW)) continue;
+
+      final String cNormGame = resolveClaimOrTournamentGame(c, team: team);
+      if (cNormGame != targetNormGame) continue;
+      if (!matchesTeam(c)) continue;
+      if (!isUnclaimedRewardClaim(c)) continue;
+
+      if (cleanUid.isNotEmpty) {
+        final bool sessionClaimed = hasUserClaimedInSession(
+          userId: cleanUid,
+          gameKey: normalizedGameKey,
+          weekKeys: [cWeek, baseW],
+        );
+        if (sessionClaimed || redeemedOrExcludedWeeks.contains(baseLower)) {
+          continue;
+        }
+      }
+
+      if (cleanUid.isEmpty || matchesUser((c['user_id'] ?? '').toString())) {
+        unclaimedQualifying = c;
+        break;
+      } else {
+        unclaimedQualifying ??= {
+          ...Map<String, dynamic>.from(c),
+          'id': '',
+          'user_id': cleanUid,
+          'week_key': baseW,
+          'status': 'unclaimed',
+        };
+      }
+    }
+
+    final bool hasUnclaimed = unclaimedQualifying != null;
+    final bool hasClaimed = !hasUnclaimed && latestClaimed != null;
+    final bool isDelivered = hasClaimed &&
+        (latestClaimed['status'] ?? '').toString().trim().toLowerCase() == 'delivered';
+
+    return {
+      'unclaimedClaim': unclaimedQualifying,
+      'claimedClaim': latestClaimed,
+      'hasUnclaimed': hasUnclaimed,
+      'hasClaimed': hasClaimed,
+      'isDelivered': isDelivered,
+      'weekKey': (unclaimedQualifying?['week_key'] ?? latestClaimed?['week_key'] ?? '')
+          .toString()
+          .trim(),
+    };
+  }
+
+  /// Strictly evaluates whether [userId] (or [team] when [userId] is empty) has an
+  /// **admin-approved Weekly Reward Tournament win** in [team.game].
+  /// Remains locked while Win Proof is under review/pending and never unlocks from Regular/Daily matches.
+  static Map<String, dynamic> evaluateApprovedTournamentRewardWin({
+    required TeamModel team,
+    required List<Map<String, dynamic>> allClaims,
+    String userId = '',
+  }) {
+    final String cleanUid = userId.trim();
+    final String cleanUidLower = cleanUid.toLowerCase();
+    final String cleanUuidLower =
+        cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
+    final String teamIdLower = team.id.trim().toLowerCase();
+    final String teamUuidLower =
+        teamIdLower.isNotEmpty ? SupabaseService.toUuid(team.id.trim()).toLowerCase() : '';
+    final String teamNameLower = team.name.trim().toLowerCase();
+    final String teamFullNameLower = '${team.name.trim()} [${team.tag.trim()}]'.toLowerCase();
+    final String targetNormGame = normalizeGame(team.game);
+    final String normalizedGameKey = normalizeGameKey(team.game);
+
+    bool matchesUser(String rawUid) {
+      if (cleanUid.isEmpty) return true;
+      final u = rawUid.trim();
+      if (u.isEmpty) return false;
+      final uLower = u.toLowerCase();
+      return u == cleanUid ||
+          uLower == cleanUidLower ||
+          (cleanUuidLower.isNotEmpty &&
+              SupabaseService.toUuid(u).toLowerCase() == cleanUuidLower);
     }
 
     bool matchesTeam(Map<String, dynamic> c) {
@@ -236,9 +377,9 @@ class TeamService {
       final String baseW = normalizeBaseTournamentWeekKey(cWeek);
       final String baseLower = baseW.toLowerCase();
       if (baseLower.isEmpty || baseLower.contains('_w')) continue;
-      // Strictly require an admin-marked Weekly Reward Tournament WITH uploaded Win Proof
+      // Strictly require an admin-marked Weekly Reward Tournament WITH admin-APPROVED Win Proof
       if (isCachedTournamentWeeklyReward(baseW) != true) continue;
-      if (isCachedTournamentProofUploaded(baseW, allClaims: allClaims) != true) continue;
+      if (isCachedTournamentProofApproved(baseW, allClaims: allClaims) != true) continue;
 
       final cNormGame = resolveClaimOrTournamentGame(c, team: team);
       if (cNormGame != targetNormGame) continue;
@@ -265,7 +406,6 @@ class TeamService {
         }
       }
 
-      // Prefer a row owned directly by cleanUid; otherwise allow teammate row to represent eligible squad win
       if (cleanUid.isEmpty || matchesUser((c['user_id'] ?? '').toString())) {
         unclaimedQualifying = c;
         break;
@@ -717,11 +857,96 @@ class TeamService {
     return null;
   }
 
+  /// Returns `true` ONLY when [tournament]'s Win Proof has been explicitly approved/accepted
+  /// by an admin. Always returns `false` while Win Proof is under review, pending, or rejected.
+  static bool hasTournamentWinProofApproved(
+    Map<String, dynamic>? tournament, {
+    String? tournamentId,
+    Iterable<Map<String, dynamic>>? allClaims,
+  }) {
+    if (tournament == null || tournament.isEmpty) return false;
+    final String proofStatus =
+        (tournament['proof_status'] ?? '').toString().trim().toLowerCase();
+    final String tStatus =
+        (tournament['status'] ?? '').toString().trim().toLowerCase();
+
+    if (proofStatus == 'rejected' ||
+        proofStatus == 'under_review' ||
+        proofStatus == 'pending' ||
+        proofStatus == 'submitted') {
+      return false;
+    }
+
+    final bool explicitlyApproved =
+        proofStatus == 'approved' || proofStatus == 'accepted';
+    if (explicitlyApproved) return true;
+
+    // Check if an unapproved `tourn_proof_<id>` submission row is still waiting for admin review
+    final String cleanTid = (tournamentId ?? tournament['id'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (cleanTid.isNotEmpty) {
+      final String targetProofWk = 'tourn_proof_$cleanTid';
+      final Iterable<Map<String, dynamic>> claimsSource =
+          allClaims ?? SupabaseService.cachedRewardClaims;
+      for (final c in claimsSource) {
+        final String wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+        if (wk != targetProofWk) continue;
+        final String st = (c['status'] ?? '').toString().trim().toLowerCase();
+        if (st == 'approved' || st == 'accepted') return true;
+        if (st != 'deleted' &&
+            !SupabaseService.isRewardClaimDeletedInSession(c)) {
+          // A live pending/under_review win-proof row exists -> still waiting for admin approval
+          return false;
+        }
+      }
+    }
+
+    // Legacy completed tournaments with an assigned winner and no pending proof review
+    final String winnerId = (tournament['winner_team_id'] ??
+            tournament['winner_team_name'] ??
+            tournament['winner_user_id'] ??
+            '')
+        .toString()
+        .trim();
+    return tStatus == 'completed' && proofStatus.isEmpty && winnerId.isNotEmpty;
+  }
+
+  /// Synchronous cache check for whether Win Proof has been **approved by an admin** for
+  /// [rawTournamentIdOrWeekKey]. Fails closed (`false`) while under review or uncached.
+  static bool? isCachedTournamentProofApproved(
+    String rawTournamentIdOrWeekKey, {
+    Iterable<Map<String, dynamic>>? allClaims,
+  }) {
+    final String cleanTid =
+        SupabaseService.extractTournamentIdFromKey(rawTournamentIdOrWeekKey)
+            .trim()
+            .toLowerCase();
+    if (cleanTid.isEmpty) return false;
+
+    Map<String, dynamic>? matchedTourn;
+    for (final t in SupabaseService.cachedTournaments) {
+      final String tid = (t['id'] ?? '').toString().trim().toLowerCase();
+      if (tid == cleanTid) {
+        matchedTourn = t;
+        break;
+      }
+    }
+
+    if (matchedTourn == null) return false;
+    return hasTournamentWinProofApproved(
+      matchedTourn,
+      tournamentId: cleanTid,
+      allClaims: allClaims,
+    );
+  }
+
   /// Authoritative async verification for whether a tournament qualifies for a redeemable
   /// reward claim:
   /// 1. Admin MUST have enabled rewards on this tournament (`isWeeklyRewardTournament == true`).
-  /// 2. Win Proof MUST have been uploaded and NOT rejected (`hasWinProof == true`).
-  /// Fails closed (`eligible: false`) whenever either condition is unmet.
+  /// 2. Win Proof MUST have been **approved by an admin** (`hasTournamentWinProofApproved == true`).
+  /// Remains locked while Win Proof is under review / pending / rejected.
   static Future<Map<String, dynamic>> verifyTournamentRewardClaimEligibility(
     String rawTournamentIdOrWeekKey, {
     Map<String, dynamic>? tournamentRow,
@@ -796,42 +1021,62 @@ class TeamService {
         'isRewardEnabled': true,
         'hasWinProof': false,
         'reason':
-            'Win Proof for this Reward Tournament was rejected. Please upload a valid Win Proof first.',
+            'Win Proof for this Reward Tournament was rejected. Please upload a valid Win Proof for admin approval.',
       };
     }
 
-    bool hasWinProof = hasTournamentWinProofUploaded(
-      resolvedTourn,
-      tournamentId: cleanTid,
-    );
-
-    if (!hasWinProof) {
-      try {
-        final proofRow = await SupabaseService.client
-            .from('reward_claims')
-            .select('id, status, proof_image_url, admin_note')
-            .eq('week_key', 'tourn_proof_$cleanTid')
-            .maybeSingle();
-        if (proofRow != null) {
-          final st = (proofRow['status'] ?? '').toString().trim().toLowerCase();
-          final img = (proofRow['proof_image_url'] ?? '').toString().trim();
-          final note = (proofRow['admin_note'] ?? '').toString().trim();
-          if (st != 'rejected' &&
-              st != 'deleted' &&
-              (img.isNotEmpty || note.toUpperCase().startsWith('WIN_PROOF|'))) {
-            hasWinProof = true;
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (!hasWinProof) {
+    if (proofStatus == 'under_review' ||
+        proofStatus == 'pending' ||
+        proofStatus == 'submitted') {
       return const {
         'eligible': false,
         'isRewardEnabled': true,
         'hasWinProof': false,
         'reason':
-            'Win Proof has not been uploaded yet. Upload your Win Proof first to unlock Redeem / Claim Reward.',
+            'Win Proof is currently under admin review. Redeem / Claim Reward unlocks only after an admin approves your Win Proof.',
+      };
+    }
+
+    // Double-check live `tourn_proof_<cleanTid>` row in Supabase if proof_status is not yet 'approved'
+    bool hasPendingProofRow = false;
+    if (proofStatus != 'approved' && proofStatus != 'accepted') {
+      try {
+        final proofRow = await SupabaseService.client
+            .from('reward_claims')
+            .select('id, status')
+            .eq('week_key', 'tourn_proof_$cleanTid')
+            .maybeSingle();
+        if (proofRow != null) {
+          final st = (proofRow['status'] ?? '').toString().trim().toLowerCase();
+          if (st != 'approved' && st != 'accepted' && st != 'deleted') {
+            hasPendingProofRow = true;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (hasPendingProofRow) {
+      return const {
+        'eligible': false,
+        'isRewardEnabled': true,
+        'hasWinProof': false,
+        'reason':
+            'Win Proof is currently under admin review. Redeem / Claim Reward unlocks only after an admin approves your Win Proof.',
+      };
+    }
+
+    final bool isApproved = hasTournamentWinProofApproved(
+      resolvedTourn,
+      tournamentId: cleanTid,
+    );
+
+    if (!isApproved) {
+      return const {
+        'eligible': false,
+        'isRewardEnabled': true,
+        'hasWinProof': false,
+        'reason':
+            'Win Proof must be uploaded and approved by an admin before redeeming this reward.',
       };
     }
 
@@ -5613,11 +5858,11 @@ class TeamService {
     final int verifiedWeeklyRank =
         (freshStats['weeklyRank'] as num?)?.toInt() ?? 1;
 
-    // Persist exact local cache in sync with verified live balance
+    // Persist exact cycle-independent local cache in sync with verified live Team Wallet balance
     try {
       final prefs = await SharedPreferences.getInstance();
       final exactLocalKey =
-          'weekly_exact_contrib_v3_${weekKey}_${teamUuidLower}_${gameKey}_$userUuidLower';
+          'team_wallet_exact_contrib_v4_${teamUuidLower}_${gameKey}_$userUuidLower';
       await prefs.setInt(
         exactLocalKey,
         verifiedMemberBalance > 0 ? verifiedMemberBalance : amount,
@@ -5944,38 +6189,48 @@ class TeamService {
     }
 
     // 0, 1, 2: Query reward_claims, team_coin_contributions, and coin_transactions in parallel!
+    // CRITICAL: When `forDate == null` (live persistent Team Wallet balance), fetch ALL historical
+    // deposits/fees/refunds across every weekly cycle so real Team Wallet coins (e.g. 50,000+ G-Coins)
+    // NEVER reset or display as 0 after an APK update or weekly cycle rollover.
+    // Only filter to a narrow 7-day window when `forDate != null` (concluded weekly leaderboard evaluation).
+    final bool isHistoricalWeekWindow = forDate != null;
     final Map<String, bool> teamHasDeliveredReset = {};
     final Map<String, int> teamResetCutoffMs = {};
     bool dbQuerySucceeded = false;
     final int weekStartMs = weekStart.millisecondsSinceEpoch;
     final int weekEndMs = weekEnd.millisecondsSinceEpoch;
-    // Use generous +/-14h timezone buffer and NO upper bound on the active week so
-    // transfers recorded with any local/UTC timezone offset are never dropped on Sunday.
-    final DateTime queryStartBound =
-        weekStart.subtract(const Duration(hours: 14));
-    final DateTime? queryEndBound =
-        forDate != null ? weekEnd.add(const Duration(hours: 14)) : null;
+    final DateTime? queryStartBound = isHistoricalWeekWindow
+        ? weekStart.subtract(const Duration(hours: 14))
+        : null;
+    final DateTime? queryEndBound = isHistoricalWeekWindow
+        ? weekEnd.add(const Duration(hours: 14))
+        : null;
 
     List<dynamic> rawDbClaims = const [];
     List<dynamic> rawContribRows = const [];
     List<dynamic> rawTxRows = const [];
 
     await Future.wait([
+      if (isHistoricalWeekWindow)
+        Future(() async {
+          try {
+            rawDbClaims = await SupabaseService.client
+                .from('reward_claims')
+                .select()
+                .order('created_at', ascending: false)
+                .limit(500);
+          } catch (_) {}
+        }),
       Future(() async {
         try {
-          rawDbClaims = await SupabaseService.client
-              .from('reward_claims')
-              .select()
-              .order('created_at', ascending: false)
-              .limit(500);
-        } catch (_) {}
-      }),
-      Future(() async {
-        try {
-          rawContribRows = await SupabaseService.client
+          var contribQuery = SupabaseService.client
               .from('team_coin_contributions')
-              .select()
-              .eq('week_key', weekKey);
+              .select();
+          if (isHistoricalWeekWindow) {
+            contribQuery = contribQuery.eq('week_key', weekKey);
+          }
+          rawContribRows = await contribQuery.limit(2000);
+          dbQuerySucceeded = true;
         } catch (_) {}
       }),
       Future(() async {
@@ -6004,12 +6259,14 @@ class TeamService {
                 'team_weekly_contribution',
                 'team_wallet_tournament_entry',
                 'team_wallet_tournament_refund',
-              ])
-              .gte('created_at', queryStartBound.toIso8601String());
+              ]);
+          if (queryStartBound != null) {
+            txQuery = txQuery.gte('created_at', queryStartBound.toIso8601String());
+          }
           if (queryEndBound != null) {
             txQuery = txQuery.lte('created_at', queryEndBound.toIso8601String());
           }
-          final rows = await txQuery;
+          final rows = await txQuery.order('created_at', ascending: false).limit(2000);
           addTxRows(rows);
           dbQuerySucceeded = true;
         } catch (e) {
@@ -6028,13 +6285,17 @@ class TeamService {
                     'team_weekly_contribution',
                     'team_wallet_tournament_entry',
                     'team_wallet_tournament_refund',
-                  ])
-                  .gte('created_at', queryStartBound.toIso8601String());
+                  ]);
+              if (queryStartBound != null) {
+                txUuidQuery =
+                    txUuidQuery.gte('created_at', queryStartBound.toIso8601String());
+              }
               if (queryEndBound != null) {
                 txUuidQuery =
                     txUuidQuery.lte('created_at', queryEndBound.toIso8601String());
               }
-              final rows = await txUuidQuery;
+              final rows =
+                  await txUuidQuery.order('created_at', ascending: false).limit(2000);
               addTxRows(rows);
               dbQuerySucceeded = true;
             } catch (_) {}
@@ -6042,7 +6303,7 @@ class TeamService {
         }
 
         // Query B: Supplemental team-activity query by `type` alone so contributions recorded
-        // under any user_id alias format (or by any team contributor) are NEVER missed.
+        // under any user_id alias format (or by any team contributor across any cycle) are NEVER missed.
         try {
           var txTypeQuery = SupabaseService.client
               .from('coin_transactions')
@@ -6051,13 +6312,17 @@ class TeamService {
                 'team_weekly_contribution',
                 'team_wallet_tournament_entry',
                 'team_wallet_tournament_refund',
-              ])
-              .gte('created_at', queryStartBound.toIso8601String());
+              ]);
+          if (queryStartBound != null) {
+            txTypeQuery =
+                txTypeQuery.gte('created_at', queryStartBound.toIso8601String());
+          }
           if (queryEndBound != null) {
             txTypeQuery =
                 txTypeQuery.lte('created_at', queryEndBound.toIso8601String());
           }
-          final rows = await txTypeQuery.limit(1000);
+          final rows =
+              await txTypeQuery.order('created_at', ascending: false).limit(2000);
           addTxRows(rows);
           dbQuerySucceeded = true;
         } catch (eType) {
@@ -6126,13 +6391,16 @@ class TeamService {
         final rUserUuid = canonicalizeUserUuid(rUserId);
         final rGameKey = normalizeGameKey(rGameRaw);
 
-        // If this team completed a delivered reward cycle, only count activity strictly AFTER cutoffMs
-        final bool hasReset = teamHasDeliveredReset[rTeamUuid] == true;
-        final int cutoffMs = teamResetCutoffMs[rTeamUuid] ?? 0;
-        if (hasReset) {
-          final int rowMs = parseUtcMs(r['created_at']);
-          if (rowMs <= 0 || rowMs <= cutoffMs) {
-            continue;
+        // Only apply weekly reward cycle cutoff during historical weekly ranking windows;
+        // live Team Wallet balances preserve all deposited coins across cycles.
+        if (isHistoricalWeekWindow) {
+          final bool hasReset = teamHasDeliveredReset[rTeamUuid] == true;
+          final int cutoffMs = teamResetCutoffMs[rTeamUuid] ?? 0;
+          if (hasReset) {
+            final int rowMs = parseUtcMs(r['created_at']);
+            if (rowMs <= 0 || rowMs <= cutoffMs) {
+              continue;
+            }
           }
         }
 
@@ -6316,19 +6584,16 @@ class TeamService {
           continue;
         }
 
-        if (extractedWeekKey != null &&
-            extractedWeekKey.isNotEmpty &&
-            extractedWeekKey != weekKey) {
-          continue;
-        }
-        if (forDate != null) {
-          final int txMs = extractedContribUtcMs ?? parseUtcMs(r['created_at']);
-          if (txMs > 0 && (txMs < weekStartMs || txMs > weekEndMs)) {
+        // Only filter by weekly cycle window when explicitly evaluating a historical weekly cycle.
+        // Live Team Wallet balance (`forDate == null`) preserves all contributions across cycles.
+        if (isHistoricalWeekWindow) {
+          if (extractedWeekKey != null &&
+              extractedWeekKey.isNotEmpty &&
+              extractedWeekKey != weekKey) {
             continue;
           }
-        } else if (extractedWeekKey == null || extractedWeekKey.isEmpty) {
           final int txMs = extractedContribUtcMs ?? parseUtcMs(r['created_at']);
-          if (txMs > 0 && txMs < weekStartMs) {
+          if (txMs > 0 && (txMs < weekStartMs || txMs > weekEndMs)) {
             continue;
           }
         }
@@ -6345,15 +6610,17 @@ class TeamService {
         }
         final txGameKey = normalizeGameKey(extractedGameRaw);
 
-        // If this team has already completed a delivered reward cycle in this week,
-        // reset any pre-delivery contribution to 0 and only count new contributions made strictly AFTER cutoffMs.
-        final bool hasReset = teamHasDeliveredReset[txTeamUuid] == true;
-        final int cutoffMs = teamResetCutoffMs[txTeamUuid] ?? 0;
-        if (hasReset) {
-          final int effectiveTxMs =
-              extractedContribUtcMs ?? parseUtcMs(r['created_at']);
-          if (effectiveTxMs <= 0 || effectiveTxMs <= cutoffMs) {
-            continue;
+        // Only apply delivered-reward cycle cutoff during historical weekly ranking windows;
+        // live Team Wallet coins remain preserved until actually spent on tournament entries.
+        if (isHistoricalWeekWindow) {
+          final bool hasReset = teamHasDeliveredReset[txTeamUuid] == true;
+          final int cutoffMs = teamResetCutoffMs[txTeamUuid] ?? 0;
+          if (hasReset) {
+            final int effectiveTxMs =
+                extractedContribUtcMs ?? parseUtcMs(r['created_at']);
+            if (effectiveTxMs <= 0 || effectiveTxMs <= cutoffMs) {
+              continue;
+            }
           }
         }
 
@@ -6396,8 +6663,6 @@ class TeamService {
       final memberMap = resultByTeam[teamUuid];
       if (memberMap == null) continue;
 
-      final bool hasReset = teamHasDeliveredReset[teamUuid] == true;
-
       final roster = <String>[];
       if (t.leaderId.trim().isNotEmpty) roster.add(t.leaderId.trim());
       for (final m in t.cappedMembers) {
@@ -6417,7 +6682,7 @@ class TeamService {
 
         final int txContrib = txContribByExactTuple[tupleKey] ?? 0;
         final int tableContrib = tableContribByExactTuple[tupleKey] ?? 0;
-        final int baseContrib = txContrib > 0 ? txContrib : tableContrib;
+        final int baseContrib = txContrib > tableContrib ? txContrib : tableContrib;
 
         final int txDeduct = txDeductByExactTuple[tupleKey] ?? 0;
         final int txRefund = txRefundByExactTuple[tupleKey] ?? 0;
@@ -6431,9 +6696,8 @@ class TeamService {
 
         if (forDate == null && prefs != null) {
           final exactLocalKey =
-              'weekly_exact_contrib_v3_${weekKey}_${teamUuid}_${teamGameKey}_$userUuid';
-          if (hasReset || dbQuerySucceeded) {
-            // Keep local cache strictly in sync with DB post-reset value (including 0 after reward delivery!)
+              'team_wallet_exact_contrib_v4_${teamUuid}_${teamGameKey}_$userUuid';
+          if (dbQuerySucceeded) {
             await prefs.setInt(exactLocalKey, resolvedCoins);
           } else {
             final localVal = prefs.getInt(exactLocalKey) ?? 0;
@@ -6466,7 +6730,7 @@ class TeamService {
         if (rosterMatchedCanonicalUuids.contains(uPart)) continue;
         final int txC = txContribByExactTuple[tupleKey] ?? 0;
         final int tbC = tableContribByExactTuple[tupleKey] ?? 0;
-        final int baseC = txC > 0 ? txC : tbC;
+        final int baseC = txC > tbC ? txC : tbC;
         final int txD = txDeductByExactTuple[tupleKey] ?? 0;
         final int txR = txRefundByExactTuple[tupleKey] ?? 0;
         final bool hasSpend = txD > 0 || txR > 0;

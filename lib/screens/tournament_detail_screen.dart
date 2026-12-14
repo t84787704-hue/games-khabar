@@ -2202,53 +2202,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         SupabaseService.cachedTournaments.insert(0, updatedTournSnapshot);
       }
 
-      // If Admin enabled rewards on this tournament, immediately unlock the
-      // Redeem / Claim Reward button in the winning team/player's User Profile
-      // as soon as Win Proof is uploaded!
-      if (isRewardTournament) {
-        try {
-          final List<String> unlockMemberIds = teamId.isNotEmpty
-              ? List<String>.from(
-                  await TeamService().resolveSquadMemberIds(teamId),
-                )
-              : <String>[];
-          if (currentUid.isNotEmpty &&
-              !unlockMemberIds.any(
-                (m) => m.trim().toLowerCase() == currentUid.trim().toLowerCase(),
-              )) {
-            unlockMemberIds.add(currentUid);
-          }
-          final String tournTitle = (_tournament?['title'] ??
-                  _tournament?['name'] ??
-                  'Reward Tournament')
-              .toString()
-              .trim();
-          final String tournGame = (_tournament?['game_name'] ??
-                  _tournament?['game'] ??
-                  'Free Fire')
-              .toString()
-              .trim();
-          if (unlockMemberIds.isNotEmpty) {
-            await TeamService().ensurePersistentUnclaimedTournamentRewardRecords(
-              tournamentId: tId,
-              tournamentTitle: tournTitle,
-              teamId: teamId.isNotEmpty
-                  ? SupabaseService.toUuid(teamId)
-                  : SupabaseService.toUuid(currentUid),
-              teamName: teamName,
-              gameName: tournGame,
-              memberIds: unlockMemberIds,
-              tournamentRow: updatedTournSnapshot,
-              winProofVerified: true,
-            );
-          }
-        } catch (e) {
-          debugPrint(
-            '[TournamentDetail] Unlock Reward Tournament claim on proof upload error: $e',
-          );
-        }
-      }
-
+      // Keep Redeem / Claim Reward strictly locked while Win Proof is under_review.
+      // Admin approval in Under Review (awardTournamentWinner) unlocks the reward claims.
       if (mounted) {
         setState(() {
           if (_tournament != null) {
@@ -2268,7 +2223,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           SnackBar(
             content: Text(
               isRewardTournament
-                  ? 'Win Proof Uploaded! Your Redeem / Claim Reward button is now unlocked in your Profile. 🎁'
+                  ? 'Win Proof Submitted! Now under admin review — Redeem / Claim Reward will unlock once approved. ⏳'
                   : 'Win Proof Submitted! Now under admin review (+25 Leaderboard Points on approval). 🚀',
             ),
             backgroundColor: const Color(0xFF00FF88),

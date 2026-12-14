@@ -4175,12 +4175,12 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
             if (!isTournClaim) continue;
             final bool? isRewardEnabled =
                 TeamService.isCachedTournamentWeeklyReward(baseW);
-            final bool? hasProofUploaded =
-                TeamService.isCachedTournamentProofUploaded(
+            final bool? hasProofApproved =
+                TeamService.isCachedTournamentProofApproved(
               baseW,
               allClaims: allClaims,
             );
-            if (isRewardEnabled != true || hasProofUploaded != true) {
+            if (isRewardEnabled != true || hasProofApproved != true) {
               continue;
             }
             final String resolvedNormGame =
