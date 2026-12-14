@@ -16,6 +16,7 @@ import '../services/theme_service.dart';
 import '../services/language_service.dart';
 import '../services/streak_service.dart';
 import '../services/app_stay_timer_service.dart';
+import '../widgets/admob_banner_bar.dart';
 import '../widgets/daily_streak_dialog.dart';
 import '../widgets/network_status_banner.dart';
 import '../utils/admin_security.dart';
@@ -300,27 +301,31 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
                   ],
                 ),
               ),
-              bottomNavigationBar: Container(
-                decoration: BoxDecoration(
-                  color: ThemeService.bottomNavBg,
-                  border: Border(
-                    top: BorderSide(color: ThemeService.bottomNavBorder, width: 1),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: isDark ? Colors.black.withOpacity(0.35) : Colors.black.withOpacity(0.06),
-                      blurRadius: 8,
-                      offset: const Offset(0, -2),
+              bottomNavigationBar: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const AdMobBannerBar(),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: ThemeService.bottomNavBg,
+                      border: Border(
+                        top: BorderSide(color: ThemeService.bottomNavBorder, width: 1),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: isDark ? Colors.black.withOpacity(0.35) : Colors.black.withOpacity(0.06),
+                          blurRadius: 8,
+                          offset: const Offset(0, -2),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                child: SafeArea(
-                  top: false,
-                  child: SizedBox(
-                    height: 62,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
+                    child: SafeArea(
+                      top: false,
+                      child: SizedBox(
+                        height: 62,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
                         _buildNavItem(
                           index: 0,
                           icon: Icons.home_rounded,
@@ -377,6 +382,8 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
                     ),
                   ),
                 ),
+                  ),
+                ],
               ),
             );
           },

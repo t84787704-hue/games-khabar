@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:image_picker/image_picker.dart';
 import '../constants/gamer_theme.dart';
+import '../services/ad_free_service.dart';
 import '../services/win_proof_validator.dart';
 import '../services/supabase_service.dart';
 
@@ -159,6 +161,13 @@ class _CustomMatchDetailScreenState extends State<CustomMatchDetailScreen> {
             backgroundColor: validationResult.isVerified ? _neonGreen : GamerTheme.redAccent,
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 4),
+          ),
+        );
+
+        unawaited(
+          AdFreeService().showPostWinProofVideoAd(
+            context,
+            source: 'custom_match_win_proof',
           ),
         );
       }

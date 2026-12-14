@@ -6,6 +6,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../services/ad_free_service.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/wallet_repository.dart';
 import '../services/image_compression_service.dart';
@@ -2228,6 +2229,15 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                   : 'Win Proof Submitted! Now under admin review (+25 Leaderboard Points on approval). 🚀',
             ),
             backgroundColor: const Color(0xFF00FF88),
+          ),
+        );
+
+        // Trigger a Rewarded Video Ad right after Win Proof upload confirmation.
+        // Non-blocking: graceful on close, load failure, or timeout.
+        unawaited(
+          AdFreeService().showPostWinProofVideoAd(
+            context,
+            source: 'tournament_win_proof',
           ),
         );
       }

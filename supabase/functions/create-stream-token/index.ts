@@ -30,6 +30,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
 function base64UrlEncode(input: Uint8Array | string): string {
@@ -56,6 +57,7 @@ async function signLiveKitJwt(params: {
   participantName: string;
   participantMetadata?: string;
   isHost: boolean;
+  allowRoomCreate?: boolean;
   ttlSeconds?: number;
 }): Promise<string> {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -72,7 +74,10 @@ async function signLiveKitJwt(params: {
     canPublish: true,
     canPublishData: true,
     canSubscribe: true,
-    roomCreate: params.isHost,
+    // Allow room creation for hosts AND for viewers joining a verified active
+    // `live` stream so a viewer arriving during host startup/reconnect is never
+    // rejected with room-not-found by the LiveKit SFU.
+    roomCreate: params.isHost || params.allowRoomCreate === true,
     roomAdmin: params.isHost,
   };
   // Only restrict publish sources for viewers (allow mic only); hosts get full
@@ -119,19 +124,24 @@ async function signLiveKitJwt(params: {
 }
 
 function normalizeSecureWssUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith("wss://")) return trimmed;
-  if (trimmed.startsWith("https://")) {
-    return `wss://${trimmed.slice("https://".length)}`;
+  let normalized = rawUrl.trim();
+  if (!normalized) return "";
+  if (normalized.startsWith("https://")) {
+    normalized = `wss://${normalized.slice("https://".length)}`;
+  } else if (normalized.startsWith("ws://")) {
+    normalized = `wss://${normalized.slice("ws://".length)}`;
+  } else if (normalized.startsWith("http://")) {
+    normalized = `wss://${normalized.slice("http://".length)}`;
+  } else if (!normalized.startsWith("wss://")) {
+    normalized = `wss://${normalized}`;
   }
-  if (trimmed.startsWith("ws://")) {
-    return `wss://${trimmed.slice("ws://".length)}`;
+  // Strip trailing slashes and any accidental `/rtc` suffix so `livekit_client`
+  // never constructs an invalid `/rtc/rtc` WebSocket path (HTTP 404).
+  normalized = normalized.replace(/\/+$/, "");
+  if (normalized.toLowerCase().endsWith("/rtc")) {
+    normalized = normalized.slice(0, -4).replace(/\/+$/, "");
   }
-  if (trimmed.startsWith("http://")) {
-    return `wss://${trimmed.slice("http://".length)}`;
-  }
-  return `wss://${trimmed}`;
+  return normalized;
 }
 
 serve(async (req: Request) => {
@@ -168,8 +178,9 @@ serve(async (req: Request) => {
     }
 
     // 1. Authenticate caller from Authorization Bearer JWT
-    const authHeader = req.headers.get("Authorization") ?? "";
-    if (!authHeader) {
+    const authHeader = (req.headers.get("Authorization") ?? "").trim();
+    const bearerJwt = authHeader.replace(/^Bearer\s+/i, "").trim();
+    if (!bearerJwt) {
       return new Response(
         JSON.stringify({
           success: false,
@@ -182,16 +193,40 @@ serve(async (req: Request) => {
       );
     }
 
-    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
-      global: { headers: { Authorization: authHeader } },
-    });
+    const adminClient = createClient(
+      supabaseUrl,
+      supabaseServiceKey || supabaseAnonKey,
+    );
 
-    const {
-      data: { user },
-      error: authErr,
-    } = await userClient.auth.getUser();
+    let user: {
+      id: string;
+      email?: string;
+      user_metadata?: Record<string, unknown>;
+    } | null = null;
+    try {
+      const { data, error } = await adminClient.auth.getUser(bearerJwt);
+      if (!error && data?.user) {
+        user = data.user;
+      }
+    } catch (_) {
+      user = null;
+    }
 
-    if (authErr || !user) {
+    if (!user && supabaseAnonKey) {
+      try {
+        const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+          global: { headers: { Authorization: `Bearer ${bearerJwt}` } },
+        });
+        const { data, error } = await userClient.auth.getUser();
+        if (!error && data?.user) {
+          user = data.user;
+        }
+      } catch (_) {
+        user = null;
+      }
+    }
+
+    if (!user) {
       return new Response(
         JSON.stringify({
           success: false,
@@ -246,11 +281,6 @@ serve(async (req: Request) => {
 
     // 3. Look up canonical live_streams row for BOTH host and viewer so both
     //    always join the exact same LiveKit room_name, and verify host ownership.
-    const adminClient = createClient(
-      supabaseUrl,
-      supabaseServiceKey || supabaseAnonKey,
-    );
-
     let streamRow: {
       id?: string;
       host_id?: string;
@@ -258,22 +288,51 @@ serve(async (req: Request) => {
       status?: string;
     } | null = null;
     try {
-      const baseQuery = adminClient
-        .from("live_streams")
-        .select("id, host_id, room_name, status");
       if (streamId) {
-        const { data } = await baseQuery.eq("id", streamId).maybeSingle();
+        const { data } = await adminClient
+          .from("live_streams")
+          .select("id, host_id, room_name, status")
+          .eq("id", streamId)
+          .maybeSingle();
         streamRow = data;
-      } else if (roomName) {
-        const { data } = await baseQuery.eq("room_name", roomName).maybeSingle();
+      }
+      if (!streamRow && roomName) {
+        const { data } = await adminClient
+          .from("live_streams")
+          .select("id, host_id, room_name, status")
+          .eq("room_name", roomName)
+          .order("started_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
         streamRow = data;
       }
     } catch (_) {
       streamRow = null;
     }
 
+    const rowStatus = (streamRow?.status ?? "").toString().trim().toLowerCase();
+    if (
+      !requestedIsHost &&
+      streamRow &&
+      rowStatus &&
+      rowStatus !== "live"
+    ) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: "STREAM_ENDED",
+          error: "This live stream has ended.",
+        }),
+        {
+          status: 410,
+          headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    const dbRoomName = (streamRow?.room_name ?? "").toString().trim();
     const resolvedRoomName = (
-      (streamRow?.room_name ?? "").toString().trim() ||
+      dbRoomName ||
       roomName ||
       (streamId ? `live_stream_${streamId}` : "")
     ).trim();
@@ -315,6 +374,17 @@ serve(async (req: Request) => {
       }
     }
 
+    // Backfill canonical `room_name` on the DB row if it was missing so every
+    // viewer automatically resolves the exact same LiveKit room.
+    if (streamRow?.id && !dbRoomName && resolvedRoomName) {
+      try {
+        await adminClient
+          .from("live_streams")
+          .update({ room_name: resolvedRoomName })
+          .eq("id", streamRow.id);
+      } catch (_) {}
+    }
+
     const metadata = JSON.stringify({
       user_id: user.id,
       username: participantName,
@@ -323,6 +393,7 @@ serve(async (req: Request) => {
     });
 
     // 4. Mint signed LiveKit Access Token (HS256)
+    const allowRoomCreate = effectiveIsHost || rowStatus === "live";
     const token = await signLiveKitJwt({
       apiKey: livekitApiKey,
       apiSecret: livekitApiSecret,
@@ -331,6 +402,7 @@ serve(async (req: Request) => {
       participantName,
       participantMetadata: metadata,
       isHost: effectiveIsHost,
+      allowRoomCreate,
     });
 
     return new Response(
@@ -340,6 +412,7 @@ serve(async (req: Request) => {
         url: livekitWssUrl,
         wsUrl: livekitWssUrl,
         roomName: resolvedRoomName,
+        streamId: streamRow?.id ?? streamId,
         identity: user.id,
         role: effectiveIsHost ? "host" : "viewer",
       }),

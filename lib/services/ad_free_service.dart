@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:easy_localization/easy_localization.dart';
+import '../config/admob_config.dart';
 
 class AdFreeService {
   static final AdFreeService _instance = AdFreeService._internal();
@@ -11,9 +12,8 @@ class AdFreeService {
   AdFreeService._internal();
 
   static const String prefsKey = 'ad_free_until';
-  // Google Mobile Ads Test Rewarded Ad Unit ID
-  static const String rewardedTestAdUnitId =
-      'ca-app-pub-3940256099942544/5224354917';
+  // Centralized Google Mobile Ads Rewarded Ad Unit ID (Test ID by default)
+  static String get rewardedTestAdUnitId => AdMobConfig.rewardedAdUnitId;
 
   // ValueNotifiers for reactive UI updates
   static final ValueNotifier<DateTime?> adFreeUntilNotifier =
@@ -25,6 +25,11 @@ class AdFreeService {
 
   Timer? _tickerTimer;
   bool _isInitialized = false;
+
+  // Dedicated preloaded Rewarded Video Ad for post-Win-Proof upload triggers
+  RewardedAd? _preloadedPostActionAd;
+  bool _isPreloadingPostActionAd = false;
+  bool _isShowingPostActionAd = false;
 
   /// Initialize AdFreeService by reading stored timestamp from SharedPreferences
   Future<void> init() async {
@@ -150,6 +155,8 @@ class AdFreeService {
         ),
       ),
     );
+
+    await AdMobConfig.ensureInitialized();
 
     RewardedAd.load(
       adUnitId: rewardedTestAdUnitId,
@@ -289,6 +296,8 @@ class AdFreeService {
     }
 
     bool rewardGiven = false;
+
+    await AdMobConfig.ensureInitialized();
 
     RewardedAd.load(
       adUnitId: rewardedTestAdUnitId,
@@ -466,5 +475,177 @@ class AdFreeService {
         onRewardEarned();
       }
     });
+  }
+
+  /// Preloads a Rewarded Video Ad in the background so post-Win-Proof ads
+  /// appear smoothly without delaying the user.
+  Future<void> preloadPostActionVideoAd() async {
+    if (!AdMobConfig.isSupportedPlatform ||
+        _preloadedPostActionAd != null ||
+        _isPreloadingPostActionAd) {
+      return;
+    }
+    _isPreloadingPostActionAd = true;
+
+    try {
+      final bool sdkReady = await AdMobConfig.ensureInitialized();
+      if (!sdkReady) {
+        _isPreloadingPostActionAd = false;
+        return;
+      }
+
+      RewardedAd.load(
+        adUnitId: AdMobConfig.rewardedAdUnitId,
+        request: const AdRequest(),
+        rewardedAdLoadCallback: RewardedAdLoadCallback(
+          onAdLoaded: (RewardedAd ad) {
+            _isPreloadingPostActionAd = false;
+            _preloadedPostActionAd?.dispose();
+            _preloadedPostActionAd = ad;
+          },
+          onAdFailedToLoad: (LoadAdError error) {
+            _isPreloadingPostActionAd = false;
+            debugPrint(
+              '[AdFreeService] Post-action rewarded video preload failed: $error',
+            );
+          },
+        ),
+      );
+    } catch (e) {
+      _isPreloadingPostActionAd = false;
+      debugPrint('[AdFreeService] Post-action video preload exception: $e');
+    }
+  }
+
+  /// Displays a Rewarded Video Ad immediately after a confirmed Win Proof upload.
+  /// Handles ad dismissal, load failure, or timeout gracefully so the user's
+  /// uploaded proof is never blocked or interrupted.
+  Future<void> showPostWinProofVideoAd(
+    BuildContext context, {
+    String source = 'win_proof_upload',
+  }) async {
+    if (!AdMobConfig.isSupportedPlatform || _isShowingPostActionAd) {
+      return;
+    }
+    _isShowingPostActionAd = true;
+
+    try {
+      // Brief pause so the Win Proof success confirmation SnackBar registers visibly first.
+      await Future.delayed(const Duration(milliseconds: 550));
+      if (!context.mounted) {
+        _isShowingPostActionAd = false;
+        return;
+      }
+
+      final bool sdkReady = await AdMobConfig.ensureInitialized();
+      if (!sdkReady || !context.mounted) {
+        _isShowingPostActionAd = false;
+        return;
+      }
+
+      RewardedAd? adToShow = _preloadedPostActionAd;
+      _preloadedPostActionAd = null;
+
+      if (adToShow == null) {
+        adToShow = await _loadSingleRewardedAdWithTimeout(
+          timeout: const Duration(seconds: 4),
+        );
+      }
+
+      if (adToShow == null || !context.mounted) {
+        adToShow?.dispose();
+        _isShowingPostActionAd = false;
+        preloadPostActionVideoAd();
+        return;
+      }
+
+      final completer = Completer<void>();
+      adToShow.fullScreenContentCallback = FullScreenContentCallback(
+        onAdShowedFullScreenContent: (RewardedAd ad) {
+          debugPrint('[AdFreeService] Post-Win-Proof video ad shown ($source)');
+        },
+        onAdDismissedFullScreenContent: (RewardedAd ad) {
+          debugPrint(
+            '[AdFreeService] Post-Win-Proof video ad dismissed ($source)',
+          );
+          ad.dispose();
+          if (!completer.isCompleted) completer.complete();
+        },
+        onAdFailedToShowFullScreenContent: (RewardedAd ad, AdError error) {
+          debugPrint(
+            '[AdFreeService] Post-Win-Proof video ad failed to show ($source): $error',
+          );
+          ad.dispose();
+          if (!completer.isCompleted) completer.complete();
+        },
+      );
+
+      await adToShow.show(
+        onUserEarnedReward: (AdWithoutView ad, RewardItem reward) {
+          debugPrint(
+            '[AdFreeService] Post-Win-Proof video ad completed ($source): ${reward.amount} ${reward.type}',
+          );
+        },
+      );
+
+      await completer.future.timeout(
+        const Duration(seconds: 90),
+        onTimeout: () {},
+      );
+    } catch (e) {
+      debugPrint(
+        '[AdFreeService] Post-Win-Proof video ad error ($source): $e',
+      );
+    } finally {
+      _isShowingPostActionAd = false;
+      preloadPostActionVideoAd();
+    }
+  }
+
+  Future<RewardedAd?> _loadSingleRewardedAdWithTimeout({
+    required Duration timeout,
+  }) async {
+    final completer = Completer<RewardedAd?>();
+    bool timedOut = false;
+
+    try {
+      RewardedAd.load(
+        adUnitId: AdMobConfig.rewardedAdUnitId,
+        request: const AdRequest(),
+        rewardedAdLoadCallback: RewardedAdLoadCallback(
+          onAdLoaded: (RewardedAd ad) {
+            if (timedOut || completer.isCompleted) {
+              // Keep it cached for the next upload rather than wasting it.
+              if (_preloadedPostActionAd == null) {
+                _preloadedPostActionAd = ad;
+              } else {
+                ad.dispose();
+              }
+              return;
+            }
+            completer.complete(ad);
+          },
+          onAdFailedToLoad: (LoadAdError error) {
+            debugPrint(
+              '[AdFreeService] On-demand post-Win-Proof video load failed: $error',
+            );
+            if (!completer.isCompleted) completer.complete(null);
+          },
+        ),
+      );
+    } catch (e) {
+      debugPrint(
+        '[AdFreeService] On-demand post-Win-Proof video load exception: $e',
+      );
+      if (!completer.isCompleted) completer.complete(null);
+    }
+
+    return completer.future.timeout(
+      timeout,
+      onTimeout: () {
+        timedOut = true;
+        return null;
+      },
+    );
   }
 }

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'supabase_service.dart';
 import 'gamer_auth_service.dart';
 import 'coin_wallet_service.dart';
+import '../config/admob_config.dart';
 import 'package:easy_localization/easy_localization.dart';
 
 class CoinRewardService {
@@ -12,7 +13,8 @@ class CoinRewardService {
   factory CoinRewardService() => _instance;
   CoinRewardService._internal();
 
-  static const String _testInterstitialAdUnitId = 'ca-app-pub-3940256099942544/1033173712';
+  static String get _testInterstitialAdUnitId =>
+      AdMobConfig.interstitialAdUnitId;
   static const String _prefsUserIdKey = 'coin_system_user_id';
 
   // Reactive notifiers for UI

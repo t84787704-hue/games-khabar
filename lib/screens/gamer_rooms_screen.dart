@@ -26,6 +26,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../constants/gamer_theme.dart';
+import '../services/ad_free_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/image_compression_service.dart';
 import '../services/tournament_service.dart';
@@ -1307,6 +1308,13 @@ class _RoomDetailsSheetState extends State<_RoomDetailsSheet> {
           SnackBar(
             content: Text('screenshot_submitted_admin'.tr()),
             backgroundColor: Colors.green,
+          ),
+        );
+
+        unawaited(
+          AdFreeService().showPostWinProofVideoAd(
+            context,
+            source: 'gamer_room_win_proof',
           ),
         );
       }

@@ -29,6 +29,7 @@ import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../services/translation_service.dart';
 import '../widgets/gamer_avatar.dart';
+import '../widgets/native_ad_widget.dart';
 import '../widgets/urdu_news_content.dart';
 import 'gamer_profile_screen.dart';
 import 'news_detail_screen.dart';
@@ -2499,11 +2500,43 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     );
   }
 
+  // ── Feed Native Ad Placement Helpers ────────────────────────────────────────
+  // First Native Ad after the first 2 posts, then 1 Native Ad after every 5 posts.
+  static const int _firstNativeAdAfterPosts = 2;
+  static const int _subsequentNativeAdInterval = 5;
+
+  int _nativeAdCountForPosts(int postCount) {
+    if (postCount < _firstNativeAdAfterPosts) return 0;
+    return 1 + ((postCount - _firstNativeAdAfterPosts) ~/ _subsequentNativeAdInterval);
+  }
+
+  bool _isNativeAdFeedSlot(int feedIndex) {
+    if (feedIndex < _firstNativeAdAfterPosts) return false;
+    final int offset = feedIndex - _firstNativeAdAfterPosts;
+    return offset % (_subsequentNativeAdInterval + 1) == 0;
+  }
+
+  int _nativeAdSlotNumber(int feedIndex) {
+    return (feedIndex - _firstNativeAdAfterPosts) ~/ (_subsequentNativeAdInterval + 1);
+  }
+
+  int _postIndexForFeedSlot(int feedIndex) {
+    if (feedIndex < _firstNativeAdAfterPosts) return feedIndex;
+    final int adsBefore =
+        1 + ((feedIndex - _firstNativeAdAfterPosts - 1) ~/ (_subsequentNativeAdInterval + 1));
+    return feedIndex - adsBefore;
+  }
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
       builder: (context, _, __) {
+        final int visiblePostCount =
+            posts.length < _visibleFeedCount ? posts.length : _visibleFeedCount;
+        final int totalFeedItemsWithAds =
+            visiblePostCount + _nativeAdCountForPosts(visiblePostCount);
+
         return Scaffold(
           backgroundColor: ThemeService.bg,
           appBar: AppBar(
@@ -2571,7 +2604,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                     itemCount: posts.isEmpty
                         ? 3
-                        : (posts.length < _visibleFeedCount ? posts.length : _visibleFeedCount) +
+                        : totalFeedItemsWithAds +
                             2 +
                             (_isLoadingMoreFeed ? 1 : 0),
                     itemBuilder: (context, index) {
@@ -2636,9 +2669,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                         return _buildEmptyFeedState();
                       }
 
-                      final int visibleCount =
-                          posts.length < _visibleFeedCount ? posts.length : _visibleFeedCount;
-                      if (index - 2 >= visibleCount) {
+                      final int feedIndex = index - 2;
+                      if (feedIndex >= totalFeedItemsWithAds) {
                         return const Padding(
                           padding: EdgeInsets.symmetric(vertical: 16),
                           child: Center(
@@ -2654,7 +2686,19 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                         );
                       }
 
-                      final post = posts[index - 2];
+                      if (_isNativeAdFeedSlot(feedIndex)) {
+                        final int adSlot = _nativeAdSlotNumber(feedIndex);
+                        return NativeAdWidget(
+                          key: ValueKey('feed_native_ad_$adSlot'),
+                          matchFeedCardStyle: true,
+                        );
+                      }
+
+                      final int postIndex = _postIndexForFeedSlot(feedIndex);
+                      if (postIndex < 0 || postIndex >= visiblePostCount) {
+                        return const SizedBox.shrink();
+                      }
+                      final post = posts[postIndex];
                       final postUserId = post['user_id']?.toString() ?? '';
                       final userProfile = userProfiles[postUserId];
                       final bool isSteamNews = post['is_steam_news'] == true;

@@ -98,8 +98,15 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   int _remoteVideoRenderKeyVersion = 0;
   bool _isConnectingLiveKit = false;
   bool _isLiveKitConnected = false;
+  bool _isReconnectingLiveKit = false;
+  bool _hasLiveKitConnectionFailed = false;
+  int _viewerAutoRetryCount = 0;
+  DateTime? _viewerJoinedAt;
   String? _liveKitStatusMessage;
   Timer? _liveKitWatchdogTimer;
+
+  static const int _maxViewerConnectRetries = 2;
+  static const int _maxWatchdogAutoRetries = 3;
 
   bool _isMicMuted = false;
   bool _isCameraOff = false;
@@ -508,6 +515,19 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
       if (!mounted) return;
 
+      // Start host LiveKit room connection immediately so the LiveKit room and
+      // camera video publication are active as viewers arrive, with a brief
+      // bounded grace wait so local preview never stalls on slow networks.
+      final hostConnectFuture = _connectHostToLiveKitRoom(createdStream);
+      try {
+        await Future.any<void>([
+          hostConnectFuture,
+          Future<void>.delayed(const Duration(milliseconds: 1800)),
+        ]);
+      } catch (_) {}
+
+      if (!mounted) return;
+
       setState(() {
         _isBroadcastLive = true;
         _isStartingOrJoining = false;
@@ -515,9 +535,6 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         _cameraRenderKeyVersion++;
       });
 
-      // Connect host to LiveKit room and publish camera video & microphone audio
-      // so viewers immediately receive the live camera feed.
-      unawaited(_connectHostToLiveKitRoom(createdStream));
       _startLiveKitWatchdog();
 
       _startElapsedTimer();
@@ -561,21 +578,29 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     setState(() {
       _isStartingOrJoining = true;
       _connectionError = null;
+      _viewerJoinedAt = DateTime.now();
+      _hasLiveKitConnectionFailed = false;
+      _isReconnectingLiveKit = false;
+      _viewerAutoRetryCount = 0;
+      _liveKitStatusMessage = 'Connecting to live stream...';
     });
 
     try {
       LiveStreamModel? stream = _activeStream;
       final targetId = (stream?.id ?? widget.streamId ?? '').trim();
 
-      // Hydrate full row from DB when stream is missing OR lacks a canonical room_name / host name
-      if (targetId.isNotEmpty &&
-          (stream == null ||
-              stream.roomName.trim().isEmpty ||
-              stream.hostName.trim().toLowerCase() == 'gamer')) {
-        final hydrated = await _liveService.fetchStreamById(targetId);
-        if (hydrated != null) {
-          stream = hydrated;
-        }
+      // Always try to hydrate the latest canonical row from DB so the viewer
+      // uses the host's exact `room_name` and live `status` (even from notifications
+      // or cached discovery cards).
+      if (targetId.isNotEmpty) {
+        try {
+          final hydrated = await _liveService
+              .fetchStreamById(targetId)
+              .timeout(const Duration(seconds: 4));
+          if (hydrated != null) {
+            stream = hydrated;
+          }
+        } catch (_) {}
       }
 
       if (stream == null && targetId.isNotEmpty) {
@@ -630,16 +655,19 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         await Hardware.instance.setSpeakerphoneOn(true);
       } catch (_) {}
 
-      // Connect viewer to LiveKit room and subscribe to host's live camera video & audio
-      await _connectViewerToLiveKitRoom(stream);
-      _startLiveKitWatchdog();
-
       if (!mounted) return;
 
+      // Render the live room & chat right away with a clean connecting video
+      // state while LiveKit finishes token fetch, room join, and track subscribe.
       setState(() {
         _isStartingOrJoining = false;
         _connectionError = null;
+        _hasLiveKitConnectionFailed = false;
+        _liveKitStatusMessage = 'Connecting to live stream...';
       });
+
+      unawaited(_connectViewerToLiveKitRoom(stream, isInitialJoin: true));
+      _startLiveKitWatchdog();
 
       // Show one-time dark Microphone Enable Card popup for viewer if their mic is off or permission is not granted
       _maybeShowMicOffPromptDialog();
@@ -656,7 +684,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   void _startLiveKitWatchdog() {
     _liveKitWatchdogTimer?.cancel();
     _liveKitWatchdogTimer = Timer.periodic(
-      const Duration(seconds: 4),
+      const Duration(seconds: 5),
       (_) {
         if (!mounted || _hasCleanedUp || _isStreamEnded || _isConnectingLiveKit) {
           return;
@@ -676,11 +704,29 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
             unawaited(_publishOrEnableLocalVideoOnRoom(_room!));
           }
         } else {
-          if (!roomConnected) {
-            unawaited(_connectViewerToLiveKitRoom(stream));
-          } else if (_remoteHostVideoTrack == null) {
-            unawaited(_subscribeAndRefreshRemoteHostVideo(_room!));
+          if (roomConnected) {
+            if (_remoteHostVideoTrack == null) {
+              unawaited(_subscribeAndRefreshRemoteHostVideo(_room!));
+            }
+            return;
           }
+
+          // After exhausting automatic startup/reconnect retries (or on a confirmed
+          // missing-endpoint / auth failure), hold cleanly on the Retry Video state
+          // instead of flickering every few seconds.
+          if (_hasLiveKitConnectionFailed &&
+              (_liveService.lastTokenWasNotFound ||
+                  _liveService.lastTokenWasAuthError ||
+                  _viewerAutoRetryCount >= _maxWatchdogAutoRetries)) {
+            return;
+          }
+
+          unawaited(
+            _connectViewerToLiveKitRoom(
+              stream,
+              isReconnecting: true,
+            ),
+          );
         }
       },
     );
@@ -688,19 +734,55 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
 
   Future<void> _retryViewerVideoConnection() async {
     if (!mounted || widget.isHost || _hasCleanedUp || _isStreamEnded) return;
-    final stream = _activeStream;
-    if (stream == null) return;
+    final active = _activeStream;
+    if (active == null) return;
+    LiveStreamModel stream = active;
     HapticFeedback.selectionClick();
+
     setState(() {
-      _liveKitStatusMessage = 'Reconnecting live video...';
+      _hasLiveKitConnectionFailed = false;
+      _isReconnectingLiveKit = true;
+      _viewerAutoRetryCount = 0;
+      _liveKitStatusMessage = 'Reconnecting to live video...';
     });
+
+    // Re-sync latest stream row in case the host refreshed room_name or ended
+    try {
+      final latest = await _liveService
+          .fetchStreamById(stream.id)
+          .timeout(const Duration(seconds: 4));
+      if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+      if (latest != null) {
+        if (!latest.isLive || latest.status.trim().toLowerCase() != 'live') {
+          _liveService.markStreamEndedLocally(latest.id);
+          setState(() {
+            _activeStream = latest;
+            _isReconnectingLiveKit = false;
+            _isStreamEnded = true;
+          });
+          return;
+        }
+        stream = latest;
+        _activeStream = latest;
+      }
+    } catch (_) {}
+
     final bool roomConnected =
         _room != null && _room!.connectionState.name == 'connected';
     if (roomConnected && _room != null) {
       await _subscribeAndRefreshRemoteHostVideo(_room!);
-      if (_remoteHostVideoTrack != null) return;
+      if (_remoteHostVideoTrack != null) {
+        if (mounted) {
+          setState(() {
+            _isReconnectingLiveKit = false;
+            _hasLiveKitConnectionFailed = false;
+            _liveKitStatusMessage = null;
+          });
+        }
+        return;
+      }
     }
-    await _connectViewerToLiveKitRoom(stream);
+    await _connectViewerToLiveKitRoom(stream, isManualRetry: true);
   }
 
   /// Connects the host to the LiveKit room and publishes the active local camera
@@ -718,29 +800,49 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         roomName: stream.effectiveRoomName,
         streamId: stream.id,
         isHost: true,
+        syncCanonicalRoom: attempt > 0,
       );
       if (creds == null) {
         final reason = _liveService.lastTokenError;
         debugPrint(
           '[LiveStreamRoomScreen] Host LiveKit token unavailable (attempt ${attempt + 1}): $reason',
         );
+        if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
+          if (mounted) {
+            setState(() {
+              _isLiveKitConnected = false;
+              _isReconnectingLiveKit = true;
+              _liveKitStatusMessage = 'Connecting broadcast video...';
+            });
+          }
+          _isConnectingLiveKit = false;
+          await Future.delayed(const Duration(milliseconds: 1800));
+          unawaited(_connectHostToLiveKitRoom(stream, attempt: 1));
+          return;
+        }
         if (mounted) {
           setState(() {
             _isLiveKitConnected = false;
-            _liveKitStatusMessage = (reason != null && reason.isNotEmpty)
-                ? 'Video server unavailable: $reason'
-                : 'Connecting to live video server...';
+            _isReconnectingLiveKit = false;
+            _liveKitStatusMessage = 'Broadcast video server unavailable';
           });
-        }
-        if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
-          _isConnectingLiveKit = false;
-          await Future.delayed(const Duration(seconds: 2));
-          unawaited(_connectHostToLiveKitRoom(stream, attempt: 1));
         }
         return;
       }
 
       if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+
+      // Sync canonical room_name returned by the token service back to DB if needed
+      if (creds.roomName.trim().isNotEmpty &&
+          creds.roomName.trim() != stream.effectiveRoomName) {
+        unawaited(
+          _liveService.syncStreamRoomName(stream.id, creds.roomName.trim()),
+        );
+        if (_activeStream?.id == stream.id) {
+          _activeStream =
+              _activeStream!.copyWith(roomName: creds.roomName.trim());
+        }
+      }
 
       final previousRoom = _room;
       if (previousRoom != null) {
@@ -786,6 +888,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       if (mounted) {
         setState(() {
           _isLiveKitConnected = true;
+          _isReconnectingLiveKit = false;
+          _hasLiveKitConnectionFailed = false;
           _liveKitStatusMessage = null;
         });
       }
@@ -804,6 +908,7 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       if (mounted) {
         setState(() {
           _isLiveKitConnected = false;
+          _isReconnectingLiveKit = true;
           _liveKitStatusMessage = 'Reconnecting broadcast video...';
         });
       }
@@ -942,42 +1047,119 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   }
 
   /// Connects a viewer to the LiveKit room and subscribes to the host's video/audio tracks.
+  /// Shows clean connecting / starting-up / reconnecting states during initial startup
+  /// or retries instead of flashing premature HTTP errors, and settles cleanly onto a
+  /// working Retry Video state only if connection genuinely fails.
   Future<void> _connectViewerToLiveKitRoom(
     LiveStreamModel stream, {
     int attempt = 0,
+    bool isManualRetry = false,
+    bool isInitialJoin = false,
+    bool isReconnecting = false,
   }) async {
     if (!mounted || _hasCleanedUp || _isStreamEnded || _isConnectingLiveKit) {
       return;
     }
     _isConnectingLiveKit = true;
+
+    final String connectingLabel = attempt == 0
+        ? ((isManualRetry || isReconnecting)
+            ? 'Reconnecting to live video...'
+            : 'Connecting to live stream...')
+        : (attempt == 1
+            ? 'Stream is starting up...'
+            : 'Reconnecting to live video...');
+
     if (mounted) {
       setState(() {
-        _liveKitStatusMessage = 'Connecting to live video...';
+        _hasLiveKitConnectionFailed = false;
+        _isReconnectingLiveKit = isManualRetry || isReconnecting || attempt > 0;
+        _liveKitStatusMessage = connectingLabel;
       });
     }
+
     try {
       final creds = await _liveService.fetchStreamToken(
         roomName: stream.effectiveRoomName,
         streamId: stream.id,
         isHost: false,
+        syncCanonicalRoom: isManualRetry || attempt > 0,
       );
+
       if (creds == null) {
         final reason = _liveService.lastTokenError;
+        final statusCode = _liveService.lastTokenStatusCode;
         debugPrint(
-          '[LiveStreamRoomScreen] Viewer LiveKit token unavailable (attempt ${attempt + 1}): $reason',
+          '[LiveStreamRoomScreen] Viewer LiveKit token unavailable (attempt ${attempt + 1}, status=$statusCode): $reason',
         );
+
+        // If backend explicitly confirmed stream ended (HTTP 410), transition cleanly.
+        if (_liveService.lastTokenWasStreamEnded && mounted) {
+          _liveService.markStreamEndedLocally(stream.id);
+          setState(() {
+            _isLiveKitConnected = false;
+            _isReconnectingLiveKit = false;
+            _hasLiveKitConnectionFailed = false;
+            _isStreamEnded = true;
+          });
+          return;
+        }
+
+        // Keep showing a smooth connecting / starting-up state while retrying
+        // so cold starts or host startup races never flash premature HTTP 404 errors.
+        final int maxRetriesForError =
+            _liveService.lastTokenWasNotFound ? 1 : _maxViewerConnectRetries;
+        if (attempt < maxRetriesForError &&
+            mounted &&
+            !_hasCleanedUp &&
+            !_isStreamEnded) {
+          if (mounted) {
+            setState(() {
+              _isLiveKitConnected = false;
+              _isReconnectingLiveKit = true;
+              _hasLiveKitConnectionFailed = false;
+              _liveKitStatusMessage = attempt == 0
+                  ? 'Stream is starting up...'
+                  : 'Reconnecting to live video...';
+            });
+          }
+          _isConnectingLiveKit = false;
+          final delayMs = attempt == 0 ? 1500 : 2500;
+          await Future.delayed(Duration(milliseconds: delayMs));
+          if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+          unawaited(
+            _connectViewerToLiveKitRoom(
+              _activeStream ?? stream,
+              attempt: attempt + 1,
+              isManualRetry: isManualRetry,
+              isInitialJoin: isInitialJoin,
+              isReconnecting: true,
+            ),
+          );
+          return;
+        }
+
+        // Retries exhausted -> settle cleanly into a genuine failure state with Retry Video
+        _viewerAutoRetryCount++;
+        final String friendlyFailureMessage;
+        if (_liveService.lastTokenWasNotFound) {
+          friendlyFailureMessage =
+              'Live video stream is unavailable right now';
+        } else if (_liveService.lastTokenWasAuthError) {
+          friendlyFailureMessage =
+              'Session expired for live video. Tap Retry Video.';
+        } else {
+          friendlyFailureMessage =
+              'Unable to connect to live video. Tap Retry Video.';
+        }
+
         if (mounted) {
           setState(() {
             _isLiveKitConnected = false;
-            _liveKitStatusMessage = (reason != null && reason.isNotEmpty)
-                ? 'Live video unavailable ($reason)'
-                : 'Connecting to live video...';
+            _isReconnectingLiveKit = false;
+            _hasLiveKitConnectionFailed = true;
+            _liveKitStatusMessage = friendlyFailureMessage;
           });
-        }
-        if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
-          _isConnectingLiveKit = false;
-          await Future.delayed(const Duration(seconds: 2));
-          unawaited(_connectViewerToLiveKitRoom(stream, attempt: 1));
         }
         return;
       }
@@ -1020,15 +1202,22 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
 
       _room = room;
+      _viewerAutoRetryCount = 0;
       if (mounted) {
         setState(() {
           _isLiveKitConnected = true;
+          _isReconnectingLiveKit = false;
+          _hasLiveKitConnectionFailed = false;
         });
       }
       await _subscribeAndRefreshRemoteHostVideo(room);
       if (mounted && _remoteHostVideoTrack == null) {
+        final bool withinStartupGrace = _viewerJoinedAt != null &&
+            DateTime.now().difference(_viewerJoinedAt!).inSeconds < 12;
         setState(() {
-          _liveKitStatusMessage = 'Waiting for broadcaster video...';
+          _liveKitStatusMessage = withinStartupGrace
+              ? 'Stream is starting up...'
+              : 'Waiting for broadcaster video...';
         });
       }
       debugPrint(
@@ -1036,17 +1225,43 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Viewer LiveKit connect error: $e');
+      if (attempt < _maxViewerConnectRetries &&
+          mounted &&
+          !_hasCleanedUp &&
+          !_isStreamEnded) {
+        if (mounted) {
+          setState(() {
+            _isLiveKitConnected = false;
+            _isReconnectingLiveKit = true;
+            _hasLiveKitConnectionFailed = false;
+            _liveKitStatusMessage = 'Reconnecting to live video...';
+          });
+        }
+        _isConnectingLiveKit = false;
+        final delayMs = attempt == 0 ? 1500 : 2500;
+        await Future.delayed(Duration(milliseconds: delayMs));
+        if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+        unawaited(
+          _connectViewerToLiveKitRoom(
+            _activeStream ?? stream,
+            attempt: attempt + 1,
+            isManualRetry: isManualRetry,
+            isInitialJoin: isInitialJoin,
+            isReconnecting: true,
+          ),
+        );
+        return;
+      }
+
+      _viewerAutoRetryCount++;
       if (mounted) {
         setState(() {
           _isLiveKitConnected = false;
-          _liveKitStatusMessage = 'Reconnecting to live video...';
+          _isReconnectingLiveKit = false;
+          _hasLiveKitConnectionFailed = true;
+          _liveKitStatusMessage =
+              'Unable to connect to live video. Tap Retry Video.';
         });
-      }
-      if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
-        _isConnectingLiveKit = false;
-        await Future.delayed(const Duration(seconds: 2));
-        unawaited(_connectViewerToLiveKitRoom(stream, attempt: 1));
-        return;
       }
     } finally {
       _isConnectingLiveKit = false;
@@ -1158,10 +1373,22 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           _refreshRemoteHostVideoTrack(room);
         }
       })
-      ..on<RoomReconnectedEvent>((_) {
+      ..on<RoomReconnectingEvent>((_) {
         if (!mounted) return;
         setState(() {
+          _isLiveKitConnected = false;
+          _isReconnectingLiveKit = true;
+          _hasLiveKitConnectionFailed = false;
+          _liveKitStatusMessage = 'Reconnecting to live video...';
+        });
+      })
+      ..on<RoomReconnectedEvent>((_) {
+        if (!mounted) return;
+        _viewerAutoRetryCount = 0;
+        setState(() {
           _isLiveKitConnected = true;
+          _isReconnectingLiveKit = false;
+          _hasLiveKitConnectionFailed = false;
           _liveKitStatusMessage = null;
         });
         if (widget.isHost) {
@@ -1182,8 +1409,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           if (!widget.isHost) {
             _remoteHostVideoTrack = null;
             if (_activeStream?.isLive == false) {
+              _isReconnectingLiveKit = false;
               _isStreamEnded = true;
             } else {
+              _isReconnectingLiveKit = true;
+              _hasLiveKitConnectionFailed = false;
               _liveKitStatusMessage = 'Reconnecting to live video...';
             }
           }
@@ -1220,6 +1450,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         _remoteHostVideoTrack = resolved;
         if (resolved != null) {
           _liveKitStatusMessage = null;
+          _isReconnectingLiveKit = false;
+          _hasLiveKitConnectionFailed = false;
+        } else if (_isLiveKitConnected && !_isStreamEnded) {
+          _liveKitStatusMessage = 'Waiting for broadcaster video...';
         }
         _remoteVideoRenderKeyVersion++;
       });
@@ -1246,9 +1480,21 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         });
         return;
       }
+      final previousRoomName = _activeStream?.effectiveRoomName ?? '';
+      final updatedRoomName = updated.effectiveRoomName;
       setState(() {
         _activeStream = updated;
       });
+      if (!widget.isHost &&
+          updatedRoomName.isNotEmpty &&
+          updatedRoomName != previousRoomName &&
+          !_isConnectingLiveKit) {
+        _viewerAutoRetryCount = 0;
+        _hasLiveKitConnectionFailed = false;
+        unawaited(
+          _connectViewerToLiveKitRoom(updated, isReconnecting: true),
+        );
+      }
     });
 
     _hasCompletedInitialFetchSeed = false;
@@ -2596,79 +2842,115 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
               ),
               if (showViewerVideoStatus) ...[
                 const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.08),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: Colors.white.withOpacity(0.15),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_isConnectingLiveKit || _isLiveKitConnected) ...[
-                        const SizedBox(
-                          width: 13,
-                          height: 13,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Color(0xFFFF2D55),
+                Builder(
+                  builder: (_) {
+                    final bool showSpinner = _isConnectingLiveKit ||
+                        _isReconnectingLiveKit ||
+                        (_isLiveKitConnected && _remoteHostVideoTrack == null);
+                    final bool showFailureState =
+                        _hasLiveKitConnectionFailed && !showSpinner;
+                    final bool canShowRetryButton = showFailureState ||
+                        (_isLiveKitConnected &&
+                            _remoteHostVideoTrack == null &&
+                            !_isConnectingLiveKit &&
+                            (_viewerJoinedAt == null ||
+                                DateTime.now()
+                                        .difference(_viewerJoinedAt!)
+                                        .inSeconds >=
+                                    8));
+                    final String statusLabel = _liveKitStatusMessage ??
+                        (_isLiveKitConnected
+                            ? 'Waiting for broadcaster video...'
+                            : 'Connecting to live stream...');
+
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.08),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: showFailureState
+                                  ? const Color(0xFFFF2D55).withOpacity(0.45)
+                                  : Colors.white.withOpacity(0.15),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (showSpinner) ...[
+                                const SizedBox(
+                                  width: 13,
+                                  height: 13,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Color(0xFFFF2D55),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ] else if (showFailureState) ...[
+                                const Icon(
+                                  Icons.wifi_off_rounded,
+                                  size: 14,
+                                  color: Color(0xFFFF6B81),
+                                ),
+                                const SizedBox(width: 7),
+                              ],
+                              Flexible(
+                                child: Text(
+                                  statusLabel,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        if (canShowRetryButton) ...[
+                          const SizedBox(height: 10),
+                          TextButton.icon(
+                            onPressed: _retryViewerVideoConnection,
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              backgroundColor:
+                                  const Color(0xFFFF2D55).withOpacity(0.22),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                                side: BorderSide(
+                                  color:
+                                      const Color(0xFFFF2D55).withOpacity(0.6),
+                                ),
+                              ),
+                            ),
+                            icon: const Icon(Icons.refresh_rounded, size: 16),
+                            label: const Text(
+                              'Retry Video',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
-                      Flexible(
-                        child: Text(
-                          _liveKitStatusMessage ??
-                              (_isLiveKitConnected
-                                  ? 'Waiting for broadcaster video...'
-                                  : 'Connecting to live video...'),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
-                if (!_isConnectingLiveKit) ...[
-                  const SizedBox(height: 10),
-                  TextButton.icon(
-                    onPressed: _retryViewerVideoConnection,
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      backgroundColor: const Color(0xFFFF2D55).withOpacity(0.22),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
-                        side: BorderSide(
-                          color: const Color(0xFFFF2D55).withOpacity(0.6),
-                        ),
-                      ),
-                    ),
-                    icon: const Icon(Icons.refresh_rounded, size: 16),
-                    label: const Text(
-                      'Retry Video',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                ],
               ],
             ],
           ),

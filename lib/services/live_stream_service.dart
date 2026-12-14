@@ -43,6 +43,23 @@ class LiveStreamService {
   /// invocation (null when the last token fetch succeeded).
   String? lastTokenError;
 
+  /// HTTP status code from the most recent `create-stream-token` invocation
+  /// (null when the last token fetch succeeded or failed before receiving HTTP status).
+  int? lastTokenStatusCode;
+
+  bool get lastTokenWasNotFound => lastTokenStatusCode == 404;
+
+  bool get lastTokenWasStreamEnded => lastTokenStatusCode == 410;
+
+  bool get lastTokenWasAuthError =>
+      lastTokenStatusCode == 401 || lastTokenStatusCode == 403;
+
+  bool get lastTokenIsTransient {
+    final code = lastTokenStatusCode;
+    if (code == null) return true; // network / timeout / DNS blip
+    return code == 408 || code == 425 || code == 429 || code >= 500;
+  }
+
   /// Tracks stream IDs that have been ended locally or observed with
   /// `status = 'ended'` / `'offline'` so they never stay saved or reappear in the Live tab.
   final Set<String> _endedStreamIds = <String>{};
@@ -226,21 +243,31 @@ class LiveStreamService {
     return false;
   }
 
-  /// Ensures any WebSocket URL returned by the token Edge Function uses strict `wss://`.
+  /// Ensures any WebSocket URL returned by the token Edge Function uses strict
+  /// `wss://` and does not end with a trailing slash or `/rtc` suffix (which
+  /// causes `livekit_client` to hit `/rtc/rtc` -> HTTP 404).
   static String ensureSecureWssUrl(String rawUrl) {
-    final trimmed = rawUrl.trim();
-    if (trimmed.isEmpty) return '';
-    if (trimmed.startsWith('wss://')) return trimmed;
-    if (trimmed.startsWith('https://')) {
-      return 'wss://${trimmed.substring('https://'.length)}';
+    String normalized = rawUrl.trim();
+    if (normalized.isEmpty) return '';
+    if (normalized.startsWith('https://')) {
+      normalized = 'wss://${normalized.substring('https://'.length)}';
+    } else if (normalized.startsWith('ws://')) {
+      normalized = 'wss://${normalized.substring('ws://'.length)}';
+    } else if (normalized.startsWith('http://')) {
+      normalized = 'wss://${normalized.substring('http://'.length)}';
+    } else if (!normalized.startsWith('wss://')) {
+      normalized = 'wss://$normalized';
     }
-    if (trimmed.startsWith('ws://')) {
-      return 'wss://${trimmed.substring('ws://'.length)}';
+    while (normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
     }
-    if (trimmed.startsWith('http://')) {
-      return 'wss://${trimmed.substring('http://'.length)}';
+    if (normalized.toLowerCase().endsWith('/rtc')) {
+      normalized = normalized.substring(0, normalized.length - 4);
+      while (normalized.endsWith('/')) {
+        normalized = normalized.substring(0, normalized.length - 1);
+      }
     }
-    return 'wss://$trimmed';
+    return normalized;
   }
 
   /// Resolves a valid, non-expired Supabase Auth user JWT (refreshing proactively
@@ -309,6 +336,7 @@ class LiveStreamService {
     }
 
     lastTokenError = null;
+    lastTokenStatusCode = null;
     return StreamTokenCredentials(
       token: token,
       wsUrl: wsUrl,
@@ -318,32 +346,76 @@ class LiveStreamService {
     );
   }
 
+  /// Syncs a canonical LiveKit `room_name` back to `public.live_streams` so
+  /// all viewers joining the stream resolve the exact same LiveKit room.
+  Future<void> syncStreamRoomName(String streamId, String roomName) async {
+    final cleanId = streamId.trim();
+    final cleanRoom = roomName.trim();
+    if (cleanId.isEmpty || cleanRoom.isEmpty) return;
+    try {
+      await SupabaseService.client
+          .from('live_streams')
+          .update({'room_name': cleanRoom})
+          .eq('id', cleanId);
+    } catch (e) {
+      debugPrint('[LiveStreamService] syncStreamRoomName note: $e');
+    }
+  }
+
   /// Fetches a short-lived LiveKit room JWT and WebSocket URL from the
   /// `create-stream-token` Supabase Edge Function so hosts publish real camera/audio
   /// tracks and viewers subscribe to the live video feed.
   ///
   /// Uses a fresh authenticated user JWT with explicit `apikey` + `Authorization`
-  /// headers, automatic 401/403 session refresh retry, and a direct HTTPS fallback
-  /// so Supabase publishable keys (`sb_publishable_...`) never break Edge Function auth.
+  /// headers, canonical `room_name` sync, automatic 401/403 session refresh retry,
+  /// and a direct HTTPS fallback so Supabase publishable keys (`sb_publishable_...`)
+  /// never break Edge Function auth.
   Future<StreamTokenCredentials?> fetchStreamToken({
     required String roomName,
     String? streamId,
     required bool isHost,
+    bool syncCanonicalRoom = false,
   }) async {
     final cleanStreamId = (streamId ?? '').trim();
-    final cleanRoom = roomName.trim().isNotEmpty
-        ? roomName.trim()
-        : (cleanStreamId.isNotEmpty ? 'live_stream_$cleanStreamId' : '');
+    String cleanRoom = roomName.trim();
+
+    if (cleanStreamId.isNotEmpty && (cleanRoom.isEmpty || syncCanonicalRoom)) {
+      try {
+        final latest = await fetchStreamById(cleanStreamId)
+            .timeout(const Duration(seconds: 4));
+        if (latest != null) {
+          if (!isHost &&
+              (!latest.isLive ||
+                  latest.status.trim().toLowerCase() != 'live')) {
+            lastTokenStatusCode = 410;
+            lastTokenError = 'This live stream has ended.';
+            return null;
+          }
+          if (latest.roomName.trim().isNotEmpty) {
+            cleanRoom = latest.roomName.trim();
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (cleanRoom.isEmpty && cleanStreamId.isNotEmpty) {
+      cleanRoom = 'live_stream_$cleanStreamId';
+    }
     if (cleanRoom.isEmpty && cleanStreamId.isEmpty) {
+      lastTokenStatusCode = 400;
       lastTokenError = 'Missing live stream room ID.';
       return null;
     }
 
     lastTokenError = null;
+    lastTokenStatusCode = null;
     final body = <String, dynamic>{
       if (cleanRoom.isNotEmpty) 'roomName': cleanRoom,
+      if (cleanRoom.isNotEmpty) 'room_name': cleanRoom,
       if (cleanStreamId.isNotEmpty) 'streamId': cleanStreamId,
+      if (cleanStreamId.isNotEmpty) 'stream_id': cleanStreamId,
       'isHost': isHost,
+      'role': isHost ? 'host' : 'viewer',
       'participantName': currentUsername,
       if (currentUserAvatar.isNotEmpty) 'avatarUrl': currentUserAvatar,
     };
@@ -378,7 +450,11 @@ class LiveStreamService {
         }
 
         final status = response.status;
-        final errText = (map?['error'] ?? 'HTTP $status').toString().trim();
+        final errText =
+            (map?['error'] ?? map?['message'] ?? 'HTTP $status')
+                .toString()
+                .trim();
+        lastTokenStatusCode = status;
         lastTokenError = errText;
         debugPrint(
           '[LiveStreamService] create-stream-token invoke non-2xx ($status): $errText',
@@ -400,12 +476,16 @@ class LiveStreamService {
             errStr.contains('401') ||
             errStr.toLowerCase().contains('invalid jwt');
         if (e is FunctionException) {
+          lastTokenStatusCode = e.status;
           final detailsMap = _decodeEdgeResponseMap(e.details);
-          lastTokenError =
-              (detailsMap?['error'] ?? e.reasonPhrase ?? 'HTTP ${e.status}')
-                  .toString()
-                  .trim();
+          lastTokenError = (detailsMap?['error'] ??
+                  detailsMap?['message'] ??
+                  e.reasonPhrase ??
+                  'HTTP ${e.status}')
+              .toString()
+              .trim();
         } else {
+          lastTokenStatusCode = null;
           lastTokenError = errStr;
         }
         debugPrint(
@@ -476,14 +556,19 @@ class LiveStreamService {
         if (parsed != null) return parsed;
       }
 
+      lastTokenStatusCode = res.statusCode;
       final errText =
-          (map?['error'] ?? 'HTTP ${res.statusCode}').toString().trim();
+          (map?['error'] ?? map?['message'] ?? 'HTTP ${res.statusCode}')
+              .toString()
+              .trim();
       lastTokenError = errText;
       debugPrint(
         '[LiveStreamService] Direct HTTPS create-stream-token failed (${res.statusCode}): $errText',
       );
     } catch (e) {
-      lastTokenError = e.toString();
+      if (lastTokenStatusCode == null) {
+        lastTokenError = e.toString();
+      }
       debugPrint('[LiveStreamService] Direct HTTPS create-stream-token error: $e');
     }
 
@@ -588,6 +673,7 @@ class LiveStreamService {
     required String title,
     String gameName = 'Free Fire',
     String? thumbnailUrl,
+    String? explicitRoomName,
   }) async {
     final rawUid = currentUserId;
     if (rawUid.isEmpty) {
@@ -610,30 +696,18 @@ class LiveStreamService {
         gameName.trim().isNotEmpty ? gameName.trim() : 'Free Fire';
     final nowUtc = DateTime.now().toUtc();
     final shortHost = hostUuid.replaceAll('-', '').substring(0, 8);
-    final roomName = 'live_${shortHost}_${nowUtc.millisecondsSinceEpoch}';
+    final roomName = (explicitRoomName != null &&
+            explicitRoomName.trim().isNotEmpty)
+        ? explicitRoomName.trim()
+        : 'live_${shortHost}_${nowUtc.millisecondsSinceEpoch}';
 
     // 1. Clean up any lingering 'live' streams by this host in local state & DB
     await cleanupStaleHostStreams(hostUuid);
 
     // 2. Insert new live stream row (viewer_count initialized to 0 so host is not counted)
-    // Match actual `public.live_streams` schema first (game_name, game, category, hearts_count)
-    // so the insert succeeds without dropping `game_name` into a minimal fallback.
+    // Try exact `public.live_streams` schema first so room_name, game_name, game,
+    // category, and hearts_count save cleanly on the very first round-trip.
     Map<String, dynamic>? inserted;
-    final fullPayload = <String, dynamic>{
-      'host_id': hostUuid,
-      'host_name': hostName,
-      'host_avatar': hostAvatar,
-      'room_name': roomName,
-      'title': cleanTitle,
-      'game_name': cleanGame,
-      'game': cleanGame,
-      'category': cleanGame,
-      'thumbnail_url': (thumbnailUrl ?? hostAvatar).trim(),
-      'status': 'live',
-      'viewer_count': 0,
-      'hearts_count': 0,
-      'started_at': nowUtc.toIso8601String(),
-    };
     final schemaPayload = <String, dynamic>{
       'host_id': hostUuid,
       'room_name': roomName,
@@ -647,26 +721,29 @@ class LiveStreamService {
       'hearts_count': 0,
       'started_at': nowUtc.toIso8601String(),
     };
+    final fullPayload = <String, dynamic>{
+      ...schemaPayload,
+      'host_name': hostName,
+      'host_avatar': hostAvatar,
+    };
 
     try {
       inserted = await SupabaseService.client
           .from('live_streams')
-          .insert(fullPayload)
+          .insert(schemaPayload)
           .select()
           .maybeSingle();
     } catch (_) {
       try {
         inserted = await SupabaseService.client
             .from('live_streams')
-            .insert(schemaPayload)
+            .insert(fullPayload)
             .select()
             .maybeSingle();
       } catch (_) {
         try {
           final withGamePayload = <String, dynamic>{
             'host_id': hostUuid,
-            'host_name': hostName,
-            'host_avatar': hostAvatar,
             'room_name': roomName,
             'title': cleanTitle,
             'game_name': cleanGame,
@@ -703,6 +780,8 @@ class LiveStreamService {
       {
         ...schemaPayload,
         if (inserted != null) ...inserted,
+        if ((inserted?['room_name'] ?? '').toString().trim().isEmpty)
+          'room_name': roomName,
         if ((inserted?['game_name'] ?? '').toString().trim().isEmpty)
           'game_name': cleanGame,
         'id': (inserted?['id'] ?? 'stream_${nowUtc.millisecondsSinceEpoch}')

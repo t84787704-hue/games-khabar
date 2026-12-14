@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:easy_localization/easy_localization.dart';
+import '../services/ad_free_service.dart';
 import '../services/image_compression_service.dart';
 import '../services/supabase_service.dart';
 import 'coin_or_ad_popup.dart';
@@ -30,8 +32,8 @@ class EndMatchBottomSheet extends StatefulWidget {
     required String opponentId,
     String myTeamName = 'My Team',
     String opponentName = 'Opponent',
-  }) {
-    return showModalBottomSheet<bool>(
+  }) async {
+    final result = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -43,6 +45,15 @@ class EndMatchBottomSheet extends StatefulWidget {
         opponentName: opponentName,
       ),
     );
+    if (result == true && context.mounted) {
+      unawaited(
+        AdFreeService().showPostWinProofVideoAd(
+          context,
+          source: 'end_match_win_proof',
+        ),
+      );
+    }
+    return result;
   }
 
   @override

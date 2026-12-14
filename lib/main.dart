@@ -22,6 +22,8 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'config/admob_config.dart';
+import 'services/ad_free_service.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -148,6 +150,22 @@ void main() async {
     await ThemeService.init();
   } catch (e) {
     debugPrint('ThemeService init error: $e');
+  }
+
+  // ✅ Google Mobile Ads SDK init (non-blocking) & AdFreeService init
+  try {
+    await AdFreeService().init();
+  } catch (e) {
+    debugPrint('AdFreeService init error: $e');
+  }
+  if (AdMobConfig.isSupportedPlatform) {
+    unawaited(
+      AdMobConfig.ensureInitialized().then((ok) {
+        if (ok) {
+          AdFreeService().preloadPostActionVideoAd();
+        }
+      }),
+    );
   }
 
   runApp(

@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -13,6 +15,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
 import android.view.LayoutInflater
+import android.view.View
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
@@ -501,9 +504,19 @@ class MainActivity : FlutterActivity() {
 class ListTileNativeAdFactory(private val layoutInflater: LayoutInflater) : GoogleMobileAdsPlugin.NativeAdFactory {
     override fun createNativeAd(nativeAd: NativeAd, customOptions: MutableMap<String, Any>?): NativeAdView {
         val adView = layoutInflater.inflate(R.layout.list_tile_native_ad, null) as NativeAdView
+        val isDark = (customOptions?.get("isDark") as? Boolean) ?: true
+
+        val bgColor = if (isDark) Color.parseColor("#18191A") else Color.parseColor("#FFFFFF")
+        val primaryText = if (isDark) Color.parseColor("#F1F5F9") else Color.parseColor("#111827")
+        val secondaryText = if (isDark) Color.parseColor("#94A3B8") else Color.parseColor("#65676B")
+        val bodyText = if (isDark) Color.parseColor("#CBD5E1") else Color.parseColor("#374151")
+        val accentBlue = Color.parseColor("#1877F2")
+
+        adView.setBackgroundColor(bgColor)
 
         val headlineView = adView.findViewById<TextView>(R.id.ad_headline)
         val advertiserView = adView.findViewById<TextView>(R.id.ad_advertiser)
+        val badgeView = adView.findViewById<TextView>(R.id.ad_attribution_badge)
         val bodyView = adView.findViewById<TextView>(R.id.ad_body)
         val callToActionView = adView.findViewById<Button>(R.id.ad_call_to_action)
         val iconView = adView.findViewById<ImageView>(R.id.ad_app_icon)
@@ -516,19 +529,59 @@ class ListTileNativeAdFactory(private val layoutInflater: LayoutInflater) : Goog
         adView.iconView = iconView
         adView.mediaView = mediaView
 
-        headlineView?.text = nativeAd.headline
-        advertiserView?.text = nativeAd.advertiser ?: ""
-        bodyView?.text = nativeAd.body ?: ""
-        callToActionView?.text = nativeAd.callToAction ?: "Install"
+        headlineView?.setTextColor(primaryText)
+        headlineView?.text = nativeAd.headline ?: ""
+
+        advertiserView?.setTextColor(secondaryText)
+        val advertiserText = nativeAd.advertiser?.takeIf { it.isNotBlank() } ?: "Sponsored"
+        advertiserView?.text = advertiserText
+
+        badgeView?.let { badge ->
+            val badgeBg = GradientDrawable().apply {
+                cornerRadius = 8f
+                setColor(if (isDark) Color.parseColor("#2A1877F2") else Color.parseColor("#1A1877F2"))
+            }
+            badge.background = badgeBg
+            badge.setTextColor(accentBlue)
+        }
+
+        val body = nativeAd.body
+        if (body.isNullOrBlank()) {
+            bodyView?.visibility = View.GONE
+        } else {
+            bodyView?.visibility = View.VISIBLE
+            bodyView?.setTextColor(bodyText)
+            bodyView?.text = body
+        }
+
+        val cta = nativeAd.callToAction
+        if (cta.isNullOrBlank()) {
+            callToActionView?.visibility = View.GONE
+        } else {
+            callToActionView?.visibility = View.VISIBLE
+            callToActionView?.text = cta
+            callToActionView?.setTextColor(Color.WHITE)
+            val ctaBg = GradientDrawable().apply {
+                cornerRadius = 18f
+                setColor(accentBlue)
+            }
+            callToActionView?.background = ctaBg
+        }
 
         val icon = nativeAd.icon
-        if (icon != null) {
+        if (icon != null && icon.drawable != null) {
+            iconView?.visibility = View.VISIBLE
             iconView?.setImageDrawable(icon.drawable)
+        } else {
+            iconView?.visibility = View.GONE
         }
 
         val media = nativeAd.mediaContent
         if (media != null) {
+            mediaView?.visibility = View.VISIBLE
             mediaView?.mediaContent = media
+        } else {
+            mediaView?.visibility = View.GONE
         }
 
         adView.setNativeAd(nativeAd)
