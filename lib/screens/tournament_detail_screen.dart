@@ -2965,64 +2965,66 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                   ],
                                 ),
                               ),
-                              const SizedBox(height: 12),
 
-                              // Last Team Standing Mode & Min vs Max Squad Rules Banner
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: accentGreen.withOpacity(0.08),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: accentGreen.withOpacity(0.35),
+                              // Last Team Standing Mode & Min vs Max Squad Rules Banner (hidden once completed)
+                              if (!isTournamentCompleted) ...[
+                                const SizedBox(height: 12),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: accentGreen.withOpacity(0.08),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: accentGreen.withOpacity(0.35),
+                                    ),
                                   ),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Padding(
-                                          padding:
-                                              const EdgeInsets.only(top: 1),
-                                          child: Icon(
-                                            Icons.emoji_events_rounded,
-                                            size: 16,
-                                            color: accentGreen,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            kLastTeamStandingRule,
-                                            style: TextStyle(
-                                              color: textPri,
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w800,
-                                              height: 1.3,
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Padding(
+                                            padding:
+                                                const EdgeInsets.only(top: 1),
+                                            child: Icon(
+                                              Icons.emoji_events_rounded,
+                                              size: 16,
+                                              color: accentGreen,
                                             ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      '• Format ($mode): $slotMeaning ($maxSlotsHelperText).\n'
-                                      '• Room ID & Entry Lock: Room ID & Password are shared 10–15 minutes before match start. Registration caps at $maxTeams slots and locks 2–3 minutes before custom room start (or when full).\n'
-                                      '• Win Proof Upload: Teams can upload and submit their winning match screenshot at any time.\n'
-                                      '${entryFeeCoins > 0 ? "• Minimum 2 Squads/Teams Rule: At least 2 squads/teams must join before entry lock for the match to proceed. If fewer than 2 join, the tournament cancels and the entry fee auto-refunds to your G-Coins Wallet." : "• Minimum 2 Squads/Teams Rule: At least 2 squads/teams must join before entry lock for the match to proceed."}',
-                                      style: TextStyle(
-                                        color: textSec,
-                                        fontSize: 11.5,
-                                        height: 1.38,
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              kLastTeamStandingRule,
+                                              style: TextStyle(
+                                                color: textPri,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w800,
+                                                height: 1.3,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        '• Format ($mode): $slotMeaning ($maxSlotsHelperText).\n'
+                                        '• Room ID & Entry Lock: Room ID & Password are shared 10–15 minutes before match start. Registration caps at $maxTeams slots and locks 2–3 minutes before custom room start (or when full).\n'
+                                        '• Win Proof Upload: Teams can upload and submit their winning match screenshot at any time.\n'
+                                        '${entryFeeCoins > 0 ? "• Minimum 2 Squads/Teams Rule: At least 2 squads/teams must join before entry lock for the match to proceed. If fewer than 2 join, the tournament cancels and the entry fee auto-refunds to your G-Coins Wallet." : "• Minimum 2 Squads/Teams Rule: At least 2 squads/teams must join before entry lock for the match to proceed."}',
+                                        style: TextStyle(
+                                          color: textSec,
+                                          fontSize: 11.5,
+                                          height: 1.38,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
+                              ],
 
                               // Primary Registration CTA Button
                               if (!isTournamentCompleted) ...[
@@ -3132,76 +3134,78 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                         ),
                         const SizedBox(height: 14),
 
-                        // Room Credentials Card (Room ID & Password)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: roomId.isNotEmpty
-                                ? const Color(0xFF00FF88).withOpacity(0.12)
-                                : const Color(0xFFFF8A00).withOpacity(0.10),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
+                        // Room Credentials Card (Room ID & Password) — hidden once completed
+                        if (!isTournamentCompleted) ...[
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
                               color: roomId.isNotEmpty
-                                  ? const Color(0xFF00FF88).withOpacity(0.4)
-                                  : const Color(0xFFFF8A00).withOpacity(0.3),
+                                  ? const Color(0xFF00FF88).withOpacity(0.12)
+                                  : const Color(0xFFFF8A00).withOpacity(0.10),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: roomId.isNotEmpty
+                                    ? const Color(0xFF00FF88).withOpacity(0.4)
+                                    : const Color(0xFFFF8A00).withOpacity(0.3),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  roomId.isNotEmpty
+                                      ? Icons.vpn_key_rounded
+                                      : Icons.lock_clock_rounded,
+                                  size: 20,
+                                  color: roomId.isNotEmpty
+                                      ? const Color(0xFF00FF88)
+                                      : const Color(0xFFFF8A00),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Match Time: $formattedDate',
+                                        style: TextStyle(
+                                          color: textPri,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 12.5,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      if (roomId.isNotEmpty &&
+                                          (_isWithinRoomShareWindow(
+                                                  matchTime, rawStatus) ||
+                                              _isUserRegistered)) ...[
+                                        Text(
+                                          'Room ID: $roomId • Pass: ${roomPass.isNotEmpty ? roomPass : "No Pass"}',
+                                          style: const TextStyle(
+                                            color: Color(0xFF00FF88),
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w900,
+                                            fontFamily: 'monospace',
+                                          ),
+                                        ),
+                                      ] else ...[
+                                        Text(
+                                          'Room ID & Password are shared 10–15m before match start for registered squads (entry locks 2–3m before start)',
+                                          style: TextStyle(
+                                            color: textSec,
+                                            fontSize: 12,
+                                            fontStyle: FontStyle.italic,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                roomId.isNotEmpty
-                                    ? Icons.vpn_key_rounded
-                                    : Icons.lock_clock_rounded,
-                                size: 20,
-                                color: roomId.isNotEmpty
-                                    ? const Color(0xFF00FF88)
-                                    : const Color(0xFFFF8A00),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Match Time: $formattedDate',
-                                      style: TextStyle(
-                                        color: textPri,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 12.5,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    if (roomId.isNotEmpty &&
-                                        (_isWithinRoomShareWindow(
-                                                matchTime, rawStatus) ||
-                                            _isUserRegistered)) ...[
-                                      Text(
-                                        'Room ID: $roomId • Pass: ${roomPass.isNotEmpty ? roomPass : "No Pass"}',
-                                        style: const TextStyle(
-                                          color: Color(0xFF00FF88),
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w900,
-                                          fontFamily: 'monospace',
-                                        ),
-                                      ),
-                                    ] else ...[
-                                      Text(
-                                        'Room ID & Password are shared 10–15m before match start for registered squads (entry locks 2–3m before start)',
-                                        style: TextStyle(
-                                          color: textSec,
-                                          fontSize: 12,
-                                          fontStyle: FontStyle.italic,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 14),
+                          const SizedBox(height: 14),
+                        ],
 
                         // 3. Match Result & Win Proof (Strictly Gated when UPCOMING / Not Started)
                         if (isTournamentCompleted && hasValidWinner) ...[

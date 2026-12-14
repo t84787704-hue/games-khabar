@@ -27,6 +27,7 @@ import 'teams_screen.dart';
 import 'coin_wallet_screen.dart';
 import 'coin_store_screen.dart';
 import 'gamer_rooms_screen.dart';
+import 'leaderboard_screen.dart';
 import 'live_stream_room_screen.dart';
 import 'tournament_detail_screen.dart';
 
@@ -1938,8 +1939,55 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       );
   }
 
+  bool _isLeaderboardPointsWinNotification(InAppNotification notif) {
+    final lowerType = notif.type.trim().toLowerCase();
+    final lowerTitle = notif.title.trim().toLowerCase();
+    final lowerBody = notif.body.toLowerCase();
+    final data = notif.data ?? {};
+    final bool hasPointsAwardData =
+        ((data['points_awarded'] as num?)?.toInt() ??
+                (data['leaderboard_points'] as num?)?.toInt() ??
+                0) >
+            0;
+    return hasPointsAwardData ||
+        lowerTitle.contains('tournament champion') ||
+        lowerTitle.contains('leaderboard pts') ||
+        lowerTitle.contains('+25') ||
+        lowerBody.contains('leaderboard points') ||
+        lowerBody.contains('leaderboard pts') ||
+        lowerBody.contains('+25 leaderboard') ||
+        lowerType.contains('tournament_win') ||
+        lowerType.contains('tournament_champion') ||
+        lowerType == 'leaderboard_points';
+  }
+
+  void _openLeaderboardForWinNotification(
+    InAppNotification notif, {
+    String? gameName,
+  }) {
+    if (!mounted) return;
+    final data = notif.data ?? {};
+    final resolvedGame = (gameName ??
+            data['game_name'] ??
+            data['game'] ??
+            '')
+        .toString()
+        .trim();
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LeaderboardScreen(
+          initialMode: 1,
+          initialGame: resolvedGame.isNotEmpty ? resolvedGame : null,
+        ),
+      ),
+    );
+  }
+
   Future<void> _navigateToTournament(InAppNotification notif) async {
     final data = notif.data ?? {};
+    final bool isLeaderboardWinNotif =
+        _isLeaderboardPointsWinNotification(notif);
     String? tId = (data['tournament_id'] ?? data['tournamentId'] ?? data['id'])
         ?.toString()
         .trim();
@@ -2006,6 +2054,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
     // 3. Verify that the tournament record exists in Supabase and has not already ended/expired/been deleted
     if (tournamentMap == null) {
+      if (isLeaderboardWinNotif) {
+        _openLeaderboardForWinNotification(notif);
+        return;
+      }
       _showTournamentUnavailableMessage(tTitle);
       return;
     }
@@ -2043,6 +2095,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             nowUtc.difference(notif.createdAt.toUtc()).inDays >= 2);
 
     if (isEndedOrExpired) {
+      if (isLeaderboardWinNotif) {
+        _openLeaderboardForWinNotification(
+          notif,
+          gameName: (tournamentMap['game_name'] ?? tournamentMap['game'])
+              ?.toString(),
+        );
+        return;
+      }
       _showTournamentUnavailableMessage(
           tournamentMap['title']?.toString() ?? tTitle);
       return;

@@ -197,6 +197,20 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       if (cachedShowOnline != null) {
         _otherUserShowOnlineLastSeen = cachedShowOnline;
       }
+      final cachedPresence = _dmService.getCachedPresenceStatus(
+        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId,
+      );
+      if (cachedPresence != null) {
+        final bool cachedShow = cachedPresence['showOnlineLastSeen'] != false;
+        _otherUserShowOnlineLastSeen = cachedShow;
+        _isOtherUserOnline = cachedShow && cachedPresence['isOnline'] == true;
+        _otherUserLastSeenUtc =
+            cachedShow && cachedPresence['lastSeen'] is DateTime
+                ? (cachedPresence['lastSeen'] as DateTime)
+                : null;
+      }
+      DirectMessageService.presenceTickNotifier
+          .addListener(_onSharedPresenceUpdated);
       _otherUserAllowDirectMessages = true;
       _myDmUnlockedForPartner = true;
       _iLockedThem = false;
@@ -232,6 +246,30 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         _fetchOtherUserStatus();
       }
     });
+  }
+
+  void _onSharedPresenceUpdated() {
+    if (_isGroupChat || !mounted) return;
+    final targetId =
+        _effectiveOtherId.isNotEmpty ? _effectiveOtherId : widget.otherUserId;
+    if (targetId.isEmpty) return;
+    final cached = _dmService.getCachedPresenceStatus(targetId);
+    if (cached == null) return;
+    final bool nextShow = cached['showOnlineLastSeen'] != false;
+    final bool nextOnline = nextShow && cached['isOnline'] == true;
+    final DateTime? nextLastSeen =
+        nextShow && cached['lastSeen'] is DateTime
+            ? (cached['lastSeen'] as DateTime)
+            : null;
+    if (_otherUserShowOnlineLastSeen != nextShow ||
+        _isOtherUserOnline != nextOnline ||
+        _otherUserLastSeenUtc != nextLastSeen) {
+      setState(() {
+        _otherUserShowOnlineLastSeen = nextShow;
+        _isOtherUserOnline = nextOnline;
+        _otherUserLastSeenUtc = nextLastSeen;
+      });
+    }
   }
 
   void _onGroupRevisionChanged() {
@@ -404,6 +442,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         builder: (_) => GamerProfileScreen(userId: targetUserId),
       ),
     );
+    if (mounted && !_isGroupChat) {
+      unawaited(_fetchOtherUserStatus());
+    }
   }
 
   Future<void> _loadDmLockState({bool forceRefresh = false}) async {
@@ -462,11 +503,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         final isFriendOrTeammate = dmAccess?.isFriendOrTeammate ?? true;
         const bool myUnlockedForPartner = true;
 
-        final online = showOnlineLastSeen &&
-            (status['isOnline'] == true ||
-                DirectMessageService.isTimestampRecentlyActive(
-                  _latestPartnerMessageUtc,
-                ));
+        final online = showOnlineLastSeen && status['isOnline'] == true;
         final DateTime? fetchedLastSeen = showOnlineLastSeen
             ? (status['lastSeen'] is DateTime
                 ? (status['lastSeen'] as DateTime)
@@ -484,7 +521,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                             .difference(_otherUserLastSeenUtc!)
                             .inSeconds
                             .abs() >=
-                        5))
+                        1))
             : (_otherUserLastSeenUtc != null);
         if (_isOtherUserOnline != online ||
             _otherUserShowOnlineLastSeen != showOnlineLastSeen ||
@@ -708,6 +745,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     WidgetsBinding.instance.removeObserver(this);
     DmGroupChatService.groupRevisionNotifier
         .removeListener(_onGroupRevisionChanged);
+    DirectMessageService.presenceTickNotifier
+        .removeListener(_onSharedPresenceUpdated);
     _presencePollTimer?.cancel();
     _recordingTimer?.cancel();
     if (_isRecordingVoice) {

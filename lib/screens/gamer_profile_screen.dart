@@ -106,6 +106,10 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
   bool _initialFetchDone = false;
   bool _profileNetworkError = false;
   Timer? _refreshTimer;
+  Timer? _presenceRefreshTimer;
+  bool? _livePresenceOnline;
+  DateTime? _livePresenceLastSeen;
+  bool? _liveShowOnlineLastSeen;
 
   int _tournamentsJoined = 0;
   int _tournamentsWon = 0;
@@ -181,10 +185,101 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     GamerAuthService().currentGamerNotifier.addListener(_onGamerChanged);
     WalletRepository.instance.gCoinsBalance.addListener(_onWalletBalanceChanged);
     NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
+    DirectMessageService.presenceTickNotifier.addListener(_onSharedPresenceTick);
     WalletRepository.instance.refreshForCurrentUser();
     if (_isOwnProfile) {
       unawaited(_warmTournamentRewardCache());
+    } else {
+      final targetUid = (widget.userId?.trim().isNotEmpty == true)
+          ? widget.userId!.trim()
+          : (widget.initialUser?.uid.trim() ?? '');
+      if (targetUid.isNotEmpty) {
+        _seedPresenceFromCache(targetUid);
+        unawaited(_refreshTargetPresence(targetUid, forceRefresh: true));
+      }
+      _presenceRefreshTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+        final uid = _cachedUser?.uid.trim().isNotEmpty == true
+            ? _cachedUser!.uid.trim()
+            : (widget.userId?.trim() ?? '');
+        if (uid.isNotEmpty && !_isOwnProfile) {
+          unawaited(_refreshTargetPresence(uid, forceRefresh: true));
+        }
+      });
     }
+  }
+
+  String _resolvePresenceTargetUid() {
+    if (_cachedUser != null && _cachedUser!.uid.trim().isNotEmpty) {
+      return _cachedUser!.uid.trim();
+    }
+    if (widget.userId != null && widget.userId!.trim().isNotEmpty) {
+      return widget.userId!.trim();
+    }
+    return widget.initialUser?.uid.trim() ?? '';
+  }
+
+  void _seedPresenceFromCache(String uid) {
+    final cached = _dmService.getCachedPresenceStatus(uid);
+    if (cached == null) return;
+    _liveShowOnlineLastSeen = cached['showOnlineLastSeen'] != false;
+    _livePresenceOnline =
+        _liveShowOnlineLastSeen == true && cached['isOnline'] == true;
+    _livePresenceLastSeen = _liveShowOnlineLastSeen == true &&
+            cached['lastSeen'] is DateTime
+        ? (cached['lastSeen'] as DateTime)
+        : null;
+  }
+
+  void _onSharedPresenceTick() {
+    if (!mounted || _isOwnProfile) return;
+    final uid = _resolvePresenceTargetUid();
+    if (uid.isEmpty) return;
+    final cached = _dmService.getCachedPresenceStatus(uid);
+    if (cached == null) return;
+    final bool nextShow = cached['showOnlineLastSeen'] != false;
+    final bool nextOnline = nextShow && cached['isOnline'] == true;
+    final DateTime? nextLastSeen =
+        nextShow && cached['lastSeen'] is DateTime
+            ? (cached['lastSeen'] as DateTime)
+            : null;
+    if (_liveShowOnlineLastSeen != nextShow ||
+        _livePresenceOnline != nextOnline ||
+        _livePresenceLastSeen != nextLastSeen) {
+      setState(() {
+        _liveShowOnlineLastSeen = nextShow;
+        _livePresenceOnline = nextOnline;
+        _livePresenceLastSeen = nextLastSeen;
+      });
+    }
+  }
+
+  Future<void> _refreshTargetPresence(
+    String uid, {
+    bool forceRefresh = true,
+  }) async {
+    if (!mounted || _isOwnProfile || uid.trim().isEmpty) return;
+    try {
+      final status = await _dmService.fetchUserPresenceStatus(
+        uid.trim(),
+        forceRefresh: forceRefresh,
+      );
+      if (!mounted) return;
+      final bool nextShow = status['showOnlineLastSeen'] != false;
+      final bool nextOnline = nextShow && status['isOnline'] == true;
+      final DateTime? nextLastSeen =
+          nextShow && status['lastSeen'] is DateTime
+              ? (status['lastSeen'] as DateTime)
+              : null;
+      if (_liveShowOnlineLastSeen != nextShow ||
+          _livePresenceOnline != nextOnline ||
+          _livePresenceLastSeen != nextLastSeen) {
+        setState(() {
+          _liveShowOnlineLastSeen = nextShow;
+          _livePresenceOnline = nextOnline;
+          _livePresenceLastSeen = nextLastSeen;
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _warmTournamentRewardCache() async {
@@ -223,9 +318,19 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
         _tournamentsWon = 0;
         _tournamentsLost = 0;
         _livePostsCount = null;
+        _livePresenceOnline = null;
+        _livePresenceLastSeen = null;
+        _liveShowOnlineLastSeen = null;
       });
       _checkBlockStatus();
       _prefetchCurrentUser();
+      if (!_isOwnProfile) {
+        final targetUid = _resolvePresenceTargetUid();
+        if (targetUid.isNotEmpty) {
+          _seedPresenceFromCache(targetUid);
+          unawaited(_refreshTargetPresence(targetUid, forceRefresh: true));
+        }
+      }
     }
   }
 
@@ -307,7 +412,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
     NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     GamerAuthService().currentGamerNotifier.removeListener(_onGamerChanged);
     WalletRepository.instance.gCoinsBalance.removeListener(_onWalletBalanceChanged);
+    DirectMessageService.presenceTickNotifier.removeListener(_onSharedPresenceTick);
     _refreshTimer?.cancel();
+    _presenceRefreshTimer?.cancel();
     _socialController.dispose();
     _tabController.removeListener(_handleTabSelection);
     _tabController.dispose();
@@ -1412,6 +1519,31 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
           isRankPublic: nextShowMainGameRank,
           isGamePublic: nextShowMainGameRank,
         );
+
+        // Keep Online & Last Seen strictly synchronized with Chat via DirectMessageService
+        if (!_isOwnProfile && resolvedId.isNotEmpty) {
+          try {
+            final presence = await _dmService.fetchUserPresenceStatus(
+              resolvedId,
+              forceRefresh: true,
+            );
+            final bool showPresence = presence['showOnlineLastSeen'] != false;
+            final bool unifiedOnline =
+                showPresence && presence['isOnline'] == true;
+            final DateTime? unifiedLastSeen =
+                showPresence && presence['lastSeen'] is DateTime
+                    ? (presence['lastSeen'] as DateTime)
+                    : null;
+            gamer = gamer.copyWith(
+              showOnlineLastSeen: showPresence,
+              isOnline: unifiedOnline,
+              lastSeen: unifiedLastSeen,
+            );
+            _liveShowOnlineLastSeen = showPresence;
+            _livePresenceOnline = unifiedOnline;
+            _livePresenceLastSeen = unifiedLastSeen;
+          } catch (_) {}
+        }
 
         // Always read authoritative G-Coins balance from public.coin_wallets.g_coins
         try {
@@ -3272,8 +3404,9 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                               ),
                             ),
                             if (!isMe &&
-                                canShowOnlineLastSeen &&
-                                (user.isOnline || user.lastSeen != null)) ...[
+                                (_liveShowOnlineLastSeen ?? canShowOnlineLastSeen) &&
+                                ((_livePresenceOnline ?? user.isOnline) ||
+                                    (_livePresenceLastSeen ?? user.lastSeen) != null)) ...[
                               const SizedBox(height: 4),
                               Row(
                                 children: [
@@ -3281,7 +3414,7 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                     width: 7,
                                     height: 7,
                                     decoration: BoxDecoration(
-                                      color: user.isOnline
+                                      color: (_livePresenceOnline ?? user.isOnline)
                                           ? const Color(0xFF00FF88)
                                           : ThemeService.textSecondary,
                                       shape: BoxShape.circle,
@@ -3291,13 +3424,13 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                   Flexible(
                                     child: Text(
                                       DirectMessageService.formatLastSeen(
-                                        user.lastSeen,
-                                        isOnline: user.isOnline,
+                                        _livePresenceLastSeen ?? user.lastSeen,
+                                        isOnline: _livePresenceOnline ?? user.isOnline,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        color: user.isOnline
+                                        color: (_livePresenceOnline ?? user.isOnline)
                                             ? const Color(0xFF00FF88)
                                             : ThemeService.textSecondary,
                                         fontSize: 11.5,

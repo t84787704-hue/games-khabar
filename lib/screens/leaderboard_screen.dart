@@ -8,7 +8,14 @@ import '../services/theme_service.dart';
 import 'team_profile_screen.dart';
 
 class LeaderboardScreen extends StatefulWidget {
-  const LeaderboardScreen({super.key});
+  final int initialMode;
+  final String? initialGame;
+
+  const LeaderboardScreen({
+    super.key,
+    this.initialMode = 0,
+    this.initialGame,
+  });
 
   @override
   State<LeaderboardScreen> createState() => _LeaderboardScreenState();
@@ -36,6 +43,14 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedMode = widget.initialMode.clamp(0, 1);
+    final initGame = widget.initialGame?.trim();
+    if (initGame != null && initGame.isNotEmpty) {
+      final label = TeamService.displayGameLabel(initGame);
+      if (TeamService.supportedGames.contains(label)) {
+        _selectedGame = label;
+      }
+    }
     _weeklyScrollController.addListener(_onWeeklyScroll);
     _allTimeScrollController.addListener(_onAllTimeScroll);
     _primeFromCache();

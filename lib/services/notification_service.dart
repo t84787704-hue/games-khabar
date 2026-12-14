@@ -27,6 +27,7 @@ import '../screens/gamer_chat_screen.dart';
 import '../screens/gamer_main_navigation_screen.dart';
 import '../screens/gamer_profile_screen.dart';
 import '../screens/gamer_rooms_screen.dart';
+import '../screens/leaderboard_screen.dart';
 import '../screens/live_stream_room_screen.dart';
 import '../screens/live_streams_discovery_screen.dart';
 import '../screens/team_match_room_screen.dart';
@@ -3551,14 +3552,41 @@ class NotificationService {
       return;
     }
 
-    // 5. Tournament notifications -> open exact TournamentDetailScreen (or Games tab)
-    final bool isTournamentNotif = type.contains('tournament') ||
+    // 5. Tournament notifications -> open exact TournamentDetailScreen (or Leaderboard for ended +25 win notifications)
+    final bool isLeaderboardPointsWin = lowerTitle.contains('tournament champion') ||
+        lowerTitle.contains('leaderboard pts') ||
+        lowerTitle.contains('+25') ||
+        lowerBody.contains('leaderboard points') ||
+        lowerBody.contains('leaderboard pts') ||
+        lowerBody.contains('+25 leaderboard') ||
+        type.contains('tournament_win') ||
+        type.contains('tournament_champion') ||
+        type == 'leaderboard_points';
+    final bool isTournamentNotif = isLeaderboardPointsWin ||
+        type.contains('tournament') ||
         tournamentId.isNotEmpty ||
         lowerTitle.contains('tournament');
     if (isTournamentNotif) {
       GamerMainNavigationScreen.switchToTab(GamerMainNavigationScreen.tabGames);
       if (tournamentId.isNotEmpty) {
-        unawaited(_openTournamentFromNotification(tournamentId));
+        unawaited(
+          _openTournamentFromNotification(
+            tournamentId,
+            openLeaderboardIfEndedOrUnavailable: isLeaderboardPointsWin,
+            fallbackGame: (data['game_name'] ?? data['game'])?.toString(),
+          ),
+        );
+      } else if (isLeaderboardPointsWin) {
+        final fallbackGame =
+            (data['game_name'] ?? data['game'] ?? '').toString().trim();
+        navigator.push(
+          MaterialPageRoute(
+            builder: (_) => LeaderboardScreen(
+              initialMode: 1,
+              initialGame: fallbackGame.isNotEmpty ? fallbackGame : null,
+            ),
+          ),
+        );
       } else {
         navigator.push(
           MaterialPageRoute(builder: (_) => const NotificationsScreen()),
@@ -3653,7 +3681,11 @@ class NotificationService {
     );
   }
 
-  Future<void> _openTournamentFromNotification(String tournamentId) async {
+  Future<void> _openTournamentFromNotification(
+    String tournamentId, {
+    bool openLeaderboardIfEndedOrUnavailable = false,
+    String? fallbackGame,
+  }) async {
     final cleanId = tournamentId.trim();
     if (cleanId.isEmpty) return;
     Map<String, dynamic>? tournamentMap;
@@ -3669,6 +3701,38 @@ class NotificationService {
     } catch (_) {}
     final navigator = navigatorKey.currentState;
     if (navigator == null) return;
+
+    bool isEndedOrCompleted = tournamentMap == null;
+    if (tournamentMap != null) {
+      final rawStatus =
+          (tournamentMap['status'] ?? '').toString().trim().toLowerCase();
+      final rawProofStatus =
+          (tournamentMap['proof_status'] ?? '').toString().trim().toLowerCase();
+      isEndedOrCompleted = rawStatus == 'completed' ||
+          rawStatus == 'ended' ||
+          rawStatus == 'expired' ||
+          rawProofStatus == 'approved' ||
+          rawProofStatus == 'accepted';
+    }
+
+    if (openLeaderboardIfEndedOrUnavailable && isEndedOrCompleted) {
+      final resolvedGame = (tournamentMap?['game_name'] ??
+              tournamentMap?['game'] ??
+              fallbackGame ??
+              '')
+          .toString()
+          .trim();
+      navigator.push(
+        MaterialPageRoute(
+          builder: (_) => LeaderboardScreen(
+            initialMode: 1,
+            initialGame: resolvedGame.isNotEmpty ? resolvedGame : null,
+          ),
+        ),
+      );
+      return;
+    }
+
     if (tournamentMap != null) {
       navigator.push(
         MaterialPageRoute(

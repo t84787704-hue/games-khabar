@@ -159,7 +159,41 @@ class DirectMessageService {
       r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
 
   static const String voiceMessagesBucket = 'voice-messages';
-  static const int onlineWindowMinutes = 2;
+  static const int onlineWindowMinutes = 3;
+
+  /// Broadcast tick incremented whenever any user's presence/last-seen cache updates
+  /// so Profile and Chat headers stay strictly in sync.
+  static final ValueNotifier<int> presenceTickNotifier = ValueNotifier<int>(0);
+
+  Map<String, dynamic>? getCachedPresenceStatus(String userId) {
+    final clean = userId.trim();
+    if (clean.isEmpty) return null;
+    final lower = clean.toLowerCase();
+    final direct = _presenceStatusCache[lower];
+    if (direct != null) return Map<String, dynamic>.from(direct);
+    final uuidKey = SupabaseService.toUuid(clean).toLowerCase();
+    final byUuid = _presenceStatusCache[uuidKey];
+    if (byUuid != null) return Map<String, dynamic>.from(byUuid);
+    return null;
+  }
+
+  void _publishPresenceCache(
+    Iterable<String> keys,
+    Map<String, dynamic> statusResult,
+  ) {
+    final now = DateTime.now();
+    bool wroteAny = false;
+    for (final raw in keys) {
+      final k = raw.trim().toLowerCase();
+      if (k.isEmpty) continue;
+      _presenceStatusCache[k] = Map<String, dynamic>.from(statusResult);
+      _presenceStatusCacheTime[k] = now;
+      wroteAny = true;
+    }
+    if (wroteAny) {
+      presenceTickNotifier.value = presenceTickNotifier.value + 1;
+    }
+  }
 
   String? lastSendErrorMessage;
 
@@ -400,7 +434,7 @@ class DirectMessageService {
     final local = lastSeenUtc.toLocal();
     final now = DateTime.now();
     final diff = now.difference(local);
-    if (diff.inSeconds < 60 && diff.inSeconds >= -300) return 'Last seen just now';
+    if (diff.isNegative || diff.inSeconds < 60) return 'Last seen just now';
     if (diff.inMinutes >= 1 && diff.inMinutes < 60) {
       return 'Last seen ${diff.inMinutes}m ago';
     }
@@ -1117,6 +1151,25 @@ class DirectMessageService {
         });
       }
       _lastPresenceUpdateUtc = null;
+      final nowUtc = DateTime.now().toUtc();
+      final offlineKeys = <String>{
+        rawUid,
+        targetId,
+        if (authUid.isNotEmpty) authUid,
+        SupabaseService.toUuid(targetId),
+      };
+      for (final k in offlineKeys) {
+        final low = k.trim().toLowerCase();
+        _userProfileRowCache.remove(low);
+        _userProfileRowCacheTime.remove(low);
+      }
+      _publishPresenceCache(offlineKeys, {
+        'isOnline': false,
+        'game': '',
+        'lastSeen': nowUtc,
+        'showOnlineLastSeen': true,
+        'allowDirectMessages': true,
+      });
     } catch (e) {
       debugPrint('[DMS] setUserOffline note: $e');
     }
@@ -1216,6 +1269,24 @@ class DirectMessageService {
           'updated_at': nowIso,
         });
       }
+      final onlineKeys = <String>{
+        rawUid,
+        targetId,
+        if (authUid.isNotEmpty) authUid,
+        SupabaseService.toUuid(targetId),
+      };
+      for (final k in onlineKeys) {
+        final low = k.trim().toLowerCase();
+        _userProfileRowCache.remove(low);
+        _userProfileRowCacheTime.remove(low);
+      }
+      _publishPresenceCache(onlineKeys, {
+        'isOnline': true,
+        'game': '',
+        'lastSeen': nowUtc,
+        'showOnlineLastSeen': currentShowOnline,
+        'allowDirectMessages': true,
+      });
     } catch (e) {
       debugPrint('[DMS] updateUserPresence note: $e');
     }
@@ -1364,6 +1435,18 @@ class DirectMessageService {
       return latest;
     }
 
+    DateTime? extractRowPresenceUtc(Map<String, dynamic>? row) {
+      if (row == null) return null;
+      return pickMostRecent([
+        parseToUtc(row['last_seen'] ?? row['lastSeen']),
+        parseToUtc(row['last_active'] ?? row['lastActive']),
+        parseToUtc(row['updated_at'] ?? row['updatedAt']),
+      ]);
+    }
+
+    final DateTime? userRowPresenceUtc = extractRowPresenceUtc(userRow);
+    final DateTime? profRowPresenceUtc = extractRowPresenceUtc(profRowMatch);
+
     final DateTime? explicitPresenceUtc = pickMostRecent([
       if (userRow != null) parseToUtc(userRow['last_seen'] ?? userRow['lastSeen']),
       if (userRow != null) parseToUtc(userRow['last_active'] ?? userRow['lastActive']),
@@ -1384,16 +1467,47 @@ class DirectMessageService {
         ? (explicitPresenceUtc ?? fallbackUpdatedAtUtc)
         : null;
 
-    final bool mergedIsOnline = showOnlineLastSeen &&
-        (evaluateOnlineStatus(
-              userRow,
-              latestActivityUtc: lastSeenUtc ?? recentPartnerActivityUtc,
-            ) ||
-            (profRowMatch != null &&
-                evaluateOnlineStatus(
-                  profRowMatch,
-                  latestActivityUtc: lastSeenUtc ?? recentPartnerActivityUtc,
-                )));
+    // Pick the fresher row between `users` and `profiles` so an explicit offline
+    // update on the newer row is never overridden by a stale `is_online=true` on
+    // the older row, and vice versa.
+    Map<String, dynamic>? fresherRow = userRow;
+    Map<String, dynamic>? olderRow = profRowMatch;
+    if (profRowMatch != null &&
+        (userRow == null ||
+            (profRowPresenceUtc != null &&
+                (userRowPresenceUtc == null ||
+                    profRowPresenceUtc.isAfter(userRowPresenceUtc))))) {
+      fresherRow = profRowMatch;
+      olderRow = userRow;
+    }
+
+    final bool fresherExplicitlyOffline = fresherRow != null &&
+        (fresherRow['is_online'] == false || fresherRow['isOnline'] == false);
+    final DateTime? fresherRowTs = extractRowPresenceUtc(fresherRow);
+    final bool hasNewerPartnerMsgAfterOffline = recentPartnerActivityUtc != null &&
+        (fresherRowTs == null ||
+            recentPartnerActivityUtc.isAfter(
+              fresherRowTs.add(const Duration(seconds: 5)),
+            )) &&
+        isTimestampRecentlyActive(recentPartnerActivityUtc);
+
+    final bool mergedIsOnline;
+    if (!showOnlineLastSeen) {
+      mergedIsOnline = false;
+    } else if (fresherExplicitlyOffline && !hasNewerPartnerMsgAfterOffline) {
+      mergedIsOnline = false;
+    } else {
+      mergedIsOnline = evaluateOnlineStatus(
+            fresherRow,
+            latestActivityUtc: lastSeenUtc ?? recentPartnerActivityUtc,
+          ) ||
+          (!fresherExplicitlyOffline &&
+              olderRow != null &&
+              evaluateOnlineStatus(
+                olderRow,
+                latestActivityUtc: lastSeenUtc ?? recentPartnerActivityUtc,
+              ));
+    }
 
     final isOnline = mergedIsOnline;
 
@@ -1426,8 +1540,12 @@ class DirectMessageService {
       'showOnlineLastSeen': showOnlineLastSeen,
       'allowDirectMessages': allowDirectMessages,
     };
-    _presenceStatusCache[cacheKey] = statusResult;
-    _presenceStatusCacheTime[cacheKey] = DateTime.now();
+    final cacheKeys = <String>{
+      cacheKey,
+      ...lookupIds,
+      SupabaseService.toUuid(canonicalId.isNotEmpty ? canonicalId : clean),
+    };
+    _publishPresenceCache(cacheKeys, statusResult);
     return statusResult;
   }
 

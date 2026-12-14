@@ -1,5 +1,6 @@
 import 'package:games_khabar/services/supabase_service.dart';
 import 'package:flutter/material.dart';
+import '../utils/local_time_utils.dart';
 
 enum RankBadgeType {
   none,
@@ -524,14 +525,7 @@ class GamerUser {
 
   factory GamerUser.fromMap(Map<String, dynamic> data, [String? fallbackUid]) {
     DateTime? parseDate(dynamic raw) {
-      if (raw == null) return null;
-      if (raw is DateTime) return raw;
-      if (raw is String) return DateTime.tryParse(raw);
-      if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
-      try {
-        return (raw as dynamic)?.toDate();
-      } catch (_) {}
-      return null;
+      return LocalTimeUtils.tryParseLocal(raw);
     }
 
     final DateTime? created = parseDate(data['createdAt'] ?? data['created_at']);
@@ -952,7 +946,22 @@ class GamerUser {
         defaultValue: true,
       ),
       isGamePublic: parsedShowMainGameRank,
-      isOnline: parseBoolFlag(data['is_online']) || parseBoolFlag(data['isOnline']),
+      isOnline: (() {
+        final bool explicitlyOffline =
+            data['is_online'] == false || data['isOnline'] == false;
+        if (explicitlyOffline) return false;
+        final bool rawFlag =
+            parseBoolFlag(data['is_online']) || parseBoolFlag(data['isOnline']);
+        if (parsedLastSeen != null) {
+          final int diffSec = DateTime.now()
+              .toUtc()
+              .difference(parsedLastSeen.toUtc())
+              .inSeconds;
+          if (diffSec >= -300 && diffSec <= 180) return true;
+          return false;
+        }
+        return rawFlag;
+      })(),
       lastSeen: parsedLastSeen,
     );
   }
