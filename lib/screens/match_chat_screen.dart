@@ -7,6 +7,7 @@ import '../services/direct_message_service.dart';
 import '../services/team_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../models/team_model.dart';
+import '../utils/local_time_utils.dart';
 
 class MatchChatScreen extends StatefulWidget {
   final String matchId;
@@ -773,10 +774,10 @@ class _MatchChatScreenState extends State<MatchChatScreen> {
 
     String timeStr = '';
     if (createdAtRaw != null) {
-      try {
-        final dt = DateTime.parse(createdAtRaw.toString()).toLocal();
+      final dt = LocalTimeUtils.tryParseLocal(createdAtRaw);
+      if (dt != null) {
         timeStr = DateFormat('hh:mm a').format(dt);
-      } catch (_) {}
+      }
     } else {
       timeStr = DateFormat('hh:mm a').format(DateTime.now());
     }

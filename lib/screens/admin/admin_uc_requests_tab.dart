@@ -1885,7 +1885,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                       ),
                     if (createdAt != null)
                       Text(
-                        '🕒 Submitted: ${DateFormat('dd MMM yyyy • hh:mm a').format(createdAt)}',
+                        '🕒 Submitted: ${DateFormat('dd MMM yyyy • hh:mm a').format(createdAt.toLocal())}',
                         style: const TextStyle(
                           color: Color(0xFF38BDF8),
                           fontSize: 11.2,
@@ -1894,7 +1894,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                       ),
                     if (deliveredAt != null)
                       Text(
-                        '✅ Delivered: ${DateFormat('dd MMM yyyy • hh:mm a').format(deliveredAt)}',
+                        '✅ Delivered: ${DateFormat('dd MMM yyyy • hh:mm a').format(deliveredAt.toLocal())}',
                         style: const TextStyle(
                           color: Color(0xFF00FF88),
                           fontSize: 11.2,

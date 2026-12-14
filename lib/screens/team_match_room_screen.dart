@@ -641,7 +641,7 @@ class _TeamMatchRoomScreenState extends State<TeamMatchRoomScreen> with SingleTi
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '${'scheduled_label'.tr()}: ${DateFormat('dd MMM yyyy, hh:mm a').format(match.matchTime)}',
+                  '${'scheduled_label'.tr()}: ${DateFormat('dd MMM yyyy, hh:mm a').format(match.matchTime.toLocal())}',
                   style: const TextStyle(color: Color(0xFF8B949E), fontSize: 12),
                 ),
               ],
@@ -1086,7 +1086,7 @@ class _TeamMatchRoomScreenState extends State<TeamMatchRoomScreen> with SingleTi
                                     if (timestamp != null) ...[
                                       const SizedBox(height: 2),
                                       Text(
-                                        DateFormat('hh:mm a').format(timestamp),
+                                        DateFormat('hh:mm a').format(timestamp.toLocal()),
                                         style: const TextStyle(color: Color(0xFF8B949E), fontSize: 9.5),
                                       ),
                                     ],
@@ -1522,7 +1522,7 @@ class _TeamMatchRoomScreenState extends State<TeamMatchRoomScreen> with SingleTi
             if (uploadedAt != null) ...[
               const SizedBox(height: 6),
               Text(
-                '${'uploaded_at_label'.tr()}: ${DateFormat('dd MMM, hh:mm a').format(uploadedAt)}',
+                '${'uploaded_at_label'.tr()}: ${DateFormat('dd MMM, hh:mm a').format(uploadedAt.toLocal())}',
                 style: const TextStyle(color: Color(0xFF8B949E), fontSize: 11),
               ),
             ],

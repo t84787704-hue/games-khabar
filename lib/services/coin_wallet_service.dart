@@ -610,18 +610,14 @@ class CoinWalletService extends ChangeNotifier {
         });
         if (match.isNotEmpty) {
           final w = CoinWallet.fromMap(match.first, cleanUid);
-          // Only accept if non-zero or if we haven't loaded a higher ledger-reconciled balance
-          final currentLive = WalletRepository.instance.currentGCoins;
-          if (w.coins > 0 && (currentLive <= 0 || w.coins >= currentLive)) {
-            _currentWallet = w;
-            WalletRepository.instance.publishLiveBalance(
-              w.coins,
-              userId: cleanUid,
-              wallet: w,
-            );
-            notifyListeners();
-            _saveToLocal(w);
-          }
+          _currentWallet = w;
+          WalletRepository.instance.publishLiveBalance(
+            w.coins,
+            userId: cleanUid,
+            wallet: w,
+          );
+          notifyListeners();
+          _saveToLocal(w);
         }
       }, onError: (err) {
         debugPrint('CoinWalletService wallet stream notice: $err');
@@ -699,16 +695,12 @@ class CoinWalletService extends ChangeNotifier {
             });
             if (match.isNotEmpty) {
               final parsed = CoinWallet.fromMap(match.first, cleanUid);
-              final liveCoins = WalletRepository.instance.currentGCoins;
-              final resolvedCoins =
-                  (liveCoins > parsed.coins && liveCoins > 0) ? liveCoins : parsed.coins;
-              final synced = parsed.copyWith(coins: resolvedCoins);
               WalletRepository.instance.publishLiveBalance(
-                resolvedCoins,
+                parsed.coins,
                 userId: cleanUid,
-                wallet: synced,
+                wallet: parsed,
               );
-              emitWallet(synced);
+              emitWallet(parsed);
             }
           }, onError: (_) {});
         } catch (_) {}
@@ -1266,7 +1258,7 @@ class CoinWalletService extends ChangeNotifier {
             .select()
             .or('user_id.eq.$trimmedUid,user_id.eq.$userUuid')
             .order('created_at', ascending: false)
-            .limit(100);
+            .limit(500);
         if (rows is List) {
           final parsed = _parseAndFilterUserTransactions(rows, trimmedUid);
           if (parsed.isNotEmpty) {
@@ -1285,18 +1277,38 @@ class CoinWalletService extends ChangeNotifier {
           controller.add(cached);
         }
 
-        fetchInitialRestSnapshot();
+        fetchInitialRestSnapshot(force: true);
 
         try {
           realtimeSub = SupabaseService.client
               .from('coin_transactions')
               .stream(primaryKey: ['id'])
               .eq('user_id', userUuid)
-              .limit(50)
+              .limit(100)
               .listen(
             (rows) {
-              final filtered = _parseAndFilterUserTransactions(rows, trimmedUid);
-              emitSafely(filtered, source: 'Supabase Realtime');
+              final incoming = _parseAndFilterUserTransactions(rows, trimmedUid);
+              final existing = getCachedTransactions(trimmedUid);
+              if (existing.isEmpty) {
+                emitSafely(incoming, source: 'Supabase Realtime');
+              } else {
+                final Map<String, CoinTransaction> mergedMap = {};
+                for (final tx in existing) {
+                  final key = tx.id.isNotEmpty
+                      ? tx.id
+                      : '${tx.type}_${tx.amount}_${tx.timestamp.millisecondsSinceEpoch}';
+                  mergedMap[key] = tx;
+                }
+                for (final tx in incoming) {
+                  final key = tx.id.isNotEmpty
+                      ? tx.id
+                      : '${tx.type}_${tx.amount}_${tx.timestamp.millisecondsSinceEpoch}';
+                  mergedMap[key] = tx;
+                }
+                final mergedList = mergedMap.values.toList()
+                  ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+                emitSafely(mergedList, source: 'Supabase Realtime merged');
+              }
             },
             onError: (err) {
               debugPrint('[CoinWalletService] Realtime coin_transactions error: $err');

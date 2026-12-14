@@ -3,6 +3,7 @@
 // File: lib/widgets/coin_history_sheet.dart
 // ===============================================================================
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -18,6 +19,7 @@ import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../services/wallet_repository.dart';
 import '../screens/coin_store_screen.dart';
+import '../utils/local_time_utils.dart';
 import 'reward_currency_icon.dart';
 
 class CoinHistorySheet extends StatefulWidget {
@@ -48,21 +50,19 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
   final CoinWalletService _walletService = CoinWalletService();
   final ScrollController _scrollController = ScrollController();
   int _selectedFilter = 0; // 0: All, 1: Added (+), 2: Deducted (-)
-  int _lastSyncedBalance = -1;
-  bool _isBackgroundSyncing = false;
   int _visibleCount = _pageSize;
   bool _isLoadingMore = false;
 
-  // Cached streams so setState / filter changes / background syncs never recreate streams
+  // Cached streams so setState / filter changes never recreate streams
   late String _effectiveUserId;
   Stream<CoinWallet>? _walletStream;
   Stream<List<CoinTransaction>>? _transactionsStream;
   Stream<List<Map<String, dynamic>>>? _rewardClaimsStream;
 
-  // Sticky last-known-good state so transient empty/loading snapshots never reset values to 0
+  // Sticky last-known-good state so transient loading snapshots never flicker
   int _cachedValidBalance = 0;
-  int _cachedTotalCredited = 0;
-  int _cachedTotalSpent = 0;
+  int _cachedTxCredited = 0;
+  int _cachedTxSpent = 0;
   List<CoinTransaction> _cachedValidTxs = const <CoinTransaction>[];
   List<Map<String, dynamic>> _cachedRewardClaims = const <Map<String, dynamic>>[];
 
@@ -108,30 +108,49 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
     }
   }
 
+  bool get _isViewingCurrentUser {
+    final currentUid = GamerAuthService().currentUid?.trim() ?? '';
+    return _effectiveUserId.isNotEmpty && _effectiveUserId == currentUid;
+  }
+
+  bool _isTeamPoolOnlyTx(CoinTransaction tx) {
+    final t = tx.type.trim().toLowerCase();
+    return t == 'team_wallet_tournament_entry' ||
+        t == 'team_wallet_tournament_refund';
+  }
+
   void _initPassbookStreamsAndCache() {
     _effectiveUserId = widget.userId.trim().isNotEmpty
         ? widget.userId.trim()
         : (GamerAuthService().currentUid?.trim() ?? '');
 
-    // Seed initial balance from shared WalletRepository / in-memory wallet / auth / reward notifiers
-    final int repoCoins = WalletRepository.instance.currentGCoins;
-    final int walletCoins = _walletService.currentWallet?.gCoins ?? 0;
-    final int gamerCoins = GamerAuthService().currentGamer?.coins ?? 0;
-    final int notifierCoins = CoinRewardService().coinsNotifier.value;
-    final int initialSeedBalance = repoCoins > 0
-        ? repoCoins
-        : (walletCoins > 0
-            ? walletCoins
-            : (gamerCoins > 0 ? gamerCoins : (notifierCoins > 0 ? notifierCoins : 0)));
-    if (initialSeedBalance > 0) {
-      _cachedValidBalance = initialSeedBalance;
+    // Seed initial balance from the same authoritative personal wallet sources as CoinWalletScreen
+    final int walletCoins = _walletService.currentWallet?.coins ?? 0;
+    final int repoCoins = _isViewingCurrentUser
+        ? WalletRepository.instance.currentGCoins
+        : 0;
+    final int gamerCoins = _isViewingCurrentUser
+        ? (GamerAuthService().currentGamer?.coins ?? 0)
+        : 0;
+    final int notifierCoins = _isViewingCurrentUser
+        ? CoinRewardService().coinsNotifier.value
+        : 0;
+
+    if (_walletService.currentWallet != null) {
+      _cachedValidBalance = walletCoins;
+    } else if (repoCoins > 0) {
+      _cachedValidBalance = repoCoins;
+    } else if (gamerCoins > 0) {
+      _cachedValidBalance = gamerCoins;
+    } else if (notifierCoins > 0) {
+      _cachedValidBalance = notifierCoins;
     }
 
     // Seed initial transactions and totals from CoinWalletService memory cache
     final initialTxs = _walletService.getCachedTransactions(_effectiveUserId);
     if (initialTxs.isNotEmpty) {
       _cachedValidTxs = initialTxs;
-      _recomputeAndCacheSummaryFromTxs(initialTxs);
+      _recomputeTxSummary(initialTxs);
     }
 
     _walletStream = _walletService.walletStream(_effectiveUserId);
@@ -139,59 +158,31 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
     _rewardClaimsStream = _effectiveUserId.isNotEmpty
         ? SupabaseService.getRealtimeRewardClaims(userId: _effectiveUserId)
         : Stream.value(const <Map<String, dynamic>>[]).asBroadcastStream();
+
+    if (_effectiveUserId.isNotEmpty) {
+      unawaited(
+        WalletRepository.instance.refreshForCurrentUser(
+          userId: _effectiveUserId,
+          force: true,
+        ),
+      );
+    }
   }
 
-  void _recomputeAndCacheSummaryFromTxs(List<CoinTransaction> txs) {
+  void _recomputeTxSummary(List<CoinTransaction> txs) {
     if (txs.isEmpty) return;
     int added = 0;
     int deducted = 0;
     for (final tx in txs) {
+      if (_isTeamPoolOnlyTx(tx)) continue;
       if (tx.amount > 0) {
         added += tx.amount;
       } else if (tx.amount < 0) {
         deducted += tx.amount.abs();
       }
     }
-    if (added > 0 || deducted > 0) {
-      _cachedTotalCredited = added;
-      _cachedTotalSpent = deducted;
-      final int net = (added - deducted).clamp(0, 9999999);
-      if (net > 0 || _cachedValidBalance == 0) {
-        _cachedValidBalance = net;
-      }
-    }
-  }
-
-  /// Background Safe Auto-Sync to shared WalletRepository & Supabase coin_wallets.g_coins
-  Future<void> _safeBackgroundSync(int targetCoins) async {
-    if (targetCoins <= 0 || _isBackgroundSyncing) return;
-    _isBackgroundSyncing = true;
-    try {
-      final currentUserId = _effectiveUserId;
-      if (currentUserId.isEmpty) return;
-
-      // Immediately publish to shared WalletRepository so Coin Store, Earn G-Coins,
-      // Settings & Preferences, and Profile all reflect the exact same live balance!
-      WalletRepository.instance.publishLiveBalance(
-        targetCoins,
-        userId: currentUserId,
-        lifetimeEarned: _cachedTotalCredited > 0 ? _cachedTotalCredited : null,
-        lifetimeSpent: _cachedTotalSpent > 0 ? _cachedTotalSpent : null,
-      );
-
-      await WalletRepository.instance.persistWalletToSupabase(
-        userId: currentUserId,
-        gCoins: targetCoins,
-        lifetimeEarned: _cachedTotalCredited > 0 ? _cachedTotalCredited : null,
-        lifetimeSpent: _cachedTotalSpent > 0 ? _cachedTotalSpent : null,
-      );
-
-      debugPrint('AUTO-SYNCED: Balance safely locked at $targetCoins G-Coins');
-    } catch (e) {
-      debugPrint('AUTO-SYNC ERROR: $e');
-    } finally {
-      _isBackgroundSyncing = false;
-    }
+    _cachedTxCredited = added;
+    _cachedTxSpent = deducted;
   }
 
   @override
@@ -219,63 +210,74 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
               ),
             ],
           ),
-          child: StreamBuilder<CoinWallet>(
-            stream: _walletStream,
-            initialData: _walletService.currentWallet,
-            builder: (context, walletSnap) {
-              final int liveWalletCoins = walletSnap.data?.coins ?? 0;
-              if (liveWalletCoins > 0 && _cachedValidTxs.isEmpty) {
-                _cachedValidBalance = liveWalletCoins;
-              }
-
-              return StreamBuilder<List<CoinTransaction>>(
-                stream: _transactionsStream,
-                initialData: _cachedValidTxs.isNotEmpty ? _cachedValidTxs : null,
-                builder: (context, txSnap) {
-                  final incomingTxs = txSnap.data;
-                  if (incomingTxs != null && incomingTxs.isNotEmpty) {
-                    _cachedValidTxs = incomingTxs;
-                    _recomputeAndCacheSummaryFromTxs(incomingTxs);
-                  } else if (incomingTxs != null &&
-                      incomingTxs.isEmpty &&
-                      _cachedValidTxs.isNotEmpty) {
-                    debugPrint(
-                      '[CoinHistorySheet] Ignored transient empty transactions snapshot; preserving ${_cachedValidTxs.length} cached transactions.',
-                    );
+          child: ValueListenableBuilder<int>(
+            valueListenable: WalletRepository.instance.gCoinsBalance,
+            builder: (context, repoCoins, _) {
+              return StreamBuilder<CoinWallet>(
+                stream: _walletStream,
+                initialData: _walletService.currentWallet,
+                builder: (context, walletSnap) {
+                  final CoinWallet? liveWallet =
+                      walletSnap.data ?? _walletService.currentWallet;
+                  final int displayCoins;
+                  if (walletSnap.hasData && walletSnap.data != null) {
+                    displayCoins = walletSnap.data!.coins.clamp(0, 999999999);
+                    _cachedValidBalance = displayCoins;
+                  } else if (_isViewingCurrentUser &&
+                      WalletRepository.instance.activeUserId == _effectiveUserId) {
+                    displayCoins = repoCoins.clamp(0, 999999999);
+                    _cachedValidBalance = displayCoins;
+                  } else if (liveWallet != null) {
+                    displayCoins = liveWallet.coins.clamp(0, 999999999);
+                    _cachedValidBalance = displayCoins;
+                  } else {
+                    displayCoins = _cachedValidBalance.clamp(0, 999999999);
                   }
 
-                  final List<CoinTransaction> allTxs = _cachedValidTxs;
-                  final int totalAdded = _cachedTotalCredited;
-                  final int totalDeducted = _cachedTotalSpent;
-                  final int expectedBalance =
-                      (totalAdded - totalDeducted).clamp(0, 9999999);
+                  return StreamBuilder<List<CoinTransaction>>(
+                    stream: _transactionsStream,
+                    initialData: _cachedValidTxs.isNotEmpty ? _cachedValidTxs : null,
+                    builder: (context, txSnap) {
+                      final incomingTxs = txSnap.data;
+                      if (incomingTxs != null && incomingTxs.isNotEmpty) {
+                        _cachedValidTxs = incomingTxs;
+                        _recomputeTxSummary(incomingTxs);
+                      } else if (incomingTxs != null &&
+                          incomingTxs.isEmpty &&
+                          _cachedValidTxs.isNotEmpty) {
+                        debugPrint(
+                          '[CoinHistorySheet] Ignored transient empty transactions snapshot; preserving ${_cachedValidTxs.length} cached transactions.',
+                        );
+                      }
 
-                  final int displayCoins = (totalAdded > 0 || totalDeducted > 0)
-                      ? expectedBalance
-                      : (_cachedValidBalance > 0
-                          ? _cachedValidBalance
-                          : liveWalletCoins);
+                      final List<CoinTransaction> allTxs = _cachedValidTxs;
 
-                  if (displayCoins > 0 &&
-                      WalletRepository.instance.currentGCoins != displayCoins) {
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      WalletRepository.instance.publishLiveBalance(
-                        displayCoins,
-                        userId: _effectiveUserId,
-                        lifetimeEarned: totalAdded > 0 ? totalAdded : null,
-                        lifetimeSpent: totalDeducted > 0 ? totalDeducted : null,
-                      );
-                    });
-                  }
-
-                  if (expectedBalance > 0 &&
-                      (liveWalletCoins != expectedBalance ||
-                          _lastSyncedBalance != expectedBalance)) {
-                    _lastSyncedBalance = expectedBalance;
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      _safeBackgroundSync(expectedBalance);
-                    });
-                  }
+                      // Reconcile Total Credited & Total Spent against the authoritative
+                      // Personal Wallet balance so (Total Credited - Total Spent == Current Balance).
+                      final int walletEarned = liveWallet?.lifetimeEarned ?? 0;
+                      final int walletSpent = liveWallet?.lifetimeSpent ?? 0;
+                      int totalAdded;
+                      int totalDeducted;
+                      if ((walletEarned > 0 || walletSpent > 0) &&
+                          (walletEarned - walletSpent) == displayCoins &&
+                          walletEarned >= _cachedTxCredited &&
+                          walletSpent >= _cachedTxSpent) {
+                        totalAdded = walletEarned;
+                        totalDeducted = walletSpent;
+                      } else {
+                        totalAdded = walletEarned > _cachedTxCredited
+                            ? walletEarned
+                            : _cachedTxCredited;
+                        totalDeducted = walletSpent > _cachedTxSpent
+                            ? walletSpent
+                            : _cachedTxSpent;
+                        final int net = totalAdded - totalDeducted;
+                        if (net < displayCoins) {
+                          totalAdded += (displayCoins - net);
+                        } else if (net > displayCoins) {
+                          totalDeducted += (net - displayCoins);
+                        }
+                      }
 
                   return Column(
                     children: [
@@ -662,6 +664,8 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
                 },
               );
             },
+          );
+            },
           ),
         );
       },
@@ -741,7 +745,7 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
         : (isRejected ? GamerTheme.redAccent : const Color(0xFFFFB800));
 
     final DateTime? timestamp =
-        DateTime.tryParse((claim['delivered_at'] ?? claim['created_at'] ?? '').toString());
+        LocalTimeUtils.tryParseLocal(claim['delivered_at'] ?? claim['created_at']);
     final String dateText = timestamp != null
         ? DateFormat('dd MMM yyyy • hh:mm a').format(timestamp.toLocal())
         : 'Recent';
@@ -1173,7 +1177,7 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            DateFormat('dd MMM yyyy • hh:mm a').format(tx.timestamp),
+                            DateFormat('dd MMM yyyy • hh:mm a').format(tx.timestamp.toLocal()),
                             style: TextStyle(
                               color: ThemeService.textSecondary,
                               fontSize: 11,
@@ -1369,7 +1373,7 @@ class _CoinHistorySheetState extends State<CoinHistorySheet> {
               const SizedBox(height: 8),
               _detailRow('${'type_label'.tr()}:', tx.type.replaceAll('_', ' ').toUpperCase()),
               const SizedBox(height: 8),
-              _detailRow('${'date_and_time_label'.tr()}:', DateFormat('dd MMMM yyyy، hh:mm:ss a').format(tx.timestamp)),
+              _detailRow('${'date_and_time_label'.tr()}:', DateFormat('dd MMMM yyyy، hh:mm:ss a').format(tx.timestamp.toLocal())),
               if (tx.roomId != null && tx.roomId!.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 _detailRow('${'room_id_label'.tr()}:', tx.roomId!),

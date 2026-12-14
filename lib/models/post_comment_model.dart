@@ -1,3 +1,5 @@
+import '../utils/local_time_utils.dart';
+
 class PostComment {
   final String commentId;
   final String userId;
@@ -18,20 +20,8 @@ class PostComment {
   });
 
   factory PostComment.fromMap(Map<String, dynamic> data, [String? id]) {
-    DateTime? created;
     final raw = data['created_at'] ?? data['createdAt'];
-    if (raw is DateTime) {
-      created = raw;
-    } else if (raw is String) {
-      created = DateTime.tryParse(raw);
-    } else if (raw is int) {
-      created = DateTime.fromMillisecondsSinceEpoch(raw);
-    } else {
-      try {
-        final dt = (raw as dynamic)?.toDate();
-        if (dt is DateTime) created = dt;
-      } catch (_) {}
-    }
+    final DateTime? created = LocalTimeUtils.tryParseLocal(raw);
 
     return PostComment(
       commentId: (id ?? data['id'] ?? data['comment_id'] ?? data['commentId'] ?? '').toString(),

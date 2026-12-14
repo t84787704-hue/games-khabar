@@ -840,13 +840,14 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   }
 
   String _formatTime(DateTime dt) {
+    final localDt = dt.toLocal();
     final now = DateTime.now();
-    final diff = now.difference(dt);
-    if (diff.inMinutes < 1) return 'now';
+    final diff = now.difference(localDt);
+    if (diff.isNegative || diff.inSeconds < 60) return 'now';
     if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
     if (diff.inHours < 24) return '${diff.inHours}h ago';
     if (diff.inDays < 7) return '${diff.inDays}d ago';
-    return DateFormat('d MMM').format(dt);
+    return DateFormat('d MMM').format(localDt);
   }
 
   Color _getGameBadgeColor(String game) {

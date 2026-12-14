@@ -2776,16 +2776,17 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     );
   }
 
-  String _formatTime(DateTime dt) => DateFormat('hh:mm a').format(dt);
+  String _formatTime(DateTime dt) => DateFormat('hh:mm a').format(dt.toLocal());
 
   String _formatDateDivider(DateTime dt) {
+    final localDt = dt.toLocal();
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final msgDay = DateTime(dt.year, dt.month, dt.day);
+    final msgDay = DateTime(localDt.year, localDt.month, localDt.day);
     final diff = today.difference(msgDay).inDays;
     if (diff == 0) return 'Today';
     if (diff == 1) return 'Yesterday';
-    return DateFormat('dd MMMM yyyy').format(dt);
+    return DateFormat('dd MMMM yyyy').format(localDt);
   }
 
   Widget _buildDatePill(String label) {

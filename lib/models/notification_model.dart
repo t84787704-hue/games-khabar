@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../constants/gamer_theme.dart';
+import '../utils/local_time_utils.dart';
 
 class InAppNotification {
   final String id;
@@ -37,27 +37,10 @@ class InAppNotification {
   });
 
   factory InAppNotification.fromMap(Map<String, dynamic> map, [String? docId]) {
-    DateTime parseDate(dynamic val) {
-      if (val == null) return DateTime.now();
-      if (val is DateTime) return val;
-      if (val is String) return DateTime.tryParse(val) ?? DateTime.now();
-      if (val is int) return DateTime.fromMillisecondsSinceEpoch(val);
-      try {
-        if ((val as dynamic).toDate != null) return (val as dynamic).toDate();
-      } catch (_) {}
-      return DateTime.now();
-    }
+    DateTime parseDate(dynamic val) => LocalTimeUtils.parseLocalOrNow(val);
 
-    DateTime? parseNullableDate(dynamic val) {
-      if (val == null) return null;
-      if (val is DateTime) return val;
-      if (val is String) return DateTime.tryParse(val);
-      if (val is int) return DateTime.fromMillisecondsSinceEpoch(val);
-      try {
-        if ((val as dynamic).toDate != null) return (val as dynamic).toDate();
-      } catch (_) {}
-      return null;
-    }
+    DateTime? parseNullableDate(dynamic val) =>
+        LocalTimeUtils.tryParseLocal(val);
 
     Map<String, dynamic>? parseData(dynamic val) {
       if (val == null) return null;
@@ -159,15 +142,7 @@ class InAppNotification {
     );
   }
 
-  String get timeAgo {
-    final now = DateTime.now();
-    final diff = now.difference(createdAt);
-    if (diff.inSeconds < 45) return 'just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    if (diff.inDays < 7) return '${diff.inDays}d ago';
-    return DateFormat('dd MMM').format(createdAt);
-  }
+  String get timeAgo => LocalTimeUtils.formatTimeAgo(createdAt);
 
   IconData get iconData {
     switch (type) {

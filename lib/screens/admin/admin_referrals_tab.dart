@@ -5,9 +5,12 @@
 // ===============================================================================
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import '../../services/coin_wallet_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/theme_service.dart';
+import '../../utils/local_time_utils.dart';
+import '../gamer_profile_screen.dart';
 
 class _ReferralRecordView {
   final String key;
@@ -20,6 +23,8 @@ class _ReferralRecordView {
   final String referralCode;
   final int rewardCoins;
   final bool isRewardCredited;
+  final bool canOpenReferrerProfile;
+  final bool canOpenReferredProfile;
   final DateTime? createdAt;
 
   const _ReferralRecordView({
@@ -33,6 +38,8 @@ class _ReferralRecordView {
     required this.referralCode,
     required this.rewardCoins,
     required this.isRewardCredited,
+    required this.canOpenReferrerProfile,
+    required this.canOpenReferredProfile,
     required this.createdAt,
   });
 
@@ -172,9 +179,32 @@ class AdminReferralsTrackerTabState extends State<AdminReferralsTrackerTab> {
   }
 
   DateTime? _parseDate(dynamic raw) {
-    if (raw == null) return null;
-    if (raw is DateTime) return raw;
-    return DateTime.tryParse(raw.toString().trim());
+    return LocalTimeUtils.tryParseLocal(raw);
+  }
+
+  bool _isInvalidPlaceholderReferral(String raw) {
+    final normalized =
+        raw.replaceFirst(RegExp(r'^@+'), '').trim().toLowerCase();
+    return normalized == 'hhh';
+  }
+
+  bool _isInvalidReferralToken(String raw) {
+    final normalized =
+        raw.replaceFirst(RegExp(r'^@+'), '').trim().toLowerCase();
+    return normalized.isEmpty ||
+        normalized == 'null' ||
+        normalized == 'none' ||
+        normalized == 'n/a' ||
+        normalized == 'hhh';
+  }
+
+  void _openUserProfile(String userId) {
+    final targetId = userId.trim();
+    if (targetId.isEmpty) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => GamerProfileScreen(userId: targetId)),
+    );
   }
 
   String _bestUserName(Map<String, dynamic>? row, {String fallback = 'Gamer'}) {
@@ -244,9 +274,7 @@ class AdminReferralsTrackerTabState extends State<AdminReferralsTrackerTab> {
     for (final u in users) {
       final referredId = (u['id'] ?? u['uid'] ?? '').toString().trim();
       final rawRefBy = (u['referred_by'] ?? '').toString().trim();
-      if (referredId.isEmpty ||
-          rawRefBy.isEmpty ||
-          rawRefBy.toLowerCase() == 'null') {
+      if (referredId.isEmpty || _isInvalidReferralToken(rawRefBy)) {
         continue;
       }
       if (rawRefBy.toLowerCase() == referredId.toLowerCase()) {
@@ -285,6 +313,16 @@ class AdminReferralsTrackerTabState extends State<AdminReferralsTrackerTab> {
               ? _walletService.getReferralCode(resolvedReferrerId)
               : rawRefBy.toUpperCase());
 
+      // Remove invalid placeholder/test "HHH" referral records while keeping valid ones intact
+      if (_isInvalidPlaceholderReferral(resolvedReferrerId) ||
+          _isInvalidPlaceholderReferral(referrerName) ||
+          _isInvalidPlaceholderReferral(referrerUsername) ||
+          _isInvalidPlaceholderReferral(referredName) ||
+          _isInvalidPlaceholderReferral(referredUsername) ||
+          _isInvalidPlaceholderReferral(referralCode)) {
+        continue;
+      }
+
       final txCoins = creditedCoinsByUser[referredKey] ??
           creditedCoinsByUser[(u['uid'] ?? '').toString().trim().toLowerCase()] ??
           0;
@@ -297,6 +335,9 @@ class AdminReferralsTrackerTabState extends State<AdminReferralsTrackerTab> {
           : (tableCoins > 0 ? tableCoins : CoinWalletService.referralBonusCoins);
 
       final createdAt = _parseDate(tableRow?['created_at']) ?? _parseDate(u['created_at']);
+      final bool hasReferrerProfile =
+          referrerRow != null ||
+          (tableRow?['referrer_id'] ?? '').toString().trim().isNotEmpty;
 
       mergedByKey[referredKey] = _ReferralRecordView(
         key: referredKey,
@@ -309,6 +350,8 @@ class AdminReferralsTrackerTabState extends State<AdminReferralsTrackerTab> {
         referralCode: referralCode,
         rewardCoins: displayCoins,
         isRewardCredited: isCredited,
+        canOpenReferrerProfile: hasReferrerProfile && resolvedReferrerId.isNotEmpty,
+        canOpenReferredProfile: referredId.isNotEmpty,
         createdAt: createdAt,
       );
     }
@@ -332,24 +375,44 @@ class AdminReferralsTrackerTabState extends State<AdminReferralsTrackerTab> {
       final referredName = referredRow != null
           ? _bestUserName(referredRow)
           : (row['referred_name'] ?? row['referred'] ?? 'New User').toString().trim();
+      final referrerUsername = (referrerRow?['username'] ?? '').toString().trim();
+      final referredUsername = (referredRow?['username'] ?? '').toString().trim();
       final referralCode = (row['referral_code'] ?? '').toString().trim().isNotEmpty
           ? row['referral_code'].toString().trim().toUpperCase()
           : (referrerId.isNotEmpty ? _walletService.getReferralCode(referrerId) : 'REFERRAL');
+
+      if (_isInvalidPlaceholderReferral(referrerId) ||
+          _isInvalidPlaceholderReferral(referrerName) ||
+          _isInvalidPlaceholderReferral(referrerUsername) ||
+          _isInvalidPlaceholderReferral(referredId) ||
+          _isInvalidPlaceholderReferral(referredName) ||
+          _isInvalidPlaceholderReferral(referredUsername) ||
+          _isInvalidPlaceholderReferral(referralCode)) {
+        continue;
+      }
+
       final rewardCoins = (row['reward_coins'] as num?)?.toInt() ??
           (row['coins'] as num?)?.toInt() ??
           CoinWalletService.referralBonusCoins;
 
+      final String resolvedRefId =
+          (referrerRow?['id'] ?? referrerRow?['uid'] ?? referrerId).toString().trim();
+      final String resolvedRefdId =
+          (referredRow?['id'] ?? referredRow?['uid'] ?? referredId).toString().trim();
+
       mergedByKey[key] = _ReferralRecordView(
         key: key,
-        referrerId: referrerId,
+        referrerId: resolvedRefId,
         referrerName: referrerName.isNotEmpty ? referrerName : 'User',
-        referrerUsername: (referrerRow?['username'] ?? '').toString().trim(),
-        referredId: referredId,
+        referrerUsername: referrerUsername,
+        referredId: resolvedRefdId,
         referredName: referredName.isNotEmpty ? referredName : 'New User',
-        referredUsername: (referredRow?['username'] ?? '').toString().trim(),
+        referredUsername: referredUsername,
         referralCode: referralCode,
         rewardCoins: rewardCoins,
         isRewardCredited: true,
+        canOpenReferrerProfile: resolvedRefId.isNotEmpty && (referrerRow != null || referrerId.isNotEmpty),
+        canOpenReferredProfile: resolvedRefdId.isNotEmpty,
         createdAt: _parseDate(row['created_at']),
       );
     }
@@ -365,13 +428,58 @@ class AdminReferralsTrackerTabState extends State<AdminReferralsTrackerTab> {
 
   String _formatDate(DateTime? dt) {
     if (dt == null) return '';
-    final local = dt.toLocal();
-    final dd = local.day.toString().padLeft(2, '0');
-    final mm = local.month.toString().padLeft(2, '0');
-    final yyyy = local.year;
-    final hh = local.hour.toString().padLeft(2, '0');
-    final min = local.minute.toString().padLeft(2, '0');
-    return '$dd/$mm/$yyyy $hh:$min';
+    return DateFormat('dd MMM yyyy • hh:mm a').format(dt.toLocal());
+  }
+
+  Widget _buildClickableUserChip({
+    required String label,
+    required String userId,
+    required bool enabled,
+    required Color accentColor,
+  }) {
+    final child = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: accentColor.withOpacity(enabled ? 0.12 : 0.06),
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(
+          color: accentColor.withOpacity(enabled ? 0.4 : 0.18),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: enabled ? accentColor : ThemeService.textPrimary,
+                fontWeight: FontWeight.w800,
+                fontSize: 12.2,
+                decoration: enabled ? TextDecoration.underline : TextDecoration.none,
+                decorationColor: accentColor.withOpacity(0.75),
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (enabled) ...[
+            const SizedBox(width: 3),
+            Icon(Icons.open_in_new_rounded, size: 11, color: accentColor),
+          ],
+        ],
+      ),
+    );
+
+    if (!enabled) return child;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(7),
+        onTap: () => _openUserProfile(userId),
+        child: child,
+      ),
+    );
   }
 
   @override
@@ -560,13 +668,34 @@ class AdminReferralsTrackerTabState extends State<AdminReferralsTrackerTab> {
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Text(
-                                          '$referrerLabel ➔ $referredLabel',
-                                          style: TextStyle(
-                                            color: ThemeService.textPrimary,
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 13,
-                                          ),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 5,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          children: [
+                                            _buildClickableUserChip(
+                                              label: referrerLabel,
+                                              userId: ref.referrerId,
+                                              enabled: ref.canOpenReferrerProfile,
+                                              accentColor: const Color(0xFF38BDF8),
+                                            ),
+                                            Text(
+                                              '➔',
+                                              style: TextStyle(
+                                                color: ThemeService.textSecondary,
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                            _buildClickableUserChip(
+                                              label: referredLabel,
+                                              userId: ref.referredId,
+                                              enabled: ref.canOpenReferredProfile,
+                                              accentColor: ThemeService.isDarkMode
+                                                  ? const Color(0xFF00FF88)
+                                                  : const Color(0xFF047857),
+                                            ),
+                                          ],
                                         ),
                                         const SizedBox(height: 4),
                                         Wrap(

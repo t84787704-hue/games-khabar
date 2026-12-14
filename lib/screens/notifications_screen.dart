@@ -4,6 +4,7 @@
 // File: lib/screens/notifications_screen.dart
 // ===============================================================================
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:easy_localization/easy_localization.dart';
@@ -42,6 +43,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   List<InAppNotification>? _localNotifications;
   Key _streamKey = UniqueKey();
   final Set<String> _locallyReadIds = {};
+  Timer? _timeAgoRefreshTimer;
 
   String get _currentUid =>
       GamerAuthService().currentUid ?? SupabaseService.client.auth.currentUser?.id ?? '';
@@ -55,6 +57,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           .replaceAll('Giveaway Reward Delivered!', '🏆 Tournament Reward Delivered!')
           .replaceAll('Giveaway Reward Delivered', 'Tournament Reward Delivered');
     }
+    if (normalized.contains('wallet_referral_bonus_reason')) {
+      normalized = normalized.replaceAll(
+        'wallet_referral_bonus_reason',
+        'Referral coin bonus credited to your G-Coins wallet',
+      );
+    }
+    if (normalized.contains('wallet_referral_bonus_title')) {
+      normalized = normalized.replaceAll(
+        'wallet_referral_bonus_title',
+        'Referral Bonus!',
+      );
+    }
     final translated = normalized.tr();
     return (translated.isNotEmpty && translated != normalized)
         ? translated
@@ -65,6 +79,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   void initState() {
     super.initState();
     _notificationService.refreshUnreadCount(_currentUid);
+    // Refresh relative timestamps ("1m ago", "2m ago", etc.) live while viewing
+    _timeAgoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timeAgoRefreshTimer?.cancel();
+    super.dispose();
   }
 
   List<InAppNotification> _filterNotifications(List<InAppNotification> list) {
@@ -88,12 +114,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             n.type.contains('tournament') ||
             n.type.contains('room')).toList();
       case 4:
-        return list.where((n) =>
-            n.type.contains('coin') ||
-            n.type.contains('store') ||
-            n.type.contains('perk') ||
-            n.type.contains('bonus') ||
-            n.type.contains('reward')).toList();
+        return list.where((n) {
+          final t = n.type.toLowerCase();
+          final b = n.body.toLowerCase();
+          return t.contains('coin') ||
+              t.contains('store') ||
+              t.contains('perk') ||
+              t.contains('bonus') ||
+              t.contains('reward') ||
+              t.contains('referral') ||
+              b.contains('wallet_referral_bonus_reason');
+        }).toList();
       case 0:
       default:
         return list;
@@ -712,17 +743,35 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       return;
     }
 
-    if (lowerType.contains('reward') ||
-        lowerType.contains('claim') ||
+    final lowerTitle = notif.title.trim().toLowerCase();
+    final lowerBody = notif.body.toLowerCase();
+    final bool isReferralCoinBonus = lowerType.contains('referral') ||
+        lowerBody.contains('wallet_referral_bonus_reason') ||
+        lowerTitle.contains('referral bonus') ||
+        lowerBody.contains('referral bonus') ||
+        lowerBody.contains('referral coin');
+    final bool isPersonalCoinActivity = isReferralCoinBonus ||
+        lowerType == 'coin_reward' ||
+        lowerType == 'ad_reward' ||
+        lowerType == 'daily_bonus' ||
+        lowerType == 'welcome_bonus' ||
         lowerType.contains('coin') ||
-        lowerType.contains('bonus') ||
-        lowerType == 'welcome_bonus') {
-      final bool openRewardsPage =
-          lowerType.contains('reward') || lowerType.contains('claim');
+        lowerType.contains('bonus');
+
+    if (isPersonalCoinActivity ||
+        lowerType.contains('reward') ||
+        lowerType.contains('claim')) {
+      final bool openRewardsPage = !isPersonalCoinActivity &&
+          (lowerType.contains('reward') || lowerType.contains('claim'));
+      final bool openPassbook = isReferralCoinBonus ||
+          (!openRewardsPage && isPersonalCoinActivity);
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (_) => CoinWalletScreen(initialPage: openRewardsPage ? 1 : 0),
+          builder: (_) => CoinWalletScreen(
+            initialPage: openRewardsPage ? 1 : 0,
+            openPassbookOnStart: openPassbook,
+          ),
         ),
       );
       return;

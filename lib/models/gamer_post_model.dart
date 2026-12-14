@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../data/fallback_images.dart';
+import '../utils/local_time_utils.dart';
 import 'gamer_user_model.dart';
 
 class GamerPost {
@@ -124,17 +125,8 @@ class GamerPost {
   }
 
   factory GamerPost.fromMap(Map<String, dynamic> data) {
-    DateTime? created;
     final rawCreated = data['created_at'] ?? data['createdAt'];
-    if (rawCreated is DateTime) {
-      created = rawCreated;
-    } else if (rawCreated is String) {
-      created = DateTime.tryParse(rawCreated);
-    } else if (rawCreated != null) {
-      try {
-        created = (rawCreated as dynamic).toDate();
-      } catch (_) {}
-    }
+    final DateTime? created = LocalTimeUtils.tryParseLocal(rawCreated);
 
     final bool isSteamNews = data['is_steam_news'] == true ||
         data['user_id']?.toString() == 'system_steam';

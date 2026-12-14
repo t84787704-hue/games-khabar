@@ -12,6 +12,7 @@ import "../services/direct_message_service.dart";
 import "../models/team_model.dart";
 import "../services/team_service.dart";
 import "../widgets/end_match_dialog.dart";
+import "../utils/local_time_utils.dart";
 
 class PrivateMatchRoomScreen extends StatefulWidget {
   final String matchId;
@@ -848,23 +849,20 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
   }
 
   String _formatDateDivider(DateTime dt) {
+    final localDt = dt.toLocal();
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final yesterday = today.subtract(const Duration(days: 1));
-    final msgDate = DateTime(dt.year, dt.month, dt.day);
+    final msgDate = DateTime(localDt.year, localDt.month, localDt.day);
     if (msgDate == today) return 'today_label'.tr();
     if (msgDate == yesterday) return 'yesterday_label'.tr();
-    return DateFormat("dd MMMM, yyyy").format(dt);
+    return DateFormat("dd MMMM, yyyy").format(localDt);
   }
 
   String _formatTime(String? dateStr) {
-    if (dateStr == null || dateStr.isEmpty) return "";
-    try {
-      final dt = DateTime.parse(dateStr).toLocal();
-      return DateFormat("hh:mm a").format(dt);
-    } catch (_) {
-      return "";
-    }
+    final dt = LocalTimeUtils.tryParseLocal(dateStr);
+    if (dt == null) return "";
+    return DateFormat("hh:mm a").format(dt);
   }
 
   Future<void> _saveRoomInfo(String roomId, String password) async {
@@ -916,20 +914,16 @@ class _PrivateMatchRoomScreenState extends State<PrivateMatchRoomScreen> {
   }
 
   String _timeAgo(String? dateStr) {
-    if (dateStr == null || dateStr.isEmpty) return 'just_now_label'.tr();
-    try {
-      final dt = DateTime.parse(dateStr).toLocal();
-      final diff = DateTime.now().difference(dt);
-      if (diff.inSeconds < 60) return 'just_now_label'.tr();
-      if (diff.inMinutes < 60) return 'min_ago_label'.tr(args: [diff.inMinutes.toString()]);
-      if (diff.inHours < 24) return 'hr_ago_label'.tr(args: [diff.inHours.toString()]);
-      if (diff.inDays < 7) {
-        return 'days_ago_label'.tr(args: [diff.inDays.toString()]);
-      }
-      return DateFormat("dd MMM, hh:mm a").format(dt);
-    } catch (_) {
-      return 'just_now_label'.tr();
+    final dt = LocalTimeUtils.tryParseLocal(dateStr);
+    if (dt == null) return 'just_now_label'.tr();
+    final diff = DateTime.now().difference(dt);
+    if (diff.isNegative || diff.inSeconds < 60) return 'just_now_label'.tr();
+    if (diff.inMinutes < 60) return 'min_ago_label'.tr(args: [diff.inMinutes.toString()]);
+    if (diff.inHours < 24) return 'hr_ago_label'.tr(args: [diff.inHours.toString()]);
+    if (diff.inDays < 7) {
+      return 'days_ago_label'.tr(args: [diff.inDays.toString()]);
     }
+    return DateFormat("dd MMM, hh:mm a").format(dt);
   }
 
   @override

@@ -202,18 +202,25 @@ class WalletRepository extends ChangeNotifier {
       remoteDailyClaim = parsed.lastDailyBonusClaim;
     }
 
-    // Check `coin_transactions` ledger net balance so if `coin_wallets` missed an earlier update
-    // (such as an admin grant or failed upsert), we reconcile to the accurate ledger balance.
+    // Check personal `coin_transactions` ledger totals (excluding Team Wallet-only
+    // tournament entry/refund rows that do not change Personal Wallet balance).
     int? ledgerBalance;
     int ledgerEarned = 0;
     int ledgerSpent = 0;
     try {
       final dynamic txRows = await SupabaseService.client
           .from('coin_transactions')
-          .select('amount')
-          .or('user_id.eq.$cleanUid,user_id.eq.$uuidUid');
+          .select('amount, type')
+          .or('user_id.eq.$cleanUid,user_id.eq.$uuidUid')
+          .limit(5000);
       if (txRows is List && txRows.isNotEmpty) {
         for (final r in txRows) {
+          final String txType =
+              (r['type'] ?? '').toString().trim().toLowerCase();
+          if (txType == 'team_wallet_tournament_entry' ||
+              txType == 'team_wallet_tournament_refund') {
+            continue;
+          }
           final amt = (r['amount'] as num?)?.toInt() ?? 0;
           if (amt > 0) {
             ledgerEarned += amt;
@@ -247,33 +254,44 @@ class WalletRepository extends ChangeNotifier {
     bool needsBackendHeal = false;
 
     if (walletRow != null) {
-      // `coin_wallets.g_coins` is the primary source of truth, synced with `coins`
-      authoritativeGCoins = walletGCoins > 0
-          ? walletGCoins
-          : (walletCoins > 0 ? walletCoins : 0);
+      // `coin_wallets.g_coins` is the authoritative Personal Wallet balance
+      final bool hasExplicitGCoins = walletRow['g_coins'] != null;
+      authoritativeGCoins =
+          hasExplicitGCoins ? walletGCoins.clamp(0, 999999999) : walletCoins.clamp(0, 999999999);
       if (walletGCoins != walletCoins) {
-        authoritativeGCoins = max(walletGCoins, walletCoins);
         needsBackendHeal = true;
       }
-      // If transaction ledger exists and differs from a stale coin_wallets row (e.g., 13,965 vs 125),
-      // heal coin_wallets.g_coins and coins to match the transaction ledger.
-      if (ledgerBalance != null &&
+      // Only heal a zeroed-out `coin_wallets` row from ledger when no spend brought it to 0
+      if (authoritativeGCoins == 0 &&
+          ledgerBalance != null &&
           ledgerBalance > 0 &&
-          authoritativeGCoins != ledgerBalance) {
+          lifetimeSpent == 0) {
         authoritativeGCoins = ledgerBalance;
-        lifetimeEarned = max(lifetimeEarned, ledgerEarned);
-        lifetimeSpent = max(lifetimeSpent, ledgerSpent);
         needsBackendHeal = true;
       }
     } else if (ledgerBalance != null) {
       authoritativeGCoins = ledgerBalance;
-      lifetimeEarned = ledgerEarned;
-      lifetimeSpent = ledgerSpent;
       needsBackendHeal = true;
     } else {
       authoritativeGCoins = userTableCoins > 0 ? userTableCoins : 1000;
-      lifetimeEarned = authoritativeGCoins;
       needsBackendHeal = true;
+    }
+
+    // Reconcile Total Credited & Total Spent so they always match Current Balance cleanly
+    int resolvedEarned;
+    int resolvedSpent;
+    if (ledgerEarned > 0 || ledgerSpent > 0) {
+      final int ledgerNet = ledgerEarned - ledgerSpent;
+      if (authoritativeGCoins >= ledgerNet) {
+        resolvedEarned = ledgerEarned + (authoritativeGCoins - ledgerNet);
+        resolvedSpent = ledgerSpent;
+      } else {
+        resolvedEarned = ledgerEarned;
+        resolvedSpent = ledgerSpent + (ledgerNet - authoritativeGCoins);
+      }
+    } else {
+      resolvedSpent = lifetimeSpent.clamp(0, 999999999);
+      resolvedEarned = (authoritativeGCoins + resolvedSpent).clamp(0, 999999999);
     }
 
     final effectiveDailyClaim = remoteDailyClaim ?? localDailyClaim;
@@ -282,8 +300,8 @@ class WalletRepository extends ChangeNotifier {
       userId: cleanUid,
       coins: authoritativeGCoins,
       escrowCoins: escrowCoins,
-      lifetimeEarned: max(lifetimeEarned, authoritativeGCoins),
-      lifetimeSpent: lifetimeSpent,
+      lifetimeEarned: resolvedEarned,
+      lifetimeSpent: resolvedSpent,
       trustScore: trustScore,
       lastDailyBonusClaim: effectiveDailyClaim,
       updatedAt: DateTime.now(),

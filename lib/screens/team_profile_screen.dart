@@ -23,6 +23,7 @@ import '../services/app_share_service.dart';
 import '../services/direct_message_service.dart';
 import '../widgets/reward_currency_icon.dart';
 import '../widgets/topup_balance_coming_soon_section.dart';
+import '../utils/local_time_utils.dart';
 
 class TeamProfileScreen extends StatefulWidget {
   final String? _teamId;
@@ -6963,11 +6964,11 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                 final dateRaw = m['ended_at'] ?? m['created_at'];
                 String formattedDate = '';
                 if (dateRaw != null) {
-                  try {
-                    final dt = DateTime.parse(dateRaw.toString()).toLocal();
+                  final dt = LocalTimeUtils.tryParseLocal(dateRaw);
+                  if (dt != null) {
                     formattedDate =
                         DateFormat('dd MMM yyyy, hh:mm a').format(dt);
-                  } catch (_) {
+                  } else {
                     formattedDate = dateRaw.toString();
                   }
                 }

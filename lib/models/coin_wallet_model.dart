@@ -1,6 +1,6 @@
 // 100% Supabase Coin Wallet Model — Single Source of Truth via `g_coins` (synced with `coins`)
 
-import 'dart:math';
+import '../utils/local_time_utils.dart';
 
 class CoinWallet {
   final String userId;
@@ -69,16 +69,7 @@ class CoinWallet {
   }
 
   factory CoinWallet.fromMap(Map<String, dynamic> data, [String? id]) {
-    DateTime? parseDate(dynamic val) {
-      if (val == null) return null;
-      if (val is DateTime) return val;
-      if (val is String) return DateTime.tryParse(val);
-      if (val is int) return DateTime.fromMillisecondsSinceEpoch(val);
-      try {
-        if (val.toDate != null) return val.toDate();
-      } catch (_) {}
-      return null;
-    }
+    DateTime? parseDate(dynamic val) => LocalTimeUtils.tryParseLocal(val);
 
     int? parseInt(dynamic val) {
       if (val == null) return null;
@@ -90,13 +81,7 @@ class CoinWallet {
     // Single source of truth: coin_wallets.g_coins (synced with coins)
     final int? rawGCoins = parseInt(data['g_coins']) ?? parseInt(data['gCoins']);
     final int? rawCoins = parseInt(data['coins']);
-    final int resolvedBalance;
-    if (rawGCoins != null && rawCoins != null) {
-      // If one column was updated while the other lagged, prefer the non-zero / larger synced balance
-      resolvedBalance = rawGCoins == rawCoins ? rawGCoins : max(rawGCoins, rawCoins);
-    } else {
-      resolvedBalance = rawGCoins ?? rawCoins ?? 0;
-    }
+    final int resolvedBalance = (rawGCoins ?? rawCoins ?? 0).clamp(0, 999999999);
 
     final int parsedEarned =
         parseInt(data['lifetime_earned']) ?? parseInt(data['lifetimeEarned']) ?? resolvedBalance;

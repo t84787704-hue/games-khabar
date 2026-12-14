@@ -1035,7 +1035,7 @@ class _CoinStoreScreenState extends State<CoinStoreScreen>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      DateFormat('dd MMM, hh:mm a').format(tx.timestamp),
+                      DateFormat('dd MMM, hh:mm a').format(tx.timestamp.toLocal()),
                       style: TextStyle(
                         color: ThemeService.textSecondary,
                         fontSize: 10,

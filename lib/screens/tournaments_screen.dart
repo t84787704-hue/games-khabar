@@ -13,6 +13,7 @@ import '../services/coin_wallet_service.dart';
 import '../services/network_resilience_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
+import '../utils/local_time_utils.dart';
 import 'tournament_detail_screen.dart';
 
 class TournamentsScreen extends StatefulWidget {
@@ -1686,12 +1687,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     final roomId = (item['room_id'] ?? '').toString().trim();
     final roomPass = (item['room_password'] ?? '').toString().trim();
 
-    DateTime? matchTime;
-    if (matchTimeStr != null) {
-      try {
-        matchTime = DateTime.parse(matchTimeStr).toLocal();
-      } catch (_) {}
-    }
+    final DateTime? matchTime = LocalTimeUtils.tryParseLocal(matchTimeStr);
 
     final now = DateTime.now();
     final difference = matchTime != null ? matchTime.difference(now) : null;

@@ -1,3 +1,5 @@
+import '../utils/local_time_utils.dart';
+
 class CoinTransaction {
   final String id;
   final String userId;
@@ -39,19 +41,8 @@ class CoinTransaction {
   }
 
   factory CoinTransaction.fromMap(Map<String, dynamic> data, [String? id]) {
-    DateTime time = DateTime.now();
     final rawTime = data['timestamp'] ?? data['createdAt'] ?? data['created_at'];
-    if (rawTime is DateTime) {
-      time = rawTime;
-    } else if (rawTime is String) {
-      time = DateTime.tryParse(rawTime) ?? time;
-    } else if (rawTime is int) {
-      time = DateTime.fromMillisecondsSinceEpoch(rawTime);
-    } else {
-      try {
-        time = (rawTime as dynamic)?.toDate() ?? time;
-      } catch (_) {}
-    }
+    final DateTime time = LocalTimeUtils.parseLocalOrNow(rawTime);
 
     final userId = data['userId'] ?? data['to'] ?? data['from'] ?? '';
     final type = data['type'] ?? 'admin_bonus';

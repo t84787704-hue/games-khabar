@@ -3515,21 +3515,36 @@ class NotificationService {
         lowerTitle.contains('weekly #1 team') ||
         lowerBody.contains('reward delivered') ||
         lowerBody.contains('reward has been sent');
-    final bool isCoinsOrBonusNotif = isRewardClaimOrDelivery ||
-        type.contains('reward') ||
-        type.contains('coin') ||
-        type.contains('bonus') ||
+    final bool isReferralCoinBonus = type.contains('referral') ||
+        lowerBody.contains('wallet_referral_bonus_reason') ||
+        lowerTitle.contains('referral bonus') ||
+        lowerBody.contains('referral bonus') ||
+        lowerBody.contains('referral coin');
+    final bool isPersonalCoinActivity = isReferralCoinBonus ||
+        type == 'coin_reward' ||
+        type == 'ad_reward' ||
+        type == 'daily_bonus' ||
         type == 'welcome_bonus' ||
+        type.contains('coin') ||
+        type.contains('bonus');
+    final bool isCoinsOrBonusNotif = isRewardClaimOrDelivery ||
+        isPersonalCoinActivity ||
+        type.contains('reward') ||
         titleStr.contains('ہفتہ وار #1 ٹیم');
 
     if (isCoinsOrBonusNotif) {
       GamerMainNavigationScreen.switchToTab(
         GamerMainNavigationScreen.tabProfile,
       );
+      final bool openRewardsTab =
+          isRewardClaimOrDelivery && !isReferralCoinBonus;
+      final bool openPassbook =
+          isReferralCoinBonus || (!openRewardsTab && isPersonalCoinActivity);
       navigator.push(
         MaterialPageRoute(
           builder: (_) => CoinWalletScreen(
-            initialPage: isRewardClaimOrDelivery ? 1 : 0,
+            initialPage: openRewardsTab ? 1 : 0,
+            openPassbookOnStart: openPassbook,
           ),
         ),
       );

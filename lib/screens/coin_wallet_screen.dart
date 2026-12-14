@@ -31,6 +31,7 @@ import '../widgets/coin_earning_cards.dart';
 import '../widgets/coin_history_sheet.dart';
 import '../widgets/flying_coin_overlay.dart';
 import '../widgets/topup_balance_coming_soon_section.dart';
+import '../utils/local_time_utils.dart';
 import 'coin_store_screen.dart';
 import 'earn_coins_screen.dart';
 import 'leaderboard_screen.dart';
@@ -42,6 +43,7 @@ class CoinWalletScreen extends StatefulWidget {
   final String? userId;
   final String? initialGameTab;
   final String? initialTournamentGameTab;
+  final bool openPassbookOnStart;
 
   const CoinWalletScreen({
     super.key,
@@ -49,6 +51,7 @@ class CoinWalletScreen extends StatefulWidget {
     this.userId,
     this.initialGameTab,
     this.initialTournamentGameTab,
+    this.openPassbookOnStart = false,
   });
 
   static final Set<String> _inFlightClaimDialogLocks = <String>{};
@@ -1924,6 +1927,15 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
         _tickEarnCountdowns();
       }
     });
+    if (widget.openPassbookOnStart) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        CoinHistorySheet.show(
+          context,
+          userId: _userId.isNotEmpty ? _userId : null,
+        );
+      });
+    }
   }
 
   @override
@@ -9506,7 +9518,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
     final Color greenColor = isDark ? GamerTheme.neonGreen : const Color(0xFF047857);
 
     final DateTime? timestamp =
-        DateTime.tryParse((claim['delivered_at'] ?? claim['created_at'] ?? '').toString());
+        LocalTimeUtils.tryParseLocal(claim['delivered_at'] ?? claim['created_at']);
     final String dateText = timestamp != null
         ? DateFormat('dd MMM yyyy • hh:mm a').format(timestamp.toLocal())
         : (weekKey.isNotEmpty
@@ -9989,7 +10001,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                 ],
                 const SizedBox(height: 5),
                 Text(
-                  DateFormat('dd MMM • hh:mm a').format(tx.timestamp),
+                  DateFormat('dd MMM • hh:mm a').format(tx.timestamp.toLocal()),
                   style: TextStyle(
                     color: ThemeService.textSecondary,
                     fontSize: 10.5,

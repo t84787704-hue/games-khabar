@@ -1,3 +1,5 @@
+import '../utils/local_time_utils.dart';
+
 /// Status values:
 /// 'Pending' - Challenge sent, awaiting opponent team's response
 /// 'Accepted' - Opponent team accepted, Match Room scheduled
@@ -133,36 +135,11 @@ class TeamMatch {
   bool isLeaderOfEither(String userId) => isTeam1Leader(userId) || isTeam2Leader(userId);
 
   static DateTime _parseDateTime(dynamic raw) {
-    if (raw == null) return DateTime.now();
-    if (raw is DateTime) return raw;
-    if (raw is String) {
-      final parsed = DateTime.tryParse(raw);
-      if (parsed != null) return parsed;
-    }
-    if (raw is int) {
-      return DateTime.fromMillisecondsSinceEpoch(raw);
-    }
-    try {
-      final dt = (raw as dynamic)?.toDate();
-      if (dt is DateTime) return dt;
-    } catch (_) {}
-    return DateTime.now();
+    return LocalTimeUtils.parseLocalOrNow(raw);
   }
 
   static DateTime? _parseNullableDateTime(dynamic raw) {
-    if (raw == null) return null;
-    if (raw is DateTime) return raw;
-    if (raw is String) {
-      return DateTime.tryParse(raw);
-    }
-    if (raw is int) {
-      return DateTime.fromMillisecondsSinceEpoch(raw);
-    }
-    try {
-      final dt = (raw as dynamic)?.toDate();
-      if (dt is DateTime) return dt;
-    } catch (_) {}
-    return null;
+    return LocalTimeUtils.tryParseLocal(raw);
   }
 
   factory TeamMatch.fromFirestore(dynamic doc) => TeamMatch.fromSupabase(doc);

@@ -17,6 +17,7 @@ import '../models/team_model.dart';
 import 'coin_wallet_screen.dart';
 import 'team_profile_screen.dart';
 import '../services/app_share_service.dart';
+import '../utils/local_time_utils.dart';
 
 class TournamentDetailScreen extends StatefulWidget {
   final String? tournamentId;
@@ -2362,12 +2363,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             .toString()
             .trim();
         final matchTimeStr = _tournament?['match_time']?.toString();
-        DateTime? matchTime;
-        if (matchTimeStr != null) {
-          try {
-            matchTime = DateTime.parse(matchTimeStr).toLocal();
-          } catch (_) {}
-        }
+        final DateTime? matchTime = LocalTimeUtils.tryParseLocal(matchTimeStr);
         final String formattedDate = matchTime != null
             ? DateFormat('dd MMM, hh:mm a').format(matchTime)
             : 'Scheduled';
