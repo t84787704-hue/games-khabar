@@ -34,6 +34,7 @@ class WalletRepository extends ChangeNotifier {
   int get currentGCoins => gCoinsBalance.value;
 
   String _activeUserId = '';
+  String get activeUserId => _activeUserId;
   bool _isSyncing = false;
   DateTime? _lastRemoteFetchAt;
 
