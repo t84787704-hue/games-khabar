@@ -1828,11 +1828,16 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                       customBorder: const CircleBorder(),
                       onTap: () {
                         final tTitle = (_tournament?['title'] ??
-                                widget.tournamentData?['title'] ??
+                                widget.tournament?['title'] ??
+                                widget.initialData?['title'] ??
                                 'Tournament')
                             .toString();
                         final tGame = (_tournament?['game'] ??
-                                widget.tournamentData?['game'] ??
+                                _tournament?['game_name'] ??
+                                widget.tournament?['game'] ??
+                                widget.tournament?['game_name'] ??
+                                widget.initialData?['game'] ??
+                                widget.selectedGameName ??
                                 '')
                             .toString();
                         AppShareService.shareWinProof(

@@ -5333,8 +5333,15 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                 cLower == cleanMLower ||
                                 (cleanMUuidLower.isNotEmpty && cUuidLower == cleanMUuidLower);
                             if (!userMatches) continue;
-                            final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
-                            if (cGame.isNotEmpty && cGame != normalizedTeamGameKey) continue;
+                            final String cNormGame = TeamService.resolveClaimOrTournamentGame(
+                              c,
+                              team: primaryTeam,
+                              userTeams: activeTeams,
+                              allowTeamGameFallback: false,
+                            );
+                            if (cNormGame != TeamService.normalizeGame(primaryTeam.game)) {
+                              continue;
+                            }
                             if (TeamService.isRedeemedOrSubmittedClaim(c)) {
                               final rawW = (c['week_key'] ?? '').toString().trim();
                               final baseW = rawW.split('_r').first.trim();
@@ -5363,11 +5370,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                             final String baseW = cWeek.split('_r').first.trim();
                             final String cNormGame = TeamService.resolveClaimOrTournamentGame(
                               c,
-                              team: activeTeam,
+                              team: primaryTeam,
                               userTeams: activeTeams,
                               allowTeamGameFallback: false,
                             );
-                            if (cNormGame != TeamService.normalizeGame(activeTeam.game)) {
+                            if (cNormGame != TeamService.normalizeGame(primaryTeam.game)) {
                               continue;
                             }
                             if (!TeamService.isRedeemedOrSubmittedClaim(c)) continue;
@@ -5414,11 +5421,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                             if (!userMatches) continue;
                             final String cNormGame = TeamService.resolveClaimOrTournamentGame(
                               c,
-                              team: activeTeam,
+                              team: primaryTeam,
                               userTeams: activeTeams,
                               allowTeamGameFallback: false,
                             );
-                            if (cNormGame != TeamService.normalizeGame(activeTeam.game)) {
+                            if (cNormGame != TeamService.normalizeGame(primaryTeam.game)) {
                               continue;
                             }
                             if (TeamService.isUnclaimedRewardClaim(c)) {
