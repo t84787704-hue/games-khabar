@@ -922,7 +922,7 @@ class _LiveStreamsDiscoveryScreenState
             ),
             const SizedBox(height: 6),
             Text(
-              'Verified (Blue Tick) gamers can start a live gaming broadcast and notify their Squad & Allies! Everyone can watch live streams.',
+              'Verified (Blue Tick) gamers can start a live gaming broadcast and notify their Squad! Everyone can watch live streams.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: ThemeService.textSecondary,

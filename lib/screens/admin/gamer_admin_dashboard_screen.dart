@@ -26,6 +26,7 @@ import 'admin_proof_history_tab.dart';
 import 'admin_games_tab.dart';
 import 'admin_topup_logos_tab.dart';
 import 'admin_tournament_claims_tab.dart';
+import 'admin_weekly_claim_counts_tab.dart';
 
 class _AdminTabItemEntry {
   final String key;
@@ -49,14 +50,14 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
   int _currentIndex = 0;
   final Set<int> _mountedTabIndices = {0};
 
-  // Unseen count tracking for all 17 tabs
-  final Map<int, int> _unseenCounts = {for (int i = 0; i < 17; i++) i: 0};
+  // Unseen count tracking for all 18 tabs
+  final Map<int, int> _unseenCounts = {for (int i = 0; i < 18; i++) i: 0};
   final Map<int, int> _lastSeenTimestampsMs = {};
   final Map<int, Set<String>> _seenItemKeys = {
-    for (int i = 0; i < 17; i++) i: <String>{},
+    for (int i = 0; i < 18; i++) i: <String>{},
   };
   final Map<int, bool> _tabEverVisited = {
-    for (int i = 0; i < 17; i++) i: false,
+    for (int i = 0; i < 18; i++) i: false,
   };
 
   bool _prefsLoaded = false;
@@ -82,6 +83,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     const AdminReferralsTrackerTab(),   // 14: Referrals Tracker
     const AdminUnderReviewTab(),        // 15: Under Review
     const AdminProofHistoryTab(),       // 16: Proof History
+    const AdminWeeklyClaimCountsTab(),  // 17: Weekly Claim Counts
   ];
 
   // Tabs ke naam Drawer ke liye
@@ -103,6 +105,13 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     'Referrals Tracker',
     'Under Review Items',
     'Proof History Logs',
+    'Weekly Claim Counts',
+  ];
+
+  // Drawer display order (keeps Weekly Claim Counts right beside Weekly & Tournament Rewards
+  // without shifting persisted SharedPreferences badge keys for indices 0..16)
+  static const List<int> _drawerTabOrder = [
+    0, 1, 2, 3, 4, 5, 6, 7, 17, 8, 9, 10, 11, 12, 13, 14, 15, 16,
   ];
 
   @override
@@ -673,6 +682,31 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
           items.add(_AdminTabItemEntry(key: 'proofhist_$id', timestampMs: ts));
         }
         break;
+
+      case 17: // Weekly Claim Counts
+        for (final c in SupabaseService.cachedRewardClaims) {
+          final id = (c['id'] ?? c['claim_code'] ?? '').toString().trim();
+          if (id.isEmpty) continue;
+          final wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
+          if (wk.startsWith('tourn_proof_')) continue;
+          final status = (c['status'] ?? '').toString().trim().toLowerCase();
+          if (status == 'unclaimed' ||
+              status == 'rejected' ||
+              status == 'deleted') {
+            continue;
+          }
+          final ts = _parseTimestampMs(
+            c,
+            const ['created_at', 'updated_at', 'delivered_at'],
+          );
+          items.add(
+            _AdminTabItemEntry(
+              key: 'weekly_claim_count_$id',
+              timestampMs: ts,
+            ),
+          );
+        }
+        break;
     }
 
     return items;
@@ -915,7 +949,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
                 ],
               ),
             ),
-            for (int i = 0; i < _tabTitles.length; i++)
+            for (final int i in _drawerTabOrder)
               ListTile(
                 selected: _currentIndex == i,
                 selectedTileColor: const Color(0xFF00FF88).withOpacity(0.15),
@@ -1005,6 +1039,8 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         return Icons.rate_review_rounded;
       case 16:
         return Icons.history_edu_rounded;
+      case 17:
+        return Icons.analytics_rounded;
       default:
         return Icons.folder_rounded;
     }

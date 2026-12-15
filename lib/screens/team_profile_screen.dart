@@ -13,6 +13,7 @@ import '../services/supabase_service.dart';
 import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
 import '../services/wallet_repository.dart';
+import '../services/weekly_claim_tracker_service.dart';
 import '../widgets/send_team_match_challenge_dialog.dart';
 import '../widgets/end_match_dialog.dart';
 import 'coin_wallet_screen.dart';
@@ -75,6 +76,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(WeeklyClaimTrackerService.ensureLoaded());
     _resolvedTeam = widget.team ?? _teamService.getCachedTeam(widget.teamId);
     if (_resolvedTeam != null) {
       _initialLoadCompleted = true;
@@ -4508,6 +4510,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         final Set<String> redeemedWeeks = <String>{};
 
                         for (final c in allClaims) {
+                          if (SupabaseService.isRewardClaimDeletedInSession(c)) continue;
                           final cUid = (c['user_id'] ?? '').toString().trim();
                           final cLower = cUid.toLowerCase();
                           final cUuidLower = cUid.isNotEmpty
@@ -4525,30 +4528,40 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) {
                             continue;
                           }
-                          final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
-                          if (cGame.isNotEmpty && cGame != normalizedTeamGameKey) continue;
+                          final String baseW = cWeek.contains('_r')
+                              ? cWeek.split('_r').first.trim()
+                              : cWeek;
+                          if (!TeamService.isConcludedWeeklyCycleKey(baseW)) continue;
+                          final String cNormGame =
+                              TeamService.resolveClaimOrTournamentGame(
+                            c,
+                            team: team,
+                            allowTeamGameFallback: false,
+                          );
+                          if (cNormGame != TeamService.normalizeGame(team.game)) {
+                            continue;
+                          }
+                          if (!TeamService.claimStrictlyMatchesTeam(c, team)) {
+                            continue;
+                          }
                           final String status =
                               (c['status'] ?? 'pending').toString().trim().toLowerCase();
-                          if (status == 'rejected') continue;
+                          if (status == 'rejected' || status == 'deleted') continue;
                           memberGameClaims.add(c);
                           if (TeamService.isRedeemedOrSubmittedClaim(c)) {
-                            final baseW = cWeek.contains('_r')
-                                ? cWeek.split('_r').first.trim()
-                                : cWeek;
                             if (baseW.isNotEmpty) redeemedWeeks.add(baseW);
                             if (cWeek.isNotEmpty) redeemedWeeks.add(cWeek);
                           }
                         }
 
-                        // 1. Check first if this specific user has already claimed in the active/current/concluded cycle
+                        // 1. Check first if this specific user has already claimed for THIS team in a concluded cycle
                         for (final c in memberGameClaims) {
                           if (!TeamService.isRedeemedOrSubmittedClaim(c)) continue;
                           final cWeek = (c['week_key'] ?? '').toString().trim();
                           final String baseW = cWeek.contains('_r')
                               ? cWeek.split('_r').first.trim()
                               : cWeek;
-                          final bool weekMatches = cWeek.isEmpty ||
-                              cWeek == currentWeekKey ||
+                          final bool weekMatches = cWeek == currentWeekKey ||
                               baseW == currentWeekKey ||
                               (concludedWeekKey.isNotEmpty &&
                                   (cWeek == concludedWeekKey || baseW == concludedWeekKey)) ||
@@ -4559,22 +4572,24 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           }
                         }
 
-                        if (TeamService.hasUserClaimedInSession(
-                          userId: cleanM,
-                          gameKey: normalizedTeamGameKey,
-                          weekKeys: [currentWeekKey, concludedWeekKey, activeCycleWeekKey],
-                        )) {
+                        if (hasActiveTeamRewardCycle &&
+                            activeCycleWeekKey.isNotEmpty &&
+                            TeamService.hasUserClaimedInSession(
+                              userId: cleanM,
+                              gameKey: normalizedTeamGameKey,
+                              weekKeys: [activeCycleWeekKey],
+                            )) {
                           return <String, dynamic>{
                             'user_id': cleanMUuidLower,
+                            'team_id': team.id,
+                            'team_name': '${team.name} [${team.tag}]',
                             'game_name': team.game,
-                            'week_key': activeCycleWeekKey.isNotEmpty
-                                ? activeCycleWeekKey
-                                : currentWeekKey,
+                            'week_key': activeCycleWeekKey,
                             'status': 'pending',
                           };
                         }
 
-                        // 2. Otherwise check for any persistent 'unclaimed' reward for this specific user
+                        // 2. Otherwise check for any persistent 'unclaimed' reward for this specific user & team
                         for (final c in memberGameClaims) {
                           if (TeamService.isUnclaimedRewardClaim(c)) {
                             final cWeek = (c['week_key'] ?? '').toString().trim();
@@ -4603,7 +4618,10 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         final List<Map<String, dynamic>> memberTournClaims = [];
 
                         for (final c in allClaims) {
-                          if (TeamService.isWinProofSubmissionRow(c)) continue;
+                          if (TeamService.isWinProofSubmissionRow(c) ||
+                              SupabaseService.isRewardClaimDeletedInSession(c)) {
+                            continue;
+                          }
                           final cUid = (c['user_id'] ?? '').toString().trim();
                           final cLower = cUid.toLowerCase();
                           final cUuidLower = cUid.isNotEmpty
@@ -4631,11 +4649,21 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       true)) {
                             continue;
                           }
-                          final cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
-                          if (cGame.isNotEmpty && cGame != normalizedTeamGameKey) continue;
+                          final String cNormGame =
+                              TeamService.resolveClaimOrTournamentGame(
+                            c,
+                            team: team,
+                            allowTeamGameFallback: false,
+                          );
+                          if (cNormGame != TeamService.normalizeGame(team.game)) {
+                            continue;
+                          }
+                          if (!TeamService.claimStrictlyMatchesTeam(c, team)) {
+                            continue;
+                          }
                           final String status =
                               (c['status'] ?? 'pending').toString().trim().toLowerCase();
-                          if (status == 'rejected') continue;
+                          if (status == 'rejected' || status == 'deleted') continue;
                           memberTournClaims.add(c);
                           if (TeamService.isRedeemedOrSubmittedClaim(c)) {
                             final baseW = cWeek.contains('_r')
@@ -4670,13 +4698,14 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                             return c;
                           }
                         }
-                        // Fallback to permanent tournament claim lock if reward_claims or tournament row was deleted
+                        // Fallback to permanent tournament claim lock ONLY if it strictly belongs to THIS team
                         final Map<String, dynamic>? permanentLock =
                             SupabaseService.getPermanentTournamentClaimLock(
                               userId: cleanM,
                               gameName: normalizedTeamGameKey,
                             );
-                        if (permanentLock != null) {
+                        if (permanentLock != null &&
+                            TeamService.claimStrictlyMatchesTeam(permanentLock, team)) {
                           return <String, dynamic>{
                             'claim_code': permanentLock['claim_code'] ?? '#TRW-LOCKED',
                             'user_id': cleanM,
@@ -5137,11 +5166,14 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           (qualifyingWeeklyWin['weekKey'] ?? '').toString().trim();
                       final String weeklyLatchKey =
                           'weekly|${team.id.trim().toLowerCase()}|$normalizedTeamGameKey';
+                      final String weeklyWeekScopedKey = qualifyingWeekKey.isNotEmpty
+                          ? '$weeklyLatchKey|${qualifyingWeekKey.toLowerCase()}'
+                          : '';
                       final bool isLocallyClaimedWeekly =
                           _locallyClaimedRewardKeys.contains(weeklyLatchKey) ||
-                              (qualifyingWeekKey.isNotEmpty &&
+                              (weeklyWeekScopedKey.isNotEmpty &&
                                   _locallyClaimedRewardKeys
-                                      .contains(qualifyingWeekKey.toLowerCase()));
+                                      .contains(weeklyWeekScopedKey));
 
                       final bool hasQualifyingUnclaimedReward = isViewerTeamMember &&
                           qualifyingWeeklyWin['hasUnclaimed'] == true &&
@@ -5150,7 +5182,11 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                       final bool hasViewerClaimed = !hasQualifyingUnclaimedReward &&
                           (isLocallyClaimedWeekly ||
                               qualifyingWeeklyWin['hasClaimed'] == true ||
-                              TeamService.isRedeemedOrSubmittedClaim(viewerClaim));
+                              (viewerClaim != null &&
+                                  TeamService.claimStrictlyMatchesTeam(
+                                      viewerClaim, team) &&
+                                  TeamService.isRedeemedOrSubmittedClaim(
+                                      viewerClaim)));
                       final bool isViewerEligibleToRedeem = isViewerTeamMember &&
                           hasQualifyingUnclaimedReward &&
                           !hasViewerClaimed;
@@ -5158,10 +5194,14 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           isViewerEligibleToRedeem;
                       final bool isViewerClaimDelivered = hasViewerClaimed &&
                           (qualifyingWeeklyWin['isDelivered'] == true ||
-                              (viewerClaim?['status'] ?? '')
-                                      .toString()
-                                      .toLowerCase() ==
-                                  'delivered');
+                              (viewerClaim != null &&
+                                  TeamService.claimStrictlyMatchesTeam(
+                                      viewerClaim, team) &&
+                                  (viewerClaim['status'] ?? '')
+                                          .toString()
+                                          .trim()
+                                          .toLowerCase() ==
+                                      'delivered'));
                       final bool isSectionUnlocked =
                           effectiveTeamClaimUnlockedStrict ||
                               isViewerEligibleToRedeem ||
@@ -5193,16 +5233,20 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           : '';
                       final String tournLatchKey =
                           'tourn|${team.id.trim().toLowerCase()}|$normalizedTeamGameKey';
+                      final String tournWeekScopedKey = approvedTournWeekKey.isNotEmpty
+                          ? '$tournLatchKey|${approvedTournWeekKey.toLowerCase()}'
+                          : '';
+                      final String tournBaseScopedKey = approvedTournBaseKey.isNotEmpty
+                          ? '$tournLatchKey|$approvedTournBaseKey'
+                          : '';
                       final bool isLocallyClaimedTourn =
                           _locallyClaimedRewardKeys.contains(tournLatchKey) ||
-                              (approvedTournWeekKey.isNotEmpty &&
-                                  _locallyClaimedRewardKeys.contains(
-                                    approvedTournWeekKey.toLowerCase(),
-                                  )) ||
-                              (approvedTournBaseKey.isNotEmpty &&
-                                  _locallyClaimedRewardKeys.contains(
-                                    approvedTournBaseKey,
-                                  ));
+                              (tournWeekScopedKey.isNotEmpty &&
+                                  _locallyClaimedRewardKeys
+                                      .contains(tournWeekScopedKey)) ||
+                              (tournBaseScopedKey.isNotEmpty &&
+                                  _locallyClaimedRewardKeys
+                                      .contains(tournBaseScopedKey));
                       final bool canClaimApprovedTournament = isViewerTeamMember &&
                           approvedTournWin['hasUnclaimed'] == true &&
                           approvedTournUnclaimedClaim != null &&
@@ -5221,9 +5265,8 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         if (!mounted) return;
                         setState(() {
                           _locallyClaimedRewardKeys.add(weeklyLatchKey);
-                          if (qualifyingWeekKey.isNotEmpty) {
-                            _locallyClaimedRewardKeys
-                                .add(qualifyingWeekKey.toLowerCase());
+                          if (weeklyWeekScopedKey.isNotEmpty) {
+                            _locallyClaimedRewardKeys.add(weeklyWeekScopedKey);
                           }
                         });
                       }
@@ -5232,16 +5275,11 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                         if (!mounted) return;
                         setState(() {
                           _locallyClaimedRewardKeys.add(tournLatchKey);
-                          if (approvedTournWeekKey.isNotEmpty) {
-                            _locallyClaimedRewardKeys
-                                .add(approvedTournWeekKey.toLowerCase());
+                          if (tournWeekScopedKey.isNotEmpty) {
+                            _locallyClaimedRewardKeys.add(tournWeekScopedKey);
                           }
-                          if (approvedTournBaseKey.isNotEmpty) {
-                            _locallyClaimedRewardKeys.add(approvedTournBaseKey);
-                          }
-                          if (viewerTournWeekKey.isNotEmpty) {
-                            _locallyClaimedRewardKeys
-                                .add(viewerTournWeekKey.toLowerCase());
+                          if (tournBaseScopedKey.isNotEmpty) {
+                            _locallyClaimedRewardKeys.add(tournBaseScopedKey);
                           }
                         });
                       }
@@ -5898,7 +5936,62 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       height: 1.35,
                                     ),
                                   ),
-                                  const SizedBox(height: 12),
+                                  const SizedBox(height: 8),
+                                  ValueListenableBuilder<int>(
+                                    valueListenable:
+                                        WeeklyClaimTrackerService.revisionNotifier,
+                                    builder: (ctx, _, __) {
+                                      final int userWeekClaims =
+                                          WeeklyClaimTrackerService
+                                              .getUserWeeklyClaimCount(
+                                        viewerUid,
+                                        allClaims,
+                                        weekKey: currentWeekKey,
+                                      );
+                                      final int teamWeekClaims =
+                                          WeeklyClaimTrackerService
+                                              .getTeamWeeklyClaimCount(
+                                        team,
+                                        allClaims,
+                                        weekKey: currentWeekKey,
+                                      );
+                                      return Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 9,
+                                          vertical: 5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: ThemeService.bg.withOpacity(0.55),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: ThemeService.border,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.analytics_rounded,
+                                              size: 13.5,
+                                              color: greenBadgeText,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Flexible(
+                                              child: Text(
+                                                'This Week ($currentWeekKey): You $userWeekClaims • Team $teamWeekClaims claimed',
+                                                style: TextStyle(
+                                                  color: textPri,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(height: 10),
                                   if (isViewerTeamMember &&
                                       isViewerEligibleToRedeem &&
                                       !hasViewerClaimed &&

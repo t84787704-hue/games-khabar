@@ -1813,7 +1813,7 @@ class _TeamsScreenState extends State<TeamsScreen>
                       Text(
                         strictlyLiveStreams.isNotEmpty
                             ? '${strictlyLiveStreams.length} live ${strictlyLiveStreams.length == 1 ? 'stream is' : 'streams are'} active right now in other games. Tap below to watch!'
-                            : 'Verified (Blue Tick) gamers can tap "Go Live" to broadcast real-time gameplay and notify their Squad & Allies.',
+                            : 'Verified (Blue Tick) gamers can tap "Go Live" to broadcast real-time gameplay and notify their Squad.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: ThemeService.textSecondary,

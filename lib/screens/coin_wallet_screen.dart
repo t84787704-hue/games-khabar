@@ -25,6 +25,7 @@ import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
+import '../services/weekly_claim_tracker_service.dart';
 import '../widgets/reward_currency_icon.dart';
 import '../services/theme_service.dart';
 import '../widgets/admob_banner_bar.dart';
@@ -1522,8 +1523,9 @@ class CoinWalletScreen extends StatefulWidget {
         savedMap['delivered_at'] = null;
         savedMap['redeemed_at'] = redeemedAtIso;
         SupabaseService.upsertCachedRewardClaim(savedMap);
+        unawaited(WeeklyClaimTrackerService.recordClaimSubmitted(savedMap));
       } else {
-        SupabaseService.upsertCachedRewardClaim({
+        final fallbackSaved = <String, dynamic>{
           if (existingUnclaimedDbRow != null) ...existingUnclaimedDbRow,
           ...newClaimPayload,
           'status': 'pending',
@@ -1532,7 +1534,9 @@ class CoinWalletScreen extends StatefulWidget {
           'delivered_at': null,
           'redeemed_at': redeemedAtIso,
           'created_at': DateTime.now().toUtc().toIso8601String(),
-        });
+        };
+        SupabaseService.upsertCachedRewardClaim(fallbackSaved);
+        unawaited(WeeklyClaimTrackerService.recordClaimSubmitted(fallbackSaved));
       }
 
       if (isRedeemTourn && baseRedeemWeekKey.isNotEmpty) {
@@ -1893,6 +1897,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
   @override
   void initState() {
     super.initState();
+    unawaited(WeeklyClaimTrackerService.ensureLoaded());
     WidgetsBinding.instance.addObserver(this);
     _scheduleService.addListener(_onEarnScheduleChanged);
     TeamService.teamWalletRefreshTick.addListener(_onTeamWalletChanged);
@@ -3888,8 +3893,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
           savedMap['delivered_at'] = null;
           savedMap['redeemed_at'] = redeemedAtIso;
           SupabaseService.upsertCachedRewardClaim(savedMap);
+          unawaited(WeeklyClaimTrackerService.recordClaimSubmitted(savedMap));
         } else {
-          SupabaseService.upsertCachedRewardClaim({
+          final fallbackSaved = <String, dynamic>{
             if (existingUnclaimedDbRow != null) ...existingUnclaimedDbRow,
             ...newClaimPayload,
             'status': 'pending',
@@ -3898,7 +3904,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
             'delivered_at': null,
             'redeemed_at': redeemedAtIso,
             'created_at': DateTime.now().toUtc().toIso8601String(),
-          });
+          };
+          SupabaseService.upsertCachedRewardClaim(fallbackSaved);
+          unawaited(WeeklyClaimTrackerService.recordClaimSubmitted(fallbackSaved));
         }
 
         TeamService.markUserClaimedInSession(
@@ -5342,6 +5350,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                             if (cNormGame != TeamService.normalizeGame(primaryTeam.game)) {
                               continue;
                             }
+                            if (!TeamService.claimStrictlyMatchesTeam(c, primaryTeam)) {
+                              continue;
+                            }
                             if (TeamService.isRedeemedOrSubmittedClaim(c)) {
                               final rawW = (c['week_key'] ?? '').toString().trim();
                               final baseW = rawW.split('_r').first.trim();
@@ -5377,6 +5388,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                             if (cNormGame != TeamService.normalizeGame(primaryTeam.game)) {
                               continue;
                             }
+                            if (!TeamService.claimStrictlyMatchesTeam(c, primaryTeam)) {
+                              continue;
+                            }
                             if (!TeamService.isRedeemedOrSubmittedClaim(c)) continue;
                             final bool weekMatches = cWeek == currentWeekKey ||
                                 baseW == currentWeekKey ||
@@ -5389,17 +5403,19 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                             }
                           }
 
-                          if (TeamService.hasUserClaimedInSession(
-                            userId: cleanM,
-                            gameKey: normalizedTeamGameKey,
-                            weekKeys: [currentWeekKey, concludedWeekKey, activeCycleWeekKey],
-                          )) {
+                          if (hasActiveTeamRewardCycle &&
+                              activeCycleWeekKey.isNotEmpty &&
+                              TeamService.hasUserClaimedInSession(
+                                userId: cleanM,
+                                gameKey: normalizedTeamGameKey,
+                                weekKeys: [activeCycleWeekKey],
+                              )) {
                             return <String, dynamic>{
                               'user_id': cleanMUuidLower,
+                              'team_id': primaryTeam.id,
+                              'team_name': '${primaryTeam.name} [${primaryTeam.tag}]',
                               'game_name': displayGameName,
-                              'week_key': activeCycleWeekKey.isNotEmpty
-                                  ? activeCycleWeekKey
-                                  : currentWeekKey,
+                              'week_key': activeCycleWeekKey,
                               'status': 'pending',
                             };
                           }
@@ -5426,6 +5442,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                               allowTeamGameFallback: false,
                             );
                             if (cNormGame != TeamService.normalizeGame(primaryTeam.game)) {
+                              continue;
+                            }
+                            if (!TeamService.claimStrictlyMatchesTeam(c, primaryTeam)) {
                               continue;
                             }
                             if (TeamService.isUnclaimedRewardClaim(c)) {
@@ -7860,6 +7879,88 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Compact Weekly Reward Claim Count Banner for the current user
+          ValueListenableBuilder<int>(
+            valueListenable: WeeklyClaimTrackerService.revisionNotifier,
+            builder: (ctx, _, __) {
+              return StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _allRewardClaimsStream ??
+                    SupabaseService.getRealtimeRewardClaims(),
+                builder: (ctx, claimsSnap) {
+                  final liveClaims = <Map<String, dynamic>>[
+                    ...SupabaseService.cachedRewardClaims,
+                    ...(claimsSnap.data ?? const <Map<String, dynamic>>[]),
+                  ];
+                  final String currentWeekKey = TeamService.getWeekCycleKey();
+                  final int myWeeklyCount =
+                      WeeklyClaimTrackerService.getUserWeeklyClaimCount(
+                    _userId,
+                    liveClaims,
+                    weekKey: currentWeekKey,
+                  );
+                  return Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ThemeService.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: GamerTheme.neonGreen.withOpacity(0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.analytics_rounded,
+                          color: GamerTheme.neonGreen,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Weekly Rewards Claimed ($currentWeekKey)',
+                            style: TextStyle(
+                              color: ThemeService.textPrimary,
+                              fontSize: 12.2,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: GamerTheme.neonGreen.withOpacity(0.16),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: GamerTheme.neonGreen.withOpacity(0.6),
+                            ),
+                          ),
+                          child: Text(
+                            '$myWeeklyCount ${myWeeklyCount == 1 ? 'time' : 'times'}',
+                            style: TextStyle(
+                              color: isDark
+                                  ? GamerTheme.neonGreen
+                                  : const Color(0xFF047857),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+
           // 1. Upper Section: Tournament Winner Rewards (Grouped cleanly by Game: Free Fire & PUBG Mobile, with per-member share tier enablement)
           _buildTournamentWinRewardsSectionCard(
             wallet: wallet,

@@ -129,6 +129,48 @@ class TeamService {
     return false;
   }
 
+  /// Strictly verifies whether a reward claim row [claim] genuinely belongs to [team].
+  /// - If [claim] specifies `team_id`, it MUST match [team.id] (raw or UUID).
+  /// - Else if [claim] specifies `team_name`, it MUST match [team.name] / `team.name [tag]`.
+  /// - If both `team_id` and `team_name` are missing (legacy row), NEVER attribute it to a
+  ///   team with zero participation/wins (0 points, 0 wins, not Rank #1).
+  static bool claimStrictlyMatchesTeam(
+    Map<String, dynamic> claim,
+    TeamModel team,
+  ) {
+    final String teamIdLower = team.id.trim().toLowerCase();
+    final String teamUuidLower =
+        teamIdLower.isNotEmpty ? SupabaseService.toUuid(team.id.trim()).toLowerCase() : '';
+    final String teamNameLower = team.name.trim().toLowerCase();
+    final String teamFullNameLower =
+        '${team.name.trim()} [${team.tag.trim()}]'.toLowerCase();
+
+    final String cTid = (claim['team_id'] ?? '').toString().trim().toLowerCase();
+    final String cTidUuid =
+        cTid.isNotEmpty ? SupabaseService.toUuid(cTid).toLowerCase() : '';
+    final String cTeamName =
+        (claim['team_name'] ?? '').toString().trim().toLowerCase();
+
+    if (cTid.isNotEmpty) {
+      return cTid == teamIdLower ||
+          (teamUuidLower.isNotEmpty && cTidUuid == teamUuidLower);
+    }
+    if (cTeamName.isNotEmpty) {
+      return cTeamName == teamFullNameLower ||
+          cTeamName == teamNameLower ||
+          (teamNameLower.isNotEmpty && cTeamName.startsWith('$teamNameLower ['));
+    }
+
+    // Legacy claim with neither team_id nor team_name: never assign to a team that has
+    // never won or participated (0 points, 0 wins, not Rank #1).
+    if (team.points <= 0 && team.wins <= 0 && team.weeklyRank != 1) {
+      return false;
+    }
+    final String cUid = (claim['user_id'] ?? '').toString().trim();
+    if (cUid.isEmpty) return false;
+    return team.isMember(cUid);
+  }
+
   /// Strictly evaluates whether [userId] (or [team] when [userId] is empty) has a qualifying
   /// **concluded Weekly #1 Team Reward** in [team.game].
   /// Completely decoupled from Tournament Rewards (`tourn_*`): tournament wins NEVER unlock
@@ -142,11 +184,6 @@ class TeamService {
     final String cleanUidLower = cleanUid.toLowerCase();
     final String cleanUuidLower =
         cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
-    final String teamIdLower = team.id.trim().toLowerCase();
-    final String teamUuidLower =
-        teamIdLower.isNotEmpty ? SupabaseService.toUuid(team.id.trim()).toLowerCase() : '';
-    final String teamNameLower = team.name.trim().toLowerCase();
-    final String teamFullNameLower = '${team.name.trim()} [${team.tag.trim()}]'.toLowerCase();
     final String targetNormGame = normalizeGame(team.game);
     final String normalizedGameKey = normalizeGameKey(team.game);
 
@@ -161,25 +198,8 @@ class TeamService {
               SupabaseService.toUuid(u).toLowerCase() == cleanUuidLower);
     }
 
-    bool matchesTeam(Map<String, dynamic> c) {
-      final cTid = (c['team_id'] ?? '').toString().trim().toLowerCase();
-      final cTidUuid = cTid.isNotEmpty ? SupabaseService.toUuid(cTid).toLowerCase() : '';
-      final cTeamName = (c['team_name'] ?? '').toString().trim().toLowerCase();
-      if (cTid.isNotEmpty &&
-          (cTid == teamIdLower || (teamUuidLower.isNotEmpty && cTidUuid == teamUuidLower))) {
-        return true;
-      }
-      if (cTeamName.isNotEmpty &&
-          (cTeamName == teamFullNameLower ||
-              cTeamName == teamNameLower ||
-              (teamNameLower.isNotEmpty && cTeamName.startsWith('$teamNameLower [')))) {
-        return true;
-      }
-      if (cleanUid.isNotEmpty && matchesUser((c['user_id'] ?? '').toString())) {
-        return team.isMember(cleanUid);
-      }
-      return false;
-    }
+    bool matchesTeam(Map<String, dynamic> c) =>
+        claimStrictlyMatchesTeam(c, team);
 
     final Set<String> redeemedOrExcludedWeeks = <String>{};
     Map<String, dynamic>? latestClaimed;
@@ -201,6 +221,7 @@ class TeamService {
         allowTeamGameFallback: false,
       );
       if (cNormGame != targetNormGame) continue;
+      if (!matchesTeam(c)) continue;
 
       final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
       if (SupabaseService.isRewardClaimDeletedInSession(c) || status == 'deleted') {
@@ -308,25 +329,8 @@ class TeamService {
               SupabaseService.toUuid(u).toLowerCase() == cleanUuidLower);
     }
 
-    bool matchesTeam(Map<String, dynamic> c) {
-      final cTid = (c['team_id'] ?? '').toString().trim().toLowerCase();
-      final cTidUuid = cTid.isNotEmpty ? SupabaseService.toUuid(cTid).toLowerCase() : '';
-      final cTeamName = (c['team_name'] ?? '').toString().trim().toLowerCase();
-      if (cTid.isNotEmpty &&
-          (cTid == teamIdLower || (teamUuidLower.isNotEmpty && cTidUuid == teamUuidLower))) {
-        return true;
-      }
-      if (cTeamName.isNotEmpty &&
-          (cTeamName == teamFullNameLower ||
-              cTeamName == teamNameLower ||
-              (teamNameLower.isNotEmpty && cTeamName.startsWith('$teamNameLower [')))) {
-        return true;
-      }
-      if (cleanUid.isNotEmpty && matchesUser((c['user_id'] ?? '').toString())) {
-        return team.isMember(cleanUid);
-      }
-      return false;
-    }
+    bool matchesTeam(Map<String, dynamic> c) =>
+        claimStrictlyMatchesTeam(c, team);
 
     final Set<String> redeemedOrExcludedBaseKeys = <String>{};
     final Set<String> excludedTournIds = <String>{};
@@ -366,9 +370,14 @@ class TeamService {
       if (status == 'rejected' || isRedeemedOrSubmittedClaim(c)) {
         if (baseLower.isNotEmpty) redeemedOrExcludedBaseKeys.add(baseLower);
         if (tidLower.isNotEmpty) excludedTournIds.add(tidLower);
-        final cNormGame = resolveClaimOrTournamentGame(c, team: team);
+        final cNormGame = resolveClaimOrTournamentGame(
+          c,
+          team: team,
+          allowTeamGameFallback: false,
+        );
         if (status != 'rejected' &&
             cNormGame == targetNormGame &&
+            matchesTeam(c) &&
             isRedeemedOrSubmittedClaim(c) &&
             isCachedTournamentWeeklyReward(baseW) == true) {
           latestClaimed ??= c;
@@ -389,7 +398,11 @@ class TeamService {
       if (isCachedTournamentWeeklyReward(baseW) != true) continue;
       if (isCachedTournamentProofApproved(baseW, allClaims: allClaims) != true) continue;
 
-      final cNormGame = resolveClaimOrTournamentGame(c, team: team);
+      final cNormGame = resolveClaimOrTournamentGame(
+        c,
+        team: team,
+        allowTeamGameFallback: false,
+      );
       if (cNormGame != targetNormGame) continue;
       if (!matchesTeam(c)) continue;
       if (!isUnclaimedRewardClaim(c)) continue;
@@ -428,27 +441,27 @@ class TeamService {
       }
     }
 
+    final Map<String, dynamic>? matchingPermanentLock = cleanUid.isNotEmpty
+        ? (() {
+            final lock = SupabaseService.getPermanentTournamentClaimLock(
+              userId: cleanUid,
+              gameName: normalizedGameKey,
+            );
+            if (lock == null) return null;
+            return claimStrictlyMatchesTeam(lock, team) ? lock : null;
+          })()
+        : null;
+
     final bool hasUnclaimed = unclaimedQualifying != null;
     final bool hasClaimed = !hasUnclaimed &&
-        (latestClaimed != null ||
-            (cleanUid.isNotEmpty &&
-                SupabaseService.getPermanentTournamentClaimLock(
-                      userId: cleanUid,
-                      gameName: normalizedGameKey,
-                    ) !=
-                    null));
+        (latestClaimed != null || matchingPermanentLock != null);
     final bool isDelivered = hasClaimed &&
         ((latestClaimed?['status'] ?? '').toString().trim().toLowerCase() == 'delivered' ||
-            (cleanUid.isNotEmpty &&
-                (SupabaseService.getPermanentTournamentClaimLock(
-                          userId: cleanUid,
-                          gameName: normalizedGameKey,
-                        )?['status'] ??
-                        '')
+            (matchingPermanentLock?['status'] ?? '')
                     .toString()
                     .trim()
                     .toLowerCase() ==
-                    'delivered'));
+                'delivered');
 
     return {
       'unclaimedClaim': unclaimedQualifying,
@@ -2363,17 +2376,7 @@ class TeamService {
       final String cUidUuid =
           cUid.isNotEmpty ? SupabaseService.toUuid(cUid).toLowerCase() : '';
 
-      bool matchesTeam = false;
-      if (cTid.isNotEmpty &&
-          (cTid == rawTid || cTid == tidUuid || (tidUuid.isNotEmpty && cTidUuid == tidUuid))) {
-        matchesTeam = true;
-      } else if (cTeamName.isNotEmpty &&
-          (cTeamName == teamFullNameLower || cTeamName == teamNameLower)) {
-        matchesTeam = true;
-      } else if ((cTid.isEmpty || cTid == rawTid || cTidUuid == tidUuid) &&
-          (memberIdsLower.contains(cUid) || memberIdsLower.contains(cUidUuid))) {
-        matchesTeam = true;
-      }
+      final bool matchesTeam = claimStrictlyMatchesTeam(c, team);
 
       if (matchesTeam) {
         teamClaims.add(c);

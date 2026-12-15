@@ -20,6 +20,7 @@ import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/live_stream_model.dart';
 import 'gamer_auth_service.dart';
+import 'gamer_social_service.dart';
 import 'notification_service.dart';
 import 'supabase_service.dart';
 import 'verification_service.dart';
@@ -1340,7 +1341,8 @@ class LiveStreamService {
         activeStreamsNotifier.value = sanitizeAndDeduplicateLiveStreams(merged);
 
         // If a brand-new live stream just started by another host within the last 4 minutes,
-        // show a single deduplicated in-app/local live notification to online users.
+        // show a single deduplicated in-app/local live notification ONLY to that host's Squad members.
+        // All active streams still appear in activeStreamsNotifier for the Live tab.
         if (eventType == PostgresChangeEvent.insert) {
           final ageMinutes = DateTime.now()
               .toUtc()
@@ -1348,15 +1350,18 @@ class LiveStreamService {
               .inMinutes
               .abs();
           if (ageMinutes <= 4) {
-            await NotificationService().showLiveStreamStartedLocalAlert(
-              streamId: model.id,
-              roomName: model.roomName,
-              hostId: model.hostId,
-              hostName: model.hostName,
-              hostAvatar: model.hostAvatar,
-              title: model.title,
-              gameName: model.gameName,
-            );
+            final bool isInHostSquad = await _isCurrentUserInHostSquad(model.hostId);
+            if (isInHostSquad) {
+              await NotificationService().showLiveStreamStartedLocalAlert(
+                streamId: model.id,
+                roomName: model.roomName,
+                hostId: model.hostId,
+                hostName: model.hostName,
+                hostAvatar: model.hostAvatar,
+                title: model.title,
+                gameName: model.gameName,
+              );
+            }
           }
         }
       }());
@@ -1664,10 +1669,62 @@ class LiveStreamService {
     };
   }
 
-  /// Sends push & in-app notifications to followers (Squad), allies (Following),
-  /// teammates, and active push-enabled users when a Verified host starts a live stream,
-  /// invoking `NotificationService().sendNotification` which triggers the
+  /// Checks whether the currently signed-in user is a Squad member (follower) of [hostId].
+  Future<bool> _isCurrentUserInHostSquad(String hostId) async {
+    final cleanHost = hostId.trim();
+    if (cleanHost.isEmpty) return false;
+    final currentUid = (SupabaseService.client.auth.currentUser?.id ??
+            GamerAuthService().currentUid ??
+            '')
+        .trim();
+    if (currentUid.isEmpty) return false;
+
+    final currentUuid = SupabaseService.toUuid(currentUid).toLowerCase();
+    final hostUuid = SupabaseService.toUuid(cleanHost).toLowerCase();
+    if (currentUuid == hostUuid ||
+        currentUid.toLowerCase() == cleanHost.toLowerCase()) {
+      return false;
+    }
+
+    final hostIdFilter = {cleanHost, hostUuid}.where((e) => e.isNotEmpty).toList();
+    final viewerIdFilter =
+        {currentUid, currentUuid}.where((e) => e.isNotEmpty).toList();
+
+    for (final table in const <String>['user_follows', 'follows']) {
+      try {
+        final rows = await SupabaseService.client
+            .from(table)
+            .select('follower_id')
+            .inFilter('following_id', hostIdFilter)
+            .inFilter('follower_id', viewerIdFilter)
+            .limit(1);
+        if (rows is List && rows.isNotEmpty) {
+          return true;
+        }
+      } catch (_) {}
+    }
+
+    try {
+      final cachedSquad = GamerSocialService().getCachedSquadMembers(cleanHost);
+      if (cachedSquad != null) {
+        for (final member in cachedSquad) {
+          final mUid = member.uid.trim().toLowerCase();
+          if (mUid == currentUid.toLowerCase() ||
+              SupabaseService.toUuid(mUid).toLowerCase() == currentUuid) {
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return false;
+  }
+
+  /// Sends push & in-app notifications EXCLUSIVELY to the broadcaster's Squad members
+  /// (users who joined the host's Squad / follow the host), invoking
+  /// `NotificationService().sendNotification` which triggers the
   /// `send-push-notification` Supabase Edge Function (FCM HTTP v1).
+  /// Non-squad users are NEVER notified, while the Live tab continues to list all active streams.
   /// Strictly deduplicated per `stream.id` and per `recipientUuid`.
   Future<void> _notifyFollowersAndAlliesOfLiveStream(
     LiveStreamModel stream,
@@ -1696,58 +1753,30 @@ class LiveStreamService {
         recipientUuids.add(SupabaseService.toUuid(clean));
       }
 
-      // 1. Collect followers (following_id == hostId) and allies (follower_id == hostId)
+      // Strictly collect ONLY the host's Squad members (`follower_id` where `following_id == host`).
+      // Never notify Allies (`follower_id == host`) or random non-squad users (`user_fcm_tokens`).
+      final hostIdFilter = {hostId, hostUuid}.where((e) => e.isNotEmpty).toList();
       for (final table in const <String>['user_follows', 'follows']) {
         try {
-          final followRows = await SupabaseService.client
+          final squadRows = await SupabaseService.client
               .from(table)
-              .select('follower_id, following_id')
-              .or('following_id.eq.$hostId,follower_id.eq.$hostId')
-              .limit(150);
+              .select('follower_id')
+              .inFilter('following_id', hostIdFilter)
+              .limit(200);
 
-          for (final row in followRows) {
+          for (final row in squadRows) {
             addCandidateRecipient(row['follower_id']?.toString());
-            addCandidateRecipient(row['following_id']?.toString());
           }
         } catch (_) {}
       }
 
-      // 2. Also notify members of the host's team(s) if the host is in a team
-      try {
-        final myMemberRows = await SupabaseService.client
-            .from('team_members')
-            .select('team_id')
-            .eq('user_id', hostId)
-            .limit(10);
-        final teamIds = myMemberRows
-            .map((r) => (r['team_id'] ?? '').toString().trim())
-            .where((id) => id.isNotEmpty)
-            .toSet()
-            .toList();
-        if (teamIds.isNotEmpty) {
-          final teammateRows = await SupabaseService.client
-              .from('team_members')
-              .select('user_id')
-              .inFilter('team_id', teamIds)
-              .limit(50);
-          for (final r in teammateRows) {
-            addCandidateRecipient(r['user_id']?.toString());
-          }
-        }
-      } catch (_) {}
-
-      // 3. Also include active push-enabled users from `user_fcm_tokens` (capped to 40)
-      //    so online/background users know when a Verified streamer goes live even before following
-      if (recipientUuids.length < 40) {
+      // Fallback to GamerSocialService.getSquadMembers if direct table query returned empty
+      if (recipientUuids.isEmpty) {
         try {
-          final tokenRows = await SupabaseService.client
-              .from('user_fcm_tokens')
-              .select('user_id')
-              .order('updated_at', ascending: false)
-              .limit(45);
-          for (final r in tokenRows) {
-            if (recipientUuids.length >= 40) break;
-            addCandidateRecipient(r['user_id']?.toString());
+          final squadMembers =
+              await GamerSocialService().getSquadMembers(hostId);
+          for (final member in squadMembers) {
+            addCandidateRecipient(member.uid);
           }
         } catch (_) {}
       }
@@ -1783,7 +1812,7 @@ class LiveStreamService {
         );
       }
     } catch (e) {
-      debugPrint('[LiveStreamService] notifyFollowers error: $e');
+      debugPrint('[LiveStreamService] notifySquad error: $e');
     }
   }
 }
