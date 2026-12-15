@@ -16,6 +16,7 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
@@ -504,6 +505,10 @@ class MainActivity : FlutterActivity() {
 class ListTileNativeAdFactory(private val layoutInflater: LayoutInflater) : GoogleMobileAdsPlugin.NativeAdFactory {
     override fun createNativeAd(nativeAd: NativeAd, customOptions: MutableMap<String, Any>?): NativeAdView {
         val adView = layoutInflater.inflate(R.layout.list_tile_native_ad, null) as NativeAdView
+        adView.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
         val isDark = (customOptions?.get("isDark") as? Boolean) ?: true
 
         val bgColor = if (isDark) Color.parseColor("#18191A") else Color.parseColor("#FFFFFF")
@@ -579,6 +584,7 @@ class ListTileNativeAdFactory(private val layoutInflater: LayoutInflater) : Goog
         val media = nativeAd.mediaContent
         if (media != null) {
             mediaView?.visibility = View.VISIBLE
+            mediaView?.setImageScaleType(ImageView.ScaleType.CENTER_CROP)
             mediaView?.mediaContent = media
         } else {
             mediaView?.visibility = View.GONE

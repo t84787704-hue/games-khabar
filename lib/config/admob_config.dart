@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
@@ -18,8 +19,12 @@ class AdMobConfig {
   static const bool useTestAds = true;
 
   // ── Official Google AdMob Test Ad Unit IDs (Android) ────────────────────────
+  /// Universal Android Test Banner ID (works cleanly with both Anchored Adaptive
+  /// Banners and standard 320x50 Banners across all Android SDK versions).
   static const String _testAndroidBannerId =
-      'ca-app-pub-3940256099942544/9214589741'; // Anchored Adaptive Banner
+      'ca-app-pub-3940256099942544/6300978111';
+  static const String _testAndroidAdaptiveBannerFallbackId =
+      'ca-app-pub-3940256099942544/9214589741';
   static const String _testAndroidNativeId =
       'ca-app-pub-3940256099942544/2247696110'; // Native Advanced
   static const String _testAndroidRewardedId =
@@ -29,7 +34,9 @@ class AdMobConfig {
 
   // ── Official Google AdMob Test Ad Unit IDs (iOS) ────────────────────────────
   static const String _testIosBannerId =
-      'ca-app-pub-3940256099942544/2435281174'; // Anchored Adaptive Banner
+      'ca-app-pub-3940256099942544/2934735716';
+  static const String _testIosAdaptiveBannerFallbackId =
+      'ca-app-pub-3940256099942544/2435281174';
   static const String _testIosNativeId =
       'ca-app-pub-3940256099942544/3986624511'; // Native Advanced
   static const String _testIosRewardedId =
@@ -58,12 +65,20 @@ class AdMobConfig {
   static bool get _isIos =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
-  /// Adaptive Banner Ad Unit ID for main screens.
+  /// Primary Banner Ad Unit ID for main screens.
   static String get bannerAdUnitId {
     if (_isIos) {
       return useTestAds ? _testIosBannerId : _prodIosBannerId;
     }
     return useTestAds ? _testAndroidBannerId : _prodAndroidBannerId;
+  }
+
+  /// Secondary test Banner Ad Unit ID used as fallback during test-mode retries.
+  static String get fallbackBannerAdUnitId {
+    if (!useTestAds) return bannerAdUnitId;
+    return _isIos
+        ? _testIosAdaptiveBannerFallbackId
+        : _testAndroidAdaptiveBannerFallbackId;
   }
 
   /// Native Advanced Ad Unit ID for social feed cards.
@@ -91,18 +106,32 @@ class AdMobConfig {
   }
 
   static Future<bool>? _initFuture;
+  static bool _isInitialized = false;
 
   /// Ensures `MobileAds.instance.initialize()` runs once and can be safely
-  /// awaited by Banner, Native, and Rewarded Video ad loaders without
-  /// blocking app startup.
+  /// awaited by Banner, Native, and Rewarded Video ad loaders without ever
+  /// hanging indefinitely on slow mediation adapters.
   static Future<bool> ensureInitialized() {
     if (!isSupportedPlatform) return Future<bool>.value(false);
+    if (_isInitialized) return Future<bool>.value(true);
     return _initFuture ??= _runInit();
   }
 
   static Future<bool> _runInit() async {
     try {
-      await MobileAds.instance.initialize();
+      await MobileAds.instance
+          .initialize()
+          .timeout(const Duration(seconds: 6));
+      _isInitialized = true;
+      debugPrint('[AdMobConfig] MobileAds initialized (useTestAds=$useTestAds)');
+      return true;
+    } on TimeoutException {
+      // GMA core SDK can still serve test/AdMob ads even if an optional
+      // adapter takes longer to report initialization status.
+      _isInitialized = true;
+      debugPrint(
+        '[AdMobConfig] MobileAds initialize timed out after 6s; proceeding with ad requests.',
+      );
       return true;
     } catch (e) {
       debugPrint('[AdMobConfig] MobileAds initialize error: $e');

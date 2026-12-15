@@ -92,6 +92,13 @@ Future<void> showLocalNotification({
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Start Google Mobile Ads SDK initialization early in parallel with app startup
+  // so Banner and Native ads are ready as soon as the main shell renders.
+  Future<bool>? earlyAdsInit;
+  if (AdMobConfig.isSupportedPlatform) {
+    earlyAdsInit = AdMobConfig.ensureInitialized();
+  }
+
   // ✅ Configure aggressive in-memory decoded image cache (600 images / 128 MB)
   // alongside CachedNetworkImage disk cache so avatars, team icons, and feed
   // images are retained across scrolls and tab switches without re-downloading.
@@ -152,15 +159,19 @@ void main() async {
     debugPrint('ThemeService init error: $e');
   }
 
-  // ✅ Google Mobile Ads SDK init (non-blocking) & AdFreeService init
+  // ✅ Google Mobile Ads SDK init & AdFreeService init
   try {
     await AdFreeService().init();
   } catch (e) {
     debugPrint('AdFreeService init error: $e');
   }
   if (AdMobConfig.isSupportedPlatform) {
+    final initFuture = earlyAdsInit ?? AdMobConfig.ensureInitialized();
+    try {
+      await initFuture.timeout(const Duration(seconds: 2));
+    } catch (_) {}
     unawaited(
-      AdMobConfig.ensureInitialized().then((ok) {
+      initFuture.then((ok) {
         if (ok) {
           AdFreeService().preloadPostActionVideoAd();
         }

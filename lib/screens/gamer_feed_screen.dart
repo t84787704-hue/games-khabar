@@ -2601,6 +2601,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             onRefresh: _handlePullToRefresh,
             child: ListView.builder(
                     controller: _feedScrollController,
+                    cacheExtent: 900,
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                     itemCount: posts.isEmpty
                         ? 3
