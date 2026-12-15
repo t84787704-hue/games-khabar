@@ -156,7 +156,8 @@ class _AdMobBannerBarState extends State<AdMobBannerBar> {
                   await loadedBanner.getPlatformAdSize();
               if (platformSize != null &&
                   platformSize.width > 0 &&
-                  platformSize.height > 0) {
+                  platformSize.height > 0 &&
+                  platformSize.height <= 120) {
                 finalSize = platformSize;
               }
             } catch (_) {}
@@ -287,17 +288,20 @@ class _AdMobBannerBarState extends State<AdMobBannerBar> {
             final double bannerWidth = _adSize!.width.toDouble() <= rawMaxWidth
                 ? _adSize!.width.toDouble()
                 : rawMaxWidth;
-            final double bannerHeight = _adSize!.height.toDouble();
+            final double bannerHeight =
+                _adSize!.height.toDouble().clamp(50.0, 100.0);
+            final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
 
             final Widget bannerContent = Container(
               width: double.infinity,
+              height: bannerHeight + topBorderWidth,
               decoration: BoxDecoration(
                 color: ThemeService.bottomNavBg,
                 border: widget.showTopDivider
                     ? Border(
                         top: BorderSide(
                           color: ThemeService.bottomNavBorder,
-                          width: 0.75,
+                          width: topBorderWidth,
                         ),
                       )
                     : null,
@@ -306,7 +310,10 @@ class _AdMobBannerBarState extends State<AdMobBannerBar> {
               child: SizedBox(
                 width: bannerWidth,
                 height: bannerHeight,
-                child: AdWidget(ad: _bannerAd!),
+                child: AdWidget(
+                  key: ValueKey<int>(_bannerAd!.hashCode),
+                  ad: _bannerAd!,
+                ),
               ),
             );
 

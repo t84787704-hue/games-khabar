@@ -4762,7 +4762,7 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           (viewerTournamentClaim?['week_key'] ?? '').toString().trim();
                       final bool isExplicitUnclaimedTournRow =
                           TeamService.isUnclaimedRewardClaim(viewerTournamentClaim);
-                      final Map<String, dynamic>? viewerPermanentTournLock =
+                      final Map<String, dynamic>? rawPermanentTournLock =
                           isViewerTeamMember
                               ? SupabaseService.getPermanentTournamentClaimLock(
                                   userId: viewerUid,
@@ -4772,17 +4772,15 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                   gameName: normalizedTeamGameKey,
                                 )
                               : null;
+                      final Map<String, dynamic>? viewerPermanentTournLock =
+                          (rawPermanentTournLock != null &&
+                                  TeamService.claimStrictlyMatchesTeam(
+                                      rawPermanentTournLock, team))
+                              ? rawPermanentTournLock
+                              : null;
                       final bool hasViewerPermanentTournLock =
                           !isExplicitUnclaimedTournRow &&
-                          (viewerPermanentTournLock != null ||
-                              (isViewerTeamMember &&
-                                  SupabaseService.isTournamentClaimLockedForUser(
-                                    userId: viewerUid,
-                                    weekKey: specificTournWeekKey.isNotEmpty
-                                        ? specificTournWeekKey
-                                        : null,
-                                    gameName: normalizedTeamGameKey,
-                                  )));
+                          viewerPermanentTournLock != null;
                       final bool hasViewerUnclaimedTournamentWin =
                           isExplicitUnclaimedTournRow ||
                           (!hasViewerPermanentTournLock &&

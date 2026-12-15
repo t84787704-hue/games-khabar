@@ -299,7 +299,10 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
             child: SizedBox(
               width: double.infinity,
               height: adHeight,
-              child: AdWidget(ad: _nativeAd!),
+              child: AdWidget(
+                key: ValueKey<int>(_nativeAd!.hashCode),
+                ad: _nativeAd!,
+              ),
             ),
           );
         } else {
@@ -314,17 +317,14 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
               border: Border.all(color: ThemeService.border),
             ),
             clipBehavior: Clip.antiAlias,
-            child: AdWidget(ad: _nativeAd!),
+            child: AdWidget(
+              key: ValueKey<int>(_nativeAd!.hashCode),
+              ad: _nativeAd!,
+            ),
           );
         }
 
-        return AnimatedSize(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
-          clipBehavior: Clip.hardEdge,
-          child: content,
-        );
+        return content;
       },
     );
   }
