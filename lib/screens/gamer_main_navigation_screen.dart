@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import '../constants/gamer_theme.dart';
+import '../models/live_stream_model.dart';
 import '../services/direct_message_service.dart';
 import '../services/live_stream_service.dart';
 import '../services/gamer_auth_service.dart';
@@ -87,6 +88,8 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
     _checkDailyLoginStreak();
     _initActiveStayTracker();
     _initUnreadMessagesWatcher();
+    LiveStreamService().ensureRealtimeSubscriptionStarted();
+    unawaited(LiveStreamService().fetchActiveLiveStreams());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         NotificationService().markMainShellReady(true);
@@ -110,6 +113,8 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
       NotificationService().setAppForegroundState(true);
       unawaited(DirectMessageService().updateUserPresence(force: true));
       DirectMessageService().refreshUnreadCount(null, true);
+      LiveStreamService().ensureRealtimeSubscriptionStarted();
+      unawaited(LiveStreamService().fetchActiveLiveStreams());
       if (_currentIndex == GamerMainNavigationScreen.tabMessages) {
         DirectMessageService.requestConversationsRefresh();
       }
@@ -130,6 +135,8 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
         if (mounted) {
           unawaited(DirectMessageService().updateUserPresence());
           DirectMessageService().refreshUnreadCount();
+          LiveStreamService().ensureRealtimeSubscriptionStarted();
+          unawaited(LiveStreamService().fetchActiveLiveStreams());
         }
       },
     );
@@ -341,12 +348,22 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
                           isDark: isDark,
                         ),
                         // 👇 Tournaments والا بٹن یہاں سے ہٹا دیا گیا ہے
-                        _buildNavItem(
-                          index: 2, // پہلے 3 تھا، اب 2
-                          icon: Icons.shield_rounded,
-                          label: 'Teams',
-                          isSelected: _currentIndex == 2,
-                          isDark: isDark,
+                        ValueListenableBuilder<List<LiveStreamModel>>(
+                          valueListenable:
+                              LiveStreamService().activeStreamsNotifier,
+                          builder: (context, streams, _) {
+                            final bool hasActiveLive = LiveStreamService()
+                                .sanitizeAndDeduplicateLiveStreams(streams)
+                                .isNotEmpty;
+                            return _buildNavItem(
+                              index: 2, // پہلے 3 تھا، اب 2
+                              icon: Icons.shield_rounded,
+                              label: 'Teams',
+                              isSelected: _currentIndex == 2,
+                              isDark: isDark,
+                              showLiveDot: hasActiveLive,
+                            );
+                          },
                         ),
                         ValueListenableBuilder<int>(
                           valueListenable:
@@ -415,6 +432,7 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
     required bool isDark,
     Color activeColor = const Color(0xFF1877F2),
     int unreadCount = 0,
+    bool showLiveDot = false,
   }) {
     final unselectedColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF65676B);
     final badgeText = unreadCount > 99 ? '99+' : '$unreadCount';
@@ -435,6 +453,29 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
                   size: 21,
                   color: isSelected ? activeColor : unselectedColor,
                 ),
+                if (showLiveDot && unreadCount == 0)
+                  Positioned(
+                    top: -3,
+                    right: -4,
+                    child: Container(
+                      width: 9.5,
+                      height: 9.5,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF2D55),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: ThemeService.bottomNavBg,
+                          width: 1.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFFFF2D55).withOpacity(0.6),
+                            blurRadius: 4,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (unreadCount > 0)
                   Positioned(
                     top: -6,

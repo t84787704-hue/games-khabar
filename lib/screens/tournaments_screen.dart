@@ -14,6 +14,7 @@ import '../services/network_resilience_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
 import '../utils/local_time_utils.dart';
+import '../widgets/native_ad_widget.dart';
 import 'tournament_detail_screen.dart';
 
 class TournamentsScreen extends StatefulWidget {
@@ -1046,64 +1047,86 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                 : _tournaments.isEmpty
                     ? ListView(
                         physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
                         children: [
-                          SizedBox(
-                            height: MediaQuery.of(context).size.height * 0.6,
-                            child: Center(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 24),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.emoji_events_outlined,
-                                      size: 64,
-                                      color: ThemeService.textSecondary
-                                          .withOpacity(0.4),
-                                    ),
-                                    const SizedBox(height: 12),
-                                    Text(
-                                      'No ${widget.gameName ?? ''} Tournaments Yet',
-                                      style: TextStyle(
-                                        color: ThemeService.textPrimary,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                      ),
-                                      textAlign: TextAlign.center,
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      'Tournaments created for ${widget.gameName ?? 'this game'} will appear here.',
-                                      style: TextStyle(
-                                        color: ThemeService.textSecondary,
-                                        fontSize: 12.5,
-                                      ),
-                                      textAlign: TextAlign.center,
-                                    ),
-                                    const SizedBox(height: 16),
-                                    OutlinedButton.icon(
-                                      onPressed: () => _fetchTournaments(forceRefresh: true),
-                                      icon: const Icon(Icons.refresh_rounded, size: 18),
-                                      label: const Text('Retry'),
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: const Color(0xFF00FF88),
-                                        side: const BorderSide(color: Color(0xFF00FF88)),
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 28,
+                            ),
+                            decoration: BoxDecoration(
+                              color: ThemeService.card,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: ThemeService.border,
                               ),
                             ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.emoji_events_outlined,
+                                  size: 52,
+                                  color: ThemeService.textSecondary
+                                      .withOpacity(0.45),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No tournament right now',
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  widget.gameName != null &&
+                                          widget.gameName!.trim().isNotEmpty
+                                      ? 'Right now no ${widget.gameName} tournament is available. Check back soon!'
+                                      : 'Right now tournament not available. Check back soon!',
+                                  style: TextStyle(
+                                    color: ThemeService.textSecondary,
+                                    fontSize: 12.5,
+                                    height: 1.35,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ],
+                            ),
+                          ),
+                          NativeAdWidget(
+                            key: ValueKey(
+                              'game_tournaments_empty_native_ad_${(widget.gameName ?? 'all').toLowerCase()}',
+                            ),
+                            matchFeedCardStyle: false,
+                            margin: const EdgeInsets.only(top: 16),
                           ),
                         ],
                       )
                     : ListView.builder(
                         controller: _scrollController,
+                        cacheExtent: 700,
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                         itemCount:
-                            _tournaments.length + (_isLoadingMore ? 1 : 0),
+                            _tournaments.length + 1 + (_isLoadingMore ? 1 : 0),
                         itemBuilder: (context, index) {
-                          if (index >= _tournaments.length) {
+                          if (index == 1) {
+                            return NativeAdWidget(
+                              key: ValueKey(
+                                'game_tournaments_native_ad_${(widget.gameName ?? 'all').toLowerCase()}',
+                              ),
+                              matchFeedCardStyle: false,
+                              margin: const EdgeInsets.only(bottom: 16),
+                            );
+                          }
+
+                          final int tournamentIndex =
+                              index == 0 ? 0 : index - 1;
+
+                          if (tournamentIndex >= _tournaments.length) {
                             return const Padding(
                               padding: EdgeInsets.symmetric(vertical: 16),
                               child: Center(
@@ -1120,7 +1143,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                           }
 
                           final item = Map<String, dynamic>.from(
-                              _tournaments[index]);
+                              _tournaments[tournamentIndex]);
                           final tId = item['id'].toString();
 
                           final maxTeams = int.tryParse(

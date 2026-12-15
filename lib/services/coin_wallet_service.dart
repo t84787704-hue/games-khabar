@@ -69,83 +69,38 @@ class CoinWalletService extends ChangeNotifier {
     try {
       final nowStr = DateTime.now().toIso8601String();
 
+      // Team freeze system removed: teams must never be frozen or blocked
+      // regardless of coin balance (even below 1,000 or 0). Automatically
+      // restore any legacy 'frozen' teams back to 'active'.
       if (_hasTeamsStatusColumn) {
         try {
           final leaderTeams = await SupabaseService.client
               .from('teams')
-              .select('id, name, status')
+              .select('id, status')
               .eq('leader_id', userId);
 
           if (leaderTeams is List && leaderTeams.isNotEmpty) {
             for (final team in leaderTeams) {
               final teamId = team['id']?.toString() ?? '';
               if (teamId.isEmpty) continue;
-              final teamName = team['name']?.toString() ?? 'wallet_team_default_name'.tr();
-              final currentStatus = (team['status'] ?? 'active').toString().toLowerCase();
+              final currentStatus =
+                  (team['status'] ?? 'active').toString().toLowerCase();
 
-              if (newCoins < 1000 && currentStatus != 'frozen') {
-                await SupabaseService.client.from('teams').update({
-                  'status': 'frozen',
-                  'frozen_reason': 'wallet_team_frozen_reason'.tr(args: [newCoins.toString()]),
-                  'updated_at': nowStr,
-                }).eq('id', teamId);
-
-                await _sendDetailedNotification(
-                  userId: userId,
-                  type: 'team_frozen',
-                  title: 'wallet_team_frozen_title'.tr(),
-                  message: 'wallet_team_frozen_notification'.tr(args: [newCoins.toString(), teamName]),
-                );
-              } else if (newCoins >= 1000 && currentStatus == 'frozen') {
+              if (currentStatus == 'frozen') {
                 await SupabaseService.client.from('teams').update({
                   'status': 'active',
                   'frozen_reason': null,
                   'updated_at': nowStr,
                 }).eq('id', teamId);
-
-                await _sendDetailedNotification(
-                  userId: userId,
-                  type: 'team_reactivated',
-                  title: 'wallet_team_reactivated_title'.tr(),
-                  message: 'wallet_team_reactivated_notification'.tr(args: [newCoins.toString(), teamName]),
-                );
               }
             }
           }
         } catch (e) {
           final err = e.toString().toLowerCase();
-          if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
+          if (err.contains('42703') ||
+              err.contains('column') ||
+              err.contains('does not exist')) {
             _hasTeamsStatusColumn = false;
-          }
-        }
-      }
-
-      if (newCoins < 500) {
-        final memberRows = await SupabaseService.client
-            .from('team_members')
-            .select('id, team_id, teams(name, leader_id)')
-            .eq('user_id', userId);
-
-        if (memberRows is List && memberRows.isNotEmpty) {
-          for (final row in memberRows) {
-            final rowId = row['id'];
-            final teamMap = row['teams'] as Map<String, dynamic>?;
-            final leaderId = teamMap?['leader_id'];
-            final teamName = teamMap?['name']?.toString() ?? 'wallet_team_default_name'.tr();
-
-            if (leaderId != userId && rowId != null) {
-              await SupabaseService.client
-                  .from('team_members')
-                  .delete()
-                  .eq('id', rowId);
-
-              await _sendDetailedNotification(
-                userId: userId,
-                type: 'team_removed',
-                title: 'wallet_team_removed_title'.tr(),
-                message: 'wallet_team_removed_low_balance_notification'.tr(args: [newCoins.toString(), teamName]),
-              );
-            }
           }
         }
       }

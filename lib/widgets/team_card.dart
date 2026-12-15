@@ -24,7 +24,6 @@ class TeamCard extends StatefulWidget {
   final TeamModel team;
   final String myTeamId;
   final String myTeamName;
-  final bool isMyTeamFrozen;
   final bool isUserTeam;
   final bool isHighlightedTarget;
   final Map<String, dynamic>? pendingChallenge;
@@ -35,7 +34,6 @@ class TeamCard extends StatefulWidget {
     required this.team,
     this.myTeamId = '',
     this.myTeamName = '',
-    this.isMyTeamFrozen = false,
     this.isUserTeam = false,
     this.isHighlightedTarget = false,
     this.pendingChallenge,
@@ -340,16 +338,6 @@ class _TeamCardState extends State<TeamCard> {
   }
 
   Future<void> _handleChallenge(String currentUid) async {
-    if (widget.isMyTeamFrozen) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Your team balance is below 1,000 coins!'),
-          backgroundColor: Color(0xFFFF4655),
-        ),
-      );
-      return;
-    }
-
     if (widget.team.leaderId.trim().isNotEmpty) {
       final canReceive = await ChallengeService()
           .canUserReceiveChallenges(widget.team.leaderId);

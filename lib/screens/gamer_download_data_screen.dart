@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import '../services/app_share_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/gamer_data_export_service.dart';
 import '../services/theme_service.dart';
@@ -55,8 +56,8 @@ class _GamerDownloadDataScreenState extends State<GamerDownloadDataScreen> {
 
       if (!mounted) return;
 
-      // 3. Share the file
-      await Share.shareXFiles(
+      // 3. Share the file externally via centralized AppShareService
+      await AppShareService.shareExternalFiles(
         [XFile(file.path, mimeType: 'application/json')],
         subject: 'data_export_share_subject'.tr(),
         text: 'data_export_share_text'.tr(),

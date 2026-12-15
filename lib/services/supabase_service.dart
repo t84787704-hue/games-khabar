@@ -3500,6 +3500,31 @@ class SupabaseService {
     unawaited(_savePersistentTournClaims());
   }
 
+  static String _normalizeClaimGameKeyForCache(Map<String, dynamic> claim) {
+    final String rawGame =
+        (claim['game_name'] ?? claim['game'] ?? '').toString().trim().toLowerCase();
+    if (rawGame.contains('pubg') || rawGame.contains('bgmi')) {
+      return 'pubg_mobile';
+    }
+    if (rawGame.contains('free') || rawGame == 'ff') {
+      return 'free_fire';
+    }
+    if (rawGame.isNotEmpty) {
+      return rawGame.replaceAll(RegExp(r'\s+'), '_');
+    }
+    final String label =
+        (claim['reward_label'] ?? claim['title'] ?? '').toString().trim().toLowerCase();
+    if (RegExp(r'\buc\b').hasMatch(label) ||
+        label.contains('pubg') ||
+        label.contains('bgmi')) {
+      return 'pubg_mobile';
+    }
+    if (label.contains('diamond') || label.contains('free fire')) {
+      return 'free_fire';
+    }
+    return '';
+  }
+
   static void upsertCachedRewardClaim(
     Map<String, dynamic> claim, {
     bool persistToPrefs = true,
@@ -3523,8 +3548,7 @@ class SupabaseService {
         (normalizedClaim['user_id'] ?? '').toString().trim().toLowerCase();
     final String targetUidUuid =
         targetUid.isNotEmpty ? toUuid(targetUid).toLowerCase() : '';
-    final String targetGame =
-        (normalizedClaim['game_name'] ?? '').toString().trim().toLowerCase();
+    final String targetGame = _normalizeClaimGameKeyForCache(normalizedClaim);
     final String rawWk = (normalizedClaim['week_key'] ?? '').toString().trim();
     final bool isWinProofRecord = isWinProofRecordMap(normalizedClaim);
     if (isWinProofRecord && (status == 'delivered' || status == 'rejected')) {
@@ -3603,8 +3627,8 @@ class SupabaseService {
         final bool sameUser =
             cUid == targetUid || (targetUidUuid.isNotEmpty && cUidUuid == targetUidUuid);
         if (!sameUser) return false;
-        final String cGame = (c['game_name'] ?? '').toString().trim().toLowerCase();
-        if (targetGame.isNotEmpty && cGame.isNotEmpty && cGame != targetGame) {
+        final String cGame = _normalizeClaimGameKeyForCache(c);
+        if (targetGame != cGame) {
           return false;
         }
         final String cBaseWk = cWk.split('_u_').first.split('_r').first.trim();
@@ -3682,9 +3706,8 @@ class SupabaseService {
               (targetUidUuid.isNotEmpty && cUidUuid == targetUidUuid);
           if (!sameUser) return false;
 
-          final String cGame =
-              (c['game_name'] ?? '').toString().trim().toLowerCase();
-          if (targetGame.isNotEmpty && cGame.isNotEmpty && cGame != targetGame) {
+          final String cGame = _normalizeClaimGameKeyForCache(c);
+          if (targetGame != cGame) {
             return false;
           }
 
@@ -3771,7 +3794,7 @@ class SupabaseService {
 
       final String uid = (item['user_id'] ?? '').toString().trim().toLowerCase();
       final String uidUuid = uid.isNotEmpty ? toUuid(uid).toLowerCase() : '';
-      final String game = (item['game_name'] ?? '').toString().trim().toLowerCase();
+      final String game = _normalizeClaimGameKeyForCache(item);
       final String rawWeek = (item['week_key'] ?? '').toString().trim();
       final String baseWeek = rawWeek.split('_u_').first.split('_r').first.trim();
 

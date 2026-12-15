@@ -1790,7 +1790,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             Positioned(
               top: MediaQuery.of(ctx).padding.top + 12,
               left: 16,
-              right: 72,
+              right: 120,
               child: Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1816,23 +1816,62 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             Positioned(
               top: MediaQuery.of(ctx).padding.top + 12,
               right: 16,
-              child: Material(
-                color: Colors.black.withOpacity(0.65),
-                shape: const CircleBorder(
-                  side: BorderSide(color: Colors.white24),
-                ),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: () => Navigator.of(ctx).pop(),
-                  child: const Padding(
-                    padding: EdgeInsets.all(10),
-                    child: Icon(
-                      Icons.close_rounded,
-                      color: Colors.white,
-                      size: 22,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Material(
+                    color: Colors.black.withOpacity(0.65),
+                    shape: const CircleBorder(
+                      side: BorderSide(color: Colors.white24),
+                    ),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () {
+                        final tTitle = (_tournament?['title'] ??
+                                widget.tournamentData?['title'] ??
+                                'Tournament')
+                            .toString();
+                        final tGame = (_tournament?['game'] ??
+                                widget.tournamentData?['game'] ??
+                                '')
+                            .toString();
+                        AppShareService.shareWinProof(
+                          tournamentTitle: tTitle,
+                          game: tGame,
+                          teamName: teamLabel,
+                          proofImageUrl: cleanUrl,
+                        );
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.all(10),
+                        child: Icon(
+                          Icons.share_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  Material(
+                    color: Colors.black.withOpacity(0.65),
+                    shape: const CircleBorder(
+                      side: BorderSide(color: Colors.white24),
+                    ),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => Navigator.of(ctx).pop(),
+                      child: const Padding(
+                        padding: EdgeInsets.all(10),
+                        child: Icon(
+                          Icons.close_rounded,
+                          color: Colors.white,
+                          size: 22,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

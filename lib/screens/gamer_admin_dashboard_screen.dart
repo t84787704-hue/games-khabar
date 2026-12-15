@@ -15,6 +15,7 @@ import '../models/gamer_user_model.dart';
 import '../widgets/gamer_avatar.dart';
 import '../widgets/rank_badge_widget.dart';
 import '../utils/admin_security.dart';
+import '../services/app_share_service.dart';
 import '../services/demo_accounts_service.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
@@ -4145,10 +4146,14 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                                     const Spacer(),
                                     IconButton(
                                       icon: const Icon(Icons.share_rounded, color: Color(0xFF38BDF8), size: 18),
-                                      tooltip: 'Share',
+                                      tooltip: 'Share Tournament',
                                       onPressed: () {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(content: Text('Tournament ID: $tId')),
+                                        AppShareService.shareTournament(
+                                          title: title,
+                                          game: (item['game'] ?? 'Gaming').toString(),
+                                          prize: '$prize Coins',
+                                          fee: '${item['entry_fee'] ?? 0} Coins',
+                                          map: item['map']?.toString(),
                                         );
                                       },
                                     ),

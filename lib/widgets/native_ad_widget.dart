@@ -271,18 +271,21 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     return ValueListenableBuilder<DateTime?>(
       valueListenable: AdFreeService.adFreeUntilNotifier,
       builder: (context, _, __) {
-        if (AdFreeService().isAdFree ||
-            _adFailedToLoad ||
-            !_isAdLoaded ||
-            _nativeAd == null) {
-          return const SizedBox.shrink();
-        }
+        final bool canShowAd = !AdFreeService().isAdFree &&
+            !_adFailedToLoad &&
+            _isAdLoaded &&
+            _nativeAd != null;
 
-        final double adHeight =
-            widget.height ?? (_usingBuiltInTemplate ? 360.0 : 330.0);
+        final double requestedHeight = widget.height ?? 330.0;
+        final double adHeight = _usingBuiltInTemplate
+            ? (requestedHeight < 340.0 ? 360.0 : requestedHeight)
+            : requestedHeight;
 
-        if (widget.matchFeedCardStyle) {
-          return Card(
+        Widget content;
+        if (!canShowAd) {
+          content = const SizedBox.shrink();
+        } else if (widget.matchFeedCardStyle) {
+          content = Card(
             margin: widget.margin ??
                 const EdgeInsets.symmetric(vertical: 4, horizontal: 0),
             elevation: 0,
@@ -299,19 +302,28 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
               child: AdWidget(ad: _nativeAd!),
             ),
           );
+        } else {
+          content = Container(
+            margin: widget.margin ??
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            width: double.infinity,
+            height: adHeight,
+            decoration: BoxDecoration(
+              color: ThemeService.card,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: ThemeService.border),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: AdWidget(ad: _nativeAd!),
+          );
         }
 
-        return Container(
-          margin: widget.margin ??
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          height: adHeight,
-          decoration: BoxDecoration(
-            color: ThemeService.card,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: ThemeService.border),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: AdWidget(ad: _nativeAd!),
+        return AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          clipBehavior: Clip.hardEdge,
+          child: content,
         );
       },
     );

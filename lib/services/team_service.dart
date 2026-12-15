@@ -191,18 +191,22 @@ class TeamService {
       final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
       if (!isConcludedWeeklyCycleKey(baseW)) continue;
 
+      if (cleanUid.isNotEmpty && !matchesUser((c['user_id'] ?? '').toString())) {
+        continue;
+      }
+
+      final String cNormGame = resolveClaimOrTournamentGame(
+        c,
+        team: team,
+        allowTeamGameFallback: false,
+      );
+      if (cNormGame != targetNormGame) continue;
+
       final String status = (c['status'] ?? 'pending').toString().trim().toLowerCase();
       if (SupabaseService.isRewardClaimDeletedInSession(c) || status == 'deleted') {
         redeemedOrExcludedWeeks.add(baseW.toLowerCase());
         continue;
       }
-
-      if (cleanUid.isNotEmpty && !matchesUser((c['user_id'] ?? '').toString())) {
-        continue;
-      }
-
-      final String cNormGame = resolveClaimOrTournamentGame(c, team: team);
-      if (cNormGame != targetNormGame) continue;
 
       if (status == 'rejected' || isRedeemedOrSubmittedClaim(c)) {
         redeemedOrExcludedWeeks.add(baseW.toLowerCase());
@@ -222,7 +226,11 @@ class TeamService {
       final String baseLower = baseW.toLowerCase();
       if (!isConcludedWeeklyCycleKey(baseW)) continue;
 
-      final String cNormGame = resolveClaimOrTournamentGame(c, team: team);
+      final String cNormGame = resolveClaimOrTournamentGame(
+        c,
+        team: team,
+        allowTeamGameFallback: false,
+      );
       if (cNormGame != targetNormGame) continue;
       if (!matchesTeam(c)) continue;
       if (!isUnclaimedRewardClaim(c)) continue;
@@ -2526,11 +2534,12 @@ class TeamService {
     TeamModel? team,
     List<TeamModel>? userTeams,
     String fallback = '',
+    bool allowTeamGameFallback = true,
   }) {
     if (row == null) {
       final fbNorm = normalizeGame(fallback, allowEmpty: true);
       if (fbNorm.isNotEmpty) return fbNorm;
-      if (team != null) {
+      if (allowTeamGameFallback && team != null) {
         final tg = normalizeGame(team.game, allowEmpty: true);
         if (tg.isNotEmpty) return tg;
       }
@@ -2626,7 +2635,7 @@ class TeamService {
 
     final fbNorm = normalizeGame(fallback, allowEmpty: true);
     if (fbNorm.isNotEmpty) return fbNorm;
-    if (team != null) {
+    if (allowTeamGameFallback && team != null) {
       final tg = normalizeGame(team.game, allowEmpty: true);
       if (tg.isNotEmpty) return tg;
     }
