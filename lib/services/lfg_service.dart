@@ -96,16 +96,17 @@ class LfgService {
 
         try {
           await SupabaseService.client.from('notifications').insert({
-            'user_id': effectiveLeader,
-            'senderUid': currentUserId,
+            'user_id': SupabaseService.toUuid(effectiveLeader),
+            if (currentUserId.trim().isNotEmpty)
+              'sender_id': SupabaseService.toUuid(currentUserId),
             'type': 'squad_request',
             'title': notifTitle,
-            'message': notifBody,
-            'postId': postId,
-            'post_id': postId,
-            'read': false,
-            'createdAt': DateTime.now().toIso8601String(),
-            'created_at': DateTime.now().toIso8601String(),
+            'body': notifBody,
+            'data': {'post_id': postId},
+            'is_read': false,
+            'is_seen': false,
+            'priority': 'normal',
+            'created_at': DateTime.now().toUtc().toIso8601String(),
           });
         } catch (_) {}
 
@@ -211,18 +212,22 @@ class LfgService {
         final notifTitle = 'squad_req_accepted_title'.tr(); // Needs key
         final notifMessage = 'squad_req_accepted_body'.tr(); // Needs key
 
+        final senderIdRaw = leaderUid.isNotEmpty ? leaderUid : (currentUid ?? '');
         await SupabaseService.client.from('notifications').insert({
-          'user_id': requesterId,
-          'senderUid': leaderUid.isNotEmpty ? leaderUid : (currentUid ?? ''),
+          'user_id': SupabaseService.toUuid(requesterId),
+          if (senderIdRaw.trim().isNotEmpty)
+            'sender_id': SupabaseService.toUuid(senderIdRaw),
           'type': 'squad_accepted',
           'title': notifTitle,
-          'message': notifMessage,
-          'postId': postId,
-          'post_id': postId,
-          'inGameUid': inGameUid,
-          'read': false,
-          'createdAt': DateTime.now().toIso8601String(),
-          'created_at': DateTime.now().toIso8601String(),
+          'body': notifMessage,
+          'data': {
+            'post_id': postId,
+            if (inGameUid.isNotEmpty) 'in_game_uid': inGameUid,
+          },
+          'is_read': false,
+          'is_seen': false,
+          'priority': 'high',
+          'created_at': DateTime.now().toUtc().toIso8601String(),
         });
 
         NotificationService().showSquadNotification(
@@ -344,16 +349,17 @@ class LfgService {
         final notifMsg = 'squad_kicked_body'.tr(); // Needs key
 
         await SupabaseService.client.from('notifications').insert({
-          'user_id': memberUid,
-          'senderUid': leaderUid,
+          'user_id': SupabaseService.toUuid(memberUid),
+          if (leaderUid.trim().isNotEmpty)
+            'sender_id': SupabaseService.toUuid(leaderUid),
           'type': 'squad_kick',
           'title': notifTitle,
-          'message': notifMsg,
-          'postId': postId,
-          'post_id': postId,
-          'read': false,
-          'createdAt': DateTime.now().toIso8601String(),
-          'created_at': DateTime.now().toIso8601String(),
+          'body': notifMsg,
+          'data': {'post_id': postId},
+          'is_read': false,
+          'is_seen': false,
+          'priority': 'normal',
+          'created_at': DateTime.now().toUtc().toIso8601String(),
         });
 
         NotificationService().showSquadNotification(
@@ -424,16 +430,17 @@ class LfgService {
           final notifMsg = 'squad_left_body'.tr(args: [memberName]); // Needs key
 
           await SupabaseService.client.from('notifications').insert({
-            'user_id': leaderUid,
-            'senderUid': memberUid,
+            'user_id': SupabaseService.toUuid(leaderUid),
+            if (memberUid.trim().isNotEmpty)
+              'sender_id': SupabaseService.toUuid(memberUid),
             'type': 'squad_leave',
             'title': notifTitle,
-            'message': notifMsg,
-            'postId': postId,
-            'post_id': postId,
-            'read': false,
-            'createdAt': DateTime.now().toIso8601String(),
-            'created_at': DateTime.now().toIso8601String(),
+            'body': notifMsg,
+            'data': {'post_id': postId},
+            'is_read': false,
+            'is_seen': false,
+            'priority': 'normal',
+            'created_at': DateTime.now().toUtc().toIso8601String(),
           });
 
           NotificationService().showSquadNotification(

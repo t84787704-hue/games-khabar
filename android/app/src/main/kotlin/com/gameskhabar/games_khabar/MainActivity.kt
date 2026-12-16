@@ -47,6 +47,7 @@ class MainActivity : FlutterActivity() {
     private var mediaRecorder: MediaRecorder? = null
     private var currentOutputPath: String? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var unityAdsManager: UnityAdsManager? = null
 
     override fun onNewIntent(intent: Intent) {
         setIntent(intent)
@@ -59,6 +60,9 @@ class MainActivity : FlutterActivity() {
         val factory = ListTileNativeAdFactory(layoutInflater)
         GoogleMobileAdsPlugin.registerNativeAdFactory(flutterEngine, "listTile", factory)
         GoogleMobileAdsPlugin.registerNativeAdFactory(flutterEngine, "list_tile_native_ad", factory)
+
+        unityAdsManager?.dispose()
+        unityAdsManager = UnityAdsManager(this, flutterEngine)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.gameskhabar.games_khabar/auth_config")
             .setMethodCallHandler { call, result ->
@@ -491,11 +495,15 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         stopNativeRecording(deleteFile = false)
+        unityAdsManager?.dispose()
+        unityAdsManager = null
         super.onDestroy()
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         stopNativeRecording(deleteFile = false)
+        unityAdsManager?.dispose()
+        unityAdsManager = null
         GoogleMobileAdsPlugin.unregisterNativeAdFactory(flutterEngine, "listTile")
         GoogleMobileAdsPlugin.unregisterNativeAdFactory(flutterEngine, "list_tile_native_ad")
         super.cleanUpFlutterEngine(flutterEngine)

@@ -171,10 +171,34 @@ class TeamService {
     return team.isMember(cUid);
   }
 
+  /// Strictly verifies whether [userId] is an active member (or leader) of [team],
+  /// matching raw IDs, lowercase IDs, and canonical Supabase UUIDs.
+  static bool isUserStrictMemberOfTeam(TeamModel team, String userId) {
+    final String cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return false;
+    if (team.isMember(cleanUid) || team.isLeader(cleanUid)) return true;
+    final String cleanLower = cleanUid.toLowerCase();
+    final String cleanUuid = SupabaseService.toUuid(cleanUid).toLowerCase();
+    bool idMatches(String raw) {
+      final t = raw.trim();
+      if (t.isEmpty) return false;
+      return t == cleanUid ||
+          t.toLowerCase() == cleanLower ||
+          SupabaseService.toUuid(t).toLowerCase() == cleanUuid;
+    }
+
+    if (idMatches(team.leaderId)) return true;
+    for (final m in team.cappedMembers) {
+      if (idMatches(m)) return true;
+    }
+    return false;
+  }
+
   /// Strictly evaluates whether [userId] (or [team] when [userId] is empty) has a qualifying
   /// **concluded Weekly #1 Team Reward** in [team.game].
   /// Completely decoupled from Tournament Rewards (`tourn_*`): tournament wins NEVER unlock
-  /// Weekly #1 Team Rewards, and Weekly #1 unlocks ONLY from concluded non-tournament weekly cycles.
+  /// Weekly #1 Team Rewards, and Weekly #1 unlocks ONLY during the valid post-week-end claim
+  /// window (`isWeeklyClaimWindowOpen()`) for the immediately concluded week (`getConcludedWeekKey()`).
   static Map<String, dynamic> evaluateQualifyingWeeklyRewardWin({
     required TeamModel team,
     required List<Map<String, dynamic>> allClaims,
@@ -186,6 +210,21 @@ class TeamService {
         cleanUid.isNotEmpty ? SupabaseService.toUuid(cleanUid).toLowerCase() : '';
     final String targetNormGame = normalizeGame(team.game);
     final String normalizedGameKey = normalizeGameKey(team.game);
+
+    // Non-members of the team are never eligible to claim this team's Weekly #1 reward.
+    if (cleanUid.isNotEmpty && !isUserStrictMemberOfTeam(team, cleanUid)) {
+      return {
+        'unclaimedClaim': null,
+        'claimedClaim': null,
+        'hasUnclaimed': false,
+        'hasClaimed': false,
+        'isDelivered': false,
+        'weekKey': '',
+      };
+    }
+
+    final bool claimWindowOpen = isWeeklyClaimWindowOpen();
+    final String activeConcludedWeekKey = getConcludedWeekKey();
 
     bool matchesUser(String rawUid) {
       if (cleanUid.isEmpty) return true;
@@ -232,52 +271,61 @@ class TeamService {
       if (status == 'rejected' || isRedeemedOrSubmittedClaim(c)) {
         redeemedOrExcludedWeeks.add(baseW.toLowerCase());
         if (status != 'rejected' && isRedeemedOrSubmittedClaim(c)) {
-          latestClaimed ??= c;
+          if (baseW == activeConcludedWeekKey) {
+            latestClaimed ??= c;
+          }
         }
       }
     }
 
     Map<String, dynamic>? unclaimedQualifying;
-    for (final c in allClaims) {
-      if (isWinProofSubmissionRow(c) || isTournamentRewardClaimRow(c)) continue;
-      if (SupabaseService.isRewardClaimDeletedInSession(c)) continue;
-      final String cWeek = (c['week_key'] ?? '').toString().trim();
-      if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) continue;
-      final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
-      final String baseLower = baseW.toLowerCase();
-      if (!isConcludedWeeklyCycleKey(baseW)) continue;
-
-      final String cNormGame = resolveClaimOrTournamentGame(
-        c,
-        team: team,
-        allowTeamGameFallback: false,
-      );
-      if (cNormGame != targetNormGame) continue;
-      if (!matchesTeam(c)) continue;
-      if (!isUnclaimedRewardClaim(c)) continue;
-
-      if (cleanUid.isNotEmpty) {
-        final bool sessionClaimed = hasUserClaimedInSession(
-          userId: cleanUid,
-          gameKey: normalizedGameKey,
-          weekKeys: [cWeek, baseW],
-        );
-        if (sessionClaimed || redeemedOrExcludedWeeks.contains(baseLower)) {
+    // Enforce strict week-end claim window: weekly unclaimed rewards CANNOT unlock
+    // before the 7-day weekly cycle finishes (Monday UTC claim window) and ONLY for
+    // the immediately concluded week key.
+    if (claimWindowOpen && isConcludedWeeklyCycleKey(activeConcludedWeekKey)) {
+      for (final c in allClaims) {
+        if (isWinProofSubmissionRow(c) || isTournamentRewardClaimRow(c)) continue;
+        if (SupabaseService.isRewardClaimDeletedInSession(c)) continue;
+        final String cWeek = (c['week_key'] ?? '').toString().trim();
+        if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) continue;
+        final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
+        final String baseLower = baseW.toLowerCase();
+        if (baseW != activeConcludedWeekKey || !isConcludedWeeklyCycleKey(baseW)) {
           continue;
         }
-      }
 
-      if (cleanUid.isEmpty || matchesUser((c['user_id'] ?? '').toString())) {
-        unclaimedQualifying = c;
-        break;
-      } else {
-        unclaimedQualifying ??= {
-          ...Map<String, dynamic>.from(c),
-          'id': '',
-          'user_id': cleanUid,
-          'week_key': baseW,
-          'status': 'unclaimed',
-        };
+        final String cNormGame = resolveClaimOrTournamentGame(
+          c,
+          team: team,
+          allowTeamGameFallback: false,
+        );
+        if (cNormGame != targetNormGame) continue;
+        if (!matchesTeam(c)) continue;
+        if (!isUnclaimedRewardClaim(c)) continue;
+
+        if (cleanUid.isNotEmpty) {
+          final bool sessionClaimed = hasUserClaimedInSession(
+            userId: cleanUid,
+            gameKey: normalizedGameKey,
+            weekKeys: [cWeek, baseW],
+          );
+          if (sessionClaimed || redeemedOrExcludedWeeks.contains(baseLower)) {
+            continue;
+          }
+        }
+
+        if (cleanUid.isEmpty || matchesUser((c['user_id'] ?? '').toString())) {
+          unclaimedQualifying = c;
+          break;
+        } else if (isUserStrictMemberOfTeam(team, cleanUid)) {
+          unclaimedQualifying ??= {
+            ...Map<String, dynamic>.from(c),
+            'id': '',
+            'user_id': cleanUid,
+            'week_key': baseW,
+            'status': 'unclaimed',
+          };
+        }
       }
     }
 
@@ -295,6 +343,159 @@ class TeamService {
       'weekKey': (unclaimedQualifying?['week_key'] ?? latestClaimed?['week_key'] ?? '')
           .toString()
           .trim(),
+    };
+  }
+
+  /// Authoritative, strict verification for **Weekly #1 Team Reward** claims.
+  /// Strictly decoupled from Tournament Reward verification (`verifyTournamentRewardClaimEligibility`).
+  /// Enforces:
+  /// 1. Valid post-week-end claim window (`isWeeklyClaimWindowOpen()`, Monday UTC).
+  /// 2. Strictly concluded weekly cycle matching `getConcludedWeekKey()` (never active/current week).
+  /// 3. Verified active membership in [team] for [gameName].
+  /// 4. Verified Rank #1 finish with `weeklyCoins > 0` on the concluded week's leaderboard.
+  /// 5. No prior submitted/pending/claimed/delivered weekly claim by [userId] for that week.
+  static Future<Map<String, dynamic>> verifyWeeklyRewardClaimEligibility({
+    required TeamModel team,
+    required String userId,
+    required String weekKey,
+    required String gameName,
+  }) async {
+    final String cleanUid = userId.trim();
+    final String rawWeek = weekKey.trim();
+    if (cleanUid.isEmpty) {
+      return {
+        'eligible': false,
+        'reason': 'Please sign in to claim your Weekly #1 Team Reward.',
+      };
+    }
+    if (rawWeek.isEmpty ||
+        rawWeek.toLowerCase().startsWith('tourn_') ||
+        rawWeek.toLowerCase().contains('tourn')) {
+      return {
+        'eligible': false,
+        'reason': 'Invalid Weekly Reward cycle key.',
+      };
+    }
+
+    final String baseWeek =
+        rawWeek.contains('_r') ? rawWeek.split('_r').first.trim() : rawWeek;
+    final String concludedWeekKey = getConcludedWeekKey();
+    final String currentActiveWeekKey = getWeekCycleKey();
+
+    if (!isWeeklyClaimWindowOpen()) {
+      return {
+        'eligible': false,
+        'reason':
+            'Weekly #1 rewards unlock only after the 7-day weekly cycle ends (Monday UTC claim window).',
+      };
+    }
+
+    if (baseWeek == currentActiveWeekKey ||
+        !isConcludedWeeklyCycleKey(baseWeek) ||
+        baseWeek != concludedWeekKey) {
+      return {
+        'eligible': false,
+        'reason':
+            'This weekly cycle ($baseWeek) is not open for redemption. Only the concluded week ($concludedWeekKey) can be claimed.',
+      };
+    }
+
+    final String displayGame = displayGameLabel(gameName);
+    if (!isWeeklyCompetitionGame(displayGame) ||
+        !isSameNormalizedGame(team.game, displayGame)) {
+      return {
+        'eligible': false,
+        'reason':
+            'Your team (${team.name}) does not compete in $displayGame Weekly #1 rewards.',
+      };
+    }
+
+    if (!isUserStrictMemberOfTeam(team, cleanUid)) {
+      return {
+        'eligible': false,
+        'reason':
+            'Only active members of ${team.name} [${team.tag}] can claim this Weekly #1 reward.',
+      };
+    }
+
+    // Verify directly against the concluded week's leaderboard that this team genuinely
+    // finished Rank #1 with > 0 weekly coins in that concluded week.
+    try {
+      final List<Map<String, dynamic>> concludedLeaderboard =
+          await TeamService().getGameWeeklyLeaderboard(
+        displayGame,
+        forDate: getConcludedWeekSampleDate(),
+        sortByWeeklyCoinsFirst: true,
+      );
+      if (concludedLeaderboard.isEmpty) {
+        return {
+          'eligible': false,
+          'reason':
+              'No verified Rank #1 weekly winner was found for $displayGame ($concludedWeekKey).',
+        };
+      }
+      final Map<String, dynamic> topEntry = concludedLeaderboard.first;
+      final String topTeamId = (topEntry['teamId'] ?? '').toString().trim().toLowerCase();
+      final String topTeamUuid =
+          topTeamId.isNotEmpty ? SupabaseService.toUuid(topTeamId).toLowerCase() : '';
+      final String targetTeamId = team.id.trim().toLowerCase();
+      final String targetTeamUuid =
+          targetTeamId.isNotEmpty ? SupabaseService.toUuid(targetTeamId).toLowerCase() : '';
+      final int topWeeklyCoins = (topEntry['weeklyCoins'] as num?)?.toInt() ?? 0;
+      final int topRank = (topEntry['weeklyRank'] as num?)?.toInt() ?? 0;
+
+      final bool isVerifiedTopTeam =
+          (topTeamId.isNotEmpty && topTeamId == targetTeamId) ||
+              (topTeamUuid.isNotEmpty && topTeamUuid == targetTeamUuid);
+
+      if (!isVerifiedTopTeam || topRank != 1 || topWeeklyCoins <= 0) {
+        return {
+          'eligible': false,
+          'reason':
+              'Only members of the verified Rank #1 team with weekly coins from the concluded cycle ($concludedWeekKey) can redeem this Weekly Reward.',
+        };
+      }
+    } catch (_) {
+      return {
+        'eligible': false,
+        'reason':
+            'Unable to verify concluded Weekly #1 winner status right now. Please try again in a moment.',
+      };
+    }
+
+    // Reject if user already submitted or received a non-tournament Weekly Reward for this week.
+    try {
+      final String normalizedGameKey = normalizeGameKey(displayGame);
+      final existingRows = await SupabaseService.client
+          .from('reward_claims')
+          .select()
+          .eq('user_id', cleanUid)
+          .eq('game_name', normalizedGameKey)
+          .order('created_at', ascending: false)
+          .limit(60);
+      for (final raw in existingRows) {
+        final row = Map<String, dynamic>.from(raw);
+        if (isWinProofSubmissionRow(row) || isTournamentRewardClaimRow(row)) {
+          continue;
+        }
+        if (SupabaseService.isRewardClaimDeletedInSession(row)) continue;
+        final String rWeek = (row['week_key'] ?? '').toString().trim();
+        final String rBase =
+            rWeek.contains('_r') ? rWeek.split('_r').first.trim() : rWeek;
+        if (rBase == baseWeek && isRedeemedOrSubmittedClaim(row)) {
+          return {
+            'eligible': false,
+            'reason':
+                'You have already claimed your $displayGame Weekly #1 reward for $baseWeek.',
+          };
+        }
+      }
+    } catch (_) {}
+
+    return {
+      'eligible': true,
+      'weekKey': baseWeek,
+      'game': displayGame,
     };
   }
 
@@ -2457,11 +2658,14 @@ class TeamService {
         latestDeliveredAtUtc != null &&
         DateTime.now().toUtc().difference(latestDeliveredAtUtc) >=
             const Duration(hours: 24);
-    // A weekly reward cycle is ONLY active/claimable for a strictly concluded weekly
-    // period (never for the currently active in-progress week or a regular tournament win).
+    // A weekly reward cycle is ONLY active/claimable during the post-week-end Monday UTC
+    // claim window for the strictly concluded weekly cycle (never mid-week or active week).
+    final String activeConcludedWeekKey = getConcludedWeekKey();
     final bool hasActiveTeamRewardCycle =
-        hasConcludedWeeklyTeamClaim &&
+        isWeeklyClaimWindowOpen() &&
+            hasConcludedWeeklyTeamClaim &&
             activeCycleWeekKey.isNotEmpty &&
+            activeCycleWeekKey == activeConcludedWeekKey &&
             isConcludedWeeklyCycleKey(activeCycleWeekKey) &&
             !isDeliveredExpired24h;
 
@@ -4286,11 +4490,13 @@ class TeamService {
       // 5. Notify accepted player (non-blocking)
       try {
         await SupabaseService.client.from("notifications").insert({
-          "user_id": targetUserKey,
+          "user_id": SupabaseService.toUuid(targetUserKey),
           "type": "team_join_accepted",
           "title": "Team Request Accepted! 🎉",
           "body": "You are now a member of $teamName.",
           "is_read": false,
+          "is_seen": false,
+          "priority": "normal",
           "data": {"team_id": targetTeamKey},
           "created_at": nowIso,
         });
@@ -5692,35 +5898,44 @@ class TeamService {
             'reward_label': '$memberRewardLabel • $cleanTitle',
             'share_amount_pkr': equalScaleShare,
           };
-          try {
-            final exId = (existingForMember['id'] ?? '').toString().trim();
-            final exCode = (existingForMember['claim_code'] ?? '').toString().trim();
-            if (exId.isNotEmpty) {
-              await SupabaseService.client
-                  .from('reward_claims')
-                  .update({
-                    'game_name': normalizedGame,
-                    'team_id': teamId,
-                    'team_name': fullTeamDisplayName,
-                    'reward_label': '$memberRewardLabel • $cleanTitle',
-                    'share_amount_pkr': equalScaleShare,
-                  })
-                  .eq('id', exId)
-                  .eq('status', 'unclaimed');
-            } else if (exCode.isNotEmpty) {
-              await SupabaseService.client
-                  .from('reward_claims')
-                  .update({
-                    'game_name': normalizedGame,
-                    'team_id': teamId,
-                    'team_name': fullTeamDisplayName,
-                    'reward_label': '$memberRewardLabel • $cleanTitle',
-                    'share_amount_pkr': equalScaleShare,
-                  })
-                  .eq('claim_code', exCode)
-                  .eq('status', 'unclaimed');
-            }
-          } catch (_) {}
+          final String? repairAuthUid = await SupabaseService.ensureAuthenticatedUserId();
+          final bool isOwnRepairRow = repairAuthUid != null &&
+              repairAuthUid.isNotEmpty &&
+              (cleanUid.toLowerCase() == repairAuthUid.toLowerCase() ||
+                  cleanUuidLower == SupabaseService.toUuid(repairAuthUid).toLowerCase());
+          if (isOwnRepairRow) {
+            try {
+              final exId = (existingForMember['id'] ?? '').toString().trim();
+              final exCode = (existingForMember['claim_code'] ?? '').toString().trim();
+              if (exId.isNotEmpty) {
+                await SupabaseService.client
+                    .from('reward_claims')
+                    .update({
+                      'game_name': normalizedGame,
+                      'team_id': teamId,
+                      'team_name': fullTeamDisplayName,
+                      'reward_label': '$memberRewardLabel • $cleanTitle',
+                      'share_amount_pkr': equalScaleShare,
+                    })
+                    .eq('id', exId)
+                    .eq('user_id', repairAuthUid)
+                    .eq('status', 'unclaimed');
+              } else if (exCode.isNotEmpty) {
+                await SupabaseService.client
+                    .from('reward_claims')
+                    .update({
+                      'game_name': normalizedGame,
+                      'team_id': teamId,
+                      'team_name': fullTeamDisplayName,
+                      'reward_label': '$memberRewardLabel • $cleanTitle',
+                      'share_amount_pkr': equalScaleShare,
+                    })
+                    .eq('claim_code', exCode)
+                    .eq('user_id', repairAuthUid)
+                    .eq('status', 'unclaimed');
+              }
+            } catch (_) {}
+          }
           SupabaseService.upsertCachedRewardClaim(repaired);
           continue;
         }
@@ -5735,9 +5950,15 @@ class TeamService {
       final String perMemberWeekKey =
           '${tournWeekKey}_u_${shortUid.length >= 6 ? shortUid.substring(0, 6).toLowerCase() : shortUid.toLowerCase()}';
 
+      final String? currentAuthUid = await SupabaseService.ensureAuthenticatedUserId();
+      final bool isAuthenticatedSelf = currentAuthUid != null &&
+          currentAuthUid.isNotEmpty &&
+          (cleanUid.toLowerCase() == currentAuthUid.toLowerCase() ||
+              cleanUuidLower == SupabaseService.toUuid(currentAuthUid).toLowerCase());
+
       final Map<String, dynamic> unclaimedPayload = {
         'claim_code': deterministicCode,
-        'user_id': cleanUid,
+        'user_id': isAuthenticatedSelf ? currentAuthUid : cleanUid,
         'team_id': teamId,
         'team_name': fullTeamDisplayName,
         'week_key': perMemberWeekKey,
@@ -5753,18 +5974,22 @@ class TeamService {
         continue;
       }
 
-      try {
-        final inserted = await SupabaseService.client
-            .from('reward_claims')
-            .insert(unclaimedPayload)
-            .select();
-        if (inserted.isNotEmpty) {
-          final rowMap = Map<String, dynamic>.from(inserted.first);
-          rowMap['redeemed_at'] = null;
-          SupabaseService.upsertCachedRewardClaim(rowMap);
-          continue;
-        }
-      } catch (_) {}
+      // RLS on public.reward_claims enforces auth.uid() = user_id on INSERT;
+      // only write the authenticated user's own row to Supabase and keep teammates cached locally.
+      if (isAuthenticatedSelf) {
+        try {
+          final inserted = await SupabaseService.client
+              .from('reward_claims')
+              .insert(unclaimedPayload)
+              .select();
+          if (inserted.isNotEmpty) {
+            final rowMap = Map<String, dynamic>.from(inserted.first);
+            rowMap['redeemed_at'] = null;
+            SupabaseService.upsertCachedRewardClaim(rowMap);
+            continue;
+          }
+        } catch (_) {}
+      }
 
       SupabaseService.upsertCachedRewardClaim({
         ...unclaimedPayload,
@@ -5853,12 +6078,12 @@ class TeamService {
     return '${start.day} ${months[start.month - 1]} – ${end.day} ${months[end.month - 1]}';
   }
 
-  /// Returns true only after the 7-day weekly cycle has completed (Monday 00:00–23:59 UTC/local).
-  /// Mid-week and active-week Sunday periods remain strictly locked until the weekly timer completes.
+  /// Returns true only after the 7-day Monday–Sunday UTC weekly cycle has completed
+  /// (strictly Monday 00:00:00–23:59:59 UTC). Mid-week and active-week Sunday periods
+  /// remain strictly locked across all timezones until the UTC weekly cycle completes.
   static bool isWeeklyClaimWindowOpen([DateTime? date]) {
     final nowUtc = (date ?? DateTime.now()).toUtc();
-    final nowLocal = (date ?? DateTime.now()).toLocal();
-    return nowUtc.weekday == DateTime.monday || nowLocal.weekday == DateTime.monday;
+    return nowUtc.weekday == DateTime.monday;
   }
 
   /// Always returns a sample UTC date inside the most recently **completed** 7-day weekly cycle
@@ -6894,7 +7119,11 @@ class TeamService {
             continue;
           }
           final int txMs = extractedContribUtcMs ?? parseUtcMs(r['created_at']);
-          if (txMs > 0 && (txMs < weekStartMs || txMs > weekEndMs)) {
+          if (txMs > 0) {
+            if (txMs < weekStartMs || txMs > weekEndMs) {
+              continue;
+            }
+          } else if (extractedWeekKey == null || extractedWeekKey != weekKey) {
             continue;
           }
         }
@@ -7114,9 +7343,11 @@ class TeamService {
           }
         }
 
-        // If this team finished Rank #1 in the strictly concluded week (by weekly coins > 0),
-        // ensure persistent 'unclaimed' reward claim records exist for all winning team members.
-        if (isConcludedWeeklyCycleKey(concludedWeekKey) &&
+        // ONLY during the post-week-end claim window (Monday UTC), if this team genuinely
+        // finished Rank #1 in the strictly concluded week (by weekly coins > 0), ensure
+        // persistent 'unclaimed' reward claim records exist for all winning team members.
+        if (claimWindowOpen &&
+            isConcludedWeeklyCycleKey(concludedWeekKey) &&
             concludedWeekRank == 1 &&
             concludedWeekCoins > 0) {
           final List<String> winnerMembers = <String>[];
@@ -7151,40 +7382,46 @@ class TeamService {
       } catch (_) {}
     }
 
-    // Weekly reward claims are strictly unlocked ONLY for a qualifying Weekly Reward Tournament win
-    // with uploaded Win Proof across ANY game (never from weekly G-Coins rank alone or Regular/Daily tournaments).
-    if (forDate == null) {
+    // Weekly #1 reward claims are strictly unlocked ONLY during the Monday UTC post-week-end
+    // claim window, ONLY when this team finished verified Rank #1 with > 0 concluded weekly
+    // coins, and ONLY for active members of this team (completely separate from Tournament Rewards).
+    if (forDate == null &&
+        claimWindowOpen &&
+        concludedWeekRank == 1 &&
+        concludedWeekCoins > 0) {
       try {
         final String currentUid = (await SupabaseService.getCurrentUserId() ?? '').trim();
-        await SupabaseService.warmTournamentsCache();
-        final List<Map<String, dynamic>> allRewardRows = [];
-        try {
-          final rows = await SupabaseService.client
-              .from('reward_claims')
-              .select()
-              .order('created_at', ascending: false)
-              .limit(120);
-          for (final r in rows) {
-            final map = Map<String, dynamic>.from(r);
-            SupabaseService.upsertCachedRewardClaim(map);
-            allRewardRows.add(map);
+        if (currentUid.isNotEmpty && isUserStrictMemberOfTeam(team, currentUid)) {
+          await SupabaseService.warmTournamentsCache();
+          final List<Map<String, dynamic>> allRewardRows = [];
+          try {
+            final rows = await SupabaseService.client
+                .from('reward_claims')
+                .select()
+                .order('created_at', ascending: false)
+                .limit(120);
+            for (final r in rows) {
+              final map = Map<String, dynamic>.from(r);
+              SupabaseService.upsertCachedRewardClaim(map);
+              allRewardRows.add(map);
+            }
+          } catch (_) {}
+          for (final c in SupabaseService.cachedRewardClaims) {
+            allRewardRows.add(Map<String, dynamic>.from(c));
           }
-        } catch (_) {}
-        for (final c in SupabaseService.cachedRewardClaims) {
-          allRewardRows.add(Map<String, dynamic>.from(c));
-        }
 
-        final qualifying = evaluateQualifyingWeeklyRewardWin(
-          team: team,
-          allClaims: allRewardRows,
-          userId: currentUid,
-        );
-        if (qualifying['hasUnclaimed'] == true) {
-          isClaimEligible = true;
-          final Map<String, dynamic>? uClaim =
-              qualifying['unclaimedClaim'] as Map<String, dynamic>?;
-          if (uClaim != null) {
-            unclaimedRewardsForTeam.add(uClaim);
+          final qualifying = evaluateQualifyingWeeklyRewardWin(
+            team: team,
+            allClaims: allRewardRows,
+            userId: currentUid,
+          );
+          if (qualifying['hasUnclaimed'] == true) {
+            isClaimEligible = true;
+            final Map<String, dynamic>? uClaim =
+                qualifying['unclaimedClaim'] as Map<String, dynamic>?;
+            if (uClaim != null) {
+              unclaimedRewardsForTeam.add(uClaim);
+            }
           }
         }
       } catch (_) {}
@@ -7198,7 +7435,7 @@ class TeamService {
         'weekRangeLabel': getWeekRangeLabel(forDate),
         'weekKey': getWeekCycleKey(forDate),
         'rewardPool': weeklyGameRewardPool,
-        'isClaimWindowOpen': claimWindowOpen || isClaimEligible,
+        'isClaimWindowOpen': claimWindowOpen,
         'isClaimEligible': isClaimEligible,
         'unclaimedRewards': unclaimedRewardsForTeam,
         'unclaimedCount': unclaimedRewardsForTeam.length,
@@ -7288,7 +7525,7 @@ class TeamService {
       'rewardPool': weeklyGameRewardPool,
       'weekRangeLabel': getWeekRangeLabel(forDate),
       'weekKey': getWeekCycleKey(forDate),
-      'isClaimWindowOpen': claimWindowOpen || isClaimEligible,
+      'isClaimWindowOpen': claimWindowOpen,
       'isClaimEligible': isClaimEligible,
       'unclaimedRewards': unclaimedRewardsForTeam,
       'unclaimedCount': unclaimedRewardsForTeam.length,
@@ -7544,6 +7781,7 @@ class TeamService {
   static bool _isCheckingWeeklyRewards = false;
   Future<void> checkAndDistributeWeeklyGameRewards() async {
     if (_isCheckingWeeklyRewards) return;
+    if (!isWeeklyClaimWindowOpen()) return;
     _isCheckingWeeklyRewards = true;
 
     try {
@@ -7552,6 +7790,10 @@ class TeamService {
       final currentWeekStart = getWeekStartUtc();
       final previousWeekDate = currentWeekStart.subtract(const Duration(days: 3));
       final prevWeekKey = getWeekCycleKey(previousWeekDate);
+      if (!isConcludedWeeklyCycleKey(prevWeekKey) ||
+          prevWeekKey != getConcludedWeekKey()) {
+        return;
+      }
       final prevWeekLabel = getWeekRangeLabel(previousWeekDate);
 
       for (final game in supportedGames) {
@@ -7673,6 +7915,8 @@ class TeamService {
     final String cleanWeekKey = weekKey.trim();
     if (cleanWeekKey.isEmpty ||
         memberIds.isEmpty ||
+        !isWeeklyClaimWindowOpen() ||
+        cleanWeekKey != getConcludedWeekKey() ||
         !isConcludedWeeklyCycleKey(cleanWeekKey)) {
       return;
     }
@@ -7736,9 +7980,15 @@ class TeamService {
       final String deterministicCode =
           '#RW-U${shortWeek.length > 6 ? shortWeek.substring(shortWeek.length - 6) : shortWeek}-${shortUid.length > 4 ? shortUid.substring(0, 4).toUpperCase() : shortUid.toUpperCase()}';
 
+      final String? currentAuthUid = await SupabaseService.ensureAuthenticatedUserId();
+      final bool isAuthenticatedSelf = currentAuthUid != null &&
+          currentAuthUid.isNotEmpty &&
+          (cleanUid.toLowerCase() == currentAuthUid.toLowerCase() ||
+              cleanUuidLower == SupabaseService.toUuid(currentAuthUid).toLowerCase());
+
       final Map<String, dynamic> unclaimedPayload = {
         'claim_code': deterministicCode,
-        'user_id': cleanUid,
+        'user_id': isAuthenticatedSelf ? currentAuthUid : cleanUid,
         'team_id': teamId,
         'team_name': teamName,
         'week_key': cleanWeekKey,
@@ -7750,18 +8000,22 @@ class TeamService {
         'status': 'unclaimed',
       };
 
-      try {
-        final inserted = await SupabaseService.client
-            .from('reward_claims')
-            .insert(unclaimedPayload)
-            .select();
-        if (inserted.isNotEmpty) {
-          final rowMap = Map<String, dynamic>.from(inserted.first);
-          rowMap['redeemed_at'] = null;
-          SupabaseService.upsertCachedRewardClaim(rowMap);
-          continue;
-        }
-      } catch (_) {}
+      // RLS on public.reward_claims enforces auth.uid() = user_id on INSERT;
+      // only write the authenticated user's own row to Supabase and keep teammates cached locally.
+      if (isAuthenticatedSelf) {
+        try {
+          final inserted = await SupabaseService.client
+              .from('reward_claims')
+              .insert(unclaimedPayload)
+              .select();
+          if (inserted.isNotEmpty) {
+            final rowMap = Map<String, dynamic>.from(inserted.first);
+            rowMap['redeemed_at'] = null;
+            SupabaseService.upsertCachedRewardClaim(rowMap);
+            continue;
+          }
+        } catch (_) {}
+      }
 
       // Always keep in memory cache even if offline or RLS restricts inserting for other members
       SupabaseService.upsertCachedRewardClaim({
@@ -7840,6 +8094,13 @@ class TeamService {
     final List<Map<String, dynamic>> result = [];
     final Set<String> seenKeys = {};
 
+    if (!isWeeklyClaimWindowOpen()) return [];
+    final String activeConcludedWeekKey = getConcludedWeekKey();
+    if (!isConcludedWeeklyCycleKey(activeConcludedWeekKey)) return [];
+    if (cleanUid.isNotEmpty && !isUserStrictMemberOfTeam(team, cleanUid)) {
+      return [];
+    }
+
     for (final row in candidateClaims) {
       if (isWinProofSubmissionRow(row) || isTournamentRewardClaimRow(row)) continue;
       if (!isUnclaimedRewardClaim(row)) continue;
@@ -7862,7 +8123,11 @@ class TeamService {
       if (!matchesUser && !matchesTeam) continue;
 
       final String rWeek = (row['week_key'] ?? '').toString().trim().split('_r').first;
-      if (rWeek.isEmpty || !isConcludedWeeklyCycleKey(rWeek)) continue;
+      if (rWeek.isEmpty ||
+          rWeek != activeConcludedWeekKey ||
+          !isConcludedWeeklyCycleKey(rWeek)) {
+        continue;
+      }
       final String dedupKey = '$rUuidLower|$normalizedGame|$rWeek';
       if (redeemedUserWeekKeys.contains(dedupKey)) continue;
       if (seenKeys.add(dedupKey)) {

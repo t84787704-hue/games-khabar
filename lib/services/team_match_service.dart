@@ -107,16 +107,17 @@ class TeamMatchService {
       // Send in-app notification to Team 2 Leader
       try {
         await SupabaseService.client.from('notifications').insert({
-          'user_id': team2LeaderId,
-          'senderUid': team1LeaderId,
+          'user_id': SupabaseService.toUuid(team2LeaderId),
+          if (team1LeaderId.trim().isNotEmpty)
+            'sender_id': SupabaseService.toUuid(team1LeaderId),
           'type': 'team_challenge',
           'title': 'notif_team_challenge_title'.tr(),
-          'message': 'challenge_received_notif'.tr(args: [team1Name, game, mode]),
-          'matchId': matchId,
-          'match_id': matchId,
-          'read': false,
-          'createdAt': DateTime.now().toIso8601String(),
-          'created_at': DateTime.now().toIso8601String(),
+          'body': 'challenge_received_notif'.tr(args: [team1Name, game, mode]),
+          'data': {'match_id': matchId, 'game': game, 'mode': mode},
+          'is_read': false,
+          'is_seen': false,
+          'priority': 'high',
+          'created_at': DateTime.now().toUtc().toIso8601String(),
         });
       } catch (_) {}
 
@@ -161,16 +162,17 @@ class TeamMatchService {
         final match = TeamMatch.fromMap(matchData);
         try {
           await SupabaseService.client.from('notifications').insert({
-            'user_id': match.team1LeaderId,
-            'senderUid': match.team2LeaderId,
+            'user_id': SupabaseService.toUuid(match.team1LeaderId),
+            if (match.team2LeaderId.trim().isNotEmpty)
+              'sender_id': SupabaseService.toUuid(match.team2LeaderId),
             'type': 'team_challenge_accepted',
             'title': 'notif_team_challenge_accepted_title'.tr(),
-            'message': 'challenge_accepted_notif'.tr(args: [match.team2Name]),
-            'matchId': matchId,
-            'match_id': matchId,
-            'read': false,
-            'createdAt': nowStr,
-            'created_at': nowStr,
+            'body': 'challenge_accepted_notif'.tr(args: [match.team2Name]),
+            'data': {'match_id': matchId},
+            'is_read': false,
+            'is_seen': false,
+            'priority': 'high',
+            'created_at': DateTime.now().toUtc().toIso8601String(),
           });
         } catch (_) {}
       }
@@ -203,16 +205,17 @@ class TeamMatchService {
         final match = TeamMatch.fromMap(matchData);
         try {
           await SupabaseService.client.from('notifications').insert({
-            'user_id': match.team1LeaderId,
-            'senderUid': match.team2LeaderId,
+            'user_id': SupabaseService.toUuid(match.team1LeaderId),
+            if (match.team2LeaderId.trim().isNotEmpty)
+              'sender_id': SupabaseService.toUuid(match.team2LeaderId),
             'type': 'team_challenge_rejected',
             'title': 'notif_team_challenge_declined_title'.tr(),
-            'message': 'challenge_rejected_notif'.tr(args: [match.team2Name]),
-            'matchId': matchId,
-            'match_id': matchId,
-            'read': false,
-            'createdAt': nowStr,
-            'created_at': nowStr,
+            'body': 'challenge_rejected_notif'.tr(args: [match.team2Name]),
+            'data': {'match_id': matchId},
+            'is_read': false,
+            'is_seen': false,
+            'priority': 'normal',
+            'created_at': DateTime.now().toUtc().toIso8601String(),
           });
         } catch (_) {}
       }
@@ -251,16 +254,17 @@ class TeamMatchService {
         if (notifyUid.isNotEmpty) {
           try {
             await SupabaseService.client.from('notifications').insert({
-              'user_id': notifyUid,
-              'senderUid': cancelledByUid,
+              'user_id': SupabaseService.toUuid(notifyUid),
+              if (cancelledByUid.trim().isNotEmpty)
+                'sender_id': SupabaseService.toUuid(cancelledByUid),
               'type': 'team_challenge_cancelled',
               'title': 'notif_team_challenge_cancelled_title'.tr(),
-              'message': 'challenge_cancelled_notif'.tr(),
-              'matchId': matchId,
-              'match_id': matchId,
-              'read': false,
-              'createdAt': nowStr,
-              'created_at': nowStr,
+              'body': 'challenge_cancelled_notif'.tr(),
+              'data': {'match_id': matchId},
+              'is_read': false,
+              'is_seen': false,
+              'priority': 'normal',
+              'created_at': DateTime.now().toUtc().toIso8601String(),
             });
           } catch (_) {}
         }

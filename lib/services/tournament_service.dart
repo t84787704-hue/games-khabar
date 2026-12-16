@@ -378,13 +378,17 @@ class TournamentService extends ChangeNotifier {
       if (hostUid != playerUid) {
         try {
           await SupabaseService.client.from('notifications').insert({
-            'user_id': hostUid,
-            'senderUid': playerUid,
+            'user_id': SupabaseService.toUuid(hostUid),
+            if (playerUid.trim().isNotEmpty)
+              'sender_id': SupabaseService.toUuid(playerUid),
             'type': 'room_joined',
-            'message': 'notif_room_joined_msg'.tr(args: [playerName]),
-            'roomId': roomId,
-            'read': false,
-            'createdAt': DateTime.now().toIso8601String(),
+            'title': 'Player Joined Room',
+            'body': 'notif_room_joined_msg'.tr(args: [playerName]),
+            'data': {'room_id': roomId},
+            'is_read': false,
+            'is_seen': false,
+            'priority': 'normal',
+            'created_at': DateTime.now().toUtc().toIso8601String(),
           });
         } catch (_) {}
       }

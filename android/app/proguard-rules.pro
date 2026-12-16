@@ -29,3 +29,12 @@
 -dontwarn com.google.mlkit.vision.text.**
 -dontwarn com.google.mlkit.**
 -keep class com.google.mlkit.** { *; }
+
+# Unity Ads Android SDK
+-keepattributes SourceFile,LineNumberTable
+-keepattributes JavascriptInterface
+-keep class android.webkit.JavascriptInterface { *; }
+-keep class com.unity3d.ads.** { *; }
+-keep class com.unity3d.services.** { *; }
+-dontwarn com.unity3d.ads.**
+-dontwarn com.unity3d.services.**

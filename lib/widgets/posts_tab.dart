@@ -14,6 +14,7 @@ import '../services/gamer_social_service.dart';
 import '../services/block_service.dart';
 import '../services/profile_service.dart';
 import '../services/theme_service.dart';
+import '../widgets/native_ad_widget.dart';
 import '../widgets/post_card.dart';
 
 /// PostsTab displays all posts for a user profile.
@@ -383,36 +384,52 @@ class _PostsTabState extends State<PostsTab>
       );
     }
 
+    // Place one cleanly blended Native Ad inside the Profile Posts content flow
+    // (after the 3rd post when >= 3 posts exist, or after the last post otherwise)
+    // so it never crowds profile action buttons or status cards.
+    final int nativeAdSlotIndex = items.length >= 3 ? 3 : items.length;
+    final int totalItemCount = items.length + 1 + (_isLoadingMore ? 1 : 0);
+
+    Widget buildProfilePostOrAdItem(int index) {
+      if (index == nativeAdSlotIndex) {
+        return NativeAdWidget(
+          key: ValueKey('profile_posts_native_ad_${widget.user.uid}'),
+          matchFeedCardStyle: true,
+          margin: const EdgeInsets.symmetric(vertical: 6),
+        );
+      }
+      final int postIndex = index > nativeAdSlotIndex ? index - 1 : index;
+      if (postIndex >= items.length) {
+        return const Padding(
+          padding: EdgeInsets.symmetric(vertical: 16),
+          child: Center(
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: GamerTheme.accentBlue,
+              ),
+            ),
+          ),
+        );
+      }
+      final item = items[postIndex];
+      return PostCard(
+        key: ValueKey('profile_post_${item.id}'),
+        post: _resolveGamerPost(item),
+        onDeleteTap: () => _handleDeletePostOptimistically(item),
+      );
+    }
+
     if (widget.shrinkWrap) {
       return ListView.builder(
         shrinkWrap: true,
         primary: false,
         physics: const NeverScrollableScrollPhysics(),
-        itemCount: items.length + (_isLoadingMore ? 1 : 0),
+        itemCount: totalItemCount,
         padding: const EdgeInsets.only(top: 8, bottom: 32),
-        itemBuilder: (context, index) {
-          if (index >= items.length) {
-            return const Padding(
-              padding: EdgeInsets.symmetric(vertical: 16),
-              child: Center(
-                child: SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: GamerTheme.accentBlue,
-                  ),
-                ),
-              ),
-            );
-          }
-          final item = items[index];
-          return PostCard(
-            key: ValueKey('profile_post_${item.id}'),
-            post: _resolveGamerPost(item),
-            onDeleteTap: () => _handleDeletePostOptimistically(item),
-          );
-        },
+        itemBuilder: (context, index) => buildProfilePostOrAdItem(index),
       );
     }
 
@@ -424,31 +441,9 @@ class _PostsTabState extends State<PostsTab>
         child: ListView.builder(
           key: PageStorageKey<String>('profile_posts_list_${widget.user.uid}'),
           physics: const AlwaysScrollableScrollPhysics(),
-          itemCount: items.length + (_isLoadingMore ? 1 : 0),
+          itemCount: totalItemCount,
           padding: const EdgeInsets.only(top: 8, bottom: 32),
-          itemBuilder: (context, index) {
-            if (index >= items.length) {
-              return const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(
-                  child: SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: GamerTheme.accentBlue,
-                    ),
-                  ),
-                ),
-              );
-            }
-            final item = items[index];
-            return PostCard(
-              key: ValueKey('profile_post_${item.id}'),
-              post: _resolveGamerPost(item),
-              onDeleteTap: () => _handleDeletePostOptimistically(item),
-            );
-          },
+          itemBuilder: (context, index) => buildProfilePostOrAdItem(index),
         ),
       ),
     );

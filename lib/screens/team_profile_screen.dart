@@ -4589,16 +4589,24 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                           };
                         }
 
-                        // 2. Otherwise check for any persistent 'unclaimed' reward for this specific user & team
-                        for (final c in memberGameClaims) {
-                          if (TeamService.isUnclaimedRewardClaim(c)) {
-                            final cWeek = (c['week_key'] ?? '').toString().trim();
-                            final baseW = cWeek.contains('_r')
-                                ? cWeek.split('_r').first.trim()
-                                : cWeek;
-                            if (!redeemedWeeks.contains(baseW) &&
-                                !redeemedWeeks.contains(cWeek)) {
-                              return c;
+                        // 2. Otherwise check for a valid 'unclaimed' weekly reward ONLY during the
+                        //    post-week-end claim window for the strictly concluded week & verified member.
+                        if (TeamService.isWeeklyClaimWindowOpen() &&
+                            TeamService.isUserStrictMemberOfTeam(team, cleanM)) {
+                          for (final c in memberGameClaims) {
+                            if (TeamService.isUnclaimedRewardClaim(c)) {
+                              final cWeek = (c['week_key'] ?? '').toString().trim();
+                              final baseW = cWeek.contains('_r')
+                                  ? cWeek.split('_r').first.trim()
+                                  : cWeek;
+                              if (baseW != concludedWeekKey ||
+                                  !TeamService.isConcludedWeeklyCycleKey(baseW)) {
+                                continue;
+                              }
+                              if (!redeemedWeeks.contains(baseW) &&
+                                  !redeemedWeeks.contains(cWeek)) {
+                                return c;
+                              }
                             }
                           }
                         }

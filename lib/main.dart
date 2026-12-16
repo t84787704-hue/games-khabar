@@ -23,7 +23,9 @@ import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config/admob_config.dart';
+import 'config/unity_ads_config.dart';
 import 'services/ad_free_service.dart';
+import 'services/unity_ads_service.dart';
 import 'widgets/native_ad_widget.dart';
 
 @pragma('vm:entry-point')
@@ -179,6 +181,9 @@ void main() async {
         }
       }),
     );
+  }
+  if (UnityAdsConfig.isSupportedPlatform) {
+    unawaited(UnityAdsService.instance.initialize());
   }
 
   runApp(

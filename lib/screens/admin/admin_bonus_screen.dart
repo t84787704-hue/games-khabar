@@ -148,12 +148,13 @@ class _AdminBonusScreenState extends State<AdminBonusScreen> {
 
             // Send in-app notification without mentioning Ad or 50%
             await SupabaseService.client.from('notifications').insert({
-              'userId': docId,
-              'user_id': docId,
+              'user_id': SupabaseService.toUuid(docId),
               'title': 'daily_bonus_notification_title'.tr(),
               'body': 'daily_bonus_notification_body'.tr(args: [totalBonus.toString()]),
               'type': 'bonus_reward',
-              'timestamp': DateTime.now().toIso8601String(),
+              'is_read': false,
+              'is_seen': false,
+              'priority': 'normal',
               'created_at': DateTime.now().toUtc().toIso8601String(),
             });
 

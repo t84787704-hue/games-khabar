@@ -38,6 +38,7 @@ import '../widgets/topup_balance_coming_soon_section.dart';
 import '../widgets/early_bird_banner_widget.dart';
 import '../services/block_service.dart';
 import '../services/profile_service.dart';
+import '../widgets/native_ad_widget.dart';
 import '../widgets/posts_tab.dart';
 import 'create_gamer_id_screen.dart';
 import 'create_post_screen.dart';
@@ -4196,6 +4197,13 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                             iconColor: Colors.purpleAccent,
                             title: 'Member Since',
                             subtitle: joinedDate,
+                          ),
+
+                          // 7. Profile About Native Ad (cleanly blended near bottom above bottom banner)
+                          NativeAdWidget(
+                            key: ValueKey('profile_about_native_ad_${user.uid}'),
+                            matchFeedCardStyle: false,
+                            margin: const EdgeInsets.only(top: 12, bottom: 4),
                           ),
                         ],
                       ),

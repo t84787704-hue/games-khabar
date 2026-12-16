@@ -116,16 +116,16 @@ class CoinWalletService extends ChangeNotifier {
     required String message,
   }) async {
     try {
-      final nowStr = DateTime.now().toIso8601String();
+      final nowStr = DateTime.now().toUtc().toIso8601String();
       await SupabaseService.client.from('notifications').insert({
-        'user_id': userId,
+        'user_id': SupabaseService.toUuid(userId),
         'type': type,
         'title': title,
-        'message': message,
         'body': message,
-        'read': false,
+        'is_read': false,
+        'is_seen': false,
+        'priority': 'high',
         'created_at': nowStr,
-        'createdAt': nowStr,
       });
 
       try {

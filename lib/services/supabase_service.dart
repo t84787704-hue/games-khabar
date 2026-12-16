@@ -47,6 +47,18 @@ class SupabaseService {
           authFlowType: AuthFlowType.pkce,
         ),
       );
+      // Restore legacy REST-auth session into Supabase Auth client if needed
+      if (client.auth.currentUser == null) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final savedRefresh = prefs.getString('supabase_refresh_token');
+          if (savedRefresh != null && savedRefresh.trim().isNotEmpty) {
+            await client.auth.setSession(savedRefresh.trim());
+          }
+        } catch (e) {
+          debugPrint('Supabase legacy session restore skipped: $e');
+        }
+      }
     } catch (e) {
       debugPrint('Supabase initialize warning: $e');
     }
@@ -727,7 +739,11 @@ class SupabaseService {
         await http.post(uri, headers: {..._headers, 'Authorization': 'Bearer $token'});
       } catch (e) {}
     }
+    try {
+      await client.auth.signOut();
+    } catch (_) {}
     await prefs.remove('supabase_access_token');
+    await prefs.remove('supabase_refresh_token');
     await prefs.remove('supabase_user_id');
   }
 
@@ -736,17 +752,84 @@ class SupabaseService {
     if (data['access_token'] != null) {
       await prefs.setString('supabase_access_token', data['access_token'].toString());
     }
+    final String? refreshToken = data['refresh_token']?.toString().trim();
+    if (refreshToken != null && refreshToken.isNotEmpty) {
+      await prefs.setString('supabase_refresh_token', refreshToken);
+      try {
+        await client.auth.setSession(refreshToken);
+      } catch (e) {
+        debugPrint('[SupabaseService] setSession sync warning: $e');
+      }
+    }
     if (data['user'] != null && data['user']['id'] != null) {
       await prefs.setString('supabase_user_id', data['user']['id'].toString());
     }
   }
 
+  /// Ensures a valid, non-expired authenticated Supabase Auth session exists
+  /// (never falling back to anon) and returns the exact authenticated `auth.uid()`.
+  /// Returns `null` if no authenticated session can be restored.
+  static Future<String?> ensureAuthenticatedUserId() async {
+    try {
+      Session? session = client.auth.currentSession;
+      User? user = client.auth.currentUser;
+
+      if (session != null && session.isExpired) {
+        try {
+          final refreshed = await client.auth.refreshSession();
+          session = refreshed.session ?? client.auth.currentSession;
+          user = refreshed.user ?? client.auth.currentUser;
+        } catch (e) {
+          debugPrint('[SupabaseService] refreshSession failed: $e');
+        }
+      }
+
+      if (user == null || session == null) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final savedRefresh = prefs.getString('supabase_refresh_token')?.trim();
+          if (savedRefresh != null && savedRefresh.isNotEmpty) {
+            final restored = await client.auth.setSession(savedRefresh);
+            session = restored.session ?? client.auth.currentSession;
+            user = restored.user ?? client.auth.currentUser;
+          }
+        } catch (e) {
+          debugPrint('[SupabaseService] restore saved refresh token failed: $e');
+        }
+      }
+
+      if (user == null || session == null || session.isExpired) {
+        try {
+          final refreshed = await client.auth.refreshSession();
+          session = refreshed.session ?? client.auth.currentSession;
+          user = refreshed.user ?? client.auth.currentUser;
+        } catch (_) {}
+      }
+
+      final String? uid = user?.id.trim();
+      if (uid != null && uid.isNotEmpty && session != null && !session.isExpired) {
+        return uid;
+      }
+    } catch (e) {
+      debugPrint('[SupabaseService] ensureAuthenticatedUserId error: $e');
+    }
+    return null;
+  }
+
   static Future<String?> getCurrentUserId() async {
+    final authUid = client.auth.currentUser?.id.trim();
+    if (authUid != null && authUid.isNotEmpty) {
+      return authUid;
+    }
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString('supabase_user_id');
   }
 
   static Future<String?> getAccessToken() async {
+    final sessionToken = client.auth.currentSession?.accessToken.trim();
+    if (sessionToken != null && sessionToken.isNotEmpty) {
+      return sessionToken;
+    }
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString('supabase_access_token');
   }

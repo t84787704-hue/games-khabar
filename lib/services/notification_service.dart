@@ -1869,15 +1869,20 @@ class NotificationService {
         notificationId,
         ...(_collapsedDuplicateIdsByPrimaryId[notificationId] ?? const <String>[]),
       ];
+      final nowIso = DateTime.now().toUtc().toIso8601String();
       for (final targetId in idsToMark) {
         try {
           await SupabaseService.client.from('notifications').update({
             'is_read': true,
+            'is_seen': true,
+            'read_at': nowIso,
           }).eq('id', targetId);
         } catch (e) {
           try {
             await SupabaseService.client.from('notifications').update({
               'is_read': true,
+              'is_seen': true,
+              'read_at': nowIso,
             }).eq('id', SupabaseService.toUuid(targetId));
           } catch (_) {}
         }
@@ -1901,14 +1906,19 @@ class NotificationService {
     if (uid.isEmpty) return;
     try {
       final userUuid = SupabaseService.toUuid(uid);
+      final nowIso = DateTime.now().toUtc().toIso8601String();
       try {
         await SupabaseService.client.from('notifications').update({
           'is_read': true,
+          'is_seen': true,
+          'read_at': nowIso,
         }).eq('user_id', userUuid);
       } catch (_) {
         try {
           await SupabaseService.client.from('notifications').update({
             'is_read': true,
+            'is_seen': true,
+            'read_at': nowIso,
           }).eq('user_id', uid);
         } catch (_) {}
       }
@@ -3099,8 +3109,9 @@ class NotificationService {
                 final type = map['type'] as String? ?? '';
                 if (type.startsWith('squad_')) {
                   final title = map['title'] as String? ?? 'notif_squad_update_title'.tr();
-                  final message = map['message'] as String? ?? map['body'] as String? ?? 'notif_squad_update_body'.tr();
-                  final postId = map['postId'] as String? ?? map['post_id'] as String? ?? '';
+                  final message = map['body'] as String? ?? map['message'] as String? ?? 'notif_squad_update_body'.tr();
+                  final dataMap = map['data'] is Map ? Map<String, dynamic>.from(map['data'] as Map) : null;
+                  final postId = (dataMap?['post_id'] ?? dataMap?['postId'] ?? map['post_id'] ?? map['postId'] ?? '').toString();
                   showSquadNotification(
                     title: title,
                     body: message,
@@ -4009,16 +4020,25 @@ class NotificationService {
     };
 
     try {
-      await SupabaseService.client.from('notifications').insert({
-        'title': notifTitle,
-        'body': notifBody,
-        'topic': topicName,
-        'newsId': newsId,
-        'category': category,
-        'imageUrl': imageUrl ?? '',
-        'timestamp': DateTime.now().toIso8601String(),
-        'status': 'sent',
-      }).timeout(const Duration(seconds: 4));
+      final currentAuthUid = SupabaseService.client.auth.currentUser?.id;
+      if (currentAuthUid != null && currentAuthUid.isNotEmpty) {
+        await SupabaseService.client.from('notifications').insert({
+          'user_id': SupabaseService.toUuid(currentAuthUid),
+          'type': 'news',
+          'title': notifTitle,
+          'body': notifBody,
+          'data': {
+            'topic': topicName,
+            'news_id': newsId,
+            'category': category,
+            if (imageUrl != null && imageUrl.isNotEmpty) 'image_url': imageUrl,
+          },
+          'is_read': false,
+          'is_seen': false,
+          'priority': 'normal',
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+        }).timeout(const Duration(seconds: 4));
+      }
     } catch (_) {}
 
     if (!await isGamingNewsAlertsEnabled()) {

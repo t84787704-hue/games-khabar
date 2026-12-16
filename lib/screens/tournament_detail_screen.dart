@@ -2151,18 +2151,13 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               (c['week_key'] ?? '').toString().trim().toLowerCase() ==
               targetProofWkLower,
         );
-        try {
-          await SupabaseService.client
-              .from('reward_claims')
-              .delete()
-              .eq('week_key', 'tourn_proof_$tId');
-        } catch (_) {}
-
+        final String? authUid = await SupabaseService.ensureAuthenticatedUserId();
         final Map<String, dynamic> proofClaimPayload = {
           'claim_code': proofClaimCode,
-          'user_id': currentUid.isNotEmpty
-              ? currentUid
-              : (teamId.isNotEmpty ? teamId : 'winner_team'),
+          'user_id': authUid ??
+              (currentUid.isNotEmpty
+                  ? currentUid
+                  : (teamId.isNotEmpty ? teamId : 'winner_team')),
           if (teamId.isNotEmpty) 'team_id': teamId,
           'team_name': teamName,
           'week_key': 'tourn_proof_$tId',
@@ -2177,38 +2172,50 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           'created_at': nowIso,
         };
         List<dynamic> savedProofRows = const [];
-        try {
-          savedProofRows = await SupabaseService.client
-              .from('reward_claims')
-              .update(proofClaimPayload)
-              .eq('week_key', 'tourn_proof_$tId')
-              .select();
-        } catch (_) {
+        if (authUid != null && authUid.isNotEmpty) {
           try {
-            final fallbackUpdate = Map<String, dynamic>.from(proofClaimPayload)
-              ..remove('team_id');
-            savedProofRows = await SupabaseService.client
+            await SupabaseService.client
                 .from('reward_claims')
-                .update(fallbackUpdate)
+                .delete()
                 .eq('week_key', 'tourn_proof_$tId')
-                .select();
+                .eq('user_id', authUid);
           } catch (_) {}
-        }
-        if (savedProofRows.isEmpty) {
+
           try {
             savedProofRows = await SupabaseService.client
                 .from('reward_claims')
-                .insert(proofClaimPayload)
+                .update(proofClaimPayload)
+                .eq('week_key', 'tourn_proof_$tId')
+                .eq('user_id', authUid)
                 .select();
           } catch (_) {
             try {
-              final fallbackInsert = Map<String, dynamic>.from(proofClaimPayload)
+              final fallbackUpdate = Map<String, dynamic>.from(proofClaimPayload)
                 ..remove('team_id');
               savedProofRows = await SupabaseService.client
                   .from('reward_claims')
-                  .insert(fallbackInsert)
+                  .update(fallbackUpdate)
+                  .eq('week_key', 'tourn_proof_$tId')
+                  .eq('user_id', authUid)
                   .select();
             } catch (_) {}
+          }
+          if (savedProofRows.isEmpty) {
+            try {
+              savedProofRows = await SupabaseService.client
+                  .from('reward_claims')
+                  .insert(proofClaimPayload)
+                  .select();
+            } catch (_) {
+              try {
+                final fallbackInsert = Map<String, dynamic>.from(proofClaimPayload)
+                  ..remove('team_id');
+                savedProofRows = await SupabaseService.client
+                    .from('reward_claims')
+                    .insert(fallbackInsert)
+                    .select();
+              } catch (_) {}
+            }
           }
         }
         if (savedProofRows.isNotEmpty) {
