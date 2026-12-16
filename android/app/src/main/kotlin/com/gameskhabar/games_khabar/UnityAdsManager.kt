@@ -307,7 +307,10 @@ class UnityAdsManager(
         height: Int
     ) : PlatformView {
 
-        private val container = FrameLayout(activity)
+        private val container = FrameLayout(activity).apply {
+            clipChildren = true
+            clipToPadding = true
+        }
         private var bannerView: BannerView? = null
         private var isDisposed = false
 
@@ -315,6 +318,9 @@ class UnityAdsManager(
             mainHandler.post {
                 if (isDisposed || activity.isFinishing || activity.isDestroyed) return@post
                 try {
+                    val density = activity.resources.displayMetrics.density
+                    val widthPx = (width * density).toInt().coerceAtLeast(1)
+                    val heightPx = (height * density).toInt().coerceAtLeast(1)
                     val banner = BannerView(activity, placementId, UnityBannerSize(width, height))
                     banner.listener = object : BannerView.Listener() {
                         override fun onBannerLoaded(bannerAdView: BannerView?) {
@@ -362,8 +368,8 @@ class UnityAdsManager(
                     container.addView(
                         banner,
                         FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.WRAP_CONTENT,
-                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            widthPx,
+                            heightPx,
                             Gravity.CENTER
                         )
                     )

@@ -1503,9 +1503,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                   const SizedBox(height: 14),
                                   SizedBox(
                                     width: double.infinity,
-                                    height: 44,
                                     child: ElevatedButton(
                                       style: ElevatedButton.styleFrom(
+                                        minimumSize:
+                                            const Size(double.infinity, 48),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 12,
+                                        ),
                                         backgroundColor: isCompleted
                                             ? const Color(0xFFFFD700)
                                             : isCancelled
@@ -1609,9 +1614,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                                   : (isWeeklyReward
                                                                       ? 'Join Weekly Reward (8,000 G-Coins • Team Wallet)'
                                                                       : 'Register / Join Squad (Free Entry)'),
+                                              textAlign: TextAlign.center,
+                                              softWrap: true,
+                                              maxLines: 3,
+                                              overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontWeight: FontWeight.w900,
                                                 fontSize: 12.5,
+                                                height: 1.25,
                                                 color: isCompleted
                                                     ? Colors.black
                                                     : isCancelled

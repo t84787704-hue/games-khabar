@@ -4,26 +4,32 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../config/admob_config.dart';
 import '../services/ad_free_service.dart';
 import '../services/theme_service.dart';
+import 'multi_network_banner_bar.dart';
 
-/// Compact anchored adaptive Google AdMob Banner pinned cleanly at the bottom
-/// of main screens (above the bottom navigation bar when present).
+/// Bottom banner bar pinned cleanly at the bottom of main screens (above the
+/// bottom navigation bar when present).
 ///
-/// - Uses [AdMobConfig.bannerAdUnitId] (official Google Test Banner ID by default).
-/// - Measures the exact container width via [LayoutBuilder] so the banner never
-///   clips by 1dp and silently fails to render on Android.
-/// - Automatically falls back to [AdSize.banner] and retries with bounded
-///   backoff if an initial cold-start request fails, then collapses cleanly to
-///   zero height if ads remain unavailable, while keyboard is open, or during Ad-Free.
+/// By default ([useMediationWaterfall] = `true`), delegates to
+/// [MultiNetworkBannerBar] using the centralized eCPM-ordered priority list in
+/// `BannerMediationConfig` (AdMob -> Unity `BP_Banner_Android` -> future slots)
+/// so existing banner slots automatically support multi-network fallback with
+/// only one active banner and clean zero-height collapse on no-fill.
 class AdMobBannerBar extends StatefulWidget {
   final String? adUnitId;
   final bool showTopDivider;
   final bool respectBottomSafeArea;
+  final double horizontalPadding;
+  final double verticalPadding;
+  final bool useMediationWaterfall;
 
   const AdMobBannerBar({
     super.key,
     this.adUnitId,
     this.showTopDivider = true,
     this.respectBottomSafeArea = false,
+    this.horizontalPadding = 12.0,
+    this.verticalPadding = 6.0,
+    this.useMediationWaterfall = true,
   });
 
   @override
@@ -34,6 +40,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
     with WidgetsBindingObserver {
   static const int _maxRetryAttempts = 5;
   static const List<int> _retryDelaysSeconds = <int>[3, 6, 12, 20, 30];
+  static const double _tabletWidthThreshold = 600.0;
 
   BannerAd? _bannerAd;
   AdSize? _adSize;
@@ -43,12 +50,41 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
   int? _loadedWidth;
   int _retryAttempt = 0;
   Timer? _retryTimer;
+  bool _standaloneListenersAttached = false;
 
   @override
   void initState() {
     super.initState();
+    if (!widget.useMediationWaterfall) {
+      _attachStandaloneListeners();
+    }
+  }
+
+  void _attachStandaloneListeners() {
+    if (_standaloneListenersAttached) return;
+    _standaloneListenersAttached = true;
     WidgetsBinding.instance.addObserver(this);
     AdFreeService.adFreeUntilNotifier.addListener(_onAdFreeChanged);
+  }
+
+  void _detachStandaloneListeners() {
+    if (!_standaloneListenersAttached) return;
+    _standaloneListenersAttached = false;
+    WidgetsBinding.instance.removeObserver(this);
+    AdFreeService.adFreeUntilNotifier.removeListener(_onAdFreeChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AdMobBannerBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.useMediationWaterfall != widget.useMediationWaterfall) {
+      if (widget.useMediationWaterfall) {
+        _detachStandaloneListeners();
+        _disposeBanner();
+      } else {
+        _attachStandaloneListeners();
+      }
+    }
   }
 
   @override
@@ -121,17 +157,32 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
         return;
       }
 
+      final int paddedWidth =
+          (availableWidth - (widget.horizontalPadding * 2).round())
+              .clamp(0, availableWidth);
+      final bool isPhoneViewport = availableWidth < _tabletWidthThreshold;
+
+      // On portrait phones, request the standard mobile 320x50 AdSize.banner
+      // when it fits inside the padded width. Requesting full-width anchored
+      // adaptive banners (~412-480dp) causes AdMob to serve 468x60 full-banner
+      // creatives that clip horizontally and cause the "Test Ad" badge to
+      // overlap banner text.
       AdSize resolvedSize = AdSize.banner;
-      if (!useStandardBannerFallback) {
+      if (!useStandardBannerFallback &&
+          (!isPhoneViewport || paddedWidth < AdSize.banner.width) &&
+          paddedWidth > 0) {
         try {
+          final int adaptiveRequestWidth = isPhoneViewport
+              ? paddedWidth
+              : paddedWidth.clamp(AdSize.banner.width, 728);
           final AnchoredAdaptiveBannerAdSize? adaptiveSize =
               await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
-            availableWidth,
+            adaptiveRequestWidth,
           );
           if (adaptiveSize != null &&
               adaptiveSize.width > 0 &&
               adaptiveSize.height > 0 &&
-              adaptiveSize.width <= availableWidth) {
+              adaptiveSize.width <= paddedWidth) {
             resolvedSize = adaptiveSize;
           }
         } catch (e) {
@@ -176,6 +227,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
               if (platformSize != null &&
                   platformSize.width > 0 &&
                   platformSize.height > 0 &&
+                  platformSize.width <= paddedWidth &&
                   platformSize.height <= 120) {
                 finalSize = platformSize;
               }
@@ -262,14 +314,23 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    AdFreeService.adFreeUntilNotifier.removeListener(_onAdFreeChanged);
+    _detachStandaloneListeners();
     _disposeBanner();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.useMediationWaterfall) {
+      return MultiNetworkBannerBar(
+        admobUnitIdOverride: widget.adUnitId,
+        showTopDivider: widget.showTopDivider,
+        respectBottomSafeArea: widget.respectBottomSafeArea,
+        horizontalPadding: widget.horizontalPadding,
+        verticalPadding: widget.verticalPadding,
+      );
+    }
+
     if (!AdMobConfig.isSupportedPlatform) {
       return const SizedBox.shrink();
     }
@@ -306,16 +367,22 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
               return const SizedBox.shrink();
             }
 
-            final double bannerWidth = _adSize!.width.toDouble() <= rawMaxWidth
+            final double contentMaxWidth =
+                (rawMaxWidth - (widget.horizontalPadding * 2))
+                    .clamp(0.0, rawMaxWidth);
+            final double bannerWidth = _adSize!.width.toDouble() <= contentMaxWidth
                 ? _adSize!.width.toDouble()
-                : rawMaxWidth;
+                : contentMaxWidth;
             final double bannerHeight =
-                _adSize!.height.toDouble().clamp(50.0, 100.0);
+                _adSize!.height.toDouble().clamp(50.0, 120.0);
             final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
 
             final Widget bannerContent = Container(
               width: double.infinity,
-              height: bannerHeight + topBorderWidth,
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.horizontalPadding,
+                vertical: widget.verticalPadding,
+              ),
               decoration: BoxDecoration(
                 color: ThemeService.bottomNavBg,
                 border: widget.showTopDivider
@@ -328,12 +395,17 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
                     : null,
               ),
               alignment: Alignment.center,
-              child: SizedBox(
-                width: bannerWidth,
-                height: bannerHeight,
-                child: AdWidget(
-                  key: ValueKey<int>(_bannerAd!.hashCode),
-                  ad: _bannerAd!,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: MediaQuery.withNoTextScaling(
+                  child: SizedBox(
+                    width: bannerWidth,
+                    height: bannerHeight,
+                    child: AdWidget(
+                      key: ValueKey<int>(_bannerAd!.hashCode),
+                      ad: _bannerAd!,
+                    ),
+                  ),
                 ),
               ),
             );

@@ -3114,9 +3114,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                 const SizedBox(height: 14),
                                 SizedBox(
                                   width: double.infinity,
-                                  height: 46,
                                   child: ElevatedButton.icon(
                                     style: ElevatedButton.styleFrom(
+                                      minimumSize:
+                                          const Size(double.infinity, 48),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 12,
+                                      ),
                                       backgroundColor: _isUserRegistered
                                           ? accentGreen.withOpacity(0.16)
                                           : isCancelledUnder2
@@ -3197,9 +3202,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                               : (isSoloMatch
                                                                   ? 'Register / Join Match (Free Entry)'
                                                                   : 'Register / Join Squad (Free Entry)')),
+                                      textAlign: TextAlign.center,
+                                      softWrap: true,
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontWeight: FontWeight.w900,
                                         fontSize: 13,
+                                        height: 1.25,
                                         color: _isUserRegistered
                                             ? accentGreen
                                             : isCancelledUnder2
