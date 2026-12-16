@@ -387,7 +387,7 @@ class SquadService {
           final notifBody = 'notif_new_squad_request_body'.tr(args: [effectiveName]);
           
           await SupabaseService.sendNotification({
-            'recipientUid': leaderUid,
+            'user_id': leaderUid,
             'recipient_id': leaderUid,
             'senderUid': applicantUid,
             'sender_id': applicantUid,
@@ -527,7 +527,7 @@ class SquadService {
         final notifBody = 'notif_squad_accepted_body'.tr(args: [squad.mode, squad.inGameUid]);
         
         await SupabaseService.sendNotification({
-          'recipientUid': request.userId,
+          'user_id': request.userId,
           'recipient_id': request.userId,
           'senderUid': squad.userId,
           'sender_id': squad.userId,

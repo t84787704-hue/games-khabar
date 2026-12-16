@@ -57,7 +57,7 @@ class InAppNotification {
     }
 
     final id = map['id']?.toString() ?? docId ?? '';
-    final userId = (map['user_id'] ?? map['userId'] ?? map['recipientUid'] ?? map['recipient_uid'])?.toString() ?? '';
+    final userId = (map['user_id'] ?? map['userId'])?.toString() ?? '';
     final senderId = (map['sender_id'] ?? map['senderId'] ?? map['senderUid'])?.toString();
     final senderName = (map['sender_name'] ?? map['senderName'])?.toString();
     final senderAvatar = (map['sender_avatar'] ?? map['senderAvatar'] ?? map['senderPhoto'])?.toString();

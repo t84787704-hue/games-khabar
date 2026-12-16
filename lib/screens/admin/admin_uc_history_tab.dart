@@ -21,6 +21,7 @@ class AdminUcHistoryTab extends StatefulWidget {
 class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  String _claimCategory = 'weekly'; // 'weekly' or 'tournament'
   late Stream<List<Map<String, dynamic>>> _claimsStream;
   List<Map<String, dynamic>> _lastValidClaims = [];
   final Set<String> _selectedProofKeys = <String>{};
@@ -605,7 +606,7 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
               final list = _lastValidClaims.isNotEmpty
                   ? _lastValidClaims
                   : (snapshot.data ?? const <Map<String, dynamic>>[]);
-              final historyList = list.where((req) {
+              final allProcessed = list.where((req) {
                 if (_deletedHistoryKeys.contains(_historyKey(req)) ||
                     SupabaseService.isRewardClaimDeletedInSession(req)) {
                   return false;
@@ -633,42 +634,141 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                 return true;
               }).toList();
 
-              if (historyList.isEmpty) {
-                return Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+              final weeklyHistory = allProcessed
+                  .where((req) => !TeamService.isTournamentRewardClaimRow(req))
+                  .toList();
+              final tournamentHistory = allProcessed
+                  .where((req) => TeamService.isTournamentRewardClaimRow(req))
+                  .toList();
+              final historyList = _claimCategory == 'tournament'
+                  ? tournamentHistory
+                  : weeklyHistory;
+
+              return Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.all(18),
-                          decoration: BoxDecoration(
-                            color: ThemeService.card,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: ThemeService.border),
+                        Expanded(
+                          child: ChoiceChip(
+                            selected: _claimCategory == 'weekly',
+                            onSelected: (_) {
+                              setState(() {
+                                _claimCategory = 'weekly';
+                                _selectedProofKeys.clear();
+                              });
+                            },
+                            selectedColor: const Color(0xFF38BDF8).withOpacity(0.2),
+                            backgroundColor: ThemeService.card,
+                            label: Center(
+                              child: Text(
+                                '👑 Weekly Reward (${weeklyHistory.length})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: _claimCategory == 'weekly'
+                                      ? const Color(0xFF38BDF8)
+                                      : ThemeService.textSecondary,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              side: BorderSide(
+                                color: _claimCategory == 'weekly'
+                                    ? const Color(0xFF38BDF8)
+                                    : ThemeService.border,
+                              ),
+                            ),
                           ),
-                          child: const Icon(Icons.receipt_long_rounded, color: Color(0xFF38BDF8), size: 40),
                         ),
-                        const SizedBox(height: 14),
-                        Text(
-                          'No processed reward claims yet',
-                          style: TextStyle(
-                            color: ThemeService.textPrimary,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: ChoiceChip(
+                            selected: _claimCategory == 'tournament',
+                            onSelected: (_) {
+                              setState(() {
+                                _claimCategory = 'tournament';
+                                _selectedProofKeys.clear();
+                              });
+                            },
+                            selectedColor: const Color(0xFFFFD700).withOpacity(0.2),
+                            backgroundColor: ThemeService.card,
+                            label: Center(
+                              child: Text(
+                                '🏆 Tournament Reward (${tournamentHistory.length})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: _claimCategory == 'tournament'
+                                      ? const Color(0xFFFFD700)
+                                      : ThemeService.textSecondary,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              side: BorderSide(
+                                color: _claimCategory == 'tournament'
+                                    ? const Color(0xFFFFD700)
+                                    : ThemeService.border,
+                              ),
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                );
-              }
-
-              return Column(
-                children: [
-                  _buildProofBatchActionBar(historyList),
-                  Expanded(
-                    child: ListView.separated(
+                  if (historyList.isEmpty)
+                    Expanded(
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(32),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(18),
+                                decoration: BoxDecoration(
+                                  color: ThemeService.card,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: ThemeService.border),
+                                ),
+                                child: Icon(
+                                  _claimCategory == 'tournament'
+                                      ? Icons.emoji_events_rounded
+                                      : Icons.receipt_long_rounded,
+                                  color: _claimCategory == 'tournament'
+                                      ? const Color(0xFFFFD700)
+                                      : const Color(0xFF38BDF8),
+                                  size: 40,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                _claimCategory == 'tournament'
+                                    ? 'No processed tournament reward claims yet'
+                                    : 'No processed weekly reward claims yet',
+                                style: TextStyle(
+                                  color: ThemeService.textPrimary,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  else ...[
+                    _buildProofBatchActionBar(historyList),
+                    Expanded(
+                      child: ListView.separated(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                       itemCount: historyList.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -1060,6 +1160,7 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
                       },
                     ),
                   ),
+                  ],
                 ],
               );
             },

@@ -333,13 +333,11 @@ serve(async (req: Request) => {
             payload?.receiver_id ??
             record.user_id ??
             payload?.user_id ??
-            record.recipientUid ??
             record.userId)
         : (record.user_id ??
             record.receiver_id ??
             payload?.user_id ??
             payload?.receiver_id ??
-            record.recipientUid ??
             record.userId),
     );
 

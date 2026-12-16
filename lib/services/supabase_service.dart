@@ -1193,7 +1193,7 @@ class SupabaseService {
   // NOTIFICATIONS
   static Future<bool> sendNotification(Map<String, dynamic> notifData) async {
     return await insert('notifications', {
-      'user_id': notifData['userId'] ?? notifData['recipientUid'] ?? '',
+      'user_id': notifData['user_id'] ?? notifData['userId'] ?? '',
       'title': notifData['title'] ?? '',
       'body': notifData['body'] ?? notifData['message'] ?? '',
       'type': notifData['type'] ?? 'general',

@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/supabase_service.dart';
+import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
 
 // Saare Tabs Imports
@@ -95,7 +96,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     'Rank Verification',
     'Blue Tick Requests',
     'Weekly Reward',
-    'Tournament & Claimed Rewards',
+    'Tournament Reward Claims',
     'Top-Up Providers Logos',
     'Reward Claims History',
     'Posts Moderation',
@@ -443,12 +444,21 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         }
         break;
 
-      case 6: // Weekly Reward (pending weekly reward claims)
+      case 6: // Weekly Reward (pending weekly reward claims only)
         for (final c in SupabaseService.cachedRewardClaims) {
           final id = (c['id'] ?? c['claim_code'] ?? '').toString().trim();
           if (id.isEmpty) continue;
-          final wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
-          if (wk.startsWith('tourn_')) continue;
+          if (TeamService.isWinProofSubmissionRow(c) ||
+              SupabaseService.isWinProofRecordMap(c) ||
+              TeamService.isTournamentRewardClaimRow(c)) {
+            continue;
+          }
+          final pUid = (c['player_uid'] ?? '').toString().trim().toUpperCase();
+          if (pUid.isEmpty ||
+              pUid == 'UNCLAIMED' ||
+              pUid.startsWith('WIN_PROOF')) {
+            continue;
+          }
           final status = (c['status'] ?? '').toString().trim().toLowerCase();
           if (!_isPendingRewardClaimStatus(status)) continue;
           final ts = _parseTimestampMs(
@@ -464,12 +474,13 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         }
         break;
 
-      case 7: // Tournament & Claimed Rewards (pending tournament reward claims)
+      case 7: // Tournament Reward Claims (pending tournament reward claims only)
         for (final c in SupabaseService.cachedRewardClaims) {
           final id = (c['id'] ?? c['claim_code'] ?? '').toString().trim();
           if (id.isEmpty) continue;
-          final wk = (c['week_key'] ?? '').toString().trim().toLowerCase();
-          if (!wk.startsWith('tourn_') || wk.startsWith('tourn_proof_')) {
+          if (TeamService.isWinProofSubmissionRow(c) ||
+              SupabaseService.isWinProofRecordMap(c) ||
+              !TeamService.isTournamentRewardClaimRow(c)) {
             continue;
           }
           final pUid = (c['player_uid'] ?? '').toString().trim().toUpperCase();

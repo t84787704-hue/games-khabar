@@ -107,7 +107,6 @@ class TeamMatchService {
       // Send in-app notification to Team 2 Leader
       try {
         await SupabaseService.client.from('notifications').insert({
-          'recipientUid': team2LeaderId,
           'user_id': team2LeaderId,
           'senderUid': team1LeaderId,
           'type': 'team_challenge',
@@ -162,7 +161,6 @@ class TeamMatchService {
         final match = TeamMatch.fromMap(matchData);
         try {
           await SupabaseService.client.from('notifications').insert({
-            'recipientUid': match.team1LeaderId,
             'user_id': match.team1LeaderId,
             'senderUid': match.team2LeaderId,
             'type': 'team_challenge_accepted',
@@ -205,7 +203,6 @@ class TeamMatchService {
         final match = TeamMatch.fromMap(matchData);
         try {
           await SupabaseService.client.from('notifications').insert({
-            'recipientUid': match.team1LeaderId,
             'user_id': match.team1LeaderId,
             'senderUid': match.team2LeaderId,
             'type': 'team_challenge_rejected',
@@ -254,7 +251,6 @@ class TeamMatchService {
         if (notifyUid.isNotEmpty) {
           try {
             await SupabaseService.client.from('notifications').insert({
-              'recipientUid': notifyUid,
               'user_id': notifyUid,
               'senderUid': cancelledByUid,
               'type': 'team_challenge_cancelled',

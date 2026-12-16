@@ -115,7 +115,8 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
   bool _isSubmittedOrRejectedClaim(Map<String, dynamic>? claim) {
     if (claim == null ||
         TeamService.isWinProofSubmissionRow(claim) ||
-        SupabaseService.isWinProofRecordMap(claim)) {
+        SupabaseService.isWinProofRecordMap(claim) ||
+        !TeamService.isTournamentRewardClaimRow(claim)) {
       return false;
     }
     if (SupabaseService.isRewardClaimDeletedInSession(claim)) {
@@ -1543,7 +1544,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Game-Wise Reward Claims & Delivery Proofs',
+                      'Game-Wise Tournament Reward Claims & Delivery Proofs',
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontWeight: FontWeight.w900,
@@ -1668,7 +1669,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                 ),
                 decoration: InputDecoration(
                   hintText:
-                      'Search by Claim Code (#RW-...), Team, Game UID, or IGN...',
+                      'Search by Claim Code (#TRW-...), Team, Game UID, or IGN...',
                   hintStyle: TextStyle(
                     color: ThemeService.textSecondary,
                     fontSize: 12,
@@ -1724,7 +1725,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                             ),
                             const SizedBox(height: 10),
                             Text(
-                              'No $_selectedGameTab reward claims found',
+                              'No $_selectedGameTab tournament reward claims found',
                               style: TextStyle(
                                 color: ThemeService.textPrimary,
                                 fontWeight: FontWeight.w800,
@@ -1733,7 +1734,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'When players claim their $_selectedGameTab share from the Redeem cards, their requests will appear here.',
+                              'When players claim their $_selectedGameTab tournament reward share, their requests will appear here.',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: ThemeService.textSecondary,
@@ -1817,7 +1818,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                'Weekly Tournament Reward',
+                                                'Weekly Reward Tournament Claims',
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
@@ -1880,7 +1881,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                                           ),
                                         ),
                                         child: Text(
-                                          'No Weekly Tournament Reward claims match this filter right now.',
+                                          'No Weekly Reward Tournament claims match this filter right now.',
                                           style: TextStyle(
                                             color: ThemeService.textSecondary,
                                             fontSize: 11.8,
@@ -1914,7 +1915,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                                       ),
                                       const SizedBox(width: 6),
                                       Text(
-                                        'Other Claimed Rewards (${otherClaims.length})',
+                                        'Other Tournament Claims (${otherClaims.length})',
                                         style: TextStyle(
                                           color: ThemeService.textPrimary,
                                           fontWeight: FontWeight.w900,
@@ -1948,8 +1949,6 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     final String busyKey = claimId.isNotEmpty ? claimId : claimCode;
     final bool isBusy = _busyClaims[busyKey] == true;
 
-    final String weekKey = (claim['week_key'] ?? '').toString().trim();
-    final bool isTournamentClaim = weekKey.toLowerCase().startsWith('tourn_');
     final String gameName =
         (claim['game_name'] ?? 'Free Fire').toString().trim();
     final int sharePkr =
@@ -2036,22 +2035,17 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
                 decoration: BoxDecoration(
-                  color: (isTournamentClaim
-                          ? const Color(0xFFFFD700)
-                          : const Color(0xFF38BDF8))
-                      .withOpacity(0.16),
+                  color: const Color(0xFFFFD700).withOpacity(0.16),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   isWeeklyRewardHighlighted
-                      ? '🏅 Weekly Reward'
-                      : (isTournamentClaim ? '🏆 Tournament Win' : '👑 Weekly #1'),
+                      ? '🏆 Tournament Reward'
+                      : '🏆 Tournament Win',
                   style: TextStyle(
                     color: isWeeklyRewardHighlighted
                         ? weeklyHighlightColor
-                        : (isTournamentClaim
-                            ? const Color(0xFFFFD700)
-                            : const Color(0xFF38BDF8)),
+                        : const Color(0xFFFFD700),
                     fontWeight: FontWeight.w900,
                     fontSize: 9.5,
                   ),

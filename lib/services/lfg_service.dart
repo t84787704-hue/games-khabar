@@ -96,7 +96,6 @@ class LfgService {
 
         try {
           await SupabaseService.client.from('notifications').insert({
-            'recipientUid': effectiveLeader,
             'user_id': effectiveLeader,
             'senderUid': currentUserId,
             'type': 'squad_request',
@@ -213,7 +212,6 @@ class LfgService {
         final notifMessage = 'squad_req_accepted_body'.tr(); // Needs key
 
         await SupabaseService.client.from('notifications').insert({
-          'recipientUid': requesterId,
           'user_id': requesterId,
           'senderUid': leaderUid.isNotEmpty ? leaderUid : (currentUid ?? ''),
           'type': 'squad_accepted',
@@ -346,7 +344,6 @@ class LfgService {
         final notifMsg = 'squad_kicked_body'.tr(); // Needs key
 
         await SupabaseService.client.from('notifications').insert({
-          'recipientUid': memberUid,
           'user_id': memberUid,
           'senderUid': leaderUid,
           'type': 'squad_kick',
@@ -427,7 +424,6 @@ class LfgService {
           final notifMsg = 'squad_left_body'.tr(args: [memberName]); // Needs key
 
           await SupabaseService.client.from('notifications').insert({
-            'recipientUid': leaderUid,
             'user_id': leaderUid,
             'senderUid': memberUid,
             'type': 'squad_leave',

@@ -119,7 +119,6 @@ class CoinWalletService extends ChangeNotifier {
       final nowStr = DateTime.now().toIso8601String();
       await SupabaseService.client.from('notifications').insert({
         'user_id': userId,
-        'recipientUid': userId,
         'type': type,
         'title': title,
         'message': message,

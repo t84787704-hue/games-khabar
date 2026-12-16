@@ -73,6 +73,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
   }
 
   bool _isTournamentRewardClaim(Map<String, dynamic> claim) {
+    if (TeamService.isTournamentRewardClaimRow(claim)) return true;
     final String weekKey =
         (claim['week_key'] ?? '').toString().trim().toLowerCase();
     final String rewardLabel =
@@ -849,6 +850,7 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                 !_deletedClaimKeys.contains(_claimKey(c)) &&
                 !SupabaseService.isRewardClaimDeletedInSession(c) &&
                 !TeamService.isWinProofSubmissionRow(c) &&
+                !SupabaseService.isWinProofRecordMap(c) &&
                 !_isUnclaimedPlaceholder(c) &&
                 !_isTournamentRewardClaim(c))
             .toList();

@@ -413,33 +413,29 @@ class RewardedAdCooldownCard extends StatelessWidget {
                   fontSize: 12,
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: isLimitReached
-                      ? Colors.redAccent.withOpacity(0.14)
-                      : (isExtraTier
-                          ? Colors.deepPurpleAccent.withOpacity(0.16)
-                          : GamerTheme.neonGreen.withOpacity(0.14)),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  isLimitReached
-                      ? 'Daily Limit Reached'
-                      : (isExtraTier
-                          ? 'Extra Ad (${state.nextAdNumber}/12) • 5m cooldown'
-                          : 'Ads 1–10 • 1m cooldown'),
-                  style: TextStyle(
+              if (isLimitReached || isExtraTier)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
                     color: isLimitReached
-                        ? Colors.redAccent
-                        : (isExtraTier
-                            ? Colors.deepPurpleAccent
-                            : GamerTheme.neonGreen),
-                    fontWeight: FontWeight.w800,
-                    fontSize: 10.5,
+                        ? Colors.redAccent.withOpacity(0.14)
+                        : Colors.deepPurpleAccent.withOpacity(0.16),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    isLimitReached
+                        ? 'Daily Limit Reached'
+                        : 'Extra Ad (${state.nextAdNumber}/12) • 5m cooldown',
+                    style: TextStyle(
+                      color: isLimitReached
+                          ? Colors.redAccent
+                          : Colors.deepPurpleAccent,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 10.5,
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 7),
@@ -458,17 +454,17 @@ class RewardedAdCooldownCard extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 7),
-          Text(
-            isLimitReached
-                ? "Today's 12-ad limit is reached. Resets automatically on ${CoinEarningScheduleService.nextUnlockDateLabel()}."
-                : 'Ads 1–10 have a 1-minute cooldown. Extra Ads 11–12 have a 5-minute cooldown each.',
-            style: TextStyle(
-              color: ThemeService.textSecondary,
-              fontSize: 11,
-              height: 1.25,
+          if (isLimitReached) ...[
+            const SizedBox(height: 7),
+            Text(
+              "Today's 12-ad limit is reached. Resets automatically on ${CoinEarningScheduleService.nextUnlockDateLabel()}.",
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontSize: 11,
+                height: 1.25,
+              ),
             ),
-          ),
+          ],
           const SizedBox(height: 12),
 
           // Action button / blurred cooldown or daily-limit lock

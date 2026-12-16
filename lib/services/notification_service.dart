@@ -980,7 +980,7 @@ class NotificationService {
           .stream(primaryKey: ['id'])
           .map((rows) {
         final filtered = rows.where((r) {
-          final target = (r['user_id'] ?? r['userId'] ?? r['recipientUid'] ?? '').toString().toLowerCase();
+          final target = (r['user_id'] ?? r['userId'] ?? '').toString().toLowerCase();
           return target == userUuid || target == rawUid;
         });
 
@@ -1014,7 +1014,7 @@ class NotificationService {
           .stream(primaryKey: ['id'])
           .map((rows) {
         final userRows = rows.where((r) {
-          final target = (r['user_id'] ?? r['userId'] ?? r['recipientUid'] ?? '').toString().toLowerCase();
+          final target = (r['user_id'] ?? r['userId'] ?? '').toString().toLowerCase();
           return target == userUuid || target == rawUid;
         });
         final deduped = deduplicateNotifications(
@@ -1123,7 +1123,7 @@ class NotificationService {
         final rawUid = userId.toLowerCase();
 
         final userRows = rows.where((r) {
-          final target = (r['user_id'] ?? r['userId'] ?? r['recipientUid'] ?? '').toString().toLowerCase();
+          final target = (r['user_id'] ?? r['userId'] ?? '').toString().toLowerCase();
           return target == userUuid || target == rawUid;
         }).toList();
 
@@ -1167,7 +1167,7 @@ class NotificationService {
           rows = await SupabaseService.client
               .from('notifications')
               .select()
-              .or('user_id.eq.$userUuid,user_id.eq.$userId,recipientUid.eq.$userId')
+              .eq('user_id', userUuid)
               .eq('is_read', false)
               .order('created_at', ascending: false)
               .limit(10);
@@ -3076,7 +3076,7 @@ class NotificationService {
             _squadNotifSub = SupabaseService.client
                 .from('notifications')
                 .stream(primaryKey: ['id'])
-                .eq('recipientUid', user.id)
+                .eq('user_id', SupabaseService.toUuid(user.id))
                 .order('created_at', ascending: false)
                 .limit(10)
                 .listen((rows) {

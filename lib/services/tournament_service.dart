@@ -378,7 +378,7 @@ class TournamentService extends ChangeNotifier {
       if (hostUid != playerUid) {
         try {
           await SupabaseService.client.from('notifications').insert({
-            'recipientUid': hostUid,
+            'user_id': hostUid,
             'senderUid': playerUid,
             'type': 'room_joined',
             'message': 'notif_room_joined_msg'.tr(args: [playerName]),
