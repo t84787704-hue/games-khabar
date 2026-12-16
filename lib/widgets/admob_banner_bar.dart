@@ -30,8 +30,10 @@ class AdMobBannerBar extends StatefulWidget {
   State<AdMobBannerBar> createState() => _AdMobBannerBarState();
 }
 
-class _AdMobBannerBarState extends State<AdMobBannerBar> {
-  static const int _maxRetryAttempts = 3;
+class _AdMobBannerBarState extends State<AdMobBannerBar>
+    with WidgetsBindingObserver {
+  static const int _maxRetryAttempts = 5;
+  static const List<int> _retryDelaysSeconds = <int>[3, 6, 12, 20, 30];
 
   BannerAd? _bannerAd;
   AdSize? _adSize;
@@ -45,7 +47,24 @@ class _AdMobBannerBarState extends State<AdMobBannerBar> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     AdFreeService.adFreeUntilNotifier.addListener(_onAdFreeChanged);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        !_isLoaded &&
+        !_isLoading &&
+        !AdFreeService().isAdFree) {
+      final width = _loadedWidth ?? MediaQuery.sizeOf(context).width.floor();
+      if (width > 0) {
+        _retryAttempt = 0;
+        _retryTimer?.cancel();
+        _maybeLoadBanner(width);
+      }
+    }
   }
 
   void _onAdFreeChanged() {
@@ -216,8 +235,9 @@ class _AdMobBannerBarState extends State<AdMobBannerBar> {
       return;
     }
     _retryAttempt++;
-    final int delaySeconds =
-        _retryAttempt == 1 ? 3 : (_retryAttempt == 2 ? 8 : 15);
+    final int delayIndex =
+        (_retryAttempt - 1).clamp(0, _retryDelaysSeconds.length - 1);
+    final int delaySeconds = _retryDelaysSeconds[delayIndex];
     _retryTimer?.cancel();
     _retryTimer = Timer(Duration(seconds: delaySeconds), () {
       if (!mounted || AdFreeService().isAdFree || _isLoaded || _isLoading) {
@@ -242,6 +262,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     AdFreeService.adFreeUntilNotifier.removeListener(_onAdFreeChanged);
     _disposeBanner();
     super.dispose();

@@ -826,9 +826,16 @@ serve(async (req: Request) => {
               : "Gamers ID");
     const body = cleanBody;
 
+    const isReactionAlert =
+      notifType === "message_reaction" ||
+      notifType === "group_message_reaction" ||
+      extraData.is_reaction === true ||
+      extraData.is_reaction === "true";
+
     const isChatAlert =
       isDirectMessageTable ||
       isGroupChat ||
+      isReactionAlert ||
       notifType === "direct_message" ||
       notifType === "group_message";
 
@@ -859,11 +866,15 @@ serve(async (req: Request) => {
       click_action: "FLUTTER_NOTIFICATION_CLICK",
     });
 
-    const androidTag = isGroupChat
-      ? `group_${groupId}`
-      : isChatAlert && senderId
-        ? `dm_${senderId}`
-        : undefined;
+    // Reaction alerts intentionally use a unique per-event tag so Android shows
+    // a separate new notification instead of collapsing onto the last SMS alert.
+    const androidTag = isReactionAlert
+      ? `dm_react_${recordId || Date.now()}`
+      : isGroupChat
+        ? `group_${groupId}`
+        : isChatAlert && senderId
+          ? `dm_${senderId}`
+          : undefined;
 
     // 3. Authenticate with Firebase Cloud Messaging HTTP v1 API
     const serviceAccount = loadServiceAccount();

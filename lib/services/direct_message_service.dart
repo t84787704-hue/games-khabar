@@ -3010,6 +3010,7 @@ class DirectMessageService {
     required ChatMessage message,
     required String emoji,
     required String currentUserId,
+    String? groupName,
   }) async {
     final msgId = message.id.trim();
     final cleanGroupMsgIdEarly = (message.groupMessageId ?? '').trim();
@@ -3163,6 +3164,72 @@ class DirectMessageService {
       }
 
       _upsertMessageInCache(message.copyWith(reactions: updatedReactions));
+
+      // Send a separate new notification whenever a reaction is added or changed
+      // (never when removing a reaction or reacting to one's own message).
+      if (!alreadyReactedWithSame) {
+        final String targetRecipientId = message.senderId.trim();
+        final String targetRecipientUuid = targetRecipientId.isNotEmpty
+            ? SupabaseService.toUuid(targetRecipientId).toLowerCase()
+            : '';
+        final bool isSelfMessage = targetRecipientId.isEmpty ||
+            myAliases.contains(targetRecipientId) ||
+            myAliases.contains(targetRecipientId.toLowerCase()) ||
+            (targetRecipientUuid.isNotEmpty &&
+                myAliases.contains(targetRecipientUuid));
+
+        if (!isSelfMessage) {
+          final currentGamer = GamerAuthService().currentGamer;
+          final authMeta = _client.auth.currentUser?.userMetadata;
+          final String reactorName = (currentGamer?.displayName.trim().isNotEmpty ==
+                      true
+                  ? currentGamer!.displayName.trim()
+                  : (currentGamer?.username.trim().isNotEmpty == true
+                      ? currentGamer!.username.trim()
+                      : (authMeta?['display_name'] ??
+                              authMeta?['username'] ??
+                              'Gamer')
+                          .toString()
+                          .trim()));
+          final String? reactorAvatar = currentGamer?.avatarUrl;
+
+          String previewSnippet;
+          if (message.hasAudio) {
+            previewSnippet = 'your voice message';
+          } else if (message.hasImage && message.message.trim().isEmpty) {
+            previewSnippet = 'your photo';
+          } else {
+            final rawText = message.message.trim();
+            if (rawText.isEmpty) {
+              previewSnippet = 'your message';
+            } else {
+              final clipped = rawText.length > 60
+                  ? '${rawText.substring(0, 60)}...'
+                  : rawText;
+              previewSnippet = '"$clipped"';
+            }
+          }
+
+          unawaited(
+            NotificationService()
+                .sendMessageReactionNotification(
+                  receiverId: targetRecipientId,
+                  reactorId: effectiveUid,
+                  reactorName: reactorName,
+                  reactorAvatar: reactorAvatar,
+                  emoji: cleanEmoji,
+                  messagePreview: previewSnippet,
+                  messageId: msgId.isNotEmpty ? msgId : cleanGroupMsgId,
+                  groupId: message.groupId,
+                  groupName: groupName,
+                )
+                .catchError((e) {
+              debugPrint('[DMS] Reaction notification note: $e');
+            }),
+          );
+        }
+      }
+
       return updatedReactions;
     } catch (e) {
       debugPrint('[DMS] toggleMessageReaction error: $e');

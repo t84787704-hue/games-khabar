@@ -24,6 +24,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config/admob_config.dart';
 import 'services/ad_free_service.dart';
+import 'widgets/native_ad_widget.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -173,6 +174,7 @@ void main() async {
     unawaited(
       initFuture.then((ok) {
         if (ok) {
+          NativeAdPreloadPool.instance.warmUp();
           AdFreeService().preloadPostActionVideoAd();
         }
       }),

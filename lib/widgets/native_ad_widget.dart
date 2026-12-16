@@ -5,84 +5,39 @@ import '../config/admob_config.dart';
 import '../services/ad_free_service.dart';
 import '../services/theme_service.dart';
 
-/// Feed-native Google AdMob card that blends seamlessly with Gamers ID feed
-/// posts and collapses cleanly to zero height while loading, on load failure,
-/// or while Ad-Free is active.
-///
-/// Uses the custom Android `listTile` NativeAdFactory first and automatically
-/// falls back to Google's built-in themed [NativeTemplateStyle] (`TemplateType.medium`)
-/// with bounded retry backoff so Native Ads render reliably across all devices.
-class NativeAdWidget extends StatefulWidget {
-  final String? adUnitId;
-  final EdgeInsetsGeometry? margin;
-  final double? height;
-  final bool matchFeedCardStyle;
+class _PooledNativeAdEntry {
+  final NativeAd ad;
+  final bool isDark;
+  final bool usedBuiltInTemplate;
+  final String adUnitId;
 
-  const NativeAdWidget({
-    super.key,
-    this.adUnitId,
-    this.margin,
-    this.height,
-    this.matchFeedCardStyle = true,
+  _PooledNativeAdEntry({
+    required this.ad,
+    required this.isDark,
+    required this.usedBuiltInTemplate,
+    required this.adUnitId,
   });
-
-  @override
-  State<NativeAdWidget> createState() => _NativeAdWidgetState();
 }
 
-class _NativeAdWidgetState extends State<NativeAdWidget>
-    with AutomaticKeepAliveClientMixin {
-  static const int _maxRetryAttempts = 2;
+/// Shared pre-warmed Native Ad pool for smooth continuous and slow feed scrolling
+/// as well as slow internet connections. Keeps up to 3 ready-to-render NativeAds
+/// buffered ahead of the viewport so feed slots render immediately on Frame 0
+/// without waiting for stop-and-go scrolling.
+class NativeAdPreloadPool {
+  NativeAdPreloadPool._();
+  static final NativeAdPreloadPool instance = NativeAdPreloadPool._();
 
-  NativeAd? _nativeAd;
-  bool _isAdLoaded = false;
-  bool _isLoading = false;
-  bool _adFailedToLoad = false;
-  bool _usingBuiltInTemplate = false;
-  bool? _loadedForDarkTheme;
+  static const int _targetPoolSize = 3;
+  static const List<int> _retryDelaysSeconds = <int>[4, 10, 20, 35];
+
+  final List<_PooledNativeAdEntry> _readyPool = <_PooledNativeAdEntry>[];
+  final ValueNotifier<int> readyVersionNotifier = ValueNotifier<int>(0);
+
+  int _inFlightLoads = 0;
   int _retryAttempt = 0;
   Timer? _retryTimer;
 
-  // Keep alive BOTH while loading and once loaded so ListView.builder never
-  // disposes a feed Native Ad slot mid-load during scrolling.
-  @override
-  bool get wantKeepAlive => _isAdLoaded || _isLoading;
-
-  @override
-  void initState() {
-    super.initState();
-    ThemeService.themeModeNotifier.addListener(_onThemeChanged);
-    AdFreeService.adFreeUntilNotifier.addListener(_onAdFreeChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        _loadNativeAd();
-      }
-    });
-  }
-
-  void _onThemeChanged() {
-    if (!mounted) return;
-    final currentDark = ThemeService.isDarkMode;
-    if (_loadedForDarkTheme != null && _loadedForDarkTheme != currentDark) {
-      _retryAttempt = 0;
-      _disposeAd();
-      _loadNativeAd();
-    }
-  }
-
-  void _onAdFreeChanged() {
-    if (!mounted) return;
-    if (AdFreeService().isAdFree) {
-      _disposeAd();
-      setState(() {});
-    } else if (_nativeAd == null && !_isLoading) {
-      _retryAttempt = 0;
-      _adFailedToLoad = false;
-      _loadNativeAd();
-    }
-  }
-
-  NativeTemplateStyle _buildTemplateStyle(bool isDark) {
+  static NativeTemplateStyle buildTemplateStyle(bool isDark) {
     final Color cardBg = isDark ? const Color(0xFF18191A) : Colors.white;
     final Color primaryText =
         isDark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
@@ -122,10 +77,309 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     );
   }
 
+  /// Warms up the pool for the current theme so feed Native Ads are already
+  /// loaded before the user scrolls to them.
+  void warmUp({String? adUnitId}) {
+    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) return;
+    final bool isDark = ThemeService.isDarkMode;
+    final String resolvedUnitId = adUnitId ?? AdMobConfig.nativeAdUnitId;
+
+    // Discard any stale-theme pooled ads cleanly.
+    final stale = _readyPool.where((e) => e.isDark != isDark).toList();
+    for (final s in stale) {
+      _readyPool.remove(s);
+      s.ad.dispose();
+    }
+
+    final int needed = _targetPoolSize - (_readyPool.length + _inFlightLoads);
+    if (needed <= 0) return;
+
+    // Stagger preloads slightly so slow networks don't saturate simultaneously.
+    for (int i = 0; i < needed; i++) {
+      if (i == 0) {
+        unawaited(_loadOneForPool(
+          isDark: isDark,
+          adUnitId: resolvedUnitId,
+          useBuiltInTemplate: false,
+        ));
+      } else {
+        Future<void>.delayed(Duration(milliseconds: 700 * i), () {
+          if (_readyPool.length + _inFlightLoads < _targetPoolSize) {
+            unawaited(_loadOneForPool(
+              isDark: ThemeService.isDarkMode,
+              adUnitId: resolvedUnitId,
+              useBuiltInTemplate: false,
+            ));
+          }
+        });
+      }
+    }
+  }
+
+  /// Synchronously claims a ready preloaded NativeAd matching [isDark] and
+  /// [adUnitId], immediately triggering background refill of the pool.
+  _PooledNativeAdEntry? takeReady({
+    required bool isDark,
+    required String adUnitId,
+  }) {
+    final idx = _readyPool.indexWhere(
+      (e) => e.isDark == isDark && e.adUnitId == adUnitId,
+    );
+    if (idx == -1) {
+      warmUp(adUnitId: adUnitId);
+      return null;
+    }
+    final claimed = _readyPool.removeAt(idx);
+    warmUp(adUnitId: adUnitId);
+    return claimed;
+  }
+
+  Future<void> _loadOneForPool({
+    required bool isDark,
+    required String adUnitId,
+    required bool useBuiltInTemplate,
+  }) async {
+    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) return;
+    if (_readyPool.length + _inFlightLoads >= _targetPoolSize) return;
+
+    _inFlightLoads++;
+    try {
+      final bool sdkReady = await AdMobConfig.ensureInitialized();
+      if (!sdkReady || AdFreeService().isAdFree) {
+        _inFlightLoads = (_inFlightLoads - 1).clamp(0, 99);
+        _schedulePoolRetry(adUnitId);
+        return;
+      }
+
+      final NativeAdListener listener = NativeAdListener(
+        onAdLoaded: (Ad loadedAd) {
+          _inFlightLoads = (_inFlightLoads - 1).clamp(0, 99);
+          _retryAttempt = 0;
+          _retryTimer?.cancel();
+          if (AdFreeService().isAdFree ||
+              ThemeService.isDarkMode != isDark ||
+              _readyPool.length >= _targetPoolSize) {
+            loadedAd.dispose();
+            return;
+          }
+          _readyPool.add(
+            _PooledNativeAdEntry(
+              ad: loadedAd as NativeAd,
+              isDark: isDark,
+              usedBuiltInTemplate: useBuiltInTemplate,
+              adUnitId: adUnitId,
+            ),
+          );
+          readyVersionNotifier.value = readyVersionNotifier.value + 1;
+        },
+        onAdFailedToLoad: (Ad failedAd, LoadAdError error) {
+          _inFlightLoads = (_inFlightLoads - 1).clamp(0, 99);
+          failedAd.dispose();
+          debugPrint(
+            '[NativeAdPreloadPool] Preload failed (template=$useBuiltInTemplate): $error',
+          );
+          if (!useBuiltInTemplate) {
+            unawaited(_loadOneForPool(
+              isDark: isDark,
+              adUnitId: adUnitId,
+              useBuiltInTemplate: true,
+            ));
+          } else {
+            _schedulePoolRetry(adUnitId);
+          }
+        },
+      );
+
+      final NativeAd ad = useBuiltInTemplate
+          ? NativeAd(
+              adUnitId: adUnitId,
+              request: const AdRequest(),
+              nativeTemplateStyle: buildTemplateStyle(isDark),
+              nativeAdOptions: NativeAdOptions(
+                adChoicesPlacement: AdChoicesPlacement.topRightCorner,
+                videoOptions: VideoOptions(startMuted: true),
+              ),
+              listener: listener,
+            )
+          : NativeAd(
+              adUnitId: adUnitId,
+              factoryId: 'listTile',
+              customOptions: <String, Object>{'isDark': isDark},
+              request: const AdRequest(),
+              nativeAdOptions: NativeAdOptions(
+                adChoicesPlacement: AdChoicesPlacement.topRightCorner,
+                videoOptions: VideoOptions(startMuted: true),
+              ),
+              listener: listener,
+            );
+
+      await ad.load();
+    } catch (e) {
+      _inFlightLoads = (_inFlightLoads - 1).clamp(0, 99);
+      debugPrint('[NativeAdPreloadPool] Preload exception: $e');
+      _schedulePoolRetry(adUnitId);
+    }
+  }
+
+  void _schedulePoolRetry(String adUnitId) {
+    if (AdFreeService().isAdFree) return;
+    if (_retryAttempt >= _retryDelaysSeconds.length) return;
+    final delaySec = _retryDelaysSeconds[_retryAttempt];
+    _retryAttempt++;
+    _retryTimer?.cancel();
+    _retryTimer = Timer(Duration(seconds: delaySec), () {
+      warmUp(adUnitId: adUnitId);
+    });
+  }
+}
+
+/// Feed-native Google AdMob card that blends seamlessly with Gamers ID feed
+/// posts and collapses cleanly to zero height while loading, on load failure,
+/// or while Ad-Free is active.
+///
+/// Uses [NativeAdPreloadPool] when [usePreloadPool] is true so feed Native Ads
+/// display immediately during continuous or slow scrolling, and falls back to
+/// resilient direct loading with 5-attempt slow-network backoff otherwise.
+class NativeAdWidget extends StatefulWidget {
+  final String? adUnitId;
+  final EdgeInsetsGeometry? margin;
+  final double? height;
+  final bool matchFeedCardStyle;
+  final bool usePreloadPool;
+
+  const NativeAdWidget({
+    super.key,
+    this.adUnitId,
+    this.margin,
+    this.height,
+    this.matchFeedCardStyle = true,
+    this.usePreloadPool = false,
+  });
+
+  @override
+  State<NativeAdWidget> createState() => _NativeAdWidgetState();
+}
+
+class _NativeAdWidgetState extends State<NativeAdWidget>
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
+  static const int _maxRetryAttempts = 5;
+  static const List<int> _retryDelaysSeconds = <int>[3, 6, 12, 20, 30];
+
+  NativeAd? _nativeAd;
+  bool _isAdLoaded = false;
+  bool _isLoading = false;
+  bool _adFailedToLoad = false;
+  bool _usingBuiltInTemplate = false;
+  bool? _loadedForDarkTheme;
+  int _retryAttempt = 0;
+  Timer? _retryTimer;
+
+  // Keep alive BOTH while loading and once loaded so ListView.builder never
+  // disposes a feed Native Ad slot mid-load during continuous scrolling.
+  @override
+  bool get wantKeepAlive => _isAdLoaded || _isLoading;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    ThemeService.themeModeNotifier.addListener(_onThemeChanged);
+    AdFreeService.adFreeUntilNotifier.addListener(_onAdFreeChanged);
+    if (widget.usePreloadPool) {
+      NativeAdPreloadPool.instance.readyVersionNotifier
+          .addListener(_onPoolAdReady);
+    }
+
+    // Attempt synchronous claim from preload pool so feed ads appear immediately
+    // on Frame 0 during continuous or slow scrolling.
+    if (widget.usePreloadPool &&
+        AdMobConfig.isSupportedPlatform &&
+        !AdFreeService().isAdFree) {
+      final bool isDark = ThemeService.isDarkMode;
+      final String adUnitId = widget.adUnitId ?? AdMobConfig.nativeAdUnitId;
+      final pooled = NativeAdPreloadPool.instance.takeReady(
+        isDark: isDark,
+        adUnitId: adUnitId,
+      );
+      if (pooled != null) {
+        _nativeAd = pooled.ad;
+        _isAdLoaded = true;
+        _adFailedToLoad = false;
+        _usingBuiltInTemplate = pooled.usedBuiltInTemplate;
+        _loadedForDarkTheme = pooled.isDark;
+        return;
+      }
+    }
+
+    // Start loading immediately (no extra post-frame delay) so slow connections
+    // and continuous scrolling begin fetching as soon as the slot enters cacheExtent.
+    _loadNativeAd();
+  }
+
+  void _onPoolAdReady() {
+    if (!mounted || _isAdLoaded || AdFreeService().isAdFree) return;
+    final bool isDark = ThemeService.isDarkMode;
+    final String adUnitId = widget.adUnitId ?? AdMobConfig.nativeAdUnitId;
+    final pooled = NativeAdPreloadPool.instance.takeReady(
+      isDark: isDark,
+      adUnitId: adUnitId,
+    );
+    if (pooled == null) return;
+
+    _retryTimer?.cancel();
+    _nativeAd?.dispose();
+    setState(() {
+      _nativeAd = pooled.ad;
+      _isAdLoaded = true;
+      _isLoading = false;
+      _adFailedToLoad = false;
+      _usingBuiltInTemplate = pooled.usedBuiltInTemplate;
+      _loadedForDarkTheme = pooled.isDark;
+      _retryAttempt = 0;
+    });
+    updateKeepAlive();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        !_isAdLoaded &&
+        !_isLoading &&
+        !AdFreeService().isAdFree) {
+      _retryAttempt = 0;
+      _adFailedToLoad = false;
+      _loadNativeAd();
+    }
+  }
+
+  void _onThemeChanged() {
+    if (!mounted) return;
+    final currentDark = ThemeService.isDarkMode;
+    if (_loadedForDarkTheme != null && _loadedForDarkTheme != currentDark) {
+      _retryAttempt = 0;
+      _disposeAd();
+      _loadNativeAd();
+    }
+  }
+
+  void _onAdFreeChanged() {
+    if (!mounted) return;
+    if (AdFreeService().isAdFree) {
+      _disposeAd();
+      setState(() {});
+    } else if (_nativeAd == null && !_isLoading) {
+      _retryAttempt = 0;
+      _adFailedToLoad = false;
+      _loadNativeAd();
+    }
+  }
+
   Future<void> _loadNativeAd({bool useBuiltInTemplate = false}) async {
     if (!AdMobConfig.isSupportedPlatform ||
         AdFreeService().isAdFree ||
-        _isLoading) {
+        _isLoading ||
+        _isAdLoaded) {
       return;
     }
 
@@ -133,10 +387,10 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     updateKeepAlive();
 
     final bool sdkReady = await AdMobConfig.ensureInitialized();
-    if (!sdkReady || !mounted || AdFreeService().isAdFree) {
+    if (!sdkReady || !mounted || AdFreeService().isAdFree || _isAdLoaded) {
       _isLoading = false;
       updateKeepAlive();
-      if (!sdkReady && mounted) {
+      if (!sdkReady && mounted && !_isAdLoaded) {
         _scheduleRetry(useBuiltInTemplate: true);
       }
       return;
@@ -152,7 +406,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
         _isLoading = false;
         _retryAttempt = 0;
         _retryTimer?.cancel();
-        if (!mounted) {
+        if (!mounted || _isAdLoaded) {
           loadedAd.dispose();
           return;
         }
@@ -169,7 +423,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
           '[NativeAdWidget] Native Ad failed to load (attempt ${_retryAttempt + 1}, template=$useBuiltInTemplate): $error',
         );
         failedAd.dispose();
-        if (!mounted) return;
+        if (!mounted || _isAdLoaded) return;
         final bool willRetry = _retryAttempt < _maxRetryAttempts;
         setState(() {
           _nativeAd = null;
@@ -192,9 +446,11 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
           ? NativeAd(
               adUnitId: adUnitId,
               request: const AdRequest(),
-              nativeTemplateStyle: _buildTemplateStyle(isDark),
+              nativeTemplateStyle:
+                  NativeAdPreloadPool.buildTemplateStyle(isDark),
               nativeAdOptions: NativeAdOptions(
                 adChoicesPlacement: AdChoicesPlacement.topRightCorner,
+                videoOptions: VideoOptions(startMuted: true),
               ),
               listener: listener,
             )
@@ -205,6 +461,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
               request: const AdRequest(),
               nativeAdOptions: NativeAdOptions(
                 adChoicesPlacement: AdChoicesPlacement.topRightCorner,
+                videoOptions: VideoOptions(startMuted: true),
               ),
               listener: listener,
             );
@@ -215,7 +472,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       debugPrint(
         '[NativeAdWidget] Native Ad exception (template=$useBuiltInTemplate): $e',
       );
-      if (!mounted) return;
+      if (!mounted || _isAdLoaded) return;
       final bool willRetry = _retryAttempt < _maxRetryAttempts;
       setState(() {
         _nativeAd = null;
@@ -230,10 +487,12 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   }
 
   void _scheduleRetry({required bool useBuiltInTemplate}) {
-    if (!mounted || AdFreeService().isAdFree) return;
+    if (!mounted || AdFreeService().isAdFree || _isAdLoaded) return;
     if (_retryAttempt >= _maxRetryAttempts) return;
     _retryAttempt++;
-    final int delaySeconds = _retryAttempt == 1 ? 2 : 6;
+    final int delayIndex =
+        (_retryAttempt - 1).clamp(0, _retryDelaysSeconds.length - 1);
+    final int delaySeconds = _retryDelaysSeconds[delayIndex];
     _retryTimer?.cancel();
     _retryTimer = Timer(Duration(seconds: delaySeconds), () {
       if (!mounted || AdFreeService().isAdFree || _isAdLoaded || _isLoading) {
@@ -254,8 +513,13 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     ThemeService.themeModeNotifier.removeListener(_onThemeChanged);
     AdFreeService.adFreeUntilNotifier.removeListener(_onAdFreeChanged);
+    if (widget.usePreloadPool) {
+      NativeAdPreloadPool.instance.readyVersionNotifier
+          .removeListener(_onPoolAdReady);
+    }
     _disposeAd();
     super.dispose();
   }

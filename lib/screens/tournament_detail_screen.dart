@@ -1896,26 +1896,29 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       teamName = _myTeamName ?? teamName;
     }
 
-    if (teamId.isEmpty && _registrations.isNotEmpty) {
+    if (teamId.isEmpty && _registrations.isNotEmpty && currentUid.isNotEmpty) {
       for (final r in _registrations) {
         final rLeader = (r['leader_id'] ?? r['user_id'] ?? '').toString();
         final tMap = r['teams'] as Map?;
-        if (currentUid.isNotEmpty &&
-            rLeader == currentUid &&
-            r['team_id'] != null) {
-          teamId = r['team_id'].toString();
-          teamName = tMap?['name']?.toString() ?? teamName;
-          break;
+        final rTid = (r['team_id'] ?? '').toString().trim();
+        if (rTid.isEmpty) continue;
+        bool belongsToCurrentUser = _idsMatch(rLeader, currentUid) ||
+            (tMap != null && _idsMatch(tMap['leader_id']?.toString(), currentUid));
+        if (!belongsToCurrentUser && tMap?['members'] is List) {
+          belongsToCurrentUser = (tMap!['members'] as List)
+              .any((m) => _idsMatch(m?.toString(), currentUid));
         }
-      }
-      if (teamId.isEmpty) {
-        for (final r in _registrations) {
-          final tMap = r['teams'] as Map?;
-          if (tMap != null && r['team_id'] != null) {
-            teamId = r['team_id'].toString();
-            teamName = tMap['name']?.toString() ?? teamName;
-            break;
+        if (!belongsToCurrentUser) {
+          final cachedT = TeamService().getCachedTeam(rTid);
+          if (cachedT != null) {
+            belongsToCurrentUser = _idsMatch(cachedT.leaderId, currentUid) ||
+                cachedT.members.any((m) => _idsMatch(m, currentUid));
           }
+        }
+        if (belongsToCurrentUser) {
+          teamId = rTid;
+          teamName = (tMap?['name'] ?? r['team_name'] ?? teamName).toString();
+          break;
         }
       }
     }
@@ -2265,24 +2268,42 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           _isUploadingProof = false;
         });
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              isRewardTournament
-                  ? 'Win Proof Submitted! Now under admin review — Redeem / Claim Reward will unlock once approved. ⏳'
-                  : 'Win Proof Submitted! Now under admin review (+25 Leaderboard Points on approval). 🚀',
-            ),
-            backgroundColor: const Color(0xFF00FF88),
-          ),
-        );
+        // Send "won" notification strictly to the winning team and "lost" notification
+        // strictly to all other participating teams in this tournament.
+        if (teamId.isNotEmpty) {
+          final String notifTitle =
+              (_tournament?['title'] ?? 'Tournament Match').toString().trim();
+          final String notifGame = (_tournament?['game'] ??
+                  _tournament?['game_name'] ??
+                  _tournament?['tournament_game'] ??
+                  'Free Fire')
+              .toString()
+              .trim();
+          unawaited(
+            TeamService()
+                .notifyTournamentWinAndLoss(
+                  tournamentId: tId,
+                  winningTeamId: teamId,
+                  winningTeamName: teamName,
+                  tournamentTitle: notifTitle,
+                  gameName: notifGame,
+                  isApproved: false,
+                  isWeeklyReward: isRewardTournament,
+                  knownRegistrations: _registrations,
+                )
+                .catchError((_) {}),
+          );
+        }
 
-        // Trigger a Rewarded Video Ad right after Win Proof upload confirmation.
-        // Non-blocking: graceful on close, load failure, or timeout.
-        unawaited(
-          AdFreeService().showPostWinProofVideoAd(
-            context,
-            source: 'tournament_win_proof',
-          ),
+        // Show "Your proof has been uploaded" confirmation FIRST, then play the
+        // Rewarded Video Ad while locking back navigation until the user closes
+        // the completed video ad via the top 'X' button.
+        await AdFreeService().showPostWinProofVideoAd(
+          context,
+          source: 'tournament_win_proof',
+          confirmationSubtitle: isRewardTournament
+              ? 'Now under admin review — Redeem / Claim Reward will unlock once approved.'
+              : 'Now under admin review (+25 Leaderboard Points on approval).',
         );
       }
     } catch (e) {
@@ -2301,8 +2322,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<ThemeMode>(
-      valueListenable: ThemeService.themeModeNotifier,
+    return PostWinProofPopGuard(
+      child: ValueListenableBuilder<ThemeMode>(
+        valueListenable: ThemeService.themeModeNotifier,
       builder: (context, _, __) {
         final isDark = ThemeService.isDarkMode;
         final bg = ThemeService.bg;
@@ -4865,6 +4887,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                 ),
         );
       },
+    ),
     );
   }
 

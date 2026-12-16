@@ -123,6 +123,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     GamerSocialService().feedRefreshNotifier.addListener(_onSocialFeedRefreshed);
     NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     _initScreen();
+    NativeAdPreloadPool.instance.warmUp();
     _timeAgoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
     });
@@ -153,6 +154,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
   void _onGlobalRetry() {
     if (mounted) {
+      NativeAdPreloadPool.instance.warmUp();
       _loadFeed(isPullToRefresh: true);
       _loadAnnouncement();
     }
@@ -2601,7 +2603,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             onRefresh: _handlePullToRefresh,
             child: ListView.builder(
                     controller: _feedScrollController,
-                    cacheExtent: 900,
+                    cacheExtent: 1800,
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                     itemCount: posts.isEmpty
                         ? 3
@@ -2692,6 +2694,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                         return NativeAdWidget(
                           key: ValueKey('feed_native_ad_$adSlot'),
                           matchFeedCardStyle: true,
+                          usePreloadPool: true,
                         );
                       }
 

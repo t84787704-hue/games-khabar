@@ -28,9 +28,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
 import 'package:permission_handler/permission_handler.dart';
 import '../models/live_stream_model.dart';
 import '../services/live_stream_service.dart';
+import '../services/live_webrtc_relay.dart';
 import '../widgets/gamer_avatar.dart';
 import 'gamer_profile_screen.dart';
 import 'verification_screen.dart';
@@ -104,6 +106,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
   DateTime? _viewerJoinedAt;
   String? _liveKitStatusMessage;
   Timer? _liveKitWatchdogTimer;
+
+  // Direct WebRTC relay fallback (used automatically when LiveKit token server
+  // is unavailable, e.g., HTTP 404, so live video & audio still stream cleanly).
+  LiveWebRtcRelayEngine? _webRtcRelay;
+  bool _isUsingWebRtcRelay = false;
 
   static const int _maxViewerConnectRetries = 2;
   static const int _maxWatchdogAutoRetries = 3;
@@ -692,6 +699,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         final stream = _activeStream;
         if (stream == null) return;
 
+        if (_isUsingWebRtcRelay) {
+          return;
+        }
+
         final bool roomConnected =
             _room != null && _room!.connectionState.name == 'connected';
 
@@ -767,6 +778,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
     } catch (_) {}
 
+    if (_isUsingWebRtcRelay && _webRtcRelay != null) {
+      await _webRtcRelay!.retryViewer();
+      return;
+    }
+
     final bool roomConnected =
         _room != null && _room!.connectionState.name == 'connected';
     if (roomConnected && _room != null) {
@@ -783,6 +799,117 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       }
     }
     await _connectViewerToLiveKitRoom(stream, isManualRetry: true);
+  }
+
+  /// Starts direct WebRTC broadcast relay via Supabase Realtime when LiveKit
+  /// token endpoint is unavailable so viewers always receive real live video.
+  Future<void> _startHostWebRtcRelay(LiveStreamModel stream) async {
+    if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+    debugPrint(
+      '[LiveStreamRoomScreen] Switching Host to direct WebRTC relay for stream=${stream.id}',
+    );
+
+    // Release LiveKit preview camera/mic tracks BEFORE opening WebRTC camera
+    // so Android Camera2 does not reject with CAMERA_IN_USE.
+    final oldPreviewVideo = _localVideoTrack;
+    _localVideoTrack = null;
+    if (oldPreviewVideo != null) {
+      try {
+        await oldPreviewVideo.stop();
+        await oldPreviewVideo.dispose();
+      } catch (_) {}
+    }
+    final oldPreviewAudio = _localAudioTrack;
+    _localAudioTrack = null;
+    if (oldPreviewAudio != null) {
+      try {
+        await oldPreviewAudio.stop();
+        await oldPreviewAudio.dispose();
+      } catch (_) {}
+    }
+    await Future.delayed(const Duration(milliseconds: 140));
+    if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+
+    await _webRtcRelay?.dispose();
+    final relay = LiveWebRtcRelayEngine(
+      streamId: stream.id,
+      localUserId: _liveService.currentUserId,
+      isHost: true,
+      onStateChanged: () {
+        if (!mounted || _hasCleanedUp) return;
+        setState(() {
+          _isLiveKitConnected = _webRtcRelay?.isConnected ?? false;
+          _isReconnectingLiveKit = false;
+          _hasLiveKitConnectionFailed = _webRtcRelay?.hasFailed ?? false;
+          _liveKitStatusMessage = _webRtcRelay?.statusMessage;
+          _cameraRenderKeyVersion++;
+        });
+      },
+    );
+    _webRtcRelay = relay;
+    _isUsingWebRtcRelay = true;
+
+    final started = await relay.startHost(
+      frontCamera: _cameraPosition == CameraPosition.front,
+      cameraEnabled: !_isCameraOff,
+      micEnabled: !_isMicMuted,
+    );
+    if (!mounted || _hasCleanedUp) return;
+    setState(() {
+      _isLiveKitConnected = started;
+      _isReconnectingLiveKit = false;
+      _hasLiveKitConnectionFailed = !started;
+      _liveKitStatusMessage = started ? null : 'Could not start live video';
+      _cameraRenderKeyVersion++;
+    });
+  }
+
+  /// Starts direct WebRTC viewer relay via Supabase Realtime so viewers play
+  /// the broadcaster's live video stream cleanly even without LiveKit Edge Fn.
+  Future<void> _startViewerWebRtcRelay(LiveStreamModel stream) async {
+    if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+    debugPrint(
+      '[LiveStreamRoomScreen] Switching Viewer to direct WebRTC relay for stream=${stream.id}',
+    );
+
+    await _webRtcRelay?.dispose();
+    final relay = LiveWebRtcRelayEngine(
+      streamId: stream.id,
+      localUserId: _liveService.currentUserId,
+      isHost: false,
+      onStateChanged: () {
+        if (!mounted || _hasCleanedUp) return;
+        final currentRelay = _webRtcRelay;
+        if (currentRelay == null) return;
+        setState(() {
+          _isLiveKitConnected = currentRelay.isConnected;
+          _isReconnectingLiveKit =
+              !currentRelay.hasRemoteVideo && !currentRelay.hasFailed;
+          _hasLiveKitConnectionFailed = currentRelay.hasFailed;
+          _liveKitStatusMessage = currentRelay.statusMessage;
+          _remoteVideoRenderKeyVersion++;
+        });
+      },
+      onHostEnded: () {
+        if (!mounted || _hasCleanedUp || _isStreamEnded) return;
+        _liveService.markStreamEndedLocally(stream.id);
+        setState(() {
+          _isStreamEnded = true;
+        });
+      },
+    );
+    _webRtcRelay = relay;
+    _isUsingWebRtcRelay = true;
+
+    if (mounted) {
+      setState(() {
+        _isLiveKitConnected = false;
+        _isReconnectingLiveKit = true;
+        _hasLiveKitConnectionFailed = false;
+        _liveKitStatusMessage = 'Connecting to live stream...';
+      });
+    }
+    await relay.startViewer();
   }
 
   /// Connects the host to the LiveKit room and publishes the active local camera
@@ -805,28 +932,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       if (creds == null) {
         final reason = _liveService.lastTokenError;
         debugPrint(
-          '[LiveStreamRoomScreen] Host LiveKit token unavailable (attempt ${attempt + 1}): $reason',
+          '[LiveStreamRoomScreen] Host LiveKit token unavailable (attempt ${attempt + 1}): $reason — activating direct WebRTC relay',
         );
-        if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
-          if (mounted) {
-            setState(() {
-              _isLiveKitConnected = false;
-              _isReconnectingLiveKit = true;
-              _liveKitStatusMessage = 'Connecting broadcast video...';
-            });
-          }
-          _isConnectingLiveKit = false;
-          await Future.delayed(const Duration(milliseconds: 1800));
-          unawaited(_connectHostToLiveKitRoom(stream, attempt: 1));
-          return;
-        }
-        if (mounted) {
-          setState(() {
-            _isLiveKitConnected = false;
-            _isReconnectingLiveKit = false;
-            _liveKitStatusMessage = 'Broadcast video server unavailable';
-          });
-        }
+        await _startHostWebRtcRelay(stream);
         return;
       }
 
@@ -905,17 +1013,8 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
     } catch (e) {
       debugPrint('[LiveStreamRoomScreen] Host LiveKit connect error: $e');
-      if (mounted) {
-        setState(() {
-          _isLiveKitConnected = false;
-          _isReconnectingLiveKit = true;
-          _liveKitStatusMessage = 'Reconnecting broadcast video...';
-        });
-      }
       if (attempt == 0 && mounted && !_hasCleanedUp && !_isStreamEnded) {
-        _isConnectingLiveKit = false;
-        await Future.delayed(const Duration(seconds: 2));
-        unawaited(_connectHostToLiveKitRoom(stream, attempt: 1));
+        await _startHostWebRtcRelay(stream);
         return;
       }
     } finally {
@@ -1105,62 +1204,9 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
           return;
         }
 
-        // Keep showing a smooth connecting / starting-up state while retrying
-        // so cold starts or host startup races never flash premature HTTP 404 errors.
-        final int maxRetriesForError =
-            _liveService.lastTokenWasNotFound ? 1 : _maxViewerConnectRetries;
-        if (attempt < maxRetriesForError &&
-            mounted &&
-            !_hasCleanedUp &&
-            !_isStreamEnded) {
-          if (mounted) {
-            setState(() {
-              _isLiveKitConnected = false;
-              _isReconnectingLiveKit = true;
-              _hasLiveKitConnectionFailed = false;
-              _liveKitStatusMessage = attempt == 0
-                  ? 'Stream is starting up...'
-                  : 'Reconnecting to live video...';
-            });
-          }
-          _isConnectingLiveKit = false;
-          final delayMs = attempt == 0 ? 1500 : 2500;
-          await Future.delayed(Duration(milliseconds: delayMs));
-          if (!mounted || _hasCleanedUp || _isStreamEnded) return;
-          unawaited(
-            _connectViewerToLiveKitRoom(
-              _activeStream ?? stream,
-              attempt: attempt + 1,
-              isManualRetry: isManualRetry,
-              isInitialJoin: isInitialJoin,
-              isReconnecting: true,
-            ),
-          );
-          return;
-        }
-
-        // Retries exhausted -> settle cleanly into a genuine failure state with Retry Video
-        _viewerAutoRetryCount++;
-        final String friendlyFailureMessage;
-        if (_liveService.lastTokenWasNotFound) {
-          friendlyFailureMessage =
-              'Live video stream is unavailable right now';
-        } else if (_liveService.lastTokenWasAuthError) {
-          friendlyFailureMessage =
-              'Session expired for live video. Tap Retry Video.';
-        } else {
-          friendlyFailureMessage =
-              'Unable to connect to live video. Tap Retry Video.';
-        }
-
-        if (mounted) {
-          setState(() {
-            _isLiveKitConnected = false;
-            _isReconnectingLiveKit = false;
-            _hasLiveKitConnectionFailed = true;
-            _liveKitStatusMessage = friendlyFailureMessage;
-          });
-        }
+        // Seamless automatic fallback to direct WebRTC relay so viewers play live
+        // video instead of seeing "Live video stream is unavailable right now".
+        await _startViewerWebRtcRelay(_activeStream ?? stream);
         return;
       }
 
@@ -1224,44 +1270,10 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         '[LiveStreamRoomScreen] Viewer connected to LiveKit room=${creds.roomName} remoteParticipants=${room.remoteParticipants.length} hasVideo=${_remoteHostVideoTrack != null}',
       );
     } catch (e) {
-      debugPrint('[LiveStreamRoomScreen] Viewer LiveKit connect error: $e');
-      if (attempt < _maxViewerConnectRetries &&
-          mounted &&
-          !_hasCleanedUp &&
-          !_isStreamEnded) {
-        if (mounted) {
-          setState(() {
-            _isLiveKitConnected = false;
-            _isReconnectingLiveKit = true;
-            _hasLiveKitConnectionFailed = false;
-            _liveKitStatusMessage = 'Reconnecting to live video...';
-          });
-        }
-        _isConnectingLiveKit = false;
-        final delayMs = attempt == 0 ? 1500 : 2500;
-        await Future.delayed(Duration(milliseconds: delayMs));
-        if (!mounted || _hasCleanedUp || _isStreamEnded) return;
-        unawaited(
-          _connectViewerToLiveKitRoom(
-            _activeStream ?? stream,
-            attempt: attempt + 1,
-            isManualRetry: isManualRetry,
-            isInitialJoin: isInitialJoin,
-            isReconnecting: true,
-          ),
-        );
+      debugPrint('[LiveStreamRoomScreen] Viewer LiveKit connect error: $e — falling back to direct WebRTC relay');
+      if (mounted && !_hasCleanedUp && !_isStreamEnded) {
+        await _startViewerWebRtcRelay(_activeStream ?? stream);
         return;
-      }
-
-      _viewerAutoRetryCount++;
-      if (mounted) {
-        setState(() {
-          _isLiveKitConnected = false;
-          _isReconnectingLiveKit = false;
-          _hasLiveKitConnectionFailed = true;
-          _liveKitStatusMessage =
-              'Unable to connect to live video. Tap Retry Video.';
-        });
       }
     } finally {
       _isConnectingLiveKit = false;
@@ -1771,6 +1783,18 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     });
 
     try {
+      if (_isUsingWebRtcRelay && _webRtcRelay != null) {
+        await _webRtcRelay!.switchCamera();
+        if (!mounted) return;
+        setState(() {
+          _cameraPosition = nextPos;
+          _isCameraOff = false;
+          _cameraRenderKeyVersion++;
+          _isSwitchingCamera = false;
+        });
+        return;
+      }
+
       final oldTrack = _localVideoTrack;
 
       if (oldTrack != null && _isBroadcastLive && _room != null) {
@@ -2266,6 +2290,15 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       micPermissionGranted = status.isGranted;
     } catch (_) {}
 
+    if (_isUsingWebRtcRelay && _webRtcRelay != null) {
+      final bool nextMuted = !_isMicMuted;
+      _webRtcRelay!.setMicEnabled(!nextMuted);
+      if (mounted) {
+        setState(() => _isMicMuted = nextMuted);
+      }
+      return;
+    }
+
     if (_isMicMuted || !micPermissionGranted || _localAudioTrack == null) {
       await _showMicrophoneEnableCardPopup(isAutoPrompt: false);
       return;
@@ -2289,10 +2322,23 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
     }
   }
 
-  /// Toggles Host camera video on/off directly through the LiveKit local camera track.
+  /// Toggles Host camera video on/off directly through the active camera track.
   Future<void> _toggleCamera() async {
     HapticFeedback.selectionClick();
     final nextOff = !_isCameraOff;
+    if (_isUsingWebRtcRelay && _webRtcRelay != null) {
+      _webRtcRelay!.setCameraEnabled(!nextOff);
+      if (mounted) {
+        setState(() {
+          _isCameraOff = nextOff;
+          if (!nextOff) {
+            _connectionError = null;
+            _cameraRenderKeyVersion++;
+          }
+        });
+      }
+      return;
+    }
     try {
       if (nextOff) {
         try {
@@ -2556,6 +2602,11 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       _localAudioTrack = null;
     } catch (_) {}
     try {
+      await _webRtcRelay?.dispose();
+      _webRtcRelay = null;
+      _isUsingWebRtcRelay = false;
+    } catch (_) {}
+    try {
       _roomListener?.dispose();
       await _room?.disconnect();
       await _room?.dispose();
@@ -2696,6 +2747,22 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
         );
       }
 
+      if (_isUsingWebRtcRelay &&
+          _webRtcRelay != null &&
+          _webRtcRelay!.hasLocalVideo &&
+          !_isCameraOff) {
+        return SizedBox.expand(
+          child: webrtc.RTCVideoView(
+            _webRtcRelay!.localRenderer,
+            key: ValueKey(
+              'host_rtc_${_cameraPosition.name}_$_cameraRenderKeyVersion',
+            ),
+            mirror: _cameraPosition == CameraPosition.front,
+            objectFit: webrtc.RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+          ),
+        );
+      }
+
       if (_localVideoTrack != null && !_isCameraOff) {
         return SizedBox.expand(
           child: VideoTrackRenderer(
@@ -2714,8 +2781,19 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
       );
     }
 
-    // Viewer mode: render live host video whenever a subscribed remote video track is available,
-    // falling back to host name/profile placeholder only while connecting or when camera is off.
+    // Viewer mode: render live host video from direct WebRTC relay OR LiveKit track
+    if (_isUsingWebRtcRelay &&
+        _webRtcRelay != null &&
+        _webRtcRelay!.hasRemoteVideo) {
+      return SizedBox.expand(
+        child: webrtc.RTCVideoView(
+          _webRtcRelay!.remoteRenderer,
+          key: ValueKey('remote_rtc_$_remoteVideoRenderKeyVersion'),
+          objectFit: webrtc.RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+        ),
+      );
+    }
+
     if (_remoteHostVideoTrack != null) {
       return SizedBox.expand(
         child: VideoTrackRenderer(
@@ -2844,14 +2922,17 @@ class _LiveStreamRoomScreenState extends State<LiveStreamRoomScreen>
                 const SizedBox(height: 16),
                 Builder(
                   builder: (_) {
+                    final bool hasAnyRemoteVideo = _remoteHostVideoTrack != null ||
+                        (_isUsingWebRtcRelay &&
+                            (_webRtcRelay?.hasRemoteVideo ?? false));
                     final bool showSpinner = _isConnectingLiveKit ||
                         _isReconnectingLiveKit ||
-                        (_isLiveKitConnected && _remoteHostVideoTrack == null);
+                        (_isLiveKitConnected && !hasAnyRemoteVideo);
                     final bool showFailureState =
                         _hasLiveKitConnectionFailed && !showSpinner;
                     final bool canShowRetryButton = showFailureState ||
-                        (_isLiveKitConnected &&
-                            _remoteHostVideoTrack == null &&
+                        ((_isLiveKitConnected || _isUsingWebRtcRelay) &&
+                            !hasAnyRemoteVideo &&
                             !_isConnectingLiveKit &&
                             (_viewerJoinedAt == null ||
                                 DateTime.now()

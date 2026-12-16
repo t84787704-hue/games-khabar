@@ -2940,6 +2940,7 @@ class DmGroupChatService {
       ),
       emoji: cleanEmoji,
       currentUserId: effectiveUid,
+      groupName: group.name,
     );
     return persisted ?? updatedReactions;
   }

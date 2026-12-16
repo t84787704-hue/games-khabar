@@ -37,22 +37,16 @@ class EndMatchBottomSheet extends StatefulWidget {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => EndMatchBottomSheet(
-        activeMatchId: activeMatchId,
-        myTeamId: myTeamId,
-        opponentId: opponentId,
-        myTeamName: myTeamName,
-        opponentName: opponentName,
+      builder: (ctx) => PostWinProofPopGuard(
+        child: EndMatchBottomSheet(
+          activeMatchId: activeMatchId,
+          myTeamId: myTeamId,
+          opponentId: opponentId,
+          myTeamName: myTeamName,
+          opponentName: opponentName,
+        ),
       ),
     );
-    if (result == true && context.mounted) {
-      unawaited(
-        AdFreeService().showPostWinProofVideoAd(
-          context,
-          source: 'end_match_win_proof',
-        ),
-      );
-    }
     return result;
   }
 
@@ -246,6 +240,15 @@ class _EndMatchBottomSheetState extends State<EndMatchBottomSheet> {
           'result': _selectedResult,
           'ended_at': DateTime.now().toUtc().toIso8601String(),
         }).eq('id', widget.activeMatchId);
+      }
+
+      if (mounted) {
+        await AdFreeService().showPostWinProofVideoAd(
+          context,
+          source: 'end_match_win_proof',
+          confirmationSubtitle:
+              'Your match proof has been submitted for review.',
+        );
       }
 
       if (mounted) {

@@ -1304,18 +1304,10 @@ class _RoomDetailsSheetState extends State<_RoomDetailsSheet> {
       });
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('screenshot_submitted_admin'.tr()),
-            backgroundColor: Colors.green,
-          ),
-        );
-
-        unawaited(
-          AdFreeService().showPostWinProofVideoAd(
-            context,
-            source: 'gamer_room_win_proof',
-          ),
+        await AdFreeService().showPostWinProofVideoAd(
+          context,
+          source: 'gamer_room_win_proof',
+          confirmationSubtitle: 'screenshot_submitted_admin'.tr(),
         );
       }
     } catch (e) {
@@ -1397,8 +1389,9 @@ class _RoomDetailsSheetState extends State<_RoomDetailsSheet> {
   Widget build(BuildContext context) {
     final isDark = ThemeService.isDarkMode;
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.90,
+    return PostWinProofPopGuard(
+      child: Container(
+        height: MediaQuery.of(context).size.height * 0.90,
       decoration: BoxDecoration(
         color: ThemeService.card,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
@@ -2139,6 +2132,7 @@ class _RoomDetailsSheetState extends State<_RoomDetailsSheet> {
           );
         },
       ),
+    ),
     );
   }
 }

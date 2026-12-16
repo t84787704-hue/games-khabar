@@ -4773,33 +4773,20 @@ class TeamService {
             tournamentRow: tournRow,
           );
 
-          // Send win notification ONLY on the initial award (never re-send if already awarded!)
+          // Send win notification ONLY to winning team and lost notification to other participating teams
           if (!alreadyAwarded) {
-            for (final uid in memberIds) {
-              try {
-                await NotificationService().sendNotification(
-                  userId: uid,
-                  type: 'tournament_result',
-                  title:
-                      '🏆 Weekly Reward Champion! (+$tournamentWinPointsAward Pts & $memberRewardLabel)',
-                  body:
-                      'Your squad "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Points added to Leaderboard & $memberRewardLabel ($poolRewardLabel Pool) unlocked to claim.',
-                  data: {
-                    'tournament_id': tournamentId,
-                    'tournament_title': tournamentTitle,
-                    'tournament_type': tournamentModeWeeklyReward,
-                    'is_weekly_reward': true,
-                    'points_awarded': tournamentWinPointsAward,
-                    'reward_label': memberRewardLabel,
-                    'reward_scale': tournamentWinRewardScaleBasis,
-                    'team_id': teamId,
-                    'team_name': teamName,
-                    'game_name': normalizeGameKey(game),
-                  },
-                  priority: 'high',
-                );
-              } catch (_) {}
-            }
+            await notifyTournamentWinAndLoss(
+              tournamentId: tournamentId,
+              winningTeamId: teamId,
+              winningTeamName: teamName,
+              tournamentTitle: tournamentTitle,
+              gameName: game,
+              isApproved: true,
+              isWeeklyReward: true,
+              knownWinningMemberIds: memberIds,
+              memberRewardLabel: memberRewardLabel,
+              poolRewardLabel: poolRewardLabel,
+            );
           }
         } else {
           // Regular / Daily Tournament: NO PKR/Diamonds/UC reward claims!
@@ -4826,34 +4813,17 @@ class TeamService {
           }
 
           if (!alreadyAwarded) {
-            final String notifTitle = perMemberCoins > 0
-                ? '🏆 Tournament Champion! (+$tournamentWinPointsAward Pts & +$perMemberCoins G-Coins)'
-                : '🏆 Tournament Champion! (+$tournamentWinPointsAward Leaderboard Pts)';
-            final String notifBody = perMemberCoins > 0
-                ? 'Your squad "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Leaderboard Points & +$perMemberCoins G-Coins have been awarded.'
-                : 'Your squad "$teamName" won "$tournamentTitle"! +$tournamentWinPointsAward Leaderboard Points have been added to your Team Profile & Leaderboard.';
-            for (final uid in memberIds) {
-              try {
-                await NotificationService().sendNotification(
-                  userId: uid,
-                  type: 'tournament_result',
-                  title: notifTitle,
-                  body: notifBody,
-                  data: {
-                    'tournament_id': tournamentId,
-                    'tournament_title': tournamentTitle,
-                    'tournament_type': tournamentModeRegular,
-                    'is_weekly_reward': false,
-                    'points_awarded': tournamentWinPointsAward,
-                    if (perMemberCoins > 0) 'coins_awarded': perMemberCoins,
-                    'team_id': teamId,
-                    'team_name': teamName,
-                    'game_name': normalizeGameKey(game),
-                  },
-                  priority: 'high',
-                );
-              } catch (_) {}
-            }
+            await notifyTournamentWinAndLoss(
+              tournamentId: tournamentId,
+              winningTeamId: teamId,
+              winningTeamName: teamName,
+              tournamentTitle: tournamentTitle,
+              gameName: game,
+              isApproved: true,
+              isWeeklyReward: false,
+              knownWinningMemberIds: memberIds,
+              perMemberCoins: perMemberCoins,
+            );
           }
         }
       }
@@ -4916,6 +4886,325 @@ class TeamService {
     } catch (e) {
       debugPrint('[TeamService] awardTournamentWinner error: $e');
       return false;
+    }
+  }
+
+  static final Set<String> _sentTournamentResultNotificationKeys = <String>{};
+
+  /// Sends a "won" notification strictly to the winning team's members and a
+  /// "lost" notification strictly to all other participating teams in the
+  /// tournament (`tournament_registrations`). Never sends "won" to non-winning
+  /// teams and never sends "lost" to winning team members.
+  Future<void> notifyTournamentWinAndLoss({
+    required String tournamentId,
+    required String winningTeamId,
+    required String winningTeamName,
+    required String tournamentTitle,
+    required String gameName,
+    required bool isApproved,
+    bool isWeeklyReward = false,
+    List<String>? knownWinningMemberIds,
+    List<Map<String, dynamic>>? knownRegistrations,
+    String? memberRewardLabel,
+    String? poolRewardLabel,
+    int perMemberCoins = 0,
+  }) async {
+    final String cleanTournamentId = tournamentId.trim();
+    final String cleanWinningTeamId = winningTeamId.trim();
+    if (cleanTournamentId.isEmpty || cleanWinningTeamId.isEmpty) return;
+
+    final String winUuid = SupabaseService.toUuid(cleanWinningTeamId);
+    final String winIdLower = cleanWinningTeamId.toLowerCase();
+    final String winUuidLower = winUuid.toLowerCase();
+    final String cleanWinName =
+        winningTeamName.trim().isNotEmpty ? winningTeamName.trim() : 'Winning Team';
+    final String cleanTitle =
+        tournamentTitle.trim().isNotEmpty ? tournamentTitle.trim() : 'Tournament';
+    final String stageKey = isApproved ? 'approved' : 'proof_uploaded';
+
+    // 1. Resolve ONLY the winning team's members (strictly scoped to winningTeamId).
+    final List<String> winnerMembers = <String>[];
+    final Set<String> winnerUuidSet = <String>{};
+
+    void addWinnerMember(String rawId) {
+      final clean = rawId.trim();
+      if (clean.isEmpty) return;
+      final cleanUuid = SupabaseService.toUuid(clean).toLowerCase();
+      if (winnerUuidSet.contains(clean.toLowerCase()) ||
+          winnerUuidSet.contains(cleanUuid)) {
+        return;
+      }
+      winnerUuidSet.add(clean.toLowerCase());
+      winnerUuidSet.add(cleanUuid);
+      winnerMembers.add(clean);
+    }
+
+    if (knownWinningMemberIds != null) {
+      for (final uid in knownWinningMemberIds) {
+        addWinnerMember(uid);
+      }
+    }
+
+    final cachedWinTeam = getCachedTeam(cleanWinningTeamId);
+    if (cachedWinTeam != null) {
+      addWinnerMember(cachedWinTeam.leaderId);
+      for (final m in cachedWinTeam.members) {
+        addWinnerMember(m);
+      }
+    }
+
+    if (winnerMembers.isEmpty) {
+      try {
+        final tRow = await SupabaseService.client
+            .from('teams')
+            .select('id, leader_id, members')
+            .or('id.eq.$winUuid,id.eq.$cleanWinningTeamId')
+            .maybeSingle();
+        if (tRow != null) {
+          addWinnerMember((tRow['leader_id'] ?? '').toString());
+          if (tRow['members'] is List) {
+            for (final m in (tRow['members'] as List)) {
+              addWinnerMember(m?.toString() ?? '');
+            }
+          }
+        }
+      } catch (_) {}
+      try {
+        final mRows = await SupabaseService.client
+            .from('team_members')
+            .select('user_id')
+            .or('team_id.eq.$winUuid,team_id.eq.$cleanWinningTeamId');
+        for (final r in mRows) {
+          addWinnerMember((r['user_id'] ?? '').toString());
+        }
+      } catch (_) {}
+    }
+
+    // 2. Resolve ALL OTHER participating teams from tournament_registrations.
+    final List<Map<String, dynamic>> regRows = <Map<String, dynamic>>[];
+    if (knownRegistrations != null && knownRegistrations.isNotEmpty) {
+      for (final r in knownRegistrations) {
+        regRows.add(Map<String, dynamic>.from(r));
+      }
+    }
+    try {
+      final fetchedRegs = await SupabaseService.client
+          .from('tournament_registrations')
+          .select('team_id, team_name, leader_id, user_id, teams(id, name, leader_id, members)')
+          .eq('tournament_id', cleanTournamentId);
+      for (final r in fetchedRegs) {
+        regRows.add(Map<String, dynamic>.from(r as Map));
+      }
+    } catch (_) {
+      try {
+        final fallbackRegs = await SupabaseService.client
+            .from('tournament_registrations')
+            .select('team_id, leader_id, user_id')
+            .eq('tournament_id', cleanTournamentId);
+        for (final r in fallbackRegs) {
+          regRows.add(Map<String, dynamic>.from(r as Map));
+        }
+      } catch (_) {}
+    }
+
+    final Map<String, String> losingTeamNames = <String, String>{};
+    final Map<String, List<String>> losingMembersByTeam = <String, List<String>>{};
+    final Set<String> seenLoserUserUuids = <String>{};
+
+    bool isWinningTeamId(String candidateId) {
+      final c = candidateId.trim().toLowerCase();
+      if (c.isEmpty) return false;
+      final cUuid = SupabaseService.toUuid(candidateId.trim()).toLowerCase();
+      return c == winIdLower || c == winUuidLower || cUuid == winUuidLower;
+    }
+
+    void addLoserMember(String teamKey, String rawUid) {
+      final clean = rawUid.trim();
+      if (clean.isEmpty) return;
+      final cleanLower = clean.toLowerCase();
+      final cleanUuid = SupabaseService.toUuid(clean).toLowerCase();
+      // NEVER send a "lost" alert to anyone in the winning team!
+      if (winnerUuidSet.contains(cleanLower) || winnerUuidSet.contains(cleanUuid)) {
+        return;
+      }
+      if (seenLoserUserUuids.contains(cleanLower) ||
+          seenLoserUserUuids.contains(cleanUuid)) {
+        return;
+      }
+      seenLoserUserUuids.add(cleanLower);
+      seenLoserUserUuids.add(cleanUuid);
+      losingMembersByTeam.putIfAbsent(teamKey, () => <String>[]).add(clean);
+    }
+
+    final Set<String> losingTeamIdsToFetchMembers = <String>{};
+
+    for (final reg in regRows) {
+      final String rTeamId = (reg['team_id'] ?? '').toString().trim();
+      if (rTeamId.isEmpty || isWinningTeamId(rTeamId)) continue;
+      final String rTeamUuid = SupabaseService.toUuid(rTeamId);
+      final String teamKey = rTeamUuid.toLowerCase();
+      final Map? teamMap = reg['teams'] as Map?;
+      final String rTeamName = (teamMap?['name'] ??
+              reg['team_name'] ??
+              getCachedTeam(rTeamId)?.name ??
+              'Your Team')
+          .toString()
+          .trim();
+      if (!losingTeamNames.containsKey(teamKey) || rTeamName != 'Your Team') {
+        losingTeamNames[teamKey] =
+            rTeamName.isNotEmpty ? rTeamName : 'Your Team';
+      }
+
+      addLoserMember(teamKey, (reg['leader_id'] ?? '').toString());
+      addLoserMember(teamKey, (reg['user_id'] ?? '').toString());
+      if (teamMap != null) {
+        addLoserMember(teamKey, (teamMap['leader_id'] ?? '').toString());
+        if (teamMap['members'] is List) {
+          for (final m in (teamMap['members'] as List)) {
+            addLoserMember(teamKey, m?.toString() ?? '');
+          }
+        }
+      }
+      final cachedLoser = getCachedTeam(rTeamId);
+      if (cachedLoser != null) {
+        addLoserMember(teamKey, cachedLoser.leaderId);
+        for (final m in cachedLoser.members) {
+          addLoserMember(teamKey, m);
+        }
+      }
+      losingTeamIdsToFetchMembers.add(rTeamId);
+    }
+
+    // Fetch team_members rows for all losing teams in parallel-safe batches
+    for (final loseTid in losingTeamIdsToFetchMembers) {
+      final String loseUuid = SupabaseService.toUuid(loseTid);
+      final String teamKey = loseUuid.toLowerCase();
+      try {
+        final mRows = await SupabaseService.client
+            .from('team_members')
+            .select('user_id')
+            .or('team_id.eq.$loseUuid,team_id.eq.$loseTid');
+        for (final r in mRows) {
+          addLoserMember(teamKey, (r['user_id'] ?? '').toString());
+        }
+      } catch (_) {}
+      if (!losingTeamNames.containsKey(teamKey) ||
+          losingTeamNames[teamKey] == 'Your Team') {
+        try {
+          final tRow = await SupabaseService.client
+              .from('teams')
+              .select('name, leader_id, members')
+              .or('id.eq.$loseUuid,id.eq.$loseTid')
+              .maybeSingle();
+          if (tRow != null) {
+            final fetchedName = (tRow['name'] ?? '').toString().trim();
+            if (fetchedName.isNotEmpty) {
+              losingTeamNames[teamKey] = fetchedName;
+            }
+            addLoserMember(teamKey, (tRow['leader_id'] ?? '').toString());
+            if (tRow['members'] is List) {
+              for (final m in (tRow['members'] as List)) {
+                addLoserMember(teamKey, m?.toString() ?? '');
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    final String normalizedGame = normalizeGameKey(gameName);
+
+    // 3. Send "WON" notification ONLY to winning team members.
+    String winTitle;
+    String winBody;
+    if (isApproved) {
+      if (isWeeklyReward) {
+        final String mLabel = memberRewardLabel ?? 'Weekly Reward';
+        final String pLabel = poolRewardLabel ?? 'Reward';
+        winTitle =
+            '🏆 Weekly Reward Champion! (+$tournamentWinPointsAward Pts & $mLabel)';
+        winBody =
+            'Your squad "$cleanWinName" won "$cleanTitle"! +$tournamentWinPointsAward Points added to Leaderboard & $mLabel ($pLabel Pool) unlocked to claim.';
+      } else {
+        winTitle = perMemberCoins > 0
+            ? '🏆 Tournament Champion! (+$tournamentWinPointsAward Pts & +$perMemberCoins G-Coins)'
+            : '🏆 Tournament Champion! (+$tournamentWinPointsAward Leaderboard Pts)';
+        winBody = perMemberCoins > 0
+            ? 'Your squad "$cleanWinName" won "$cleanTitle"! +$tournamentWinPointsAward Leaderboard Points & +$perMemberCoins G-Coins have been awarded.'
+            : 'Your squad "$cleanWinName" won "$cleanTitle"! +$tournamentWinPointsAward Leaderboard Points have been added to your Team Profile & Leaderboard.';
+      }
+    } else {
+      winTitle = '🏆 You Won! Win Proof Uploaded';
+      winBody =
+          'Your squad "$cleanWinName" won "$cleanTitle" and uploaded win proof! Now under admin review.';
+    }
+
+    for (final uid in winnerMembers) {
+      final dedupKey = '$cleanTournamentId|$stageKey|win|${SupabaseService.toUuid(uid).toLowerCase()}';
+      if (!_sentTournamentResultNotificationKeys.add(dedupKey)) continue;
+      try {
+        await NotificationService().sendNotification(
+          userId: uid,
+          type: 'tournament_result',
+          title: winTitle,
+          body: winBody,
+          data: {
+            'tournament_id': cleanTournamentId,
+            'tournament_title': cleanTitle,
+            'tournament_type': isWeeklyReward
+                ? tournamentModeWeeklyReward
+                : tournamentModeRegular,
+            'is_weekly_reward': isWeeklyReward,
+            'result': 'won',
+            if (isApproved) 'points_awarded': tournamentWinPointsAward,
+            if (isApproved && isWeeklyReward && memberRewardLabel != null)
+              'reward_label': memberRewardLabel,
+            if (isApproved && isWeeklyReward)
+              'reward_scale': tournamentWinRewardScaleBasis,
+            if (isApproved && !isWeeklyReward && perMemberCoins > 0)
+              'coins_awarded': perMemberCoins,
+            'team_id': cleanWinningTeamId,
+            'team_name': cleanWinName,
+            'game_name': normalizedGame,
+          },
+          priority: 'high',
+        );
+      } catch (_) {}
+    }
+
+    // 4. Send "LOST" notification ONLY to all other participating teams' members.
+    for (final entry in losingMembersByTeam.entries) {
+      final String teamKey = entry.key;
+      final String losingTeamName = losingTeamNames[teamKey] ?? 'Your Team';
+      final String lossTitle = 'Tournament Result: You Lost';
+      final String lossBody = isApproved
+          ? 'Your squad "$losingTeamName" lost "$cleanTitle". "$cleanWinName" won the tournament. Better luck next time!'
+          : 'Your squad "$losingTeamName" lost "$cleanTitle". "$cleanWinName" won and uploaded win proof. Better luck next time!';
+
+      for (final uid in entry.value) {
+        final dedupKey =
+            '$cleanTournamentId|$stageKey|loss|${SupabaseService.toUuid(uid).toLowerCase()}';
+        if (!_sentTournamentResultNotificationKeys.add(dedupKey)) continue;
+        try {
+          await NotificationService().sendNotification(
+            userId: uid,
+            type: 'tournament_loss',
+            title: lossTitle,
+            body: lossBody,
+            data: {
+              'tournament_id': cleanTournamentId,
+              'tournament_title': cleanTitle,
+              'result': 'lost',
+              'team_id': teamKey,
+              'team_name': losingTeamName,
+              'winner_team_id': cleanWinningTeamId,
+              'winner_team_name': cleanWinName,
+              'game_name': normalizedGame,
+            },
+            priority: 'high',
+          );
+        } catch (_) {}
+      }
     }
   }
 

@@ -151,24 +151,12 @@ class _CustomMatchDetailScreenState extends State<CustomMatchDetailScreen> {
       }).catchError((_) => null);
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              validationResult.isVerified
-                  ? 'msg_verified_name_matched'.tr()
-                  : validationResult.message,
-            ),
-            backgroundColor: validationResult.isVerified ? _neonGreen : GamerTheme.redAccent,
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 4),
-          ),
-        );
-
-        unawaited(
-          AdFreeService().showPostWinProofVideoAd(
-            context,
-            source: 'custom_match_win_proof',
-          ),
+        await AdFreeService().showPostWinProofVideoAd(
+          context,
+          source: 'custom_match_win_proof',
+          confirmationSubtitle: validationResult.isVerified
+              ? 'msg_verified_name_matched'.tr()
+              : validationResult.message,
         );
       }
     } catch (e) {
@@ -626,8 +614,9 @@ class _CustomMatchDetailScreenState extends State<CustomMatchDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: GamerTheme.bgDark,
+    return PostWinProofPopGuard(
+      child: Scaffold(
+        backgroundColor: GamerTheme.bgDark,
       appBar: AppBar(
         backgroundColor: GamerTheme.surfaceDark,
         elevation: 0,
@@ -1031,6 +1020,7 @@ class _CustomMatchDetailScreenState extends State<CustomMatchDetailScreen> {
           );
         },
       ),
+    ),
     );
   }
 }

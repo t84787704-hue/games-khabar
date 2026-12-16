@@ -974,15 +974,36 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         }
       }
 
-      // Sync tournament_registrations proof_status as well
+      // Sync tournament_registrations proof_status per team:
+      // ONLY the winning team receives 'approved'; other participating teams are marked 'lost'.
       try {
-        await SupabaseService.client
-            .from('tournament_registrations')
-            .update({
-              'proof_status': status,
-              if (status == 'rejected') 'proof_url': null,
-            })
-            .eq('tournament_id', tournamentId);
+        if (status == 'approved' &&
+            winningTeamId != null &&
+            winningTeamId.trim().isNotEmpty) {
+          final String cleanWinId = winningTeamId.trim();
+          final String winUuid = SupabaseService.toUuid(cleanWinId);
+          await SupabaseService.client
+              .from('tournament_registrations')
+              .update({'proof_status': 'approved'})
+              .eq('tournament_id', tournamentId)
+              .or('team_id.eq.$cleanWinId,team_id.eq.$winUuid');
+          try {
+            await SupabaseService.client
+                .from('tournament_registrations')
+                .update({'proof_status': 'lost'})
+                .eq('tournament_id', tournamentId)
+                .neq('team_id', cleanWinId)
+                .neq('team_id', winUuid);
+          } catch (_) {}
+        } else {
+          await SupabaseService.client
+              .from('tournament_registrations')
+              .update({
+                'proof_status': status,
+                if (status == 'rejected') 'proof_url': null,
+              })
+              .eq('tournament_id', tournamentId);
+        }
       } catch (_) {}
 
       // If rejected, also clean up the rejected image from Supabase Storage so the team can re-upload a fresh proof cleanly

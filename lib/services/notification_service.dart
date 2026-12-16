@@ -325,6 +325,8 @@ class NotificationService {
     final lower = type.trim().toLowerCase();
     if (lower == 'direct_message' ||
         lower == 'group_message' ||
+        lower == 'message_reaction' ||
+        lower == 'group_message_reaction' ||
         lower == 'chat' ||
         lower == 'message' ||
         lower == 'dm') {
@@ -1621,8 +1623,13 @@ class NotificationService {
           (notif.data?['group_id'] ?? notif.data?['groupId'] ?? '')
               .toString()
               .trim();
-      final bool isGroupChatNotif =
-          lowerType == 'group_message' || chatGroupId.isNotEmpty;
+      final bool isReactionNotif = lowerType == 'message_reaction' ||
+          lowerType == 'group_message_reaction' ||
+          notif.data?['is_reaction'] == true ||
+          notif.data?['is_reaction']?.toString() == 'true';
+      final bool isGroupChatNotif = lowerType == 'group_message' ||
+          lowerType == 'group_message_reaction' ||
+          chatGroupId.isNotEmpty;
 
       if (isChatNotif) {
         if (notif.body.trim() == '[[DM_GROUP_SYNC]]' ||
@@ -1701,7 +1708,9 @@ class NotificationService {
           notif.body,
           contentTitle: notif.title,
           summaryText: isChatNotif
-              ? (isGroupChatNotif ? 'Group Chat' : 'Direct Message')
+              ? (isReactionNotif
+                  ? (isGroupChatNotif ? 'Group Reaction' : 'Message Reaction')
+                  : (isGroupChatNotif ? 'Group Chat' : 'Direct Message'))
               : notif.categoryTag,
         ),
       );
@@ -1712,14 +1721,22 @@ class NotificationService {
         presentSound: true,
       );
 
+      // Reaction alerts intentionally use a unique notification ID so Android
+      // displays a separate new notification instead of overwriting the SMS alert.
       final notifId = isNewsNotif
           ? _kGamingNewsNotificationId
-          : (isChatNotif
-              ? chatNotificationIdFor(
-                  senderId: chatSenderId,
-                  groupId: chatGroupId,
-                )
-              : DateTime.now().millisecondsSinceEpoch.remainder(100000));
+          : (isReactionNotif
+              ? 600000 +
+                  ((DateTime.now().millisecondsSinceEpoch ^
+                          notif.id.hashCode)
+                      .abs() %
+                      300000)
+              : (isChatNotif
+                  ? chatNotificationIdFor(
+                      senderId: chatSenderId,
+                      groupId: chatGroupId,
+                    )
+                  : DateTime.now().millisecondsSinceEpoch.remainder(100000)));
       await _localNotifications.show(
         notifId,
         notif.title,
@@ -2470,6 +2487,74 @@ class NotificationService {
       groupMessageId: groupMessageId,
       isSystemMessage: isSystemMessage,
       recipientAliases: recipientAliases,
+    );
+  }
+
+  /// Sends a separate new notification when someone reacts to a DM or group
+  /// message, matching normal SMS notification behavior without overwriting
+  /// the existing message notification in the system tray.
+  Future<void> sendMessageReactionNotification({
+    required String receiverId,
+    required String reactorId,
+    required String reactorName,
+    String? reactorAvatar,
+    required String emoji,
+    required String messagePreview,
+    String? messageId,
+    String? groupId,
+    String? groupName,
+  }) async {
+    final cleanReceiver = receiverId.trim();
+    final cleanReactor = reactorId.trim();
+    final cleanEmoji = emoji.trim();
+    if (cleanReceiver.isEmpty || cleanReactor.isEmpty || cleanEmoji.isEmpty) {
+      return;
+    }
+
+    final receiverUuid = SupabaseService.toUuid(cleanReceiver);
+    final reactorUuid = SupabaseService.toUuid(cleanReactor);
+    if (receiverUuid.toLowerCase() == reactorUuid.toLowerCase()) return;
+
+    final cleanGroupId = (groupId ?? '').trim();
+    final isGroup = cleanGroupId.isNotEmpty;
+    final cleanGroupName = (groupName ?? '').trim().isNotEmpty
+        ? groupName!.trim()
+        : 'Group Chat';
+    final cleanReactorName = reactorName.trim().isNotEmpty
+        ? reactorName.trim()
+        : 'Gamer';
+
+    final String cleanPreview = messagePreview.trim();
+    final String bodyText = isGroup
+        ? '$cleanReactorName reacted $cleanEmoji to $cleanPreview'
+        : 'Reacted $cleanEmoji to $cleanPreview';
+    final String titleText = isGroup ? cleanGroupName : cleanReactorName;
+    final String reactionRecordId =
+        'react_${(messageId ?? 'msg').trim()}_${DateTime.now().millisecondsSinceEpoch}';
+
+    await sendNotification(
+      userId: cleanReceiver,
+      senderId: cleanReactor,
+      senderName: cleanReactorName,
+      senderAvatar: reactorAvatar,
+      type: isGroup ? 'group_message_reaction' : 'message_reaction',
+      title: titleText,
+      body: bodyText,
+      priority: 'high',
+      data: {
+        'is_reaction': true,
+        'reaction_emoji': cleanEmoji,
+        'reaction_id': reactionRecordId,
+        if (messageId != null && messageId.trim().isNotEmpty)
+          'message_id': messageId.trim(),
+        'sender_id': reactorUuid,
+        'sender_name': cleanReactorName,
+        if (reactorAvatar != null && reactorAvatar.trim().isNotEmpty)
+          'sender_avatar': reactorAvatar.trim(),
+        'receiver_id': receiverUuid,
+        if (isGroup) 'group_id': cleanGroupId,
+        if (isGroup) 'group_name': cleanGroupName,
+      },
     );
   }
 
@@ -3461,11 +3546,14 @@ class NotificationService {
     //    or untyped payloads with explicit group_id/chat_id — never generic message_id)
     final bool isExplicitChatType = type == 'direct_message' ||
         type == 'group_message' ||
+        type == 'message_reaction' ||
+        type == 'group_message_reaction' ||
         type == 'chat' ||
         type == 'message' ||
         type == 'dm';
-    final bool isGroupChatNotif =
-        type == 'group_message' || (type.isEmpty && groupId.isNotEmpty);
+    final bool isGroupChatNotif = type == 'group_message' ||
+        type == 'group_message_reaction' ||
+        (type.isEmpty && groupId.isNotEmpty);
     final bool isChatNotif =
         isExplicitChatType || (type.isEmpty && (groupId.isNotEmpty || chatId.isNotEmpty));
     if (isChatNotif) {

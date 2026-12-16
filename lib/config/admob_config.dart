@@ -121,16 +121,16 @@ class AdMobConfig {
     try {
       await MobileAds.instance
           .initialize()
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 15));
       _isInitialized = true;
       debugPrint('[AdMobConfig] MobileAds initialized (useTestAds=$useTestAds)');
       return true;
     } on TimeoutException {
       // GMA core SDK can still serve test/AdMob ads even if an optional
-      // adapter takes longer to report initialization status.
+      // adapter takes longer to report initialization status on slow networks.
       _isInitialized = true;
       debugPrint(
-        '[AdMobConfig] MobileAds initialize timed out after 6s; proceeding with ad requests.',
+        '[AdMobConfig] MobileAds initialize timed out after 15s; proceeding with ad requests.',
       );
       return true;
     } catch (e) {

@@ -118,30 +118,10 @@ class _TeamMatchRoomScreenState extends State<TeamMatchRoomScreen> with SingleTi
     if (mounted) {
       if (result['success'] == true) {
         final message = 'proof_submitted_wait_admin'.tr();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Row(
-              children: [
-                const Icon(Icons.check_circle_outline_rounded, color: Colors.black, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    message,
-                    style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-            backgroundColor: const Color(0xFF00FF88),
-            duration: const Duration(seconds: 4),
-          ),
-        );
-
-        unawaited(
-          AdFreeService().showPostWinProofVideoAd(
-            context,
-            source: 'team_match_win_proof',
-          ),
+        await AdFreeService().showPostWinProofVideoAd(
+          context,
+          source: 'team_match_win_proof',
+          confirmationSubtitle: message,
         );
       } else {
         final errorMsg = result['error']?.toString() ?? 'screenshot_upload_failed'.tr();
@@ -361,8 +341,9 @@ class _TeamMatchRoomScreenState extends State<TeamMatchRoomScreen> with SingleTi
   Widget build(BuildContext context) {
     final currentUid = GamerAuthService().currentUid ?? '';
 
-    return StreamBuilder<TeamMatch?>(
-      stream: _matchService.getMatchStream(widget.matchId),
+    return PostWinProofPopGuard(
+      child: StreamBuilder<TeamMatch?>(
+        stream: _matchService.getMatchStream(widget.matchId),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
           return const Scaffold(
@@ -483,6 +464,7 @@ class _TeamMatchRoomScreenState extends State<TeamMatchRoomScreen> with SingleTi
           ),
         );
       },
+    ),
     );
   }
 
