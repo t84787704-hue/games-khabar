@@ -93,7 +93,7 @@ class UnityAdsManager(
     }
 
     private fun initializeSdk(gameId: String, testMode: Boolean, result: MethodChannel.Result) {
-        if (UnityAds.isInitialized()) {
+        if (UnityAds.isInitialized) {
             result.success(mapOf("success" to true))
             return
         }
