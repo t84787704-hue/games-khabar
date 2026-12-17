@@ -166,12 +166,16 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
             );
 
             final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
+            final double containerHeight = _isLoaded
+                ? (bannerHeight + (widget.verticalPadding * 2) + topBorderWidth)
+                : 0.0;
 
             // Keep AndroidView in one stable tree position so it is never
             // recreated when transitioning from loading -> loaded, while
             // collapsing to exact zero height until the banner is ready.
             final Widget bannerContent = Container(
               width: double.infinity,
+              height: containerHeight,
               padding: _isLoaded
                   ? EdgeInsets.symmetric(
                       horizontal: widget.horizontalPadding,

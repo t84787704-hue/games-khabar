@@ -377,8 +377,12 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
                 _adSize!.height.toDouble().clamp(50.0, 120.0);
             final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
 
+            final double containerHeight =
+                bannerHeight + (widget.verticalPadding * 2) + topBorderWidth;
+
             final Widget bannerContent = Container(
               width: double.infinity,
+              height: containerHeight,
               padding: EdgeInsets.symmetric(
                 horizontal: widget.horizontalPadding,
                 vertical: widget.verticalPadding,

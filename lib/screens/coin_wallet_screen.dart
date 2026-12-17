@@ -4445,8 +4445,13 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
               },
             ),
           ),
-          bottomNavigationBar: const AdMobBannerBar(
-            respectBottomSafeArea: true,
+          bottomNavigationBar: const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AdMobBannerBar(
+                respectBottomSafeArea: true,
+              ),
+            ],
           ),
         );
       },

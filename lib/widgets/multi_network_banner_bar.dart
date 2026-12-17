@@ -338,22 +338,27 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
         final int gen = _cycleGeneration;
         final int idx = _activeIndex;
 
-        return KeyedSubtree(
-          key: ValueKey<String>(
-            'banner_waterfall_${entry.networkKey}_${idx}_$gen',
-          ),
-          child: adapter(
-            context,
-            BannerNetworkSlotContext(
-              entry: entry,
-              showTopDivider: widget.showTopDivider,
-              respectBottomSafeArea: widget.respectBottomSafeArea,
-              horizontalPadding: widget.horizontalPadding,
-              verticalPadding: widget.verticalPadding,
-              onLoaded: () => _handleNetworkLoaded(gen, idx),
-              onFailed: (reason) => _handleNetworkFailed(gen, idx, reason),
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            KeyedSubtree(
+              key: ValueKey<String>(
+                'banner_waterfall_${entry.networkKey}_${idx}_$gen',
+              ),
+              child: adapter(
+                context,
+                BannerNetworkSlotContext(
+                  entry: entry,
+                  showTopDivider: widget.showTopDivider,
+                  respectBottomSafeArea: widget.respectBottomSafeArea,
+                  horizontalPadding: widget.horizontalPadding,
+                  verticalPadding: widget.verticalPadding,
+                  onLoaded: () => _handleNetworkLoaded(gen, idx),
+                  onFailed: (reason) => _handleNetworkFailed(gen, idx, reason),
+                ),
+              ),
             ),
-          ),
+          ],
         );
       },
     );
@@ -578,8 +583,12 @@ class _AdMobWaterfallBannerSlotState extends State<_AdMobWaterfallBannerSlot> {
             _adSize!.height.toDouble().clamp(50.0, 120.0);
         final double topBorderWidth = widget.slot.showTopDivider ? 0.75 : 0.0;
 
+        final double containerHeight =
+            bannerHeight + (widget.slot.verticalPadding * 2) + topBorderWidth;
+
         final Widget bannerContent = Container(
           width: double.infinity,
+          height: containerHeight,
           padding: EdgeInsets.symmetric(
             horizontal: widget.slot.horizontalPadding,
             vertical: widget.slot.verticalPadding,
