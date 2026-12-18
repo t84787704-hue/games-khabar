@@ -32,8 +32,8 @@ android {
         applicationId "com.gameskhabar.games_khabar"
         minSdk 24
         targetSdk 36
-        versionCode = (flutter.versionCode ?: 4)
-        versionName = (flutter.versionName ?: "1.0.3")
+        versionCode = (flutter.versionCode ?: 5)
+        versionName = (flutter.versionName ?: "1.0.4")
     }
 
     // Store native .so libraries uncompressed with 16 KB ZIP alignment (AGP 8.5.1+)
