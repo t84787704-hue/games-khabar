@@ -28,10 +28,9 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
-      - name: Setup Flutter
+      - name: Setup Flutter (16 KB compliant stable)
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.1'
           channel: 'stable'
           cache: true
 
@@ -51,7 +50,7 @@ jobs:
             sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\n        mavenCentral()|g' "$FLUTTER_GRADLE_DIR/settings.gradle.kts" || true
           fi
 
-      - name: Accept Android SDK Licenses
+      - name: Accept Android SDK Licenses & Ensure NDK r28c (16 KB)
         run: |
           mkdir -p "$ANDROID_HOME/licenses" || true
           echo "24333f8a63b6825ea9c5514f83c2829b004d1fee" >> "$ANDROID_HOME/licenses/android-sdk-license" || true
@@ -59,6 +58,17 @@ jobs:
           echo "84831b9409646a918e30573bab4c9c91346d8abd" >> "$ANDROID_HOME/licenses/android-sdk-preview-license" || true
           echo "85642a38d174c49302b00cca0721e87d706dd433" >> "$ANDROID_HOME/licenses/android-sdk-arm-dbt-license" || true
           yes | flutter doctor --android-licenses || true
+
+          NDK_VERSION="28.2.13676358"
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then
+              SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+            fi
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" "ndk;$NDK_VERSION"
+            fi
+          fi
 
       - name: Install dependencies
         run: |
@@ -72,7 +82,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android/build.gradle', 'android/app/build.gradle', 'android/gradle.properties', 'pubspec.lock') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/settings.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/app/build.gradle', 'android/gradle.properties', 'pubspec.yaml') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
 
@@ -90,11 +100,14 @@ jobs:
             keytool -list -v -keystore android/app/upload-keystore.jks -alias "${{ secrets.KEY_ALIAS }}" -storepass "${{ secrets.KEYSTORE_PASSWORD }}" 2>/dev/null | grep -E "SHA1|SHA-256" || true
           fi
 
-      - name: Build AAB
+      - name: Build Signed AAB (v1.0.3 / versionCode 4)
         run: |
           for attempt in 1 2 3; do
             echo "Building AAB (Attempt $attempt)..."
-            if flutter build appbundle --release --android-skip-build-dependency-validation; then
+            if flutter build appbundle --release \
+              --build-name=1.0.3 \
+              --build-number=4 \
+              --android-skip-build-dependency-validation; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -103,12 +116,78 @@ jobs:
             echo "Retrying after 10 seconds..."
             sleep 10
           done
+
+      - name: Verify 16 KB ELF Alignment, Mapping File & Native Debug Symbols
+        run: |
+          set -euo pipefail
+          AAB_PATH="build/app/outputs/bundle/release/app-release.aab"
+          MAPPING_PATH="build/app/outputs/mapping/release/mapping.txt"
+          SYMBOLS_ZIP="build/app/outputs/native-debug-symbols/release/native-debug-symbols.zip"
+          TMP_DIR="/tmp/aab_verify"
+
+          rm -rf "$TMP_DIR"
+          mkdir -p "$TMP_DIR"
+          unzip -q "$AAB_PATH" -d "$TMP_DIR"
+
+          echo "=== Checking 64-bit native .so 16 KB ELF LOAD alignment ==="
+          OBJDUMP="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          UNALIGNED=0
+          for ABI in arm64-v8a x86_64; do
+            ABI_DIR="$TMP_DIR/base/lib/$ABI"
+            if [ -d "$ABI_DIR" ]; then
+              for SO_FILE in "$ABI_DIR"/*.so; do
+                [ -f "$SO_FILE" ] || continue
+                if [ -x "$OBJDUMP" ]; then
+                  LOAD_ALIGNS="$("$OBJDUMP" -p "$SO_FILE" | awk '$1=="LOAD"{print $NF}')"
+                  if echo "$LOAD_ALIGNS" | grep -Eq '2\*\*(0|1|2|3|4|5|6|7|8|9|10|11|12|13)$'; then
+                    echo "FAIL (UNALIGNED < 16 KB): $ABI/$(basename "$SO_FILE") -> $LOAD_ALIGNS"
+                    UNALIGNED=1
+                  else
+                    echo "PASS (16 KB aligned): $ABI/$(basename "$SO_FILE")"
+                  fi
+                else
+                  LOAD_ALIGNS="$(readelf -lW "$SO_FILE" | awk '$1=="LOAD"{print $NF}')"
+                  for A in $LOAD_ALIGNS; do
+                    DEC_ALIGN=$((A))
+                    if [ "$DEC_ALIGN" -lt 16384 ]; then
+                      echo "FAIL (UNALIGNED < 16 KB): $ABI/$(basename "$SO_FILE") -> $A"
+                      UNALIGNED=1
+                    fi
+                  done
+                  echo "CHECKED: $ABI/$(basename "$SO_FILE") ($LOAD_ALIGNS)"
+                fi
+              done
+            fi
+          done
+
+          if [ "$UNALIGNED" -ne 0 ]; then
+            echo "ERROR: One or more 64-bit .so libraries are NOT 16 KB aligned!"
+            exit 1
+          fi
+
+          echo "=== Checking embedded R8 mapping.txt ==="
+          test -s "$MAPPING_PATH"
+          test -s "$TMP_DIR/BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"
+          echo "PASS: mapping.txt generated and embedded in AAB."
+
+          echo "=== Checking embedded & standalone native debug symbols ==="
+          SYMBOLS_META_DIR="$TMP_DIR/BUNDLE-METADATA/com.android.tools.build.debugsymbols"
+          test -d "$SYMBOLS_META_DIR"
+          if [ ! -s "$SYMBOLS_ZIP" ]; then
+            mkdir -p "$(dirname "$SYMBOLS_ZIP")"
+            (cd "$SYMBOLS_META_DIR" && zip -qr "$GITHUB_WORKSPACE/$SYMBOLS_ZIP" .)
+          fi
+          test -s "$SYMBOLS_ZIP"
+          echo "PASS: native-debug-symbols.zip ready ($(du -h "$SYMBOLS_ZIP" | cut -f1))."
 
       - name: Build Split APKs (Lightweight ~25MB)
         run: |
           for attempt in 1 2 3; do
             echo "Building Split APKs (Attempt $attempt)..."
-            if flutter build apk --release --split-per-abi --android-skip-build-dependency-validation; then
+            if flutter build apk --release --split-per-abi \
+              --build-name=1.0.3 \
+              --build-number=4 \
+              --android-skip-build-dependency-validation; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -118,11 +197,26 @@ jobs:
             sleep 10
           done
 
-      - name: Upload AAB artifact
+      - name: Upload AAB artifact (v1.0.3 / versionCode 4)
         uses: actions/upload-artifact@v4
         with:
           name: app-release-aab
           path: build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+      - name: Upload R8 Deobfuscation Mapping (mapping.txt)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-mapping-txt
+          path: build/app/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+
+      - name: Upload Native Debug Symbols (ZIP)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-native-debug-symbols
+          path: build/app/outputs/native-debug-symbols/release/native-debug-symbols.zip
+          if-no-files-found: error
 
       - name: Upload APK artifacts (Split ABIs)
         uses: actions/upload-artifact@v4

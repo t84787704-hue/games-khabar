@@ -15,24 +15,32 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace "com.gameskhabar.games_khabar"
     compileSdk 36
-    ndkVersion flutter.ndkVersion
+    // NDK r28c enforces 16 KB ELF segment alignment by default for arm64-v8a and x86_64
+    ndkVersion "28.2.13676358"
 
     compileOptions {
         coreLibraryDesugaringEnabled true
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 
     kotlinOptions {
-        jvmTarget = '1.8'
+        jvmTarget = '17'
     }
 
     defaultConfig {
         applicationId "com.gameskhabar.games_khabar"
         minSdk 24
         targetSdk 36
-        versionCode 3
-        versionName "1.0.2"
+        versionCode = (flutter.versionCode ?: 4)
+        versionName = (flutter.versionName ?: "1.0.3")
+    }
+
+    // Store native .so libraries uncompressed with 16 KB ZIP alignment (AGP 8.5.1+)
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
 
     signingConfigs {
@@ -49,8 +57,13 @@ android {
             def hasKey = keystorePropertiesFile.exists() && keystoreProperties['storeFile'] && file(keystoreProperties['storeFile']).exists()
             signingConfig = hasKey ? signingConfigs.release : signingConfigs.debug
 
-            minifyEnabled false 
-            shrinkResources false 
+            minifyEnabled true
+            shrinkResources true
+
+            // Embed full native debug symbols inside the AAB and generate native-debug-symbols.zip
+            ndk {
+                debugSymbolLevel 'FULL'
+            }
 
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -64,5 +77,5 @@ flutter {
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
     implementation 'androidx.work:work-runtime:2.9.0'
-    implementation 'com.unity3d.ads:unity-ads:4.12.5'
+    implementation 'com.unity3d.ads:unity-ads:4.16.6'
 }
