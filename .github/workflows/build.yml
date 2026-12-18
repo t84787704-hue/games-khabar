@@ -28,9 +28,10 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
-      - name: Setup Flutter (16 KB compliant stable)
+      - name: Setup Flutter (3.38.5 — 16 KB compliant & AGP 8.11 compatible)
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.38.5'
           channel: 'stable'
           cache: true
 
