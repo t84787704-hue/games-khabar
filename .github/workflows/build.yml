@@ -101,13 +101,13 @@ jobs:
             keytool -list -v -keystore android/app/upload-keystore.jks -alias "${{ secrets.KEY_ALIAS }}" -storepass "${{ secrets.KEYSTORE_PASSWORD }}" 2>/dev/null | grep -E "SHA1|SHA-256" || true
           fi
 
-      - name: Build Signed AAB (v1.0.3 / versionCode 4)
+      - name: Build Signed AAB (v1.0.4 / versionCode 5)
         run: |
           for attempt in 1 2 3; do
             echo "Building AAB (Attempt $attempt)..."
             if flutter build appbundle --release \
-              --build-name=1.0.3 \
-              --build-number=4 \
+              --build-name=1.0.4 \
+              --build-number=5 \
               --android-skip-build-dependency-validation; then
               break
             fi
@@ -186,8 +186,8 @@ jobs:
           for attempt in 1 2 3; do
             echo "Building Split APKs (Attempt $attempt)..."
             if flutter build apk --release --split-per-abi \
-              --build-name=1.0.3 \
-              --build-number=4 \
+              --build-name=1.0.4 \
+              --build-number=5 \
               --android-skip-build-dependency-validation; then
               break
             fi
@@ -198,7 +198,7 @@ jobs:
             sleep 10
           done
 
-      - name: Upload AAB artifact (v1.0.3 / versionCode 4)
+      - name: Upload AAB artifact (v1.0.4 / versionCode 5)
         uses: actions/upload-artifact@v4
         with:
           name: app-release-aab
