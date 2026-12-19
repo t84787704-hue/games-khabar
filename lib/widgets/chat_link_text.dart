@@ -307,7 +307,7 @@ class ChatLinkValidator {
               Text(
                 'Only open links from gamers you trust.',
                 style: TextStyle(
-                  color: ThemeService.textMuted,
+                  color: ThemeService.textSecondary,
                   fontSize: 11.5,
                 ),
               ),

@@ -4462,7 +4462,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                         Icon(
                           Icons.block_rounded,
                           size: 14,
-                          color: ThemeService.textMuted,
+                          color: ThemeService.textSecondary,
                         ),
                         const SizedBox(width: 6),
                         Flexible(
@@ -4472,7 +4472,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                 : ChatMessage.deletedForEveryoneLabel,
                             softWrap: true,
                             style: TextStyle(
-                              color: ThemeService.textMuted,
+                              color: ThemeService.textSecondary,
                               fontSize: 13,
                               fontStyle: FontStyle.italic,
                             ),
