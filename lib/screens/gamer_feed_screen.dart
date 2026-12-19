@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../data/fallback_images.dart';
 import '../services/app_share_service.dart';
@@ -39,6 +40,47 @@ import 'user_search_screen.dart';
 class GamerFeedScreen extends StatefulWidget {
   const GamerFeedScreen({super.key});
 
+  /// Fires whenever Admin Banner Control toggles or publishes `home_banner` so
+  /// any mounted Feed screen immediately hides/refreshes the announcement banner.
+  static final ValueNotifier<int> announcementRevisionNotifier =
+      ValueNotifier<int>(0);
+
+  /// Strictly checks whether a Feed Announcement Banner row is active and has content.
+  static bool isAnnouncementActive(Map<String, dynamic>? data) {
+    if (data == null || data.isEmpty) return false;
+    final rawActive = data['is_active'];
+    final bool activeFlag = rawActive == true ||
+        rawActive == 1 ||
+        rawActive?.toString().trim().toLowerCase() == 'true';
+    if (!activeFlag) return false;
+    final title = (data['title'] ?? '').toString().trim();
+    final message = (data['message'] ?? '').toString().trim();
+    return title.isNotEmpty || message.isNotEmpty;
+  }
+
+  /// Synchronizes Admin Banner Control changes immediately into memory cache,
+  /// SharedPreferences disk cache, and all mounted Feed screens.
+  static Future<void> syncAnnouncementFromAdmin(
+    Map<String, dynamic>? banner,
+  ) async {
+    final active = isAnnouncementActive(banner);
+    _GamerFeedScreenState._cachedAnnouncement =
+        active ? Map<String, dynamic>.from(banner!) : null;
+    _GamerFeedScreenState._lastAnnouncementFetch = DateTime.now();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (active) {
+        await prefs.setString(
+          _GamerFeedScreenState._announcementCachePrefsKey,
+          jsonEncode(banner),
+        );
+      } else {
+        await prefs.remove(_GamerFeedScreenState._announcementCachePrefsKey);
+      }
+    } catch (_) {}
+    announcementRevisionNotifier.value++;
+  }
+
   @override
   State<GamerFeedScreen> createState() => _GamerFeedScreenState();
 }
@@ -46,6 +88,7 @@ class GamerFeedScreen extends StatefulWidget {
 class _GamerFeedScreenState extends State<GamerFeedScreen> {
   static const String _feedCachePrefsKey = 'cached_feed_posts_v3';
   static const String _announcementCachePrefsKey = 'cached_feed_announcement_v1';
+  RealtimeChannel? _announcementChannel;
 
   List<Map<String, dynamic>> posts = [];
   Map<String, Map<String, dynamic>> userProfiles = {};
@@ -116,9 +159,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     } else {
       _loadCachedFeedFromDisk();
     }
-    if (_cachedAnnouncement != null) {
+    if (GamerFeedScreen.isAnnouncementActive(_cachedAnnouncement)) {
       _announcement = _cachedAnnouncement;
+    } else {
+      _announcement = null;
     }
+    GamerFeedScreen.announcementRevisionNotifier
+        .addListener(_onAnnouncementRevisionChanged);
+    _subscribeAnnouncementRealtime();
     NewsImageResolver.onImageResolved.addListener(_onNewsImageResolved);
     GamerSocialService().feedRefreshNotifier.addListener(_onSocialFeedRefreshed);
     NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
@@ -130,6 +178,46 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     _thirtyMinAutoFeedTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       _runThirtyMinuteAutoFeedCycle();
     });
+  }
+
+  void _onAnnouncementRevisionChanged() {
+    if (!mounted) return;
+    setState(() {
+      _announcement = GamerFeedScreen.isAnnouncementActive(_cachedAnnouncement)
+          ? _cachedAnnouncement
+          : null;
+    });
+  }
+
+  void _subscribeAnnouncementRealtime() {
+    try {
+      _announcementChannel = SupabaseService.client
+          .channel('feed_announcement_banner_${DateTime.now().microsecondsSinceEpoch}')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'app_announcements',
+            callback: (payload) {
+              final recId =
+                  (payload.newRecord['id'] ?? payload.oldRecord['id'] ?? '')
+                      .toString()
+                      .trim();
+              if (recId.isNotEmpty && recId != 'home_banner') return;
+              if (payload.eventType == PostgresChangeEvent.delete) {
+                unawaited(GamerFeedScreen.syncAnnouncementFromAdmin(null));
+              } else if (payload.newRecord.isNotEmpty) {
+                unawaited(
+                  GamerFeedScreen.syncAnnouncementFromAdmin(
+                    Map<String, dynamic>.from(payload.newRecord),
+                  ),
+                );
+              } else {
+                unawaited(_loadAnnouncement(force: true));
+              }
+            },
+          )
+          .subscribe();
+    } catch (_) {}
   }
 
   void _hydrateCurrentUserFromAuthSync() {
@@ -156,7 +244,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     if (mounted) {
       NativeAdPreloadPool.instance.warmUp();
       _loadFeed(isPullToRefresh: true);
-      _loadAnnouncement();
+      _loadAnnouncement(force: true);
     }
   }
 
@@ -239,6 +327,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   @override
   void dispose() {
     _feedScrollController.dispose();
+    GamerFeedScreen.announcementRevisionNotifier
+        .removeListener(_onAnnouncementRevisionChanged);
+    if (_announcementChannel != null) {
+      try {
+        SupabaseService.client.removeChannel(_announcementChannel!);
+      } catch (_) {}
+      _announcementChannel = null;
+    }
     NewsImageResolver.onImageResolved.removeListener(_onNewsImageResolved);
     GamerSocialService().feedRefreshNotifier.removeListener(_onSocialFeedRefreshed);
     NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
@@ -261,10 +357,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         _globalFeedCacheTime != null &&
         DateTime.now().difference(_globalFeedCacheTime!).inSeconds < 120;
     if (hasFreshMemoryCache) {
-      _loadAnnouncement();
+      _loadAnnouncement(force: true);
       return;
     }
-    await Future.wait([_loadFeed(), _loadAnnouncement()]);
+    await Future.wait([_loadFeed(), _loadAnnouncement(force: true)]);
   }
 
   Future<void> _loadCachedAnnouncementFromDisk() async {
@@ -273,20 +369,35 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       final raw = prefs.getString(_announcementCachePrefsKey);
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
-        if (decoded is Map && mounted && _announcement == null) {
+        if (decoded is Map) {
           final map = Map<String, dynamic>.from(decoded);
-          _cachedAnnouncement = map;
-          setState(() => _announcement = map);
+          if (GamerFeedScreen.isAnnouncementActive(map)) {
+            if (mounted && _announcement == null) {
+              _cachedAnnouncement = map;
+              setState(() => _announcement = map);
+            }
+          } else {
+            // Never hydrate a hidden/inactive banner from disk cache
+            _cachedAnnouncement = null;
+            await prefs.remove(_announcementCachePrefsKey);
+            if (mounted && _announcement != null) {
+              setState(() => _announcement = null);
+            }
+          }
         }
       }
     } catch (_) {}
   }
 
-  Future<void> _loadAnnouncement() async {
-    if (_cachedAnnouncement != null &&
+  Future<void> _loadAnnouncement({bool force = false}) async {
+    if (!force &&
         _lastAnnouncementFetch != null &&
         DateTime.now().difference(_lastAnnouncementFetch!).inSeconds < 180) {
-      if (mounted) setState(() => _announcement = _cachedAnnouncement);
+      final nextBanner =
+          GamerFeedScreen.isAnnouncementActive(_cachedAnnouncement)
+              ? _cachedAnnouncement
+              : null;
+      if (mounted) setState(() => _announcement = nextBanner);
       return;
     }
     try {
@@ -329,17 +440,22 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           updateBannerState: false,
         );
       }
-      _cachedAnnouncement = res;
+      final activeBanner =
+          GamerFeedScreen.isAnnouncementActive(res) ? res : null;
+      _cachedAnnouncement = activeBanner;
       _lastAnnouncementFetch = DateTime.now();
       try {
         final prefs = await SharedPreferences.getInstance();
-        if (res != null) {
-          await prefs.setString(_announcementCachePrefsKey, jsonEncode(res));
+        if (activeBanner != null) {
+          await prefs.setString(
+            _announcementCachePrefsKey,
+            jsonEncode(activeBanner),
+          );
         } else {
           await prefs.remove(_announcementCachePrefsKey);
         }
       } catch (_) {}
-      if (mounted) setState(() => _announcement = res);
+      if (mounted) setState(() => _announcement = activeBanner);
     } catch (_) {}
   }
 
@@ -2308,12 +2424,12 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   Widget _buildTournamentAnnouncementBanner() {
-    if (_announcement == null || _announcement!['is_active'] != true) {
+    if (!GamerFeedScreen.isAnnouncementActive(_announcement)) {
       return const SizedBox.shrink();
     }
 
-    final title = (_announcement!['title'] ?? 'Upcoming Tournament!').toString();
-    final message = (_announcement!['message'] ?? '').toString();
+    final title = (_announcement!['title'] ?? '').toString().trim();
+    final message = (_announcement!['message'] ?? '').toString().trim();
     if (title.isEmpty && message.isEmpty) return const SizedBox.shrink();
 
     return Container(
@@ -2444,7 +2560,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     try {
       await Future.wait([
         _loadFeed(isPullToRefresh: true),
-        _loadAnnouncement(),
+        _loadAnnouncement(force: true),
       ]);
       if (mounted) {
         HapticFeedback.lightImpact();

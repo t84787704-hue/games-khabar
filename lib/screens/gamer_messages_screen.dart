@@ -292,12 +292,18 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
 
   void _onGroupRegistryUpdated() {
     if (!mounted) return;
+    final updatedGroups = _allGroups
+        .map((g) => _groupService.getCachedGroup(g.id) ?? g)
+        .toList()
+      ..sort((a, b) => b.lastMessageTime.compareTo(a.lastMessageTime));
     setState(() {
-      _allGroups = _allGroups
-          .map((g) => _groupService.getCachedGroup(g.id) ?? g)
-          .toList();
-      _cachedAllGroups = List<DmGroupChat>.from(_allGroups);
+      _allGroups = updatedGroups;
+      _cachedAllGroups = List<DmGroupChat>.from(updatedGroups);
     });
+    final uid = _diskCacheUid();
+    if (uid.isNotEmpty) {
+      unawaited(_saveMessagesToDisk(uid, _conversations, updatedGroups));
+    }
     _syncTotalUnreadNotifier(
       conversations: _conversations,
       groups: _allGroups,
@@ -1445,18 +1451,36 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     }
   }
 
+  String _sanitizePreviewText(String raw) {
+    final cleaned = DmGroupChatService.stripMetadataMarkers(raw).trim();
+    if (cleaned.isEmpty) return '';
+    if (cleaned == ChatMessage.deletedForEveryoneSentinel) {
+      return '🚫 ${ChatMessage.deletedForEveryoneLabel}';
+    }
+    if (ChatMessage.looksLikeStandaloneImageUrl(cleaned)) {
+      return '📷 Photo';
+    }
+    if (ChatMessage.looksLikeStandaloneAudioUrl(cleaned)) {
+      return '🎤 Voice message';
+    }
+    return cleaned;
+  }
+
   Widget _buildGroupConversationCard(DmGroupChat g) {
     final isDark = ThemeService.isDarkMode;
-    final cleanLastMsg = DmGroupChatService.stripMetadataMarkers(g.lastMessage);
+    final cleanLastMsg = _sanitizePreviewText(g.lastMessage);
     final isSynthetic = cleanLastMsg.isEmpty ||
         DmGroupChatService.isSyntheticPreviewText(cleanLastMsg);
     final senderName = g.lastMessageSenderName.trim();
     final alreadyStartsWithSender = senderName.isNotEmpty &&
         cleanLastMsg.toLowerCase().startsWith(senderName.toLowerCase());
-    final previewPrefix =
-        (senderName.isNotEmpty && !alreadyStartsWithSender && !isSynthetic)
-            ? '$senderName: '
-            : '';
+    final isDeletedPreview = cleanLastMsg.startsWith('🚫');
+    final previewPrefix = (senderName.isNotEmpty &&
+            !alreadyStartsWithSender &&
+            !isSynthetic &&
+            !isDeletedPreview)
+        ? '$senderName: '
+        : '';
     final previewText = !isSynthetic
         ? '$previewPrefix$cleanLastMsg'
         : 'Tap to open group chat';
@@ -2094,9 +2118,13 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          c.lastMessage.isNotEmpty
-                              ? c.lastMessage
-                              : 'Tap to chat',
+                          () {
+                            final cleanDmPreview =
+                                _sanitizePreviewText(c.lastMessage);
+                            return cleanDmPreview.isNotEmpty
+                                ? cleanDmPreview
+                                : 'Tap to chat';
+                          }(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

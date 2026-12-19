@@ -23,6 +23,7 @@ import '../services/gamer_auth_service.dart';
 import '../services/notification_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
+import '../widgets/chat_link_text.dart';
 import 'dm_group_sheets.dart';
 import 'gamer_profile_screen.dart';
 
@@ -85,6 +86,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   final List<_OptimisticMessage> _optimisticMessages = [];
   final Set<String> _deletedMessageIds = {};
+  final Set<String> _deletedForEveryoneIds = {};
   final Map<String, Map<String, List<String>>> _optimisticReactionsByMsgId = {};
   final Map<String, File> _localAudioFilesByServerId = {};
   final Map<String, File> _localImageFilesByServerId = {};
@@ -121,6 +123,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     'Popular': [
       '👍', '❤️', '😂', '🔥', '😢', '🙏', '😮', '🎉', '💯', '👏', '🙌', '✨',
     ],
+    'PUBG & BGMI': [
+      '🍗', '🍳', '🪂', '🪖', '🎯', '💣', '💨', '🚙', '📦', '🔫', '🩺', '🧭',
+      '💥', '🏆',
+    ],
+    'Free Fire': [
+      '🔥', '💎', '🧊', '👑', '💀', '⚡', '🛡️', '🦅', '🐉', '🥊', '🎖️', '🚀',
+      '🏅', '😈',
+    ],
     'Gaming & Esports': [
       '🎮', '🏆', '👑', '⚡', '🎯', '🕹️', '⚔️', '🛡️', '💣', '🚀', '💎', '🥇',
       '🎖️', '🏅', '🔫', '🪂', '🏎️', '🎲',
@@ -137,9 +147,10 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   };
   static const List<String> _extendedReactionEmojis = [
     '👍', '❤️', '😂', '🔥', '😢', '🙏', '😮', '🎉', '💯', '👏', '🙌', '✨',
-    '🎮', '🏆', '👑', '⚡', '🎯', '🕹️', '⚔️', '🛡️', '💣', '🚀', '💎', '🥇',
-    '🎖️', '🏅', '🔫', '🪂', '🏎️', '🎲', '😎', '🤣', '😍', '🤩', '🥳', '🤯',
-    '😤', '😡', '🤬', '😱', '🥶', '🥵', '🤡', '👻', '💀', '☠️', '👽', '🤖',
+    '🍗', '🍳', '🪂', '🪖', '🎯', '💣', '💨', '🚙', '📦', '🔫', '🩺', '🧭',
+    '💎', '🧊', '👑', '💀', '⚡', '🛡️', '🦅', '🐉', '🥊', '🎖️', '🚀', '🏅',
+    '🎮', '🏆', '🕹️', '⚔️', '🥇', '🏎️', '🎲', '😎', '🤣', '😍', '🤩', '🥳',
+    '🤯', '😤', '😡', '🤬', '😱', '🥶', '🥵', '🤡', '👻', '☠️', '👽', '🤖',
     '😈', '🫡', '🤫', '🤔', '🤨', '🙄', '😴', '🥱', '🥴', '🥹', '🤝', '👊',
     '✌️', '🤞', '🤟', '🤘', '👌', '🤌', '💪', '🫶', '👀', '🧠', '🫀', '💥',
     '💫', '⭐', '🌟', '❤️‍🔥', '💔', '💢', '💤', '🐐',
@@ -2471,6 +2482,200 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     }
   }
 
+  bool _isMessageDeletedForEveryone(ChatMessage m) {
+    if (m.isDeletedForEveryone) return true;
+    if (m.id.isNotEmpty && _deletedForEveryoneIds.contains(m.id)) return true;
+    final grpMsgId = (m.groupMessageId ?? '').trim();
+    if (grpMsgId.isNotEmpty && _deletedForEveryoneIds.contains(grpMsgId)) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _canDeleteForEveryone(ChatMessage m, bool isMyMsg) {
+    if (m.isSystemMessage || _isMessageDeletedForEveryone(m)) return false;
+    if (_isGroupChat) {
+      if (isMyMsg) return true;
+      final group = _activeGroupChat;
+      if (group != null &&
+          group.isGroupAdminOrCreator(_effectiveMyId, _myAliases)) {
+        return true;
+      }
+      return false;
+    }
+    return isMyMsg;
+  }
+
+  Future<void> _deleteMessageForEveryone(ChatMessage message, bool isMyMsg) async {
+    if (!_canDeleteForEveryone(message, isMyMsg)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('You do not have permission to delete this message for everyone.'),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+      return;
+    }
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.delete_sweep_rounded, color: Color(0xFFFF4655)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Delete for Everyone?',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          _isGroupChat
+              ? 'This message will be deleted for all members in this group.'
+              : 'This message will be deleted for both you and ${widget.otherUserName.isNotEmpty ? widget.otherUserName : 'this gamer'}.',
+          style: TextStyle(color: ThemeService.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: ThemeService.textSecondary),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4655),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Delete for Everyone',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    final opt = _findOptimisticForMessage(message);
+    final serverTargetId = (opt?.serverId != null && opt!.serverId!.isNotEmpty)
+        ? opt.serverId!
+        : (!message.id.startsWith('temp_') ? message.id : '');
+    final grpMsgId = (message.groupMessageId ?? '').trim();
+
+    // If this was only a local unsent/failed optimistic message, just remove it cleanly.
+    if (serverTargetId.isEmpty && grpMsgId.isEmpty) {
+      setState(() {
+        if (message.id.isNotEmpty) _deletedMessageIds.add(message.id);
+        if (opt != null) {
+          _deletedMessageIds.add(opt.tempId);
+          _optimisticMessages.removeWhere((item) => item.tempId == opt.tempId);
+        }
+      });
+      return;
+    }
+
+    final trackedKeys = <String>{
+      if (message.id.isNotEmpty) message.id,
+      if (serverTargetId.isNotEmpty) serverTargetId,
+      if (grpMsgId.isNotEmpty) grpMsgId,
+    };
+
+    setState(() {
+      _deletedForEveryoneIds.addAll(trackedKeys);
+      _optimisticReactionsByMsgId.remove(message.id);
+      if (opt != null) {
+        _optimisticMessages.removeWhere((item) => item.tempId == opt.tempId);
+      }
+    });
+
+    try {
+      final targetMessage = serverTargetId.isNotEmpty
+          ? message.copyWith(id: serverTargetId)
+          : message;
+
+      bool deletedOk = false;
+      if (_isGroupChat && _activeGroupChat != null) {
+        deletedOk = await _groupService.deleteGroupMessageForEveryone(
+          group: _activeGroupChat!,
+          message: targetMessage,
+          currentUserId: _effectiveMyId,
+        );
+      } else {
+        deletedOk = await _dmService.deleteMessageForEveryone(
+          message: targetMessage,
+          currentUserId: _effectiveMyId,
+        );
+      }
+
+      if (!deletedOk) {
+        if (mounted) {
+          setState(() {
+            _deletedForEveryoneIds.removeAll(trackedKeys);
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Could not delete for everyone. Please check your connection or permissions.'),
+              backgroundColor: Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+
+      if (mounted) {
+        setState(() {
+          _loadedServerMessages = _loadedServerMessages.map((item) {
+            final matchesId = trackedKeys.contains(item.id);
+            final matchesGrp = (item.groupMessageId ?? '').isNotEmpty &&
+                trackedKeys.contains(item.groupMessageId);
+            if (matchesId || matchesGrp) {
+              return item.copyWith(
+                isDeletedForEveryone: true,
+                deletedBy: _effectiveMyId,
+              );
+            }
+            return item;
+          }).toList();
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Message deleted for everyone'),
+            backgroundColor: Color(0xFF2E7D32),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('[GamerChatScreen] Delete for everyone error: $e');
+      if (mounted) {
+        setState(() {
+          _deletedForEveryoneIds.removeAll(trackedKeys);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not delete this message for everyone right now.'),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+    }
+  }
+
   bool _hasMyReactionForEmoji(ChatMessage m, String emoji) {
     final myAuthUid = _authService.currentUid ?? '';
     final myGamerUid = _authService.currentGamer?.uid ?? '';
@@ -2623,6 +2828,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   void _showMessageOptions(ChatMessage m, bool isMyMsg) {
     final opt = _findOptimisticForMessage(m);
+    final isDeletedForAll = _isMessageDeletedForEveryone(m);
+    final canDeleteForAll = _canDeleteForEveryone(m, isMyMsg);
     final rawText = m.message.trim();
     final imageUrl = m.resolvedImageUrl.isNotEmpty
         ? m.resolvedImageUrl
@@ -2631,15 +2838,15 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         ? m.resolvedAudioUrl
         : (opt?.uploadedAudioUrl ?? '');
     final localFile = opt?.localImageFile;
-    final hasImage = localFile != null || imageUrl.isNotEmpty;
-    final hasAudio =
-        opt?.localAudioFile != null || audioUrl.isNotEmpty || m.hasAudio;
-    final hasCopyableText = !hasAudio &&
+    final hasImage = !isDeletedForAll && (localFile != null || imageUrl.isNotEmpty);
+    final hasAudio = !isDeletedForAll &&
+        (opt?.localAudioFile != null || audioUrl.isNotEmpty || m.hasAudio);
+    final hasCopyableText = !isDeletedForAll &&
+        !hasAudio &&
         rawText.isNotEmpty &&
         rawText != imageUrl &&
         rawText != audioUrl &&
-        !(hasImage &&
-            (rawText.startsWith('http://') || rawText.startsWith('https://')));
+        !(hasImage && ChatMessage.looksLikeStandaloneMediaUrl(rawText));
 
     showModalBottomSheet(
       context: context,
@@ -2662,82 +2869,86 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 ),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: ThemeService.cardSecondary,
-                  borderRadius: BorderRadius.circular(30),
-                  border: Border.all(color: ThemeService.border),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    ..._quickReactionEmojis.map((emoji) {
-                      final isSelected = _hasMyReactionForEmoji(m, emoji);
-                      return GestureDetector(
+            if (!isDeletedForAll)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: ThemeService.cardSecondary,
+                    borderRadius: BorderRadius.circular(30),
+                    border: Border.all(color: ThemeService.border),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      ..._quickReactionEmojis.map((emoji) {
+                        final isSelected = _hasMyReactionForEmoji(m, emoji);
+                        return GestureDetector(
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _toggleReaction(m, emoji);
+                          },
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 150),
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? neonBlue.withOpacity(0.28)
+                                  : Colors.transparent,
+                              shape: BoxShape.circle,
+                              border: isSelected
+                                  ? Border.all(color: neonCyan, width: 1.2)
+                                  : null,
+                            ),
+                            child: Text(
+                              emoji,
+                              style: const TextStyle(fontSize: 22),
+                            ),
+                          ),
+                        );
+                      }),
+                      GestureDetector(
                         onTap: () {
                           Navigator.pop(ctx);
-                          _toggleReaction(m, emoji);
+                          _showExtendedEmojiReactionPicker(m);
                         },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          padding: const EdgeInsets.all(6),
+                        child: Container(
+                          width: 34,
+                          height: 34,
                           decoration: BoxDecoration(
-                            color: isSelected
-                                ? neonBlue.withOpacity(0.28)
-                                : Colors.transparent,
+                            color: ThemeService.card,
                             shape: BoxShape.circle,
-                            border: isSelected
-                                ? Border.all(color: neonCyan, width: 1.2)
-                                : null,
+                            border: Border.all(color: ThemeService.border),
                           ),
-                          child:
-                              Text(emoji, style: const TextStyle(fontSize: 22)),
-                        ),
-                      );
-                    }),
-                    GestureDetector(
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _showExtendedEmojiReactionPicker(m);
-                      },
-                      child: Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: ThemeService.card,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: ThemeService.border),
-                        ),
-                        child: Icon(
-                          Icons.add_rounded,
-                          color: ThemeService.textSecondary,
-                          size: 20,
+                          child: Icon(
+                            Icons.add_rounded,
+                            color: ThemeService.textSecondary,
+                            size: 20,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.reply_rounded, color: neonCyan),
-              title: Text(
-                'Reply',
-                style: TextStyle(
-                  color: ThemeService.textPrimary,
-                  fontWeight: FontWeight.bold,
+            if (!isDeletedForAll)
+              ListTile(
+                leading: const Icon(Icons.reply_rounded, color: neonCyan),
+                title: Text(
+                  'Reply',
+                  style: TextStyle(
+                    color: ThemeService.textPrimary,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _startReplyToMessage(m);
+                },
               ),
-              onTap: () {
-                Navigator.pop(ctx);
-                _startReplyToMessage(m);
-              },
-            ),
-            if (opt != null && opt.hasFailed)
+            if (!isDeletedForAll && opt != null && opt.hasFailed)
               ListTile(
                 leading: const Icon(Icons.refresh_rounded, color: neonCyan),
                 title: Text(
@@ -2790,6 +3001,33 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                       duration: Duration(seconds: 2),
                     ),
                   );
+                },
+              ),
+            if (canDeleteForAll)
+              ListTile(
+                leading: const Icon(
+                  Icons.delete_sweep_rounded,
+                  color: Color(0xFFFF4655),
+                ),
+                title: const Text(
+                  'Delete for Everyone',
+                  style: TextStyle(
+                    color: Color(0xFFFF4655),
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                subtitle: Text(
+                  _isGroupChat
+                      ? 'Remove for all group members'
+                      : 'Remove for both participants',
+                  style: TextStyle(
+                    color: ThemeService.textSecondary,
+                    fontSize: 11.5,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _deleteMessageForEveryone(m, isMyMsg);
                 },
               ),
             ListTile(
@@ -3604,27 +3842,30 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     required File? localFile,
     required bool isUploading,
     required bool hasFailed,
+    double? maxWidth,
   }) {
-    final maxWidth = MediaQuery.of(context).size.width * 0.68;
+    final resolvedWidth =
+        maxWidth ?? (MediaQuery.of(context).size.width * 0.68).clamp(196.0, 308.0);
+    const double imageHeight = 210;
 
     Widget imageChild;
     if (localFile != null) {
       imageChild = Image.file(
         localFile,
-        width: maxWidth,
-        height: 215,
+        width: double.infinity,
+        height: imageHeight,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _buildImageErrorPlaceholder(maxWidth),
+        errorBuilder: (_, __, ___) => _buildImageErrorPlaceholder(resolvedWidth),
       );
     } else {
       imageChild = CachedNetworkImage(
         imageUrl: imageUrl,
-        width: maxWidth,
-        height: 215,
+        width: double.infinity,
+        height: imageHeight,
         fit: BoxFit.cover,
         placeholder: (_, __) => Container(
-          width: maxWidth,
-          height: 215,
+          width: double.infinity,
+          height: imageHeight,
           color: ThemeService.cardSecondary,
           child: const Center(
             child: SizedBox(
@@ -3637,19 +3878,22 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             ),
           ),
         ),
-        errorWidget: (_, __, ___) => _buildImageErrorPlaceholder(maxWidth),
+        errorWidget: (_, __, ___) => _buildImageErrorPlaceholder(resolvedWidth),
       );
     }
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(12),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          imageChild,
-          if (isUploading)
-            Positioned.fill(
-              child: Container(
+      child: SizedBox(
+        width: double.infinity,
+        height: imageHeight,
+        child: Stack(
+          fit: StackFit.expand,
+          alignment: Alignment.center,
+          children: [
+            imageChild,
+            if (isUploading)
+              Container(
                 color: Colors.black45,
                 child: const Center(
                   child: SizedBox(
@@ -3662,10 +3906,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                   ),
                 ),
               ),
-            ),
-          if (hasFailed)
-            Positioned.fill(
-              child: Container(
+            if (hasFailed)
+              Container(
                 color: Colors.black54,
                 child: const Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -3683,8 +3925,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                   ],
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -4073,21 +4315,27 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     final audioUrl = m.resolvedAudioUrl.isNotEmpty
         ? m.resolvedAudioUrl
         : (opt?.uploadedAudioUrl ?? '');
-    final hasAudio = localAudioFile != null ||
-        audioUrl.isNotEmpty ||
-        m.hasAudio ||
-        m.messageType == 'audio';
-    final hasImage = !hasAudio && (localFile != null || imageUrl.isNotEmpty);
-    final isMessageSeen = isMyMsg && !hasFailed && !isSendingMsg && m.isSeen;
+    final isDeletedForAll = _isMessageDeletedForEveryone(m);
+    final hasAudio = !isDeletedForAll &&
+        (localAudioFile != null ||
+            audioUrl.isNotEmpty ||
+            m.hasAudio ||
+            m.messageType == 'audio');
+    final hasImage =
+        !isDeletedForAll && !hasAudio && (localFile != null || imageUrl.isNotEmpty);
+    final isMessageSeen =
+        !isDeletedForAll && isMyMsg && !hasFailed && !isSendingMsg && m.isSeen;
 
     final rawText = m.message.trim();
-    final hasCaption = !hasAudio &&
+    final hasCaption = !isDeletedForAll &&
+        !hasAudio &&
         rawText.isNotEmpty &&
         rawText != imageUrl &&
-        !(hasImage &&
-            (rawText.startsWith('http://') || rawText.startsWith('https://')));
+        !(hasImage && ChatMessage.looksLikeStandaloneMediaUrl(rawText));
 
-    final reactionsMap = _optimisticReactionsByMsgId[m.id] ?? m.reactions;
+    final reactionsMap = isDeletedForAll
+        ? const <String, List<String>>{}
+        : (_optimisticReactionsByMsgId[m.id] ?? m.reactions);
     final hasReactions = reactionsMap.values.any((list) => list.isNotEmpty);
 
     Map<String, String>? groupSenderProfile;
@@ -4096,36 +4344,55 @@ class _GamerChatScreenState extends State<GamerChatScreen>
           _groupService.resolveSenderProfileSync(m, _activeGroupChat!);
     }
 
+    final screenWidth = MediaQuery.of(context).size.width;
+    final maxBubbleWidth = (screenWidth * 0.76).clamp(210.0, 340.0);
+    final imageBubbleWidth = (screenWidth * 0.72).clamp(210.0, 320.0);
+
+    final baseTextStyle = TextStyle(
+      color: isMyMsg ? Colors.white : ThemeService.textPrimary,
+      fontSize: 13.5,
+      height: 1.35,
+    );
+    final linkTextStyle = baseTextStyle.copyWith(
+      color: isMyMsg
+          ? const Color(0xFFE0F7FF)
+          : (ThemeService.isDarkMode ? neonCyan : neonBlue),
+      decoration: TextDecoration.underline,
+      decorationColor: isMyMsg
+          ? const Color(0xFFE0F7FF)
+          : (ThemeService.isDarkMode ? neonCyan : neonBlue),
+      fontWeight: FontWeight.w600,
+    );
+
     return Align(
       alignment: isMyMsg ? Alignment.centerRight : Alignment.centerLeft,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment:
             isMyMsg ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
           GestureDetector(
             onTap: hasFailed
                 ? () => _retryFailedMessage(opt!)
-                : (hasImage
-                    ? () => _openFullScreenImageViewer(
-                          imageUrl: imageUrl,
-                          localFile: localFile,
-                        )
-                    : () => _showMessageOptions(m, isMyMsg)),
+                : () => _showMessageOptions(m, isMyMsg),
             onLongPress: () => _showMessageOptions(m, isMyMsg),
             child: Container(
+              width: hasImage ? imageBubbleWidth : null,
               margin: EdgeInsets.only(
                 top: 5,
                 bottom: hasReactions ? 1 : 5,
               ),
               constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.75,
+                maxWidth: maxBubbleWidth,
               ),
               padding: hasImage
                   ? const EdgeInsets.fromLTRB(6, 6, 6, 8)
                   : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: isMyMsg ? null : ThemeService.card,
-                gradient: isMyMsg
+                color: isDeletedForAll
+                    ? ThemeService.cardSecondary
+                    : (isMyMsg ? null : ThemeService.card),
+                gradient: (isMyMsg && !isDeletedForAll)
                     ? LinearGradient(
                         colors: hasFailed
                             ? const [Color(0xFFB91C1C), Color(0xFFEF4444)]
@@ -4136,29 +4403,36 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                     : null,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
-                  color: hasFailed
-                      ? const Color(0xFFFF4655)
-                      : (isMyMsg
-                          ? neonCyan.withOpacity(0.5)
-                          : ThemeService.border),
+                  color: isDeletedForAll
+                      ? ThemeService.border
+                      : (hasFailed
+                          ? const Color(0xFFFF4655)
+                          : (isMyMsg
+                              ? neonCyan.withOpacity(0.5)
+                              : ThemeService.border)),
                   width: 1,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: isMyMsg
-                        ? (hasFailed
-                            ? const Color(0xFFFF4655).withOpacity(0.22)
-                            : neonCyan.withOpacity(0.18))
-                        : Colors.black.withOpacity(
-                            ThemeService.isDarkMode ? 0.2 : 0.04,
-                          ),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
+                boxShadow: isDeletedForAll
+                    ? const []
+                    : [
+                        BoxShadow(
+                          color: isMyMsg
+                              ? (hasFailed
+                                  ? const Color(0xFFFF4655).withOpacity(0.22)
+                                  : neonCyan.withOpacity(0.18))
+                              : Colors.black.withOpacity(
+                                  ThemeService.isDarkMode ? 0.2 : 0.04,
+                                ),
+                          blurRadius: 6,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
               ),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: hasImage
+                    ? CrossAxisAlignment.stretch
+                    : CrossAxisAlignment.start,
                 children: [
                   if (_isGroupChat &&
                       !isMyMsg &&
@@ -4181,38 +4455,70 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                       ),
                     ),
                   ],
-                  if (m.isReply) _buildQuotedReplyBoxInBubble(m, isMyMsg),
-                  if (hasAudio)
-                    _buildVoiceMessageContent(
-                      m: m,
-                      opt: opt,
-                      isMyMsg: isMyMsg,
-                      isUploading: isUploadingAudio,
-                      hasFailed: hasFailed,
-                    ),
-                  if (hasImage)
-                    _buildChatImageContent(
-                      imageUrl: imageUrl,
-                      localFile: localFile,
-                      isUploading: isUploadingImage,
-                      hasFailed: hasFailed,
-                    ),
-                  if (hasCaption)
-                    Padding(
-                      padding: hasImage
-                          ? const EdgeInsets.fromLTRB(8, 8, 8, 2)
-                          : EdgeInsets.zero,
-                      child: Text(
-                        m.message,
-                        style: TextStyle(
-                          color:
-                              isMyMsg ? Colors.white : ThemeService.textPrimary,
-                          fontSize: 13.5,
-                          height: 1.3,
+                  if (isDeletedForAll)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.block_rounded,
+                          size: 14,
+                          color: ThemeService.textMuted,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            isMyMsg
+                                ? 'You deleted this message'
+                                : ChatMessage.deletedForEveryoneLabel,
+                            softWrap: true,
+                            style: TextStyle(
+                              color: ThemeService.textMuted,
+                              fontSize: 13,
+                              fontStyle: FontStyle.italic,
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  else ...[
+                    if (m.isReply) _buildQuotedReplyBoxInBubble(m, isMyMsg),
+                    if (hasAudio)
+                      _buildVoiceMessageContent(
+                        m: m,
+                        opt: opt,
+                        isMyMsg: isMyMsg,
+                        isUploading: isUploadingAudio,
+                        hasFailed: hasFailed,
+                      ),
+                    if (hasImage)
+                      GestureDetector(
+                        onTap: hasFailed
+                            ? () => _retryFailedMessage(opt!)
+                            : () => _openFullScreenImageViewer(
+                                  imageUrl: imageUrl,
+                                  localFile: localFile,
+                                ),
+                        child: _buildChatImageContent(
+                          imageUrl: imageUrl,
+                          localFile: localFile,
+                          isUploading: isUploadingImage,
+                          hasFailed: hasFailed,
+                          maxWidth: imageBubbleWidth - 12,
                         ),
                       ),
-                    ),
-                  const SizedBox(height: 3),
+                    if (hasCaption)
+                      Padding(
+                        padding: hasImage
+                            ? const EdgeInsets.fromLTRB(8, 8, 8, 4)
+                            : EdgeInsets.zero,
+                        child: ChatLinkText(
+                          text: rawText,
+                          style: baseTextStyle,
+                          linkStyle: linkTextStyle,
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 4),
                   Padding(
                     padding: hasImage
                         ? const EdgeInsets.symmetric(horizontal: 6)
@@ -4249,14 +4555,14 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                             Text(
                               _formatTime(m.createdAt),
                               style: TextStyle(
-                                color: isMyMsg
+                                color: (isMyMsg && !isDeletedForAll)
                                     ? Colors.white70
                                     : ThemeService.textSecondary
                                         .withOpacity(0.8),
                                 fontSize: 10,
                               ),
                             ),
-                            if (isMyMsg) ...[
+                            if (isMyMsg && !isDeletedForAll) ...[
                               const SizedBox(width: 5),
                               if (isSendingMsg)
                                 const Text(

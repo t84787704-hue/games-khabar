@@ -3385,20 +3385,31 @@ class DirectMessageService {
             if (existing == null) {
               combinedById[key] = msg;
             } else {
+              final mergedDeleted =
+                  existing.isDeletedForEveryone || msg.isDeletedForEveryone;
               combinedById[key] = existing.copyWith(
                 isRead: existing.isRead || msg.isRead,
                 seenAt: existing.seenAt ?? msg.seenAt,
-                audioUrl: existing.resolvedAudioUrl.isNotEmpty
-                    ? existing.resolvedAudioUrl
-                    : msg.resolvedAudioUrl,
-                audioDurationSec:
-                    existing.audioDurationSec ?? msg.audioDurationSec,
-                imageUrl: existing.resolvedImageUrl.isNotEmpty
-                    ? existing.resolvedImageUrl
-                    : msg.resolvedImageUrl,
-                reactions: existing.reactions.isNotEmpty
-                    ? existing.reactions
-                    : msg.reactions,
+                audioUrl: mergedDeleted
+                    ? null
+                    : (existing.resolvedAudioUrl.isNotEmpty
+                        ? existing.resolvedAudioUrl
+                        : msg.resolvedAudioUrl),
+                audioDurationSec: mergedDeleted
+                    ? null
+                    : (existing.audioDurationSec ?? msg.audioDurationSec),
+                imageUrl: mergedDeleted
+                    ? null
+                    : (existing.resolvedImageUrl.isNotEmpty
+                        ? existing.resolvedImageUrl
+                        : msg.resolvedImageUrl),
+                reactions: mergedDeleted
+                    ? const {}
+                    : (existing.reactions.isNotEmpty
+                        ? existing.reactions
+                        : msg.reactions),
+                isDeletedForEveryone: mergedDeleted,
+                deletedBy: existing.deletedBy ?? msg.deletedBy,
               );
             }
           } else {
@@ -3489,12 +3500,18 @@ class DirectMessageService {
                 diffSec <= 2;
 
             if (sameAudio || sameImg || sameText) {
+              final mergedDeleted =
+                  prev.isDeletedForEveryone || candidate.isDeletedForEveryone;
               deduplicated[i] = prev.copyWith(
                 isRead: prev.isRead || candidate.isRead,
                 seenAt: prev.seenAt ?? candidate.seenAt,
-                reactions: prev.reactions.isNotEmpty
-                    ? prev.reactions
-                    : candidate.reactions,
+                reactions: mergedDeleted
+                    ? const {}
+                    : (prev.reactions.isNotEmpty
+                        ? prev.reactions
+                        : candidate.reactions),
+                isDeletedForEveryone: mergedDeleted,
+                deletedBy: prev.deletedBy ?? candidate.deletedBy,
               );
               isDuplicate = true;
               break;
@@ -3589,7 +3606,13 @@ class DirectMessageService {
           uuids1.contains(rId) ||
           uuids2.contains(sId) ||
           uuids2.contains(rId);
-      if (involvesPair) fetchAndEmit();
+      if (involvesPair) {
+        fetchAndEmit();
+        if (payload.eventType == PostgresChangeEvent.delete ||
+            payload.eventType == PostgresChangeEvent.update) {
+          requestConversationsRefresh();
+        }
+      }
     }
 
     try {
@@ -3868,13 +3891,6 @@ class DirectMessageService {
           final otherRawId = entry.key;
           final msgs = entry.value;
 
-          final lastMsg = msgs.first;
-          final parsedLastMsg = ChatMessage.fromMap(lastMsg);
-          final lastText = parsedLastMsg.message;
-          final lastType = (lastMsg['message_type'] ?? 'text').toString();
-          final lastTimeUtc = parseToUtc(lastMsg['created_at']);
-          final lastTime = (lastTimeUtc ?? DateTime.now().toUtc()).toLocal();
-
           DateTime? latestPartnerMsgUtc;
           DateTime? latestMySentToPartnerUtc;
           for (final m in msgs) {
@@ -4103,7 +4119,44 @@ class DirectMessageService {
             SupabaseService.toUuid(otherRawId).toLowerCase(),
             SupabaseService.toUuid(canonicalOtherId).toLowerCase(),
           };
-          for (final m in msgs) {
+
+          // Re-filter against all resolved partner aliases so cleared/deleted-for-me
+          // messages under another alias UUID never resurrect as ghost previews.
+          final visibleRows = msgs.where((m) {
+            if (_isRawRowHiddenForCurrentUser(
+              m,
+              myAliases: myAliases,
+              partnerId: canonicalOtherId,
+              partnerExtraIds: partnerCandidateIds,
+            )) {
+              return false;
+            }
+            final parsedCheck = ChatMessage.fromMap(m);
+            if (parsedCheck.isSilentGroupSync || parsedCheck.isGroupMessage) {
+              return false;
+            }
+            return true;
+          }).toList();
+
+          if (visibleRows.isEmpty) {
+            cacheMessagesForPair(
+              myCanonicalId.isNotEmpty ? myCanonicalId : userId,
+              canonicalOtherId,
+              const [],
+              extraIds1: myAliases,
+              extraIds2: {otherRawId, canonicalOtherId},
+            );
+            return null;
+          }
+
+          final parsedVisibleList = visibleRows
+              .map((m) => ChatMessage.fromMap(m))
+              .toList()
+            ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+          for (final m in visibleRows) {
+            final parsedM = ChatMessage.fromMap(m);
+            if (parsedM.isDeletedForEveryone) continue;
             if (_isDirectRowUnreadForMe(
               m,
               myAliases: myAliases,
@@ -4114,42 +4167,53 @@ class DirectMessageService {
             }
           }
 
-          final isAudioLast = lastType == 'audio' ||
-              (lastMsg['type']?.toString().toLowerCase() == 'audio') ||
-              (lastMsg['audio_url']?.toString().trim().isNotEmpty ?? false) ||
-              parsedLastMsg.hasAudio;
-          final isImageLast = !isAudioLast &&
-              (lastType == 'image' ||
-                  (lastMsg['image_url']?.toString().trim().isNotEmpty ??
-                      false) ||
-                  parsedLastMsg.hasImage);
-
-          final String resolvedPreviewText = isAudioLast
-              ? ((parsedLastMsg.audioDurationSec ?? 0) > 0
-                  ? '🎤 Voice message (${parsedLastMsg.formattedAudioDuration})'
-                  : '🎤 Voice message')
-              : (isImageLast ? '📷 Photo' : lastText);
-          final String resolvedPreviewType = isAudioLast
-              ? 'audio'
-              : (isImageLast ? 'image' : lastType);
-
-          final existingCached = getCachedMessages(
-            userId1: myCanonicalId.isNotEmpty ? myCanonicalId : userId,
-            userId2: canonicalOtherId,
-          );
-          if (existingCached.length < msgs.length) {
-            final parsedList = msgs
-                .map((m) => ChatMessage.fromMap(m))
-                .toList()
-              ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-            cacheMessagesForPair(
-              myCanonicalId.isNotEmpty ? myCanonicalId : userId,
-              canonicalOtherId,
-              parsedList,
-              extraIds1: myAliases,
-              extraIds2: {otherRawId, canonicalOtherId},
-            );
+          // Recalculate lastMessage from the newest remaining non-deleted message
+          // with valid preview content so deleted/filtered/ghost links never linger.
+          ChatMessage? chosenPreviewMsg;
+          for (int i = parsedVisibleList.length - 1; i >= 0; i--) {
+            final candidate = parsedVisibleList[i];
+            if (candidate.isSilentGroupSync || candidate.isDeletedForEveryone) {
+              continue;
+            }
+            if (candidate.toPreviewText().trim().isNotEmpty) {
+              chosenPreviewMsg = candidate;
+              break;
+            }
           }
+          // If every remaining visible message was deleted for everyone, show the
+          // clean deleted placeholder instead of any stale ghost text/link.
+          chosenPreviewMsg ??= parsedVisibleList.last;
+
+          final String resolvedPreviewText;
+          final String resolvedPreviewType;
+          if (chosenPreviewMsg.isDeletedForEveryone) {
+            resolvedPreviewText = '🚫 ${ChatMessage.deletedForEveryoneLabel}';
+            resolvedPreviewType = 'deleted';
+          } else if (chosenPreviewMsg.hasAudio) {
+            resolvedPreviewText = (chosenPreviewMsg.audioDurationSec ?? 0) > 0
+                ? '🎤 Voice message (${chosenPreviewMsg.formattedAudioDuration})'
+                : '🎤 Voice message';
+            resolvedPreviewType = 'audio';
+          } else if (chosenPreviewMsg.hasImage ||
+              chosenPreviewMsg.messageType.toLowerCase() == 'image') {
+            resolvedPreviewText = chosenPreviewMsg.toPreviewText();
+            resolvedPreviewType = 'image';
+          } else {
+            resolvedPreviewText = chosenPreviewMsg.toPreviewText();
+            resolvedPreviewType = chosenPreviewMsg.messageType;
+          }
+          final DateTime resolvedLastTime = chosenPreviewMsg.createdAt.toLocal();
+
+          // Always synchronize the in-memory message cache with the latest server
+          // snapshot (even when messages were deleted or edited) so deleted items
+          // never resurface from stale cache.
+          cacheMessagesForPair(
+            myCanonicalId.isNotEmpty ? myCanonicalId : userId,
+            canonicalOtherId,
+            parsedVisibleList,
+            extraIds1: myAliases,
+            extraIds2: {otherRawId, canonicalOtherId},
+          );
 
           return ChatConversation(
             otherUserId: canonicalOtherId,
@@ -4160,7 +4224,7 @@ class DirectMessageService {
             otherUserGameId: gameId,
             lastMessage: resolvedPreviewText,
             lastMessageType: resolvedPreviewType,
-            lastMessageTime: lastTime,
+            lastMessageTime: resolvedLastTime,
             unreadCount: unread,
             isVerified: verified,
             isOnline: isOnline,
@@ -5159,6 +5223,201 @@ class DirectMessageService {
     }());
 
     requestConversationsRefresh();
+  }
+
+  /// Deletes a message for everyone (sender in DM, or sender/group admin in Group Chat).
+  /// Enforces sender ownership (unless [allowGroupAdminOverride] is explicitly verified
+  /// by [DmGroupChatService]) and syncs the deleted tombstone across Supabase, fan-out rows,
+  /// in-memory caches, and conversation previews.
+  Future<bool> deleteMessageForEveryone({
+    required ChatMessage message,
+    required String currentUserId,
+    bool allowGroupAdminOverride = false,
+  }) async {
+    final msgId = message.id.trim();
+    final cleanGroupMsgId = (message.groupMessageId ?? '').trim();
+    if ((msgId.isEmpty || msgId.startsWith('temp_')) &&
+        cleanGroupMsgId.isEmpty) {
+      return false;
+    }
+
+    try {
+      final canonicalUserId = await resolveToTableId(currentUserId);
+      final effectiveUid =
+          canonicalUserId.isNotEmpty ? canonicalUserId : currentUserId.trim();
+      final authUid = (_client.auth.currentUser?.id ?? '').trim();
+      if (effectiveUid.isEmpty && authUid.isEmpty) return false;
+
+      final actorUid = effectiveUid.isNotEmpty ? effectiveUid : authUid;
+      final myAliases = await getUserAliases(actorUid);
+      final myAliasesLower = <String>{
+        actorUid.toLowerCase(),
+        SupabaseService.toUuid(actorUid).toLowerCase(),
+        if (authUid.isNotEmpty) authUid.toLowerCase(),
+        ...myAliases.map((a) => a.trim().toLowerCase()),
+      }..removeWhere((e) => e.isEmpty);
+
+      final senderTrim = message.senderId.trim().toLowerCase();
+      final senderUuid = senderTrim.isNotEmpty
+          ? SupabaseService.toUuid(senderTrim).toLowerCase()
+          : '';
+      final bool isSender = senderTrim.isNotEmpty &&
+          (myAliasesLower.contains(senderTrim) ||
+              (senderUuid.isNotEmpty && myAliasesLower.contains(senderUuid)));
+
+      if (!isSender && !allowGroupAdminOverride) {
+        debugPrint(
+            '[DMS] deleteMessageForEveryone denied: actor is not the sender.');
+        return false;
+      }
+
+      final encodedDeleted = ChatMessage.encodeMessageWithMetadata(
+        cleanMessage: '',
+        messageType: 'deleted',
+        groupId: message.groupId,
+        groupMessageId: message.groupMessageId,
+        senderName: message.senderName,
+        senderAvatar: message.senderAvatar,
+        isDeletedForEveryone: true,
+        deletedBy: actorUid,
+      );
+
+      final bool hasValidUuidMsgId = _uuidRegex.hasMatch(msgId);
+      bool persisted = false;
+
+      // 1. Prefer SECURITY DEFINER RPC when deployed on Supabase
+      try {
+        final rpcResult = await _client.rpc(
+          'delete_chat_message_for_everyone',
+          params: {
+            'p_message_id': hasValidUuidMsgId ? msgId : null,
+            'p_encoded_message': encodedDeleted,
+            'p_group_msg_id':
+                cleanGroupMsgId.isNotEmpty ? cleanGroupMsgId : null,
+            'p_allow_group_admin': allowGroupAdminOverride,
+          },
+        );
+        if (rpcResult == true) {
+          persisted = true;
+        }
+      } catch (e) {
+        debugPrint('[DMS] delete_chat_message_for_everyone RPC note: $e');
+      }
+
+      // 2. Fallback: update direct_messages (and legacy messages) rows directly
+      if (!persisted) {
+        final targetRowIds = <String>[];
+        if (hasValidUuidMsgId) {
+          targetRowIds.add(msgId);
+        }
+        if (cleanGroupMsgId.isNotEmpty) {
+          try {
+            final siblingRows = await _client
+                .from('direct_messages')
+                .select('id')
+                .ilike('message', '%"grp_msg_id":"$cleanGroupMsgId"%')
+                .limit(40);
+            for (final r in (siblingRows as List)) {
+              if (r is Map) {
+                final rid = (r['id'] ?? '').toString().trim();
+                if (rid.isNotEmpty && !targetRowIds.contains(rid)) {
+                  targetRowIds.add(rid);
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        final tables = _hasLegacyMessagesTable == false
+            ? const ['direct_messages']
+            : const ['direct_messages', 'messages'];
+
+        for (final tableName in tables) {
+          for (final targetId in targetRowIds) {
+            bool rowUpdated = false;
+            try {
+              final res = await _client
+                  .from(tableName)
+                  .update({
+                    'message': encodedDeleted,
+                    'message_type': 'deleted',
+                    'image_url': null,
+                    'audio_url': null,
+                    'reactions': const <String, dynamic>{},
+                  })
+                  .eq('id', targetId)
+                  .select('id');
+              if (res is List && res.isNotEmpty) {
+                rowUpdated = true;
+              }
+            } catch (_) {}
+
+            if (!rowUpdated) {
+              try {
+                final res = await _client
+                    .from(tableName)
+                    .update({
+                      'message': encodedDeleted,
+                      'image_url': null,
+                      'audio_url': null,
+                    })
+                    .eq('id', targetId)
+                    .select('id');
+                if (res is List && res.isNotEmpty) {
+                  rowUpdated = true;
+                }
+              } catch (_) {}
+            }
+
+            if (!rowUpdated) {
+              try {
+                final res = await _client
+                    .from(tableName)
+                    .update({'message': encodedDeleted})
+                    .eq('id', targetId)
+                    .select('id');
+                if (res is List && res.isNotEmpty) {
+                  rowUpdated = true;
+                }
+              } catch (_) {}
+            }
+
+            // Last-resort fallback for sender-only DELETE RLS policies
+            if (!rowUpdated && isSender) {
+              try {
+                final res = await _client
+                    .from(tableName)
+                    .delete()
+                    .eq('id', targetId)
+                    .select('id');
+                if (res is List && res.isNotEmpty) {
+                  rowUpdated = true;
+                }
+              } catch (_) {}
+            }
+
+            if (rowUpdated) {
+              persisted = true;
+            }
+          }
+        }
+      }
+
+      if (!persisted) {
+        return false;
+      }
+
+      final deletedVersion = message.copyWith(
+        isDeletedForEveryone: true,
+        deletedBy: actorUid,
+      );
+      _upsertMessageInCache(deletedVersion);
+      requestConversationsRefresh();
+      return true;
+    } catch (e) {
+      debugPrint('[DMS] deleteMessageForEveryone error: $e');
+      return false;
+    }
   }
 
   /// Soft-deletes/clears a direct conversation ONLY for the current user's view/account.

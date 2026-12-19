@@ -9,6 +9,8 @@ import 'dart:convert';
 class ChatMessage {
   static const String _metaSuffixStart = '\u200B\u2063[[GM_META:';
   static const String _metaSuffixEnd = ']]\u2063\u200B';
+  static const String deletedForEveryoneSentinel = '[[DELETED_FOR_EVERYONE]]';
+  static const String deletedForEveryoneLabel = 'This message was deleted';
 
   final String id;
   final String senderId;
@@ -42,6 +44,8 @@ class ChatMessage {
   final String? senderAvatar;
   final Map<String, dynamic>? groupSyncPayload;
   final bool isSystemMessage;
+  final bool isDeletedForEveryone;
+  final String? deletedBy;
 
   const ChatMessage({
     this.id = '',
@@ -70,11 +74,15 @@ class ChatMessage {
     this.senderAvatar,
     this.groupSyncPayload,
     this.isSystemMessage = false,
-  }) : messageType = (type != null && type != '')
-            ? type
-            : ((messageType != null && messageType != '')
-                ? messageType
-                : 'text');
+    this.isDeletedForEveryone = false,
+    this.deletedBy,
+  }) : messageType = isDeletedForEveryone
+            ? 'deleted'
+            : ((type != null && type != '')
+                ? type
+                : ((messageType != null && messageType != '')
+                    ? messageType
+                    : 'text'));
 
   String get text => message;
   String get content => message;
@@ -94,16 +102,20 @@ class ChatMessage {
       message.trim() == '[[DM_GROUP_SYNC]]';
 
   bool get isReply =>
-      (replyToId != null && replyToId!.trim().isNotEmpty) ||
-      (replyToText != null && replyToText!.trim().isNotEmpty) ||
-      (replyToImageUrl != null && replyToImageUrl!.trim().isNotEmpty);
+      !isDeletedForEveryone &&
+      ((replyToId != null && replyToId!.trim().isNotEmpty) ||
+          (replyToText != null && replyToText!.trim().isNotEmpty) ||
+          (replyToImageUrl != null && replyToImageUrl!.trim().isNotEmpty));
 
   bool get hasReactions =>
-      reactions.entries.any((entry) => entry.key.trim().isNotEmpty && entry.value.isNotEmpty);
+      !isDeletedForEveryone &&
+      reactions.entries
+          .any((entry) => entry.key.trim().isNotEmpty && entry.value.isNotEmpty);
 
   /// Resolves the image URL for an image message whether stored in `image_url`, `media_url`,
   /// or directly in `message` when `message_type == 'image'`.
   String get resolvedImageUrl {
+    if (isDeletedForEveryone) return '';
     if (messageType.toLowerCase() == 'audio') return '';
     final img = (imageUrl ?? '').trim();
     if (img.isNotEmpty && img.toLowerCase() != 'null') return img;
@@ -118,11 +130,12 @@ class ChatMessage {
     return '';
   }
 
-  bool get hasImage => resolvedImageUrl.isNotEmpty;
+  bool get hasImage => !isDeletedForEveryone && resolvedImageUrl.isNotEmpty;
 
   /// Resolves the audio URL for a voice message whether stored in `audio_url`, `media_url`,
   /// or directly in `message` when `type == 'audio'` / `message_type == 'audio'`.
   String get resolvedAudioUrl {
+    if (isDeletedForEveryone) return '';
     final aud = (audioUrl ?? '').trim();
     if (aud.isNotEmpty && aud.toLowerCase() != 'null') return aud;
     final media = (mediaUrl ?? '').trim();
@@ -133,6 +146,7 @@ class ChatMessage {
     }
     final msg = message.trim();
     if ((messageType.toLowerCase() == 'audio' &&
+            !msg.contains(RegExp(r'\s')) &&
             (msg.startsWith('http://') || msg.startsWith('https://'))) ||
         _looksLikeAudioUrl(msg)) {
       return msg;
@@ -141,9 +155,38 @@ class ChatMessage {
   }
 
   bool get hasAudio =>
-      resolvedAudioUrl.isNotEmpty || messageType.toLowerCase() == 'audio';
+      !isDeletedForEveryone &&
+      (resolvedAudioUrl.isNotEmpty || messageType.toLowerCase() == 'audio');
   bool get isAudio => hasAudio;
   bool get isVoiceMessage => hasAudio;
+
+  /// Returns a clean user-facing caption for this message (excluding raw standalone media URLs).
+  String get cleanDisplayCaption {
+    if (isDeletedForEveryone || hasAudio) return '';
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return '';
+    final imgUrl = resolvedImageUrl;
+    if (imgUrl.isNotEmpty && trimmed == imgUrl) return '';
+    if (hasImage && looksLikeStandaloneMediaUrl(trimmed)) return '';
+    return trimmed;
+  }
+
+  /// Canonical conversation/group preview string that never leaks raw storage URLs or deleted links.
+  String toPreviewText() {
+    if (isSilentGroupSync) return '';
+    if (isDeletedForEveryone) return '🚫 $deletedForEveryoneLabel';
+    if (hasAudio) return '🎤 Voice message';
+    if (hasImage || messageType.toLowerCase() == 'image') {
+      final caption = cleanDisplayCaption;
+      if (caption.isEmpty || caption == '📷 Photo') return '📷 Photo';
+      return '📷 $caption';
+    }
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return '';
+    if (looksLikeStandaloneImageUrl(trimmed)) return '📷 Photo';
+    if (looksLikeStandaloneAudioUrl(trimmed)) return '🎤 Voice message';
+    return trimmed;
+  }
 
   /// Formats `audioDurationSec` as `M:SS` (e.g. `0:09` or `1:24`).
   String get formattedAudioDuration {
@@ -153,9 +196,18 @@ class ChatMessage {
     return '$minutes:${seconds.toString().padLeft(2, '0')}';
   }
 
+  static bool looksLikeStandaloneImageUrl(String value) =>
+      _looksLikeImageUrl(value);
+
+  static bool looksLikeStandaloneAudioUrl(String value) =>
+      _looksLikeAudioUrl(value);
+
+  static bool looksLikeStandaloneMediaUrl(String value) =>
+      _looksLikeImageUrl(value) || _looksLikeAudioUrl(value);
+
   static bool _looksLikeImageUrl(String value) {
     final trimmed = value.trim();
-    if (trimmed.isEmpty) return false;
+    if (trimmed.isEmpty || trimmed.contains(RegExp(r'\s'))) return false;
     final lower = trimmed.toLowerCase();
     if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
       return false;
@@ -164,6 +216,7 @@ class ChatMessage {
     if (lower.contains('/storage/v1/object/public/') ||
         lower.contains('/chat_images/') ||
         lower.contains('.r2.dev/posts/') ||
+        lower.contains('.r2.dev/chat') ||
         lower.endsWith('.jpg') ||
         lower.endsWith('.jpeg') ||
         lower.endsWith('.png') ||
@@ -178,7 +231,7 @@ class ChatMessage {
 
   static bool _looksLikeAudioUrl(String value) {
     final trimmed = value.trim();
-    if (trimmed.isEmpty) return false;
+    if (trimmed.isEmpty || trimmed.contains(RegExp(r'\s'))) return false;
     final lower = trimmed.toLowerCase();
     if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
       return false;
@@ -251,8 +304,36 @@ class ChatMessage {
     String? senderAvatar,
     Map<String, dynamic>? groupSyncPayload,
     bool isSystemMessage = false,
+    bool isDeletedForEveryone = false,
+    String? deletedBy,
   }) {
     final meta = <String, dynamic>{};
+    if (isDeletedForEveryone) {
+      meta['type'] = 'deleted';
+      meta['del_all'] = true;
+      if (deletedBy != null && deletedBy.trim().isNotEmpty) {
+        meta['del_by'] = deletedBy.trim();
+      }
+      if (groupId != null && groupId.trim().isNotEmpty) {
+        meta['grp_id'] = groupId.trim();
+      }
+      if (groupMessageId != null && groupMessageId.trim().isNotEmpty) {
+        meta['grp_msg_id'] = groupMessageId.trim();
+      }
+      if (senderName != null && senderName.trim().isNotEmpty) {
+        meta['s_name'] = senderName.trim();
+      }
+      if (senderAvatar != null && senderAvatar.trim().isNotEmpty) {
+        meta['s_avt'] = senderAvatar.trim();
+      }
+      try {
+        final b64 = base64Encode(utf8.encode(jsonEncode(meta)));
+        return '$deletedForEveryoneSentinel$_metaSuffixStart$b64$_metaSuffixEnd';
+      } catch (_) {
+        return deletedForEveryoneSentinel;
+      }
+    }
+
     if (messageType != null &&
         messageType.trim().isNotEmpty &&
         messageType.trim().toLowerCase() != 'text') {
@@ -505,6 +586,24 @@ class ChatMessage {
         map['is_system'] == true ||
         map['isSystemMessage'] == true ||
         embeddedMeta?['sys'] == true;
+    final bool parsedDeletedForEveryone =
+        map['is_deleted'] == true ||
+        map['isDeleted'] == true ||
+        map['deleted_for_everyone'] == true ||
+        map['deletedForEveryone'] == true ||
+        (map['deleted_at'] != null &&
+            map['deleted_at'].toString().trim().isNotEmpty &&
+            map['deleted_at'].toString().trim().toLowerCase() != 'null') ||
+        (map['deletedAt'] != null &&
+            map['deletedAt'].toString().trim().isNotEmpty &&
+            map['deletedAt'].toString().trim().toLowerCase() != 'null') ||
+        embeddedMeta?['del_all'] == true ||
+        rawType == 'deleted' ||
+        rawMsg.trim() == deletedForEveryoneSentinel;
+    final String? parsedDeletedBy = (map['deleted_by'] ??
+            map['deletedBy'] ??
+            embeddedMeta?['del_by'])
+        ?.toString();
 
     final rawSeenAt = map['seen_at'] ??
         map['seenAt'] ??
@@ -530,44 +629,61 @@ class ChatMessage {
       conversationId: map['conversation_id']?.toString() ??
           map['conversationId']?.toString() ??
           '',
-      message: rawMsg,
-      messageType: effectiveMessageType,
+      message: parsedDeletedForEveryone ? '' : rawMsg,
+      messageType: parsedDeletedForEveryone ? 'deleted' : effectiveMessageType,
       createdAt: _parseDate(
         map['created_at'] ?? map['createdAt'] ?? map['timestamp'],
       ),
       isRead: parsedIsRead,
       seenAt: parsedSeenAt,
-      imageUrl: (imgUrl != null && imgUrl != 'null' && imgUrl.trim().isNotEmpty)
+      imageUrl: !parsedDeletedForEveryone &&
+              imgUrl != null &&
+              imgUrl != 'null' &&
+              imgUrl.trim().isNotEmpty
           ? imgUrl.trim()
           : null,
-      mediaUrl: (medUrl != null && medUrl != 'null' && medUrl.trim().isNotEmpty)
+      mediaUrl: !parsedDeletedForEveryone &&
+              medUrl != null &&
+              medUrl != 'null' &&
+              medUrl.trim().isNotEmpty
           ? medUrl.trim()
           : null,
-      audioUrl: (audUrl != null && audUrl != 'null' && audUrl.trim().isNotEmpty)
+      audioUrl: !parsedDeletedForEveryone &&
+              audUrl != null &&
+              audUrl != 'null' &&
+              audUrl.trim().isNotEmpty
           ? audUrl.trim()
           : null,
-      audioDurationSec: parsedAudioDurationSec,
-      reactions: parsedReactions,
-      replyToId: (replyId != null && replyId != 'null' && replyId.trim().isNotEmpty)
+      audioDurationSec: parsedDeletedForEveryone ? null : parsedAudioDurationSec,
+      reactions: parsedDeletedForEveryone ? const {} : parsedReactions,
+      replyToId: !parsedDeletedForEveryone &&
+              replyId != null &&
+              replyId != 'null' &&
+              replyId.trim().isNotEmpty
           ? replyId.trim()
           : null,
-      replyToText:
-          (replyText != null && replyText != 'null' && replyText.trim().isNotEmpty)
-              ? replyText.trim()
-              : null,
-      replyToSenderId: (replySenderId != null &&
+      replyToText: !parsedDeletedForEveryone &&
+              replyText != null &&
+              replyText != 'null' &&
+              replyText.trim().isNotEmpty
+          ? replyText.trim()
+          : null,
+      replyToSenderId: !parsedDeletedForEveryone &&
+              replySenderId != null &&
               replySenderId != 'null' &&
-              replySenderId.trim().isNotEmpty)
+              replySenderId.trim().isNotEmpty
           ? replySenderId.trim()
           : null,
-      replyToSenderName: (replySenderName != null &&
+      replyToSenderName: !parsedDeletedForEveryone &&
+              replySenderName != null &&
               replySenderName != 'null' &&
-              replySenderName.trim().isNotEmpty)
+              replySenderName.trim().isNotEmpty
           ? replySenderName.trim()
           : null,
-      replyToImageUrl: (replyImage != null &&
+      replyToImageUrl: !parsedDeletedForEveryone &&
+              replyImage != null &&
               replyImage != 'null' &&
-              replyImage.trim().isNotEmpty)
+              replyImage.trim().isNotEmpty
           ? replyImage.trim()
           : null,
       groupId: (parsedGroupId != null &&
@@ -592,6 +708,12 @@ class ChatMessage {
           : null,
       groupSyncPayload: parsedGroupSync,
       isSystemMessage: parsedIsSystemMsg,
+      isDeletedForEveryone: parsedDeletedForEveryone,
+      deletedBy: (parsedDeletedBy != null &&
+              parsedDeletedBy != 'null' &&
+              parsedDeletedBy.trim().isNotEmpty)
+          ? parsedDeletedBy.trim()
+          : null,
     );
   }
 
@@ -612,22 +734,30 @@ class ChatMessage {
       'is_read': isRead,
       'isRead': isRead,
       if (seenAt != null) 'seen_at': seenAt!.toUtc().toIso8601String(),
-      if (imageUrl != null) 'image_url': imageUrl,
-      if (mediaUrl != null) 'media_url': mediaUrl,
-      if (audioUrl != null) 'audio_url': audioUrl,
-      if (audioDurationSec != null) 'audio_duration_sec': audioDurationSec,
-      if (reactions.isNotEmpty) 'reactions': reactions,
-      if (replyToId != null) 'reply_to_id': replyToId,
-      if (replyToText != null) 'reply_to_text': replyToText,
-      if (replyToSenderId != null) 'reply_to_sender_id': replyToSenderId,
-      if (replyToSenderName != null) 'reply_to_sender_name': replyToSenderName,
-      if (replyToImageUrl != null) 'reply_to_image_url': replyToImageUrl,
+      if (imageUrl != null && !isDeletedForEveryone) 'image_url': imageUrl,
+      if (mediaUrl != null && !isDeletedForEveryone) 'media_url': mediaUrl,
+      if (audioUrl != null && !isDeletedForEveryone) 'audio_url': audioUrl,
+      if (audioDurationSec != null && !isDeletedForEveryone)
+        'audio_duration_sec': audioDurationSec,
+      if (reactions.isNotEmpty && !isDeletedForEveryone) 'reactions': reactions,
+      if (replyToId != null && !isDeletedForEveryone) 'reply_to_id': replyToId,
+      if (replyToText != null && !isDeletedForEveryone)
+        'reply_to_text': replyToText,
+      if (replyToSenderId != null && !isDeletedForEveryone)
+        'reply_to_sender_id': replyToSenderId,
+      if (replyToSenderName != null && !isDeletedForEveryone)
+        'reply_to_sender_name': replyToSenderName,
+      if (replyToImageUrl != null && !isDeletedForEveryone)
+        'reply_to_image_url': replyToImageUrl,
       if (groupId != null) 'group_id': groupId,
       if (groupMessageId != null) 'group_message_id': groupMessageId,
       if (senderName != null) 'sender_name': senderName,
       if (senderAvatar != null) 'sender_avatar': senderAvatar,
       if (groupSyncPayload != null) 'group_sync': groupSyncPayload,
       if (isSystemMessage) 'is_system': true,
+      if (isDeletedForEveryone) 'is_deleted': true,
+      if (isDeletedForEveryone) 'deleted_for_everyone': true,
+      if (deletedBy != null) 'deleted_by': deletedBy,
     };
   }
 
@@ -658,33 +788,42 @@ class ChatMessage {
     String? senderAvatar,
     Map<String, dynamic>? groupSyncPayload,
     bool? isSystemMessage,
+    bool? isDeletedForEveryone,
+    String? deletedBy,
   }) {
+    final nextDeleted = isDeletedForEveryone ?? this.isDeletedForEveryone;
     return ChatMessage(
       id: id ?? this.id,
       senderId: senderId ?? this.senderId,
       receiverId: receiverId ?? this.receiverId,
       conversationId: conversationId ?? this.conversationId,
-      message: message ?? this.message,
-      messageType: type ?? messageType ?? this.messageType,
+      message: nextDeleted ? '' : (message ?? this.message),
+      messageType: nextDeleted ? 'deleted' : (type ?? messageType ?? this.messageType),
       createdAt: createdAt ?? this.createdAt,
       isRead: isRead ?? this.isRead,
       seenAt: seenAt ?? this.seenAt,
-      imageUrl: imageUrl ?? this.imageUrl,
-      mediaUrl: mediaUrl ?? this.mediaUrl,
-      audioUrl: audioUrl ?? this.audioUrl,
-      audioDurationSec: audioDurationSec ?? this.audioDurationSec,
-      reactions: reactions ?? this.reactions,
-      replyToId: replyToId ?? this.replyToId,
-      replyToText: replyToText ?? this.replyToText,
-      replyToSenderId: replyToSenderId ?? this.replyToSenderId,
-      replyToSenderName: replyToSenderName ?? this.replyToSenderName,
-      replyToImageUrl: replyToImageUrl ?? this.replyToImageUrl,
+      imageUrl: nextDeleted ? null : (imageUrl ?? this.imageUrl),
+      mediaUrl: nextDeleted ? null : (mediaUrl ?? this.mediaUrl),
+      audioUrl: nextDeleted ? null : (audioUrl ?? this.audioUrl),
+      audioDurationSec:
+          nextDeleted ? null : (audioDurationSec ?? this.audioDurationSec),
+      reactions: nextDeleted ? const {} : (reactions ?? this.reactions),
+      replyToId: nextDeleted ? null : (replyToId ?? this.replyToId),
+      replyToText: nextDeleted ? null : (replyToText ?? this.replyToText),
+      replyToSenderId:
+          nextDeleted ? null : (replyToSenderId ?? this.replyToSenderId),
+      replyToSenderName:
+          nextDeleted ? null : (replyToSenderName ?? this.replyToSenderName),
+      replyToImageUrl:
+          nextDeleted ? null : (replyToImageUrl ?? this.replyToImageUrl),
       groupId: groupId ?? this.groupId,
       groupMessageId: groupMessageId ?? this.groupMessageId,
       senderName: senderName ?? this.senderName,
       senderAvatar: senderAvatar ?? this.senderAvatar,
       groupSyncPayload: groupSyncPayload ?? this.groupSyncPayload,
       isSystemMessage: isSystemMessage ?? this.isSystemMessage,
+      isDeletedForEveryone: nextDeleted,
+      deletedBy: deletedBy ?? this.deletedBy,
     );
   }
 }

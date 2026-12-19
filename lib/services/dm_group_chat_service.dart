@@ -693,16 +693,94 @@ class DmGroupChatService {
   }
 
   /// Derives a clean single-line preview strictly from an actual visible [ChatMessage].
+  /// Never leaks raw storage/media URLs or stale metadata suffixes as ghost links.
   static String buildVisibleMessagePreview(ChatMessage msg) {
     if (msg.isSilentGroupSync) return '';
+    if (msg.isDeletedForEveryone) {
+      return '🚫 ${ChatMessage.deletedForEveryoneLabel}';
+    }
     if (msg.hasAudio || msg.messageType == 'audio') {
       return '🎤 Voice message';
     }
-    final cleaned = stripMetadataMarkers(msg.message);
-    if ((msg.hasImage || msg.messageType == 'image') && cleaned.isEmpty) {
-      return '📷 Photo';
+    final cleaned = stripMetadataMarkers(msg.cleanDisplayCaption);
+    if (msg.hasImage || msg.messageType == 'image') {
+      if (cleaned.isEmpty || cleaned == '📷 Photo') return '📷 Photo';
+      return '📷 $cleaned';
     }
-    return cleaned;
+    final rawClean = stripMetadataMarkers(msg.message);
+    if (rawClean.isEmpty) return '';
+    if (ChatMessage.looksLikeStandaloneImageUrl(rawClean)) return '📷 Photo';
+    if (ChatMessage.looksLikeStandaloneAudioUrl(rawClean)) {
+      return '🎤 Voice message';
+    }
+    return rawClean;
+  }
+
+  /// Recalculates a group's `lastMessage`, `lastMessageType`, `lastMessageSenderName`,
+  /// and `lastMessageTime` strictly from its remaining visible messages, skipping
+  /// deleted/filtered/empty entries so ghost links never remain in previews.
+  void _recalculateGroupLastMessage(
+    String groupId,
+    List<ChatMessage> visibleMessages, {
+    bool savePrefs = true,
+    bool notify = true,
+  }) {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return;
+    final existingGrp = _groupsCache[cleanId];
+    if (existingGrp == null) return;
+
+    ChatMessage? chosen;
+    ChatMessage? latestDeleted;
+    for (int i = visibleMessages.length - 1; i >= 0; i--) {
+      final candidate = visibleMessages[i];
+      if (candidate.isSilentGroupSync) continue;
+      if (_isGroupMessageHiddenForCurrentUser(candidate, groupId: cleanId)) {
+        continue;
+      }
+      if (candidate.isDeletedForEveryone) {
+        latestDeleted ??= candidate;
+        continue;
+      }
+      if (buildVisibleMessagePreview(candidate).trim().isNotEmpty) {
+        chosen = candidate;
+        break;
+      }
+    }
+
+    final target = chosen ?? latestDeleted;
+    if (target != null) {
+      final preview = buildVisibleMessagePreview(target);
+      String senderLabel = '';
+      if (!target.isSystemMessage && !target.isDeletedForEveryone) {
+        final memberMatch = existingGrp.findMember(target.senderId);
+        senderLabel = (target.senderName ?? '').trim().isNotEmpty
+            ? target.senderName!.trim()
+            : (memberMatch?.displayName.trim() ?? '');
+      }
+      _groupsCache[cleanId] = existingGrp.copyWith(
+        lastMessage: preview,
+        lastMessageType: target.isDeletedForEveryone
+            ? 'deleted'
+            : target.messageType,
+        lastMessageSenderName: senderLabel,
+        lastMessageTime: target.createdAt,
+      );
+    } else {
+      _groupsCache[cleanId] = existingGrp.copyWith(
+        lastMessage: '',
+        lastMessageType: 'text',
+        lastMessageSenderName: '',
+        lastMessageTime: existingGrp.createdAt,
+      );
+    }
+
+    if (savePrefs) {
+      unawaited(_saveGroupsRegistryToPrefs());
+    }
+    if (notify) {
+      _notifyGroupChanged();
+    }
   }
 
   bool isGroupHiddenAfterClearSync(DmGroupChat g) {
@@ -749,12 +827,7 @@ class DmGroupChatService {
       senderAvatar: resolvedSenderAvatar,
     );
 
-    final preview = enriched.hasAudio || enriched.messageType == 'audio'
-        ? '🎤 Voice message'
-        : ((enriched.hasImage || enriched.messageType == 'image') &&
-                enriched.message.trim().isEmpty
-            ? '📷 Photo'
-            : enriched.message);
+    final preview = buildVisibleMessagePreview(enriched);
 
     final currentGroup = _groupsCache[group.id] ?? group;
     _groupsCache[group.id] = currentGroup.copyWith(
@@ -832,31 +905,42 @@ class DmGroupChatService {
       final bestId = !_isTemporaryMessageId(normalized.id)
           ? normalized.id
           : (!_isTemporaryMessageId(prev.id) ? prev.id : normalized.id);
+      final mergedDeleted =
+          prev.isDeletedForEveryone || normalized.isDeletedForEveryone;
       final merged = prev.copyWith(
         id: bestId,
         groupMessageId: (normalized.groupMessageId != null &&
                 normalized.groupMessageId!.isNotEmpty)
             ? normalized.groupMessageId
             : prev.groupMessageId,
-        imageUrl: normalized.resolvedImageUrl.isNotEmpty
-            ? normalized.resolvedImageUrl
-            : prev.resolvedImageUrl,
-        audioUrl: normalized.resolvedAudioUrl.isNotEmpty
-            ? normalized.resolvedAudioUrl
-            : prev.resolvedAudioUrl,
-        audioDurationSec:
-            normalized.audioDurationSec ?? prev.audioDurationSec,
-        reactions: preferIncomingReactions
-            ? normalized.reactions
-            : (normalized.reactions.isNotEmpty
+        imageUrl: mergedDeleted
+            ? null
+            : (normalized.resolvedImageUrl.isNotEmpty
+                ? normalized.resolvedImageUrl
+                : prev.resolvedImageUrl),
+        audioUrl: mergedDeleted
+            ? null
+            : (normalized.resolvedAudioUrl.isNotEmpty
+                ? normalized.resolvedAudioUrl
+                : prev.resolvedAudioUrl),
+        audioDurationSec: mergedDeleted
+            ? null
+            : (normalized.audioDurationSec ?? prev.audioDurationSec),
+        reactions: mergedDeleted
+            ? const {}
+            : (preferIncomingReactions
                 ? normalized.reactions
-                : prev.reactions),
+                : (normalized.reactions.isNotEmpty
+                    ? normalized.reactions
+                    : prev.reactions)),
         senderName: (normalized.senderName ?? '').isNotEmpty
             ? normalized.senderName
             : prev.senderName,
         senderAvatar: (normalized.senderAvatar ?? '').isNotEmpty
             ? normalized.senderAvatar
             : prev.senderAvatar,
+        isDeletedForEveryone: mergedDeleted,
+        deletedBy: normalized.deletedBy ?? prev.deletedBy,
       );
       if (matchedKey != incomingKey) {
         byKey.remove(matchedKey);
@@ -1616,6 +1700,8 @@ class DmGroupChatService {
     final Map<String, Set<String>> unreadMessageKeysByGroup = {};
     final Map<String, DateTime> latestMySentUtcByGroup = {};
     final Map<String, ChatMessage> latestVisibleMsgByGroup = {};
+    final Map<String, ChatMessage> latestDeletedMsgByGroup = {};
+    final Set<String> groupsSeenOnServer = {};
     final List<Map<String, dynamic>> fetchedGroupRows = [];
     try {
       final queryUuids = myAliases
@@ -1684,30 +1770,39 @@ class DmGroupChatService {
           if (gId.isNotEmpty &&
               !gId.startsWith('team_') &&
               !_deletedGroupIds.contains(gId) &&
-              !msg.isSilentGroupSync &&
-              !_isGroupMessageHiddenForCurrentUser(
-                msg,
-                groupId: gId,
-                rawRow: rowMap,
-                myAliases: myAliases,
-              )) {
-            final sLower = msg.senderId.trim().toLowerCase();
-            final isSentByMe =
-                myAliases.any((a) => a.toLowerCase() == sLower);
-            if (isSentByMe) {
-              final msgUtc = msg.createdAt.toUtc();
-              final prevMyUtc = latestMySentUtcByGroup[gId];
-              if (prevMyUtc == null || msgUtc.isAfter(prevMyUtc)) {
-                latestMySentUtcByGroup[gId] = msgUtc;
+              !msg.isSilentGroupSync) {
+            groupsSeenOnServer.add(gId);
+            if (!_isGroupMessageHiddenForCurrentUser(
+              msg,
+              groupId: gId,
+              rawRow: rowMap,
+              myAliases: myAliases,
+            )) {
+              final sLower = msg.senderId.trim().toLowerCase();
+              final isSentByMe =
+                  myAliases.any((a) => a.toLowerCase() == sLower);
+              if (isSentByMe) {
+                final msgUtc = msg.createdAt.toUtc();
+                final prevMyUtc = latestMySentUtcByGroup[gId];
+                if (prevMyUtc == null || msgUtc.isAfter(prevMyUtc)) {
+                  latestMySentUtcByGroup[gId] = msgUtc;
+                }
               }
-            }
 
-            final previewCandidate = buildVisibleMessagePreview(msg);
-            if (previewCandidate.isNotEmpty) {
-              final prevLatest = latestVisibleMsgByGroup[gId];
-              if (prevLatest == null ||
-                  msg.createdAt.isAfter(prevLatest.createdAt)) {
-                latestVisibleMsgByGroup[gId] = msg;
+              if (msg.isDeletedForEveryone) {
+                final prevDel = latestDeletedMsgByGroup[gId];
+                if (prevDel == null || msg.createdAt.isAfter(prevDel.createdAt)) {
+                  latestDeletedMsgByGroup[gId] = msg;
+                }
+              } else {
+                final previewCandidate = buildVisibleMessagePreview(msg);
+                if (previewCandidate.isNotEmpty) {
+                  final prevLatest = latestVisibleMsgByGroup[gId];
+                  if (prevLatest == null ||
+                      msg.createdAt.isAfter(prevLatest.createdAt)) {
+                    latestVisibleMsgByGroup[gId] = msg;
+                  }
+                }
               }
             }
           }
@@ -1746,10 +1841,11 @@ class DmGroupChatService {
       final gId = entry.key;
       var grp = entry.value;
 
-      // Also check locally cached visible messages for this group so older groups whose
-      // latest visible message fell outside the global 120-row fetch window still preserve
-      // this user's exact last visible message and timestamp.
-      if (!latestVisibleMsgByGroup.containsKey(gId)) {
+      // Also check locally cached visible messages ONLY when this group had zero
+      // message rows in the global 120-row fetch window (never resurrect deleted/hidden
+      // ghost messages when server rows for this group were already inspected).
+      if (!latestVisibleMsgByGroup.containsKey(gId) &&
+          !groupsSeenOnServer.contains(gId)) {
         var cachedMsgs = getCachedGroupMessages(gId);
         if (cachedMsgs.isEmpty) {
           cachedMsgs = await _loadCachedGroupMessagesFromPrefs(gId);
@@ -1766,6 +1862,13 @@ class DmGroupChatService {
           )) {
             continue;
           }
+          if (cm.isDeletedForEveryone) {
+            final prevDel = latestDeletedMsgByGroup[gId];
+            if (prevDel == null || cm.createdAt.isAfter(prevDel.createdAt)) {
+              latestDeletedMsgByGroup[gId] = cm;
+            }
+            continue;
+          }
           final p = buildVisibleMessagePreview(cm);
           if (p.isEmpty) continue;
           final prev = latestVisibleMsgByGroup[gId];
@@ -1777,11 +1880,13 @@ class DmGroupChatService {
 
       // Compute this user's group preview & timestamp strictly from visible messages
       // (falling back to the group's real creation time only when no visible messages exist).
-      final latestVisible = latestVisibleMsgByGroup[gId];
+      final latestVisible =
+          latestVisibleMsgByGroup[gId] ?? latestDeletedMsgByGroup[gId];
       if (latestVisible != null) {
         final preview = buildVisibleMessagePreview(latestVisible);
         String senderLabel = '';
-        if (!latestVisible.isSystemMessage) {
+        if (!latestVisible.isSystemMessage &&
+            !latestVisible.isDeletedForEveryone) {
           final memberMatch = grp.findMember(latestVisible.senderId);
           senderLabel = (latestVisible.senderName ?? '').trim().isNotEmpty
               ? latestVisible.senderName!.trim()
@@ -1789,7 +1894,9 @@ class DmGroupChatService {
         }
         grp = grp.copyWith(
           lastMessage: preview,
-          lastMessageType: latestVisible.messageType,
+          lastMessageType: latestVisible.isDeletedForEveryone
+              ? 'deleted'
+              : latestVisible.messageType,
           lastMessageSenderName: senderLabel,
           lastMessageTime: latestVisible.createdAt,
         );
@@ -1841,7 +1948,9 @@ class DmGroupChatService {
     required Set<String> myAliases,
     DateTime? latestMySentInGroupUtc,
   }) {
-    if (msg.isSilentGroupSync || !msg.isGroupMessage) return false;
+    if (msg.isSilentGroupSync || msg.isDeletedForEveryone || !msg.isGroupMessage) {
+      return false;
+    }
     final gId = (msg.groupId ?? '').trim();
     if (gId.isEmpty || gId.startsWith('team_') || _deletedGroupIds.contains(gId)) {
       return false;
@@ -2843,30 +2952,82 @@ class DmGroupChatService {
     unawaited(_saveCachedGroupMessagesToPrefs(cleanGroupId, nextList));
     _emitToActiveGroupControllers(cleanGroupId, nextList);
 
-    // Keep group preview synced with the latest remaining visible message
-    final existingGrp = _groupsCache[cleanGroupId];
-    if (existingGrp != null) {
-      if (nextList.isNotEmpty) {
-        final latest = nextList.last;
-        final preview = buildVisibleMessagePreview(latest);
-        _groupsCache[cleanGroupId] = existingGrp.copyWith(
-          lastMessage: preview,
-          lastMessageType: latest.messageType,
-          lastMessageSenderName:
-              latest.isSystemMessage ? '' : (latest.senderName ?? ''),
-          lastMessageTime: latest.createdAt,
-        );
-      } else {
-        _groupsCache[cleanGroupId] = existingGrp.copyWith(
-          lastMessage: '',
-          lastMessageType: 'text',
-          lastMessageSenderName: '',
-          lastMessageTime: existingGrp.createdAt,
-        );
-      }
-      unawaited(_saveGroupsRegistryToPrefs());
-      _notifyGroupChanged();
+    // Keep group preview synced with the latest remaining valid visible message
+    _recalculateGroupLastMessage(cleanGroupId, nextList);
+  }
+
+  /// Deletes a Group Chat message for everyone.
+  /// Enforces permission checks: ONLY the message sender OR a group admin/creator
+  /// can delete a group message for everyone. Updates Supabase fan-out rows,
+  /// local cache, active stream, and recalculates the group's `lastMessage` preview.
+  Future<bool> deleteGroupMessageForEveryone({
+    required DmGroupChat group,
+    required ChatMessage message,
+    required String currentUserId,
+  }) async {
+    final cleanGroupId = group.id.trim();
+    if (cleanGroupId.isEmpty) return false;
+
+    final effectiveUid = currentUserId.trim().isNotEmpty
+        ? currentUserId.trim()
+        : (GamerAuthService().currentGamer?.uid ??
+            _client.auth.currentUser?.id ??
+            '');
+    if (effectiveUid.isEmpty) return false;
+
+    final myAliases = await _dmService.getUserAliases(effectiveUid);
+    final myAliasesLower = <String>{
+      effectiveUid.toLowerCase(),
+      SupabaseService.toUuid(effectiveUid).toLowerCase(),
+      if ((_client.auth.currentUser?.id ?? '').trim().isNotEmpty)
+        _client.auth.currentUser!.id.trim().toLowerCase(),
+      ...myAliases.map((a) => a.trim().toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+
+    final senderTrim = message.senderId.trim().toLowerCase();
+    final senderUuid = senderTrim.isNotEmpty
+        ? SupabaseService.toUuid(senderTrim).toLowerCase()
+        : '';
+    final bool isSender = senderTrim.isNotEmpty &&
+        (myAliasesLower.contains(senderTrim) ||
+            (senderUuid.isNotEmpty && myAliasesLower.contains(senderUuid)));
+
+    final latestGroup = _groupsCache[cleanGroupId] ?? group;
+    final bool isGroupAdmin =
+        latestGroup.isGroupAdminOrCreator(effectiveUid, myAliasesLower);
+
+    if (!isSender && !isGroupAdmin) {
+      debugPrint(
+          '[DmGroupChatService] deleteGroupMessageForEveryone denied: actor is neither sender nor group admin.');
+      return false;
     }
+
+    final normalizedMsg = message.copyWith(
+      groupId: (message.groupId ?? '').trim().isNotEmpty
+          ? message.groupId
+          : cleanGroupId,
+    );
+
+    final persisted = await _dmService.deleteMessageForEveryone(
+      message: normalizedMsg,
+      currentUserId: effectiveUid,
+      allowGroupAdminOverride: isGroupAdmin,
+    );
+    if (!persisted) return false;
+
+    final deletedMsg = normalizedMsg.copyWith(
+      isDeletedForEveryone: true,
+      deletedBy: effectiveUid,
+    );
+    final updatedList = _upsertGroupMessageInCache(
+      cleanGroupId,
+      deletedMsg,
+      emitToStream: true,
+      persistToPrefs: true,
+      preferIncomingReactions: true,
+    );
+    _recalculateGroupLastMessage(cleanGroupId, updatedList);
+    return true;
   }
 
   /// Toggles an emoji reaction on a Group Chat message, updates the group's
@@ -3175,12 +3336,18 @@ class DmGroupChatService {
             type == 'audio' ||
             audioFile != null
         ? '🎤 Voice message'
-        : (((imageUrl != null && imageUrl.isNotEmpty) ||
-                    messageType == 'image' ||
-                    type == 'image') &&
-                message.trim().isEmpty
-            ? '📷 Photo'
-            : message);
+        : buildVisibleMessagePreview(
+            ChatMessage(
+              senderId: senderId,
+              message: message,
+              messageType: messageType,
+              type: type,
+              imageUrl: imageUrl,
+              audioUrl: audioUrl,
+              createdAt: now,
+              groupId: group.id,
+            ),
+          );
 
     final currentGroup = _groupsCache[group.id] ?? group;
     _groupsCache[group.id] = currentGroup.copyWith(
@@ -3586,14 +3753,14 @@ class DmGroupChatService {
         return false;
       }
 
-      _upsertGroupMessageInCache(
+      final updatedList = _upsertGroupMessageInCache(
         group.id,
         normalizedMsg,
         emitToStream: !isDisposing && !controller.isClosed,
         persistToPrefs: true,
         preferIncomingReactions: true,
       );
-      applyGroupPreviewFromMessage(normalizedMsg);
+      _recalculateGroupLastMessage(group.id, updatedList);
       return true;
     }
 
@@ -3603,17 +3770,8 @@ class DmGroupChatService {
       try {
         await _dmService.ensurePerUserDeletionStateLoaded(currentUserId);
         final byDedupeKey = <String, ChatMessage>{};
-
-        // Seed with cached messages first (excluding messages hidden/cleared for this user)
-        for (final cachedMsg in getCachedGroupMessages(group.id)) {
-          if (cachedMsg.isSilentGroupSync) continue;
-          if (_isGroupMessageHiddenForCurrentUser(cachedMsg, groupId: group.id)) {
-            continue;
-          }
-          byDedupeKey[_groupMsgDedupeKey(cachedMsg)] = cachedMsg;
-        }
-
         final serverSeenKeys = <String>{};
+        bool serverFetchSucceeded = false;
 
         void ingestRow(Map<String, dynamic> rawMap) {
           final msg = ChatMessage.fromMap(rawMap);
@@ -3673,23 +3831,32 @@ class DmGroupChatService {
                 : (normalizedMsg.reactions.isNotEmpty
                     ? normalizedMsg.reactions
                     : existing.reactions);
+            final mergedDeleted = existing.isDeletedForEveryone ||
+                normalizedMsg.isDeletedForEveryone;
             byDedupeKey[key] = existing.copyWith(
               id: bestId,
-              imageUrl: existing.resolvedImageUrl.isNotEmpty
-                  ? existing.resolvedImageUrl
-                  : normalizedMsg.resolvedImageUrl,
-              audioUrl: existing.resolvedAudioUrl.isNotEmpty
-                  ? existing.resolvedAudioUrl
-                  : normalizedMsg.resolvedAudioUrl,
-              audioDurationSec:
-                  existing.audioDurationSec ?? normalizedMsg.audioDurationSec,
-              reactions: resolvedReactions,
+              imageUrl: mergedDeleted
+                  ? null
+                  : (existing.resolvedImageUrl.isNotEmpty
+                      ? existing.resolvedImageUrl
+                      : normalizedMsg.resolvedImageUrl),
+              audioUrl: mergedDeleted
+                  ? null
+                  : (existing.resolvedAudioUrl.isNotEmpty
+                      ? existing.resolvedAudioUrl
+                      : normalizedMsg.resolvedAudioUrl),
+              audioDurationSec: mergedDeleted
+                  ? null
+                  : (existing.audioDurationSec ?? normalizedMsg.audioDurationSec),
+              reactions: mergedDeleted ? const {} : resolvedReactions,
               senderName: (existing.senderName ?? '').isNotEmpty
                   ? existing.senderName
                   : normalizedMsg.senderName,
               senderAvatar: (existing.senderAvatar ?? '').isNotEmpty
                   ? existing.senderAvatar
                   : normalizedMsg.senderAvatar,
+              isDeletedForEveryone: mergedDeleted,
+              deletedBy: existing.deletedBy ?? normalizedMsg.deletedBy,
             );
           }
         }
@@ -3703,6 +3870,7 @@ class DmGroupChatService {
                   .or(orFilter)
                   .order('created_at', ascending: false)
                   .limit(150);
+              serverFetchSucceeded = true;
               for (final r in (dmRows as List).reversed) {
                 if (r is Map) ingestRow(Map<String, dynamic>.from(r));
               }
@@ -3718,6 +3886,7 @@ class DmGroupChatService {
                     .order('created_at', ascending: false)
                     .limit(120);
                 _hasLegacyMessagesTable = true;
+                serverFetchSucceeded = true;
                 for (final r in (msgRows as List).reversed) {
                   if (r is Map) ingestRow(Map<String, dynamic>.from(r));
                 }
@@ -3732,10 +3901,18 @@ class DmGroupChatService {
             }(),
         ]);
 
-        // Also preserve any messages added to _groupMessagesCache while the network fetch was in flight
+        // If online fetch succeeded, only keep genuinely in-flight optimistic messages
+        // (never resurrect stale/deleted messages from disk cache).
+        // If offline (fetch failed), preserve cached visible messages for offline reading.
+        final nowUtc = DateTime.now().toUtc();
         for (final cachedMsg in getCachedGroupMessages(group.id)) {
           if (cachedMsg.isSilentGroupSync) continue;
           if (_isGroupMessageHiddenForCurrentUser(cachedMsg, groupId: group.id)) {
+            continue;
+          }
+          final isInFlightOptimistic = _isTemporaryMessageId(cachedMsg.id) ||
+              nowUtc.difference(cachedMsg.createdAt.toUtc()).inSeconds.abs() <= 15;
+          if (serverFetchSucceeded && !isInFlightOptimistic) {
             continue;
           }
           final k = _groupMsgDedupeKey(cachedMsg);
@@ -3748,6 +3925,7 @@ class DmGroupChatService {
         _groupMessagesCache[group.id.trim()] =
             List<ChatMessage>.unmodifiable(sorted);
         unawaited(_saveCachedGroupMessagesToPrefs(group.id, sorted));
+        _recalculateGroupLastMessage(group.id, sorted);
         if (!isDisposing && !controller.isClosed) {
           controller.add(sorted);
         }
@@ -3804,6 +3982,7 @@ class DmGroupChatService {
             _groupMessagesCache[group.id.trim()] =
                 List<ChatMessage>.unmodifiable(nextList);
             unawaited(_saveCachedGroupMessagesToPrefs(group.id, nextList));
+            _recalculateGroupLastMessage(group.id, nextList);
             if (!controller.isClosed) {
               controller.add(nextList);
             }
