@@ -2,58 +2,26 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
-/// Central configuration for all Google AdMob Ad Unit IDs in Gamers ID.
-///
-/// Currently configured with official Google AdMob Test/Dummy Ad Unit IDs
-/// (`useTestAds = true`) for safe development and QA testing.
-///
-/// To switch to production ads later:
-/// 1. Replace the `_prod*` unit IDs below with your real AdMob Ad Unit IDs.
-/// 2. Replace `com.google.android.gms.ads.APPLICATION_ID` in
-///    `android/app/src/main/AndroidManifest.xml` with your real AdMob App ID.
-/// 3. Set `useTestAds = false`.
+/// Central production configuration for all Google AdMob Ad Unit IDs in Gamers ID.
 class AdMobConfig {
   AdMobConfig._();
 
-  /// Toggle between official Google AdMob Test Ad Unit IDs and production IDs.
-  static const bool useTestAds = true;
+  /// Production mode flag (always false for release builds; no test IDs bundled).
+  static const bool useTestAds = false;
 
-  // ── Official Google AdMob Test Ad Unit IDs (Android) ────────────────────────
-  /// Universal Android Test Banner ID (works cleanly with both Anchored Adaptive
-  /// Banners and standard 320x50 Banners across all Android SDK versions).
-  static const String _testAndroidBannerId =
-      'ca-app-pub-3940256099942544/6300978111';
-  static const String _testAndroidAdaptiveBannerFallbackId =
-      'ca-app-pub-3940256099942544/9214589741';
-  static const String _testAndroidNativeId =
-      'ca-app-pub-3940256099942544/2247696110'; // Native Advanced
-  static const String _testAndroidRewardedId =
-      'ca-app-pub-3940256099942544/5224354917'; // Rewarded Video
-  static const String _testAndroidInterstitialId =
-      'ca-app-pub-3940256099942544/1033173712'; // Interstitial
+  /// Production AdMob App ID (matches `com.google.android.gms.ads.APPLICATION_ID`
+  /// in `android/app/src/main/AndroidManifest.xml`).
+  static const String appId = 'ca-app-pub-8064482911105039~4142561921';
 
-  // ── Official Google AdMob Test Ad Unit IDs (iOS) ────────────────────────────
-  static const String _testIosBannerId =
-      'ca-app-pub-3940256099942544/2934735716';
-  static const String _testIosAdaptiveBannerFallbackId =
-      'ca-app-pub-3940256099942544/2435281174';
-  static const String _testIosNativeId =
-      'ca-app-pub-3940256099942544/3986624511'; // Native Advanced
-  static const String _testIosRewardedId =
-      'ca-app-pub-3940256099942544/1712485313'; // Rewarded Video
-  static const String _testIosInterstitialId =
-      'ca-app-pub-3940256099942544/4411468910'; // Interstitial
-
-  // ── Production Ad Unit ID Placeholders (Replace before release) ─────────────
-  static const String _prodAndroidBannerId = _testAndroidBannerId;
-  static const String _prodAndroidNativeId = _testAndroidNativeId;
-  static const String _prodAndroidRewardedId = _testAndroidRewardedId;
-  static const String _prodAndroidInterstitialId = _testAndroidInterstitialId;
-
-  static const String _prodIosBannerId = _testIosBannerId;
-  static const String _prodIosNativeId = _testIosNativeId;
-  static const String _prodIosRewardedId = _testIosRewardedId;
-  static const String _prodIosInterstitialId = _testIosInterstitialId;
+  // ── Production Google AdMob Ad Unit IDs (Gamers ID) ─────────────────────────
+  static const String _prodBannerId =
+      'ca-app-pub-8064482911105039/9986293210';
+  static const String _prodRewardedId =
+      'ca-app-pub-8064482911105039/1958128159'; // Rewarded Video (25 Coins)
+  static const String _prodNativeId =
+      'ca-app-pub-8064482911105039/8368958816'; // Native Advanced
+  // No production Interstitial Ad Unit ID configured.
+  static const String _prodInterstitialId = '';
 
   /// Returns true only on mobile platforms supported by `google_mobile_ads`.
   static bool get isSupportedPlatform {
@@ -62,48 +30,20 @@ class AdMobConfig {
         defaultTargetPlatform == TargetPlatform.iOS;
   }
 
-  static bool get _isIos =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
-
   /// Primary Banner Ad Unit ID for main screens.
-  static String get bannerAdUnitId {
-    if (_isIos) {
-      return useTestAds ? _testIosBannerId : _prodIosBannerId;
-    }
-    return useTestAds ? _testAndroidBannerId : _prodAndroidBannerId;
-  }
+  static String get bannerAdUnitId => _prodBannerId;
 
-  /// Secondary test Banner Ad Unit ID used as fallback during test-mode retries.
-  static String get fallbackBannerAdUnitId {
-    if (!useTestAds) return bannerAdUnitId;
-    return _isIos
-        ? _testIosAdaptiveBannerFallbackId
-        : _testAndroidAdaptiveBannerFallbackId;
-  }
+  /// Fallback Banner Ad Unit ID (uses production Banner Ad Unit ID).
+  static String get fallbackBannerAdUnitId => _prodBannerId;
 
   /// Native Advanced Ad Unit ID for social feed cards.
-  static String get nativeAdUnitId {
-    if (_isIos) {
-      return useTestAds ? _testIosNativeId : _prodIosNativeId;
-    }
-    return useTestAds ? _testAndroidNativeId : _prodAndroidNativeId;
-  }
+  static String get nativeAdUnitId => _prodNativeId;
 
-  /// Rewarded Video Ad Unit ID (Sponsored Ad + post Win Proof upload).
-  static String get rewardedAdUnitId {
-    if (_isIos) {
-      return useTestAds ? _testIosRewardedId : _prodIosRewardedId;
-    }
-    return useTestAds ? _testAndroidRewardedId : _prodAndroidRewardedId;
-  }
+  /// Rewarded Video Ad Unit ID (25 Coins + post Win Proof upload).
+  static String get rewardedAdUnitId => _prodRewardedId;
 
-  /// Interstitial Ad Unit ID.
-  static String get interstitialAdUnitId {
-    if (_isIos) {
-      return useTestAds ? _testIosInterstitialId : _prodIosInterstitialId;
-    }
-    return useTestAds ? _testAndroidInterstitialId : _prodAndroidInterstitialId;
-  }
+  /// Interstitial Ad Unit ID (empty when no interstitial unit is configured).
+  static String get interstitialAdUnitId => _prodInterstitialId;
 
   static Future<bool>? _initFuture;
   static bool _isInitialized = false;
@@ -119,14 +59,24 @@ class AdMobConfig {
 
   static Future<bool> _runInit() async {
     try {
+      if (kReleaseMode) {
+        // Guarantee no test device IDs are configured in release builds.
+        try {
+          await MobileAds.instance.updateRequestConfiguration(
+            RequestConfiguration(testDeviceIds: const <String>[]),
+          );
+        } catch (e) {
+          debugPrint('[AdMobConfig] updateRequestConfiguration skipped: $e');
+        }
+      }
       await MobileAds.instance
           .initialize()
           .timeout(const Duration(seconds: 15));
       _isInitialized = true;
-      debugPrint('[AdMobConfig] MobileAds initialized (useTestAds=$useTestAds)');
+      debugPrint('[AdMobConfig] MobileAds initialized (production)');
       return true;
     } on TimeoutException {
-      // GMA core SDK can still serve test/AdMob ads even if an optional
+      // GMA core SDK can still serve AdMob ads even if an optional
       // adapter takes longer to report initialization status on slow networks.
       _isInitialized = true;
       debugPrint(

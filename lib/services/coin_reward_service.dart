@@ -13,7 +13,7 @@ class CoinRewardService {
   factory CoinRewardService() => _instance;
   CoinRewardService._internal();
 
-  static String get _testInterstitialAdUnitId =>
+  static String get _interstitialAdUnitId =>
       AdMobConfig.interstitialAdUnitId;
   static const String _prefsUserIdKey = 'coin_system_user_id';
 
@@ -174,10 +174,12 @@ class CoinRewardService {
   /// Preload InterstitialAd
   void _loadInterstitialAd() {
     if (_isLoadingAd || _interstitialAd != null) return;
+    final String adUnitId = _interstitialAdUnitId.trim();
+    if (adUnitId.isEmpty) return;
     _isLoadingAd = true;
 
     InterstitialAd.load(
-      adUnitId: _testInterstitialAdUnitId,
+      adUnitId: adUnitId,
       request: const AdRequest(),
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (ad) {

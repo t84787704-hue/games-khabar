@@ -12,8 +12,8 @@ class AdFreeService {
   AdFreeService._internal();
 
   static const String prefsKey = 'ad_free_until';
-  // Centralized Google Mobile Ads Rewarded Ad Unit ID (Test ID by default)
-  static String get rewardedTestAdUnitId => AdMobConfig.rewardedAdUnitId;
+  // Centralized Google Mobile Ads production Rewarded Ad Unit ID
+  static String get rewardedAdUnitId => AdMobConfig.rewardedAdUnitId;
 
   // ValueNotifiers for reactive UI updates
   static final ValueNotifier<DateTime?> adFreeUntilNotifier =
@@ -316,16 +316,22 @@ class AdFreeService {
   }
 
   /// =========================================================================
-  /// FIXED: Show Rewarded Ad for Action (earn coins, join tournament, etc.)
-  /// Uses pre-buffered RewardedAd for smooth 4G/slow-network playback and
-  /// guarantees reward via fallback if ad is skipped or fails.
+  /// Show Rewarded Ad for Action (earn coins, join tournament, etc.)
+  /// Uses pre-buffered RewardedAd for smooth 4G/slow-network playback.
+  /// When [requireRewardEarned] is true (e.g., 25-Coin rewards), [onRewardEarned]
+  /// is invoked strictly when AdMob's `onUserEarnedReward` callback fires.
   /// =========================================================================
   Future<void> showRewardedAdForAction({
     required BuildContext context,
     required String actionTitle,
     required VoidCallback onRewardEarned,
+    bool requireRewardEarned = false,
+    VoidCallback? onAdNotCompleted,
   }) async {
-    if (isLoadingAdNotifier.value || _isVideoAdPlaying) return;
+    if (isLoadingAdNotifier.value || _isVideoAdPlaying) {
+      onAdNotCompleted?.call();
+      return;
+    }
     isLoadingAdNotifier.value = true;
 
     if (context.mounted && _preloadedPostActionAd == null) {
@@ -361,6 +367,26 @@ class AdFreeService {
     }
 
     bool rewardGiven = false;
+    bool notifiedIncomplete = false;
+
+    void notifyIncomplete(String? message) {
+      if (rewardGiven || notifiedIncomplete) return;
+      notifiedIncomplete = true;
+      onAdNotCompleted?.call();
+      if (message != null && context.mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: const Color(0xFF1E1F28),
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              message,
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ),
+        );
+      }
+    }
 
     try {
       final RewardedAd? ad = await _acquireBufferedOrLoadRewardedAd(
@@ -370,7 +396,9 @@ class AdFreeService {
 
       if (ad == null) {
         _scheduleNextPreloadAfterPlayback();
-        if (!rewardGiven && context.mounted) {
+        if (requireRewardEarned) {
+          notifyIncomplete('No video ad available right now. Please try again shortly.');
+        } else if (!rewardGiven && context.mounted) {
           _showFallbackAdDialog(context, actionTitle, () {
             if (!rewardGiven) {
               rewardGiven = true;
@@ -388,6 +416,7 @@ class AdFreeService {
         } else {
           ad.dispose();
         }
+        notifyIncomplete(null);
         return;
       }
 
@@ -403,18 +432,22 @@ class AdFreeService {
           debugPrint('Rewarded ad showed for action: $actionTitle');
         },
         onAdDismissedFullScreenContent: (dismissedAd) {
-          debugPrint('Rewarded ad dismissed.');
+          debugPrint('Rewarded ad dismissed (rewardGiven=$rewardGiven).');
           _isVideoAdPlaying = false;
           dismissedAd.dispose();
           _scheduleNextPreloadAfterPlayback();
 
-          if (!rewardGiven && context.mounted) {
-            _showFallbackAdDialog(context, actionTitle, () {
-              if (!rewardGiven) {
-                rewardGiven = true;
-                onRewardEarned();
-              }
-            });
+          if (!rewardGiven) {
+            if (requireRewardEarned) {
+              notifyIncomplete('Watch the full video ad to earn your reward.');
+            } else if (context.mounted) {
+              _showFallbackAdDialog(context, actionTitle, () {
+                if (!rewardGiven) {
+                  rewardGiven = true;
+                  onRewardEarned();
+                }
+              });
+            }
           }
         },
         onAdFailedToShowFullScreenContent: (failedAd, err) {
@@ -422,20 +455,27 @@ class AdFreeService {
           _isVideoAdPlaying = false;
           failedAd.dispose();
           _scheduleNextPreloadAfterPlayback();
-          if (!rewardGiven && context.mounted) {
-            _showFallbackAdDialog(context, actionTitle, () {
-              if (!rewardGiven) {
-                rewardGiven = true;
-                onRewardEarned();
-              }
-            });
+          if (!rewardGiven) {
+            if (requireRewardEarned) {
+              notifyIncomplete('Video ad could not be displayed. Please try again.');
+            } else if (context.mounted) {
+              _showFallbackAdDialog(context, actionTitle, () {
+                if (!rewardGiven) {
+                  rewardGiven = true;
+                  onRewardEarned();
+                }
+              });
+            }
           }
         },
       );
 
       await ad.show(
         onUserEarnedReward: (AdWithoutView shownAd, RewardItem reward) {
-          debugPrint('User earned reward for action: $actionTitle');
+          debugPrint(
+            '[AdFreeService] User earned reward for action ($actionTitle): '
+            '${reward.amount} ${reward.type}',
+          );
           if (!rewardGiven) {
             rewardGiven = true;
             onRewardEarned();
@@ -447,13 +487,17 @@ class AdFreeService {
       _isVideoAdPlaying = false;
       debugPrint('Rewarded ad for action error: $e');
       _scheduleNextPreloadAfterPlayback();
-      if (!rewardGiven && context.mounted) {
-        _showFallbackAdDialog(context, actionTitle, () {
-          if (!rewardGiven) {
-            rewardGiven = true;
-            onRewardEarned();
-          }
-        });
+      if (!rewardGiven) {
+        if (requireRewardEarned) {
+          notifyIncomplete('Video ad failed to load. Please try again.');
+        } else if (context.mounted) {
+          _showFallbackAdDialog(context, actionTitle, () {
+            if (!rewardGiven) {
+              rewardGiven = true;
+              onRewardEarned();
+            }
+          });
+        }
       }
     }
   }

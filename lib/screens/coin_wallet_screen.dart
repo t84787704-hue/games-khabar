@@ -2589,7 +2589,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
 
     setState(() => _isWatchingAd = true);
     _adWatchSafetyTimer?.cancel();
-    _adWatchSafetyTimer = Timer(const Duration(seconds: 30), () {
+    _adWatchSafetyTimer = Timer(const Duration(seconds: 75), () {
       if (mounted && _isWatchingAd) {
         setState(() => _isWatchingAd = false);
       }
@@ -2599,6 +2599,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
       await AdFreeService().showRewardedAdForAction(
         context: context,
         actionTitle: 'Watch Ad (+25 Coins)',
+        requireRewardEarned: true,
+        onAdNotCompleted: () {
+          _adWatchSafetyTimer?.cancel();
+          if (mounted) {
+            setState(() {
+              _isWatchingAd = false;
+              _pendingVisualCoins = 0;
+            });
+          }
+        },
         onRewardEarned: () async {
           _adWatchSafetyTimer?.cancel();
           if (mounted) {

@@ -112,7 +112,7 @@ class BannerMediationConfig {
           displayName: 'Google AdMob',
           enabled: true,
           expectedEcpm: 1.80,
-          appOrGameId: '',
+          appOrGameId: AdMobConfig.appId,
           placementId: AdMobConfig.bannerAdUnitId,
           fallbackPlacementId: AdMobConfig.fallbackBannerAdUnitId,
           bannerWidth: 320,

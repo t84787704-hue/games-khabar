@@ -729,11 +729,12 @@ class CoinWalletService extends ChangeNotifier {
   }
 
   Future<void> rewardAdCoins(String userId) async {
+    const int rewardAmount = CoinEarningScheduleService.coinsPerRewardedAd;
     await getOrCreateWallet(userId);
     try {
       await updateCoins(
         userId: userId,
-        amount: 25,
+        amount: rewardAmount,
         type: 'ad_reward',
         title: 'wallet_ad_reward_title'.tr(),
         description: 'wallet_ad_reward_desc'.tr(),
@@ -741,7 +742,7 @@ class CoinWalletService extends ChangeNotifier {
       try {
         NotificationService().sendCoinRewardNotification(
           targetUserId: userId,
-          amount: 25,
+          amount: rewardAmount,
           reason: 'wallet_ad_reward_reason'.tr(),
           type: 'ad_reward',
         );
