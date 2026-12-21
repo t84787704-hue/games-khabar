@@ -275,9 +275,12 @@ class NativeAdPreloadPool {
 /// - Prefers Google AdMob Native Advanced when verified/ready (via
 ///   [NativeAdPreloadPool] or direct load) with zero duplicate stacking.
 /// - Immediately falls back to Unity Ads (`BP_Banner_Android`, preloaded via
-///   [UnityAdsService]) with explicit height and clean dispose/reload on scroll
-///   whenever AdMob is unverified, unfilled, or times out.
-/// - Collapses cleanly to zero height if both networks fail or Ad-Free is active.
+///   [UnityAdsService]) inside an explicit non-zero height card container.
+/// - NEVER renders the "Sponsored" header/card visibly until the ad is confirmed
+///   loaded/ready (uses Offstage during load so the AndroidView mounts at full
+///   320x50 size with 0dp layout footprint and zero flash/flicker).
+/// - Collapses cleanly to zero height if both networks fail or Ad-Free is active,
+///   logging the exact no-fill/error reason.
 class NativeAdWidget extends StatefulWidget {
   final String? adUnitId;
   final EdgeInsetsGeometry? margin;
@@ -304,7 +307,8 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   static const int _maxRetryAttempts = 5;
   static const List<int> _retryDelaysSeconds = <int>[3, 6, 12, 20, 30];
-  static const Duration _admobFailoverTimeout = Duration(seconds: 4);
+  static const Duration _admobFailoverTimeout = Duration(milliseconds: 3500);
+  static const int _maxUnityBannerRetries = 1;
 
   NativeAd? _nativeAd;
   bool _isAdLoaded = false;
@@ -318,12 +322,16 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   // Unity BP_Banner_Android fallback state (strictly mutually exclusive with
   // AdMob NativeAd so the two networks never stack in the same slot).
   bool _usingUnityFallback = false;
+  bool _unityBannerLoaded = false;
   bool _unityFallbackFailed = false;
+  int _unityRetryCount = 0;
+  int _unityBannerInstanceId = 0;
   Timer? _admobFailoverTimer;
+  Timer? _unityRetryTimer;
 
-  // Keep AdMob NativeAd alive while loading/loaded, but let Unity Banner feed
-  // cards dispose cleanly when scrolled offscreen and reload instantly from the
-  // preloaded native pool when scrolled back into view.
+  // Keep AdMob NativeAd alive while loading/loaded, while letting Unity Banner
+  // feed cards dispose cleanly on scroll-off and re-attach from the preloaded
+  // native pool on scroll-back.
   @override
   bool get wantKeepAlive => !_usingUnityFallback && (_isAdLoaded || _isLoading);
 
@@ -368,9 +376,9 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       }
     }
 
-    // 2. Instant zero-delay Unity BP_Banner_Android path when AdMob is not
-    //    ready and either Unity already has a preloaded banner OR AdMob is in
-    //    unfilled/unverified cooldown.
+    // 2. Instant Unity BP_Banner_Android path when AdMob is not ready and
+    //    either Unity already has a preloaded banner OR AdMob is in unfilled/
+    //    unverified cooldown.
     if (_canFallbackToUnity &&
         DualAdManager.instance.shouldPreferUnityNow(
           AdFormatType.native,
@@ -378,6 +386,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
           unityReady: UnityAdsService.instance.hasPreloadedBanner(),
         )) {
       _usingUnityFallback = true;
+      _unityBannerLoaded = false;
       _unityFallbackFailed = false;
       DualAdManager.instance.recordUnityEvent(
         AdFormatType.banner,
@@ -387,8 +396,6 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
         extra:
             'preloaded=${UnityAdsService.instance.hasPreloadedBanner()} admobCooldown=${DualAdManager.instance.isAdMobInCooldown(AdFormatType.native)}',
       );
-      // Keep AdMob pool warming in background once cooldown clears so AdMob
-      // automatically resumes priority on future slots when verified.
       if (widget.usePreloadPool &&
           AdMobConfig.isSupportedPlatform &&
           !DualAdManager.instance.isAdMobInCooldown(AdFormatType.native)) {
@@ -397,7 +404,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       return;
     }
 
-    // 3. Otherwise load AdMob NativeAd with fast 4s failover to Unity Banner.
+    // 3. Otherwise load AdMob NativeAd with fast 3.5s failover to Unity Banner.
     _loadNativeAd();
   }
 
@@ -417,6 +424,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     );
     setState(() {
       _usingUnityFallback = true;
+      _unityBannerLoaded = false;
       _unityFallbackFailed = false;
       _adFailedToLoad = false;
     });
@@ -487,9 +495,11 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     if (!mounted) return;
     if (AdFreeService().isAdFree) {
       _admobFailoverTimer?.cancel();
+      _unityRetryTimer?.cancel();
       _disposeAd();
       setState(() {
         _usingUnityFallback = false;
+        _unityBannerLoaded = false;
       });
     } else if (_nativeAd == null && !_isLoading && !_usingUnityFallback) {
       _retryAttempt = 0;
@@ -522,7 +532,8 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
           AdFormatType.native,
           placementId: adUnitId,
           errorCode: 'TIMEOUT',
-          message: 'AdMob NativeAd timed out after 4s; switching to Unity Banner',
+          message:
+              'AdMob NativeAd timed out after 3.5s; switching to Unity Banner',
           slot: 'feed_card',
         );
         _activateUnityFallback('ADMOB_TIMEOUT');
@@ -689,11 +700,53 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     });
   }
 
+  void _handleUnityFeedBannerFailed(
+    String placementId,
+    String code,
+    String message,
+  ) {
+    DualAdManager.instance.recordUnityEvent(
+      AdFormatType.banner,
+      placementId: placementId,
+      event: 'feed_card_banner_no_fill_or_error',
+      slot: 'feed_card',
+      errorCode: code,
+      message: message,
+      extra: 'attempt=${_unityRetryCount + 1}',
+    );
+    if (!mounted) return;
+
+    // Allow 1 silent retry (while staying hidden via Offstage — ZERO flash!)
+    // in case Unity Ads was still warming up on cold start or hit transient load lag.
+    if (_unityRetryCount < _maxUnityBannerRetries && !AdFreeService().isAdFree) {
+      _unityRetryCount++;
+      setState(() {
+        _unityBannerLoaded = false;
+      });
+      _unityRetryTimer?.cancel();
+      _unityRetryTimer = Timer(const Duration(seconds: 3), () {
+        if (!mounted || _unityBannerLoaded || AdFreeService().isAdFree) return;
+        setState(() {
+          _unityBannerInstanceId++;
+          _unityFallbackFailed = false;
+        });
+      });
+      return;
+    }
+
+    setState(() {
+      _unityBannerLoaded = false;
+      _unityFallbackFailed = true;
+    });
+  }
+
   void _disposeAd() {
     _admobFailoverTimer?.cancel();
     _admobFailoverTimer = null;
     _retryTimer?.cancel();
     _retryTimer = null;
+    _unityRetryTimer?.cancel();
+    _unityRetryTimer = null;
     _nativeAd?.dispose();
     _nativeAd = null;
     _isAdLoaded = false;
@@ -718,8 +771,13 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       return const SizedBox.shrink();
     }
 
-    // Explicit card height (header 26dp + 66dp banner container = 92dp)
-    // so scrolling stays smooth with zero layout jumps and clean dispose/reload.
+    // Explicit non-zero card height (26dp Sponsored header + 66dp banner area = 92dp).
+    // Wrapped in Offstage(offstage: !_unityBannerLoaded) so:
+    // - While loading: 0dp layout height, ZERO "Sponsored" flash or flicker,
+    //   yet AndroidView mounts at full 320x50 pixels and loads immediately.
+    // - Once onLoaded fires: Offstage flips to false in 1 frame without
+    //   recreating the AndroidView, revealing "Sponsored" + loaded Unity Banner.
+    // - If failed/no-fill: unmounts cleanly to SizedBox.shrink() with zero flash.
     const double explicitBannerCardHeight = 92.0;
 
     final Widget inner = Column(
@@ -762,6 +820,9 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
           width: double.infinity,
           height: 66.0,
           child: UnityBannerAdWidget(
+            key: ValueKey<String>(
+              'unity_feed_banner_${widget.key ?? 'slot'}_$_unityBannerInstanceId',
+            ),
             placementId: UnityAdsConfig.bannerPlacementId,
             width: UnityAdsConfig.bannerWidth,
             height: UnityAdsConfig.bannerHeight,
@@ -773,65 +834,61 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
             hideWhenKeyboardVisible: false,
             backgroundColor: ThemeService.card,
             onLoaded: (placementId) {
+              _unityRetryTimer?.cancel();
               DualAdManager.instance.recordUnityEvent(
                 AdFormatType.banner,
                 placementId: placementId,
                 event: 'feed_card_banner_show',
                 slot: 'feed_card',
               );
-            },
-            onFailed: (placementId, code, message) {
-              DualAdManager.instance.recordUnityEvent(
-                AdFormatType.banner,
-                placementId: placementId,
-                event: 'feed_card_banner_failed',
-                slot: 'feed_card',
-                errorCode: code,
-                message: message,
-              );
-              if (mounted) {
+              if (mounted && !_unityBannerLoaded) {
                 setState(() {
-                  _unityFallbackFailed = true;
+                  _unityBannerLoaded = true;
+                  _unityFallbackFailed = false;
                 });
               }
             },
+            onFailed: _handleUnityFeedBannerFailed,
           ),
         ),
       ],
     );
 
-    if (widget.matchFeedCardStyle) {
-      return Card(
-        margin: widget.margin ??
-            const EdgeInsets.symmetric(vertical: 4, horizontal: 0),
-        elevation: 0,
-        color: ThemeService.card,
-        surfaceTintColor: Colors.transparent,
-        shape: Border(
-          top: BorderSide(color: ThemeService.border, width: 0.5),
-          bottom: BorderSide(color: ThemeService.border, width: 0.5),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: SizedBox(
-          width: double.infinity,
-          height: explicitBannerCardHeight,
-          child: inner,
-        ),
-      );
-    }
+    final Widget card = widget.matchFeedCardStyle
+        ? Card(
+            margin: widget.margin ??
+                const EdgeInsets.symmetric(vertical: 4, horizontal: 0),
+            elevation: 0,
+            color: ThemeService.card,
+            surfaceTintColor: Colors.transparent,
+            shape: Border(
+              top: BorderSide(color: ThemeService.border, width: 0.5),
+              bottom: BorderSide(color: ThemeService.border, width: 0.5),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(
+              width: double.infinity,
+              height: explicitBannerCardHeight,
+              child: inner,
+            ),
+          )
+        : Container(
+            margin: widget.margin ??
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            width: double.infinity,
+            height: explicitBannerCardHeight,
+            decoration: BoxDecoration(
+              color: ThemeService.card,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: ThemeService.border),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: inner,
+          );
 
-    return Container(
-      margin: widget.margin ??
-          const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      width: double.infinity,
-      height: explicitBannerCardHeight,
-      decoration: BoxDecoration(
-        color: ThemeService.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: ThemeService.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: inner,
+    return Offstage(
+      offstage: !_unityBannerLoaded,
+      child: card,
     );
   }
 

@@ -204,7 +204,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
         final unityEntry = prioritized.removeAt(unityIdx);
         prioritized.insert(0, unityEntry);
         DualAdManager.logEvent(
-          network: 'UnityAds',
+          network: 'Unity',
           placementId: unityEntry.placementId,
           event: 'banner_instant_select_admob_cooldown',
           slot: 'bottom_banner',

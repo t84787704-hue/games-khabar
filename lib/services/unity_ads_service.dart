@@ -112,6 +112,9 @@ class UnityAdsService {
       <String, Completer<UnityAdShowResult>>{};
   final Map<int, UnityBannerAdCallbacks> _bannerCallbacks =
       <int, UnityBannerAdCallbacks>{};
+  final Map<int, ({String method, String placementId, String errorCode, String message})>
+      _pendingBannerEvents =
+      <int, ({String method, String placementId, String errorCode, String message})>{};
 
   /// Notifies listeners whenever a Unity placement or banner preload changes
   /// readiness so dual-network selectors can react immediately.
@@ -722,9 +725,36 @@ class UnityAdsService {
     });
   }
 
-  /// Registers banner lifecycle callbacks for an active native BannerView ID.
+  /// Registers banner lifecycle callbacks for an active native BannerView ID
+  /// and immediately replays any early native event that arrived before Dart
+  /// finished wiring `onPlatformViewCreated`.
   void registerBannerCallbacks(int viewId, UnityBannerAdCallbacks callbacks) {
     _bannerCallbacks[viewId] = callbacks;
+    final pending = _pendingBannerEvents.remove(viewId);
+    if (pending != null) {
+      if (pending.method == 'onBannerLoaded') {
+        callbacks.onLoaded?.call(pending.placementId);
+      } else if (pending.method == 'onBannerFailed') {
+        callbacks.onFailed?.call(
+          pending.placementId,
+          pending.errorCode,
+          pending.message,
+        );
+      }
+    }
+  }
+
+  /// Explicitly tells Android `UnityAdsManager` that Dart has registered its
+  /// banner callbacks for [viewId] and is ready to attach/load the BannerView.
+  Future<void> attachBannerView(int viewId) async {
+    if (!UnityAdsConfig.isSupportedPlatform) return;
+    try {
+      await _channel.invokeMethod<void>('attachBannerView', <String, dynamic>{
+        'viewId': viewId,
+      });
+    } catch (e) {
+      debugPrint('[UnityAdsService] attachBannerView warning: $e');
+    }
   }
 
   /// Unregisters banner callbacks and requests native BannerView disposal.
@@ -733,6 +763,7 @@ class UnityAdsService {
     String placementId = UnityAdsConfig.bannerPlacementId,
   }) async {
     final cb = _bannerCallbacks.remove(viewId);
+    _pendingBannerEvents.remove(viewId);
     if (UnityAdsConfig.isSupportedPlatform) {
       try {
         await _channel.invokeMethod<void>('disposeBanner', <String, dynamic>{
@@ -948,7 +979,17 @@ class UnityAdsService {
           extra: 'viewId=$viewId fromCache=$fromCache',
         );
         if (viewId != null) {
-          _bannerCallbacks[viewId]?.onLoaded?.call(placementId);
+          final cb = _bannerCallbacks[viewId];
+          if (cb != null) {
+            cb.onLoaded?.call(placementId);
+          } else {
+            _pendingBannerEvents[viewId] = (
+              method: 'onBannerLoaded',
+              placementId: placementId,
+              errorCode: '',
+              message: '',
+            );
+          }
         }
         break;
 
@@ -962,9 +1003,17 @@ class UnityAdsService {
           extra: 'viewId=$viewId',
         );
         if (viewId != null) {
-          _bannerCallbacks[viewId]
-              ?.onFailed
-              ?.call(placementId, errorCode, message);
+          final cb = _bannerCallbacks[viewId];
+          if (cb != null) {
+            cb.onFailed?.call(placementId, errorCode, message);
+          } else {
+            _pendingBannerEvents[viewId] = (
+              method: 'onBannerFailed',
+              placementId: placementId,
+              errorCode: errorCode,
+              message: message,
+            );
+          }
         }
         break;
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../config/unity_ads_config.dart';
@@ -6,8 +7,8 @@ import '../services/theme_service.dart';
 import '../services/unity_ads_service.dart';
 
 /// Displays a Unity Ads Android Banner (`BP_Banner_Android`) via a native
-/// Android `PlatformView`, attaching immediately to preloaded native banner
-/// views when cached and cleanly disposing/reloading on scroll.
+/// Android `PlatformView`, attaching deterministically to preloaded native
+/// banner views with standard 320x50 sizing and clean disposal on scroll.
 class UnityBannerAdWidget extends StatefulWidget {
   final String placementId;
   final int width;
@@ -117,6 +118,9 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
         },
       ),
     );
+    // Deterministically attach/load AFTER Dart callbacks are registered so
+    // cached preloaded banners never drop onBannerLoaded.
+    unawaited(UnityAdsService.instance.attachBannerView(viewId));
   }
 
   @override
@@ -158,91 +162,86 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
             final double contentMaxWidth =
                 (rawMaxWidth - (widget.horizontalPadding * 2))
                     .clamp(0.0, rawMaxWidth);
-            final double bannerWidth = widget.width.toDouble() <= contentMaxWidth
-                ? widget.width.toDouble()
-                : contentMaxWidth;
+
+            // Always request Unity's standard 320x50 banner size so Unity Ads
+            // never rejects odd widths, then scale down gracefully if needed.
+            final double standardWidth = widget.width.toDouble().clamp(320.0, 728.0);
             final double bannerHeight =
                 widget.height.toDouble().clamp(50.0, 120.0);
+            final double renderWidth = standardWidth <= contentMaxWidth
+                ? standardWidth
+                : contentMaxWidth;
 
             final Widget platformView = MediaQuery.withNoTextScaling(
               child: SizedBox(
-                width: bannerWidth,
+                width: renderWidth,
                 height: bannerHeight,
-                child: AndroidView(
-                  viewType: UnityAdsConfig.bannerViewType,
-                  creationParams: <String, dynamic>{
-                    'placementId': widget.placementId,
-                    'width': bannerWidth.floor().clamp(1, widget.width),
-                    'height': bannerHeight.floor().clamp(50, widget.height),
-                  },
-                  creationParamsCodec: const StandardMessageCodec(),
-                  onPlatformViewCreated: _onPlatformViewCreated,
-                ),
-              ),
-            );
-
-            final bool showFullBox = _isLoaded || widget.reserveExplicitHeight;
-            final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
-            final double containerHeight = showFullBox
-                ? (bannerHeight + (widget.verticalPadding * 2) + topBorderWidth)
-                : 0.0;
-            final Color resolvedBg =
-                widget.backgroundColor ?? ThemeService.bottomNavBg;
-
-            // Keep AndroidView in one stable tree position so it is never
-            // recreated when transitioning from loading -> loaded.
-            final Widget bannerContent = Container(
-              width: double.infinity,
-              height: containerHeight,
-              padding: showFullBox
-                  ? EdgeInsets.symmetric(
-                      horizontal: widget.horizontalPadding,
-                      vertical: widget.verticalPadding,
-                    )
-                  : EdgeInsets.zero,
-              decoration: showFullBox
-                  ? BoxDecoration(
-                      color: resolvedBg,
-                      border: widget.showTopDivider
-                          ? Border(
-                              top: BorderSide(
-                                color: ThemeService.bottomNavBorder,
-                                width: topBorderWidth,
-                              ),
-                            )
-                          : null,
-                    )
-                  : null,
-              alignment: Alignment.center,
-              child: SizedBox(
-                width: showFullBox ? bannerWidth : double.infinity,
-                height: showFullBox ? bannerHeight : 0.0,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(showFullBox ? 6 : 0),
-                  child: OverflowBox(
-                    alignment: Alignment.center,
-                    minWidth: 0,
-                    maxWidth: bannerWidth,
-                    minHeight: 0,
-                    maxHeight: bannerHeight,
-                    child: IgnorePointer(
-                      ignoring: !_isLoaded,
-                      child: Opacity(
-                        opacity: _isLoaded ? 1.0 : 0.0,
-                        child: platformView,
-                      ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    width: standardWidth,
+                    height: bannerHeight,
+                    child: AndroidView(
+                      viewType: UnityAdsConfig.bannerViewType,
+                      creationParams: <String, dynamic>{
+                        'placementId': widget.placementId,
+                        'width': standardWidth.toInt(),
+                        'height': bannerHeight.toInt(),
+                      },
+                      creationParamsCodec: const StandardMessageCodec(),
+                      onPlatformViewCreated: _onPlatformViewCreated,
                     ),
                   ),
                 ),
               ),
             );
 
+            final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
+            final double containerHeight =
+                bannerHeight + (widget.verticalPadding * 2) + topBorderWidth;
+            final Color resolvedBg =
+                widget.backgroundColor ?? ThemeService.bottomNavBg;
+
+            // Keep AndroidView at real non-zero size (320x50) and alpha=1.0
+            // inside Offstage when unloaded so Android renders the WebView
+            // reliably with zero blank-frame glitches, while collapsing layout
+            // space cleanly to 0dp until loaded (unless parent controls Offstage
+            // via reserveExplicitHeight).
+            final Widget bannerContent = Container(
+              width: double.infinity,
+              height: containerHeight,
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.horizontalPadding,
+                vertical: widget.verticalPadding,
+              ),
+              decoration: BoxDecoration(
+                color: resolvedBg,
+                border: widget.showTopDivider
+                    ? Border(
+                        top: BorderSide(
+                          color: ThemeService.bottomNavBorder,
+                          width: topBorderWidth,
+                        ),
+                      )
+                    : null,
+              ),
+              alignment: Alignment.center,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: platformView,
+              ),
+            );
+
             final Widget wrapped = widget.respectBottomSafeArea
-                ? SafeArea(top: false, bottom: showFullBox, child: bannerContent)
+                ? SafeArea(top: false, child: bannerContent)
                 : bannerContent;
 
+            final bool shouldHide =
+                keyboardVisible || (!widget.reserveExplicitHeight && !_isLoaded);
+
             return Offstage(
-              offstage: keyboardVisible,
+              offstage: shouldHide,
               child: wrapped,
             );
           },

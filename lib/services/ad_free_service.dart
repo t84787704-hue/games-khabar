@@ -368,10 +368,10 @@ class AdFreeService {
   ///   when both are ready; Unity immediately when AdMob is unverified/unfilled
   ///   or not yet cached).
   /// - Never shows two ads for the same trigger.
-  /// - Returns `(shown, earnedReward)` where `earnedReward` is true ONLY on
-  ///   verified completion (`onUserEarnedReward` or Unity `COMPLETED`).
-  Future<({bool shown, bool earnedReward, String network})>
-      _showDualNetworkRewarded({
+  /// - Returns [VideoAdPlayResult] containing the exact serving network
+  ///   (`"AdMob"` or `"Unity"`), `placementId`, and `earnedReward` (true ONLY
+  ///   on verified completion: `onUserEarnedReward` or Unity `COMPLETED`).
+  Future<VideoAdPlayResult> _showDualNetworkRewarded({
     required String slot,
     Duration admobLoadTimeout = const Duration(seconds: 6),
     Duration unityLoadTimeout = const Duration(seconds: 7),
@@ -384,8 +384,11 @@ class AdFreeService {
       unityReady: unityReady,
     );
 
+    String? lastErrorCode;
+    String? lastErrorMessage;
+
     DualAdManager.logEvent(
-      network: preferUnityFirst ? 'UnityAds' : 'AdMob',
+      network: preferUnityFirst ? 'Unity' : 'AdMob',
       placementId: preferUnityFirst
           ? UnityAdsConfig.rewardedPlacementId
           : AdMobConfig.rewardedAdUnitId,
@@ -403,12 +406,18 @@ class AdFreeService {
         loadTimeout: unityLoadTimeout,
       );
       if (unityResult.shown) {
-        return (
+        return VideoAdPlayResult(
+          network: 'Unity',
+          placementId: unityResult.placementId,
+          formatLabel: 'Rewarded',
           shown: true,
           earnedReward: unityResult.completed,
-          network: 'UnityAds',
+          errorCode: unityResult.errorCode,
+          message: unityResult.message,
         );
       }
+      lastErrorCode = unityResult.errorCode;
+      lastErrorMessage = unityResult.message;
 
       // 2. Unity did not fill/show -> fall back to AdMob
       if (AdMobConfig.isSupportedPlatform) {
@@ -418,15 +427,22 @@ class AdFreeService {
         if (admobAd != null) {
           final res = await _presentAdMobRewardedAd(admobAd, slot: slot);
           if (res.shown) {
-            return (
+            return VideoAdPlayResult(
+              network: 'AdMob',
+              placementId: AdMobConfig.rewardedAdUnitId,
+              formatLabel: 'Rewarded',
               shown: true,
               earnedReward: res.earnedReward,
-              network: 'AdMob',
             );
           }
         }
       }
-      return (shown: false, earnedReward: false, network: 'none');
+      return VideoAdPlayResult.none(
+        formatLabel: 'Rewarded',
+        errorCode: lastErrorCode ?? 'NO_FILL',
+        message:
+            lastErrorMessage ?? 'No rewarded ad available from Unity or AdMob',
+      );
     }
 
     // AdMob primary path (verified/ready or healthy)
@@ -436,10 +452,12 @@ class AdFreeService {
     if (admobAd != null) {
       final res = await _presentAdMobRewardedAd(admobAd, slot: slot);
       if (res.shown) {
-        return (
+        return VideoAdPlayResult(
+          network: 'AdMob',
+          placementId: AdMobConfig.rewardedAdUnitId,
+          formatLabel: 'Rewarded',
           shown: true,
           earnedReward: res.earnedReward,
-          network: 'AdMob',
         );
       }
     }
@@ -447,7 +465,7 @@ class AdFreeService {
     // Immediate failover to Unity BP_Rewarded_Android when AdMob fails/unfilled
     if (UnityAdsConfig.isSupportedPlatform) {
       DualAdManager.logEvent(
-        network: 'UnityAds',
+        network: 'Unity',
         placementId: UnityAdsConfig.rewardedPlacementId,
         event: 'fallback_from_admob',
         slot: slot,
@@ -459,21 +477,40 @@ class AdFreeService {
         loadTimeout: unityLoadTimeout,
       );
       if (unityResult.shown) {
-        return (
+        return VideoAdPlayResult(
+          network: 'Unity',
+          placementId: unityResult.placementId,
+          formatLabel: 'Rewarded',
           shown: true,
           earnedReward: unityResult.completed,
-          network: 'UnityAds',
+          errorCode: unityResult.errorCode,
+          message: unityResult.message,
         );
       }
+      lastErrorCode = unityResult.errorCode;
+      lastErrorMessage = unityResult.message;
     }
 
-    return (shown: false, earnedReward: false, network: 'none');
+    return VideoAdPlayResult.none(
+      formatLabel: 'Rewarded',
+      errorCode: lastErrorCode ?? 'NO_FILL',
+      message:
+          lastErrorMessage ?? 'No rewarded ad available from AdMob or Unity',
+    );
   }
 
   /// Load and display rewarded ad on user button tap (1-hour Ad-Free).
   /// Uses pre-buffered AdMob or Unity `BP_Rewarded_Android` for zero-delay UX.
-  Future<void> showRewardedAd(BuildContext context) async {
-    if (isLoadingAdNotifier.value || _isVideoAdPlaying) return;
+  /// Returns [VideoAdPlayResult] indicating the exact serving network
+  /// (`"AdMob"` or `"Unity"`) and `placementId`.
+  Future<VideoAdPlayResult> showRewardedAd(BuildContext context) async {
+    if (isLoadingAdNotifier.value || _isVideoAdPlaying) {
+      return const VideoAdPlayResult.none(
+        formatLabel: 'Rewarded',
+        errorCode: 'BUSY',
+        message: 'Another video ad is already loading or playing',
+      );
+    }
 
     isLoadingAdNotifier.value = true;
 
@@ -508,13 +545,24 @@ class AdFreeService {
       );
     }
 
+    VideoAdPlayResult result = const VideoAdPlayResult.none(
+      formatLabel: 'Rewarded',
+      errorCode: 'UNKNOWN',
+    );
+
     try {
-      final result = await _showDualNetworkRewarded(
+      result = await _showDualNetworkRewarded(
         slot: 'ad_free_1h',
         admobLoadTimeout: const Duration(seconds: 6),
         unityLoadTimeout: const Duration(seconds: 7),
       );
       isLoadingAdNotifier.value = false;
+
+      DualAdManager.instance.recordVideoAdServed(
+        result,
+        context: context.mounted ? context : null,
+        slot: 'ad_free_1h',
+      );
 
       if (!result.shown) {
         if (context.mounted) {
@@ -529,7 +577,7 @@ class AdFreeService {
             ),
           );
         }
-        return;
+        return result;
       }
 
       if (result.earnedReward) {
@@ -565,8 +613,19 @@ class AdFreeService {
           );
         }
       }
+      return result;
     } catch (e) {
       debugPrint('Rewarded ad error: $e');
+      result = VideoAdPlayResult.none(
+        formatLabel: 'Rewarded',
+        errorCode: 'EXCEPTION',
+        message: e.toString(),
+      );
+      DualAdManager.instance.recordVideoAdServed(
+        result,
+        slot: 'ad_free_1h',
+      );
+      return result;
     } finally {
       isLoadingAdNotifier.value = false;
       _isVideoAdPlaying = false;
@@ -581,17 +640,24 @@ class AdFreeService {
   /// When [requireRewardEarned] is true (e.g., 25-Coin rewards), [onRewardEarned]
   /// is invoked STRICTLY on verified completion (`onUserEarnedReward` for AdMob
   /// or `COMPLETED` for Unity `BP_Rewarded_Android`).
+  /// Returns [VideoAdPlayResult] containing the exact serving network
+  /// (`"AdMob"` or `"Unity"`) and `placementId`.
   /// =========================================================================
-  Future<void> showRewardedAdForAction({
+  Future<VideoAdPlayResult> showRewardedAdForAction({
     required BuildContext context,
     required String actionTitle,
     required VoidCallback onRewardEarned,
     bool requireRewardEarned = false,
     VoidCallback? onAdNotCompleted,
+    void Function(String network, String placementId)? onAdServed,
   }) async {
     if (isLoadingAdNotifier.value || _isVideoAdPlaying) {
       onAdNotCompleted?.call();
-      return;
+      return const VideoAdPlayResult.none(
+        formatLabel: 'Rewarded',
+        errorCode: 'BUSY',
+        message: 'Another video ad is already loading or playing',
+      );
     }
     isLoadingAdNotifier.value = true;
 
@@ -629,6 +695,11 @@ class AdFreeService {
 
     bool rewardGiven = false;
     bool notifiedIncomplete = false;
+    final String slotName = 'rewarded_action:$actionTitle';
+    VideoAdPlayResult result = const VideoAdPlayResult.none(
+      formatLabel: 'Rewarded',
+      errorCode: 'UNKNOWN',
+    );
 
     void notifyIncomplete(String? message) {
       if (rewardGiven || notifiedIncomplete) return;
@@ -650,19 +721,28 @@ class AdFreeService {
     }
 
     try {
-      final result = await _showDualNetworkRewarded(
-        slot: 'rewarded_action:$actionTitle',
+      result = await _showDualNetworkRewarded(
+        slot: slotName,
         admobLoadTimeout: const Duration(seconds: 6),
         unityLoadTimeout: const Duration(seconds: 7),
       );
       isLoadingAdNotifier.value = false;
+
+      DualAdManager.instance.recordVideoAdServed(
+        result,
+        context: context.mounted ? context : null,
+        slot: slotName,
+      );
+      if (result.shown) {
+        onAdServed?.call(result.network, result.placementId);
+      }
 
       if (result.earnedReward) {
         if (!rewardGiven) {
           rewardGiven = true;
           onRewardEarned();
         }
-        return;
+        return result;
       }
 
       if (result.shown && !result.earnedReward) {
@@ -677,7 +757,7 @@ class AdFreeService {
             }
           });
         }
-        return;
+        return result;
       }
 
       // Neither AdMob nor Unity Ads could load/show a rewarded ad.
@@ -693,8 +773,18 @@ class AdFreeService {
           }
         });
       }
+      return result;
     } catch (e) {
       debugPrint('Rewarded ad for action error: $e');
+      result = VideoAdPlayResult.none(
+        formatLabel: 'Rewarded',
+        errorCode: 'EXCEPTION',
+        message: e.toString(),
+      );
+      DualAdManager.instance.recordVideoAdServed(
+        result,
+        slot: slotName,
+      );
       if (!rewardGiven) {
         if (requireRewardEarned) {
           notifyIncomplete('Video ad failed to load. Please try again.');
@@ -707,6 +797,7 @@ class AdFreeService {
           });
         }
       }
+      return result;
     } finally {
       isLoadingAdNotifier.value = false;
       _isVideoAdPlaying = false;
@@ -931,24 +1022,41 @@ class AdFreeService {
   /// 2. Unity `BP_Rewarded_Android`
   /// 3. Unity `BP_Interstitial_Android`
   ///
+  /// Returns [VideoAdPlayResult] containing the exact serving network
+  /// (`"AdMob"`, `"Unity"`, or `"None"`) and `placementId`.
   /// Never blocks or fails proof submission when ads are unavailable or slow.
-  Future<void> showPostWinProofVideoAd(
+  Future<VideoAdPlayResult> showPostWinProofVideoAd(
     BuildContext context, {
     String source = 'win_proof_upload',
     String? confirmationSubtitle,
+    void Function(String network, String placementId)? onAdServed,
   }) async {
     if ((!AdMobConfig.isSupportedPlatform &&
             !UnityAdsConfig.isSupportedPlatform) ||
         _isShowingPostActionAd) {
-      return;
+      return const VideoAdPlayResult.none(
+        formatLabel: 'Rewarded',
+        errorCode: 'SKIPPED_OR_BUSY',
+        message: 'Post-proof video skipped (unsupported platform or busy)',
+      );
     }
-    if (!context.mounted) return;
+    if (!context.mounted) {
+      return const VideoAdPlayResult.none(
+        formatLabel: 'Rewarded',
+        errorCode: 'UNMOUNTED',
+      );
+    }
 
     _isShowingPostActionAd = true;
     isPostWinProofAdFlowActiveNotifier.value = true;
 
     BuildContext? dialogContext;
     bool dialogOpen = false;
+    VideoAdPlayResult servedResult = const VideoAdPlayResult.none(
+      formatLabel: 'Rewarded',
+      errorCode: 'NO_FILL',
+      message: 'No video ad available for post-proof slot',
+    );
 
     void closeConfirmationDialogIfOpen() {
       if (dialogOpen && dialogContext != null) {
@@ -1159,13 +1267,17 @@ class AdFreeService {
           !unityRewardedNow &&
           !unityInterstitialNow) {
         DualAdManager.logEvent(
-          network: 'DualAdManager',
+          network: 'None',
           placementId: 'BP_Rewarded_Android|BP_Interstitial_Android',
           event: 'post_proof_no_ad_proceed_cleanly',
           slot: source,
         );
+        DualAdManager.instance.recordVideoAdServed(
+          servedResult,
+          slot: source,
+        );
         closeConfirmationDialogIfOpen();
-        return;
+        return servedResult;
       }
 
       // 3. Close the confirmation dialog right as the fullscreen video ad opens.
@@ -1179,7 +1291,7 @@ class AdFreeService {
             readyAdMobAd!.dispose();
           }
         }
-        return;
+        return servedResult;
       }
 
       bool adWasShown = false;
@@ -1187,7 +1299,16 @@ class AdFreeService {
       // Priority 1: Ready AdMob RewardedAd (when verified & cached)
       if (readyAdMobAd != null) {
         final res = await _presentAdMobRewardedAd(readyAdMobAd!, slot: source);
-        adWasShown = res.shown;
+        if (res.shown) {
+          adWasShown = true;
+          servedResult = VideoAdPlayResult(
+            network: 'AdMob',
+            placementId: AdMobConfig.rewardedAdUnitId,
+            formatLabel: 'Rewarded',
+            shown: true,
+            earnedReward: res.earnedReward,
+          );
+        }
       }
 
       // Priority 2: Unity BP_Rewarded_Android
@@ -1198,7 +1319,18 @@ class AdFreeService {
           slot: source,
           autoLoadIfNeeded: false,
         );
-        adWasShown = res.shown;
+        if (res.shown) {
+          adWasShown = true;
+          servedResult = VideoAdPlayResult(
+            network: 'Unity',
+            placementId: res.placementId,
+            formatLabel: 'Rewarded',
+            shown: true,
+            earnedReward: res.completed,
+            errorCode: res.errorCode,
+            message: res.message,
+          );
+        }
       }
 
       // Priority 3: Unity BP_Interstitial_Android fallback
@@ -1206,7 +1338,7 @@ class AdFreeService {
           UnityAdsConfig.isSupportedPlatform &&
           UnityAdsService.instance.isInterstitialLoaded) {
         DualAdManager.logEvent(
-          network: 'UnityAds',
+          network: 'Unity',
           placementId: UnityAdsConfig.interstitialPlacementId,
           event: 'fallback_to_interstitial',
           slot: source,
@@ -1215,23 +1347,51 @@ class AdFreeService {
           slot: source,
           autoLoadIfNeeded: false,
         );
-        adWasShown = res.shown;
+        if (res.shown) {
+          adWasShown = true;
+          servedResult = VideoAdPlayResult(
+            network: 'Unity',
+            placementId: res.placementId,
+            formatLabel: 'Interstitial',
+            shown: true,
+            earnedReward: false,
+            errorCode: res.errorCode,
+            message: res.message,
+          );
+        }
       }
 
-      if (adWasShown) {
+      DualAdManager.instance.recordVideoAdServed(
+        servedResult,
+        context: context.mounted ? context : null,
+        slot: source,
+      );
+      if (servedResult.shown) {
+        onAdServed?.call(servedResult.network, servedResult.placementId);
         // Brief settle guard after closing the ad so stray back events don't pop
         // the underlying screen accidentally.
         await Future<void>.delayed(const Duration(milliseconds: 220));
       }
+      return servedResult;
     } catch (e) {
       DualAdManager.logEvent(
-        network: 'DualAdManager',
+        network: 'None',
         placementId: 'post_win_proof',
         event: 'post_proof_error_proceed_cleanly',
         slot: source,
         errorCode: 'EXCEPTION',
         message: e.toString(),
       );
+      servedResult = VideoAdPlayResult.none(
+        formatLabel: 'Rewarded',
+        errorCode: 'EXCEPTION',
+        message: e.toString(),
+      );
+      DualAdManager.instance.recordVideoAdServed(
+        servedResult,
+        slot: source,
+      );
+      return servedResult;
     } finally {
       closeConfirmationDialogIfOpen();
       _isVideoAdPlaying = false;
