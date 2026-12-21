@@ -771,87 +771,219 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       return const SizedBox.shrink();
     }
 
-    // Explicit non-zero card height (26dp Sponsored header + 66dp banner area = 92dp).
+    // Explicit non-zero Native-style card height (204dp):
+    //   12dp top + 40dp icon/header + 10dp gap + 74dp framed media/banner +
+    //   10dp gap + 44dp CTA button + 12dp bottom = 202dp (2dp guard).
     // Wrapped in Offstage(offstage: !_unityBannerLoaded) so:
     // - While loading: 0dp layout height, ZERO "Sponsored" flash or flicker,
-    //   yet AndroidView mounts at full 320x50 pixels and loads immediately.
+    //   yet AndroidView mounts at full 320x50 pixels and attaches from preload.
     // - Once onLoaded fires: Offstage flips to false in 1 frame without
-    //   recreating the AndroidView, revealing "Sponsored" + loaded Unity Banner.
+    //   recreating the AndroidView, revealing the complete Native-style card.
     // - If failed/no-fill: unmounts cleanly to SizedBox.shrink() with zero flash.
-    const double explicitBannerCardHeight = 92.0;
+    const double explicitNativeCardHeight = 204.0;
+    final bool showQaBadge = DualAdManager.instance.showAdNetworkDebugBadge;
 
-    final Widget inner = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SizedBox(
-          height: 26.0,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                MediaQuery.withNoTextScaling(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    final Widget inner = Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 1. Native-style Icon + Header + Sponsored Tag row
+          SizedBox(
+            height: 40.0,
+            child: MediaQuery.withNoTextScaling(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
                     decoration: BoxDecoration(
-                      color: ThemeService.cardSecondary,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      'Sponsored',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: ThemeService.textSecondary,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        height: 1.1,
-                        letterSpacing: 0.2,
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFFFF7A00), Color(0xFFFF9E2C)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
                       ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.sports_esports_rounded,
+                      color: Colors.white,
+                      size: 21,
                     ),
                   ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Featured Partner',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            height: 1.15,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0x261877F2),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text(
+                                'Ad',
+                                style: TextStyle(
+                                  color: Color(0xFF1877F2),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.15,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Sponsored',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: ThemeService.textSecondary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.15,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (showQaBadge)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0x22FF7A00),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: const Color(0x88FF7A00),
+                          width: 0.75,
+                        ),
+                      ),
+                      child: const Text(
+                        'Unity',
+                        style: TextStyle(
+                          color: Color(0xFFFF7A00),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10.0),
+
+          // 2. Framed Media / Banner Area hosting live Unity BP_Banner_Android
+          Container(
+            width: double.infinity,
+            height: 74.0,
+            decoration: BoxDecoration(
+              color: ThemeService.cardSecondary,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: ThemeService.border, width: 0.75),
+            ),
+            alignment: Alignment.center,
+            clipBehavior: Clip.antiAlias,
+            child: UnityBannerAdWidget(
+              key: ValueKey<String>(
+                'unity_feed_banner_${widget.key ?? 'slot'}_$_unityBannerInstanceId',
+              ),
+              placementId: UnityAdsConfig.bannerPlacementId,
+              width: UnityAdsConfig.bannerWidth,
+              height: UnityAdsConfig.bannerHeight,
+              showTopDivider: false,
+              respectBottomSafeArea: false,
+              horizontalPadding: 8.0,
+              verticalPadding: 6.0,
+              reserveExplicitHeight: true,
+              hideWhenKeyboardVisible: false,
+              backgroundColor: Colors.transparent,
+              onLoaded: (placementId) {
+                _unityRetryTimer?.cancel();
+                DualAdManager.instance.recordUnityEvent(
+                  AdFormatType.banner,
+                  placementId: placementId,
+                  event: 'feed_card_banner_show',
+                  slot: 'feed_card',
+                );
+                if (mounted && !_unityBannerLoaded) {
+                  setState(() {
+                    _unityBannerLoaded = true;
+                    _unityFallbackFailed = false;
+                  });
+                }
+              },
+              onFailed: _handleUnityFeedBannerFailed,
+            ),
+          ),
+          const SizedBox(height: 10.0),
+
+          // 3. Native-style CTA Button (triggers real 1-hour Ad-Free rewarded video)
+          SizedBox(
+            height: 44.0,
+            width: double.infinity,
+            child: MediaQuery.withNoTextScaling(
+              child: ElevatedButton.icon(
+                onPressed: () {
+                  AdFreeService().showRewardedAd(context);
+                },
+                icon: const Icon(
+                  Icons.bolt_rounded,
+                  size: 17,
+                  color: Colors.white,
                 ),
-              ],
+                label: const Text(
+                  'Go Ad-Free for 1 Hour',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.15,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1877F2),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
             ),
           ),
-        ),
-        SizedBox(
-          width: double.infinity,
-          height: 66.0,
-          child: UnityBannerAdWidget(
-            key: ValueKey<String>(
-              'unity_feed_banner_${widget.key ?? 'slot'}_$_unityBannerInstanceId',
-            ),
-            placementId: UnityAdsConfig.bannerPlacementId,
-            width: UnityAdsConfig.bannerWidth,
-            height: UnityAdsConfig.bannerHeight,
-            showTopDivider: false,
-            respectBottomSafeArea: false,
-            horizontalPadding: 12.0,
-            verticalPadding: 8.0,
-            reserveExplicitHeight: true,
-            hideWhenKeyboardVisible: false,
-            backgroundColor: ThemeService.card,
-            onLoaded: (placementId) {
-              _unityRetryTimer?.cancel();
-              DualAdManager.instance.recordUnityEvent(
-                AdFormatType.banner,
-                placementId: placementId,
-                event: 'feed_card_banner_show',
-                slot: 'feed_card',
-              );
-              if (mounted && !_unityBannerLoaded) {
-                setState(() {
-                  _unityBannerLoaded = true;
-                  _unityFallbackFailed = false;
-                });
-              }
-            },
-            onFailed: _handleUnityFeedBannerFailed,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
 
     final Widget card = widget.matchFeedCardStyle
@@ -868,7 +1000,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
             clipBehavior: Clip.antiAlias,
             child: SizedBox(
               width: double.infinity,
-              height: explicitBannerCardHeight,
+              height: explicitNativeCardHeight,
               child: inner,
             ),
           )
@@ -876,7 +1008,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
             margin: widget.margin ??
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             width: double.infinity,
-            height: explicitBannerCardHeight,
+            height: explicitNativeCardHeight,
             decoration: BoxDecoration(
               color: ThemeService.card,
               borderRadius: BorderRadius.circular(14),

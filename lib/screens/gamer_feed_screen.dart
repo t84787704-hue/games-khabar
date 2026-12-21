@@ -2619,9 +2619,9 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   // ── Feed Native Ad Placement Helpers ────────────────────────────────────────
-  // First Native Ad after the first 2 posts, then 1 Native Ad after every 5 posts.
+  // First Native Ad after the first 2 posts, then 1 Native Ad after every 4 posts.
   static const int _firstNativeAdAfterPosts = 2;
-  static const int _subsequentNativeAdInterval = 5;
+  static const int _subsequentNativeAdInterval = 4;
 
   int _nativeAdCountForPosts(int postCount) {
     if (postCount < _firstNativeAdAfterPosts) return 0;

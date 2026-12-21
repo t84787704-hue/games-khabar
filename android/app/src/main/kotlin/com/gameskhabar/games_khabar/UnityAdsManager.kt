@@ -48,7 +48,7 @@ class UnityAdsManager(
         const val BANNER_VIEW_TYPE = "com.gameskhabar.games_khabar/unity_banner_view"
         const val DEFAULT_ANDROID_GAME_ID = "800535993"
         const val DEFAULT_BANNER_PLACEMENT = "BP_Banner_Android"
-        private const val MAX_PRELOADED_BANNERS_PER_PLACEMENT = 2
+        private const val MAX_PRELOADED_BANNERS_PER_PLACEMENT = 3
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -431,6 +431,13 @@ class UnityAdsManager(
                                     "cachedCount" to readyQueue.size
                                 )
                             )
+                            // Stagger top-up up to pool capacity so bottom bar + inline feed cards
+                            // all attach instantly on scroll without competing on the same frame.
+                            if (readyQueue.size + loadingSet.size < MAX_PRELOADED_BANNERS_PER_PLACEMENT) {
+                                mainHandler.postDelayed({
+                                    preloadBannerInternal(placementId, reqWidth, reqHeight)
+                                }, 450)
+                            }
                         }
                     }
 
