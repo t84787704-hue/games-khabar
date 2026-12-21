@@ -878,6 +878,26 @@ class NotificationService {
               return;
             }
           }
+          // Hydrate incoming chat message into local cache & active streams immediately
+          // so opening the thread (or viewing it live) displays the message in 0ms.
+          final hydratedIncoming = _buildChatMessageFromNotificationData(
+            data,
+            isGroup: groupId.isNotEmpty,
+            fallbackBody: body,
+          );
+          if (hydratedIncoming != null) {
+            if (groupId.isNotEmpty) {
+              DmGroupChatService().hydrateGroupMessageFromNotification(
+                groupId,
+                hydratedIncoming,
+              );
+            } else {
+              DirectMessageService().hydrateMessageFromNotification(
+                hydratedIncoming,
+              );
+            }
+          }
+
           // Refresh the Messages tab unread badge and list immediately
           unawaited(DirectMessageService().refreshUnreadCount(null, true));
           DirectMessageService.requestConversationsRefresh();
@@ -3575,7 +3595,12 @@ class NotificationService {
       DirectMessageService.requestConversationsRefresh();
 
       if (isGroupChatNotif && groupId.isNotEmpty) {
-        unawaited(_openGroupChatFromNotification(groupId));
+        unawaited(
+          _openGroupChatFromNotification(
+            groupId,
+            notificationData: data,
+          ),
+        );
         return;
       }
 
@@ -3589,6 +3614,7 @@ class NotificationService {
             senderId: senderId,
             senderName: senderName,
             senderAvatar: senderAvatar,
+            notificationData: data,
           ),
         );
       }
@@ -3850,30 +3876,261 @@ class NotificationService {
     }
   }
 
+  String? _extractNotificationMessageId(Map<String, dynamic>? data) {
+    if (data == null || data.isEmpty) return null;
+    for (final key in const [
+      'message_id',
+      'messageId',
+      'group_message_id',
+      'groupMessageId',
+      'id',
+    ]) {
+      final v = (data[key] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    return null;
+  }
+
+  ChatMessage? _buildChatMessageFromNotificationData(
+    Map<String, dynamic>? data, {
+    required bool isGroup,
+    String? fallbackBody,
+  }) {
+    if (data == null || data.isEmpty) return null;
+    final rawType =
+        (data['type'] ?? data['notification_type'] ?? '').toString().trim().toLowerCase();
+    // Reaction notifications should highlight the existing target message, not insert a new bubble
+    if (rawType == 'message_reaction' || rawType == 'group_message_reaction') {
+      return null;
+    }
+
+    final currentUid = (SupabaseService.client.auth.currentUser?.id ??
+            GamerAuthService().currentUid ??
+            '')
+        .trim();
+    final senderId =
+        (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
+    final groupId =
+        (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
+    final receiverId = isGroup && groupId.isNotEmpty
+        ? SupabaseService.toUuid('dm_group_$groupId')
+        : (data['receiver_id'] ?? data['receiverId'] ?? data['user_id'] ?? currentUid)
+            .toString()
+            .trim();
+
+    if (senderId.isEmpty) return null;
+    if (!isGroup && receiverId.isEmpty) return null;
+    if (isGroup && groupId.isEmpty) return null;
+
+    final senderName =
+        (data['sender_name'] ?? data['senderName'] ?? '').toString().trim();
+    final senderAvatar = DirectMessageService.normalizeAvatarUrl(
+      (data['sender_avatar'] ?? data['senderAvatar'] ?? '').toString(),
+    );
+    final imageUrl =
+        (data['image_url'] ?? data['imageUrl'] ?? data['media_url'] ?? '')
+            .toString()
+            .trim();
+    final audioUrl =
+        (data['audio_url'] ?? data['audioUrl'] ?? '').toString().trim();
+
+    String rawText = (data['message'] ??
+            data['text'] ??
+            data['body'] ??
+            fallbackBody ??
+            '')
+        .toString()
+        .trim();
+    if (rawText == '[[DM_GROUP_SYNC]]' ||
+        rawText.contains('[[DM_GROUP_SYNC]]')) {
+      return null;
+    }
+    if (isGroup &&
+        senderName.isNotEmpty &&
+        rawText.toLowerCase().startsWith('${senderName.toLowerCase()}: ')) {
+      rawText = rawText.substring(senderName.length + 2).trim();
+    }
+    if (rawText.isEmpty && imageUrl.isEmpty && audioUrl.isEmpty) {
+      return null;
+    }
+
+    DateTime createdAt = DateTime.now().toUtc();
+    final rawTime = data['created_at'] ??
+        data['createdAt'] ??
+        data['timestamp'] ??
+        data['sent_at'];
+    if (rawTime != null) {
+      final rawStr = rawTime.toString().trim();
+      final parsedIso = DateTime.tryParse(rawStr);
+      if (parsedIso != null) {
+        createdAt = parsedIso.toUtc();
+      } else {
+        final epoch = int.tryParse(rawStr);
+        if (epoch != null && epoch > 0) {
+          createdAt = DateTime.fromMillisecondsSinceEpoch(
+            epoch > 100000000000 ? epoch : epoch * 1000,
+            isUtc: true,
+          );
+        }
+      }
+    }
+
+    final explicitId =
+        (data['message_id'] ?? data['messageId'] ?? '').toString().trim();
+    final groupMsgId =
+        (data['group_message_id'] ?? data['groupMessageId'] ?? '')
+            .toString()
+            .trim();
+    final resolvedId = explicitId.isNotEmpty
+        ? explicitId
+        : (groupMsgId.isNotEmpty
+            ? groupMsgId
+            : 'notif_${senderId}_${createdAt.millisecondsSinceEpoch}');
+
+    final msgType = audioUrl.isNotEmpty
+        ? 'audio'
+        : (imageUrl.isNotEmpty ? 'image' : 'text');
+
+    return ChatMessage(
+      id: resolvedId,
+      senderId: senderId,
+      receiverId: receiverId,
+      message: rawText,
+      messageType: msgType,
+      createdAt: createdAt,
+      imageUrl: imageUrl.isNotEmpty ? imageUrl : null,
+      audioUrl: audioUrl.isNotEmpty ? audioUrl : null,
+      groupId: isGroup ? groupId : null,
+      groupMessageId: groupMsgId.isNotEmpty ? groupMsgId : null,
+      senderName: senderName.isNotEmpty ? senderName : null,
+      senderAvatar: senderAvatar.isNotEmpty ? senderAvatar : null,
+    );
+  }
+
   Future<void> _openDirectChatFromNotification({
     required String senderId,
     required String senderName,
     required String senderAvatar,
+    Map<String, dynamic>? notificationData,
   }) async {
     final cleanSenderId = senderId.trim();
     if (cleanSenderId.isEmpty) return;
 
+    final hydratedMsg = _buildChatMessageFromNotificationData(
+      notificationData,
+      isGroup: false,
+    );
+    final highlightId =
+        _extractNotificationMessageId(notificationData) ?? hydratedMsg?.id;
+    if (hydratedMsg != null) {
+      DirectMessageService().hydrateMessageFromNotification(hydratedMsg);
+    }
+
     String resolvedName = senderName.trim();
-    String resolvedAvatar = senderAvatar.trim();
-    if (resolvedName.isEmpty ||
-        resolvedName.toLowerCase() == 'gamer' ||
-        resolvedAvatar.isEmpty) {
-      final profile = await _resolveSenderProfileQuick(
-        cleanSenderId,
-        fallbackName: resolvedName.toLowerCase() == 'gamer' ? '' : resolvedName,
-        fallbackAvatar: resolvedAvatar,
+    if (resolvedName.isEmpty || resolvedName.toLowerCase() == 'gamer') {
+      final notifTitle = (notificationData?['title'] ?? '').toString().trim();
+      final lowerTitle = notifTitle.toLowerCase();
+      if (notifTitle.isNotEmpty &&
+          lowerTitle != 'gamers id' &&
+          lowerTitle != 'new message' &&
+          !lowerTitle.contains('notification')) {
+        resolvedName = notifTitle;
+      }
+    }
+    final resolvedAvatar =
+        DirectMessageService.normalizeAvatarUrl(senderAvatar.trim());
+
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+    // Open immediately on the same frame with zero network wait;
+    // GamerChatScreen refreshes partner profile/presence in the background.
+    navigator.push(
+      MaterialPageRoute(
+        builder: (_) => GamerChatScreen(
+          otherUserId: cleanSenderId,
+          otherUserName: resolvedName.isNotEmpty ? resolvedName : 'Gamer',
+          otherUserPhoto: resolvedAvatar,
+          initialNotificationMessage: hydratedMsg,
+          highlightMessageId: highlightId,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openGroupChatFromNotification(
+    String groupId, {
+    Map<String, dynamic>? notificationData,
+  }) async {
+    final cleanGroupId = groupId.trim();
+    if (cleanGroupId.isEmpty) return;
+
+    final groupService = DmGroupChatService();
+    final hydratedMsg = _buildChatMessageFromNotificationData(
+      notificationData,
+      isGroup: true,
+    );
+    final highlightId =
+        _extractNotificationMessageId(notificationData) ?? hydratedMsg?.id;
+    if (hydratedMsg != null) {
+      groupService.hydrateGroupMessageFromNotification(
+        cleanGroupId,
+        hydratedMsg,
       );
-      if ((profile['name'] ?? '').trim().isNotEmpty) {
-        resolvedName = profile['name']!.trim();
+    }
+
+    DmGroupChat? group = groupService.getCachedGroup(cleanGroupId);
+    if (group == null) {
+      // Check local SharedPreferences registry first (~3-5ms, zero network wait)
+      await groupService.ensureGroupsRegistryLoadedFromPrefs();
+      group = groupService.getCachedGroup(cleanGroupId);
+    }
+
+    final uid = (SupabaseService.client.auth.currentUser?.id ??
+            GamerAuthService().currentUid ??
+            '')
+        .trim();
+
+    if (group == null) {
+      // Build an immediate lightweight placeholder from notification metadata so
+      // the group chat opens instantly without a 1-5s network stall, then hydrate
+      // full group metadata in the background via groupRevisionNotifier.
+      final rawTitle = (notificationData?['group_name'] ??
+              notificationData?['groupName'] ??
+              notificationData?['title'] ??
+              '')
+          .toString()
+          .trim();
+      final resolvedTitle =
+          rawTitle.isNotEmpty && rawTitle.toLowerCase() != 'gamers id'
+              ? rawTitle
+              : 'Group Chat';
+      final now = hydratedMsg?.createdAt ?? DateTime.now().toUtc();
+      group = DmGroupChat(
+        id: cleanGroupId,
+        name: resolvedTitle,
+        creatorId: uid,
+        members: uid.isNotEmpty
+            ? [
+                DmGroupMember(
+                  userId: uid,
+                  displayName: GamerAuthService().currentGamer?.displayName ?? 'Gamer',
+                  role: 'member',
+                  joinedAt: now,
+                ),
+              ]
+            : const [],
+        lastMessage: hydratedMsg?.message ?? '',
+        lastMessageType: hydratedMsg?.messageType ?? 'text',
+        lastMessageSenderName: hydratedMsg?.senderName ?? '',
+        lastMessageTime: now,
+        createdAt: now,
+      );
+      if (uid.isNotEmpty) {
+        unawaited(groupService.fetchAllGroupsForUser(uid, forceRefresh: true));
       }
-      if (resolvedAvatar.isEmpty && (profile['avatar'] ?? '').trim().isNotEmpty) {
-        resolvedAvatar = profile['avatar']!.trim();
-      }
+    } else if (uid.isNotEmpty) {
+      // Background revalidation of group metadata without blocking navigation
+      unawaited(groupService.fetchAllGroupsForUser(uid));
     }
 
     final navigator = navigatorKey.currentState;
@@ -3881,50 +4138,12 @@ class NotificationService {
     navigator.push(
       MaterialPageRoute(
         builder: (_) => GamerChatScreen(
-          otherUserId: cleanSenderId,
-          otherUserName: resolvedName.isNotEmpty ? resolvedName : 'Gamer',
-          otherUserPhoto: resolvedAvatar,
+          groupChat: group,
+          initialNotificationMessage: hydratedMsg,
+          highlightMessageId: highlightId,
         ),
       ),
     );
-  }
-
-  Future<void> _openGroupChatFromNotification(String groupId) async {
-    final cleanGroupId = groupId.trim();
-    if (cleanGroupId.isEmpty) return;
-
-    final groupService = DmGroupChatService();
-    DmGroupChat? group = groupService.getCachedGroup(cleanGroupId);
-    if (group == null) {
-      final uid = (SupabaseService.client.auth.currentUser?.id ??
-              GamerAuthService().currentUid ??
-              '')
-          .trim();
-      if (uid.isNotEmpty) {
-        try {
-          final groups = await groupService
-              .fetchAllGroupsForUser(uid, forceRefresh: true)
-              .timeout(const Duration(seconds: 5));
-          for (final g in groups) {
-            if (g.id == cleanGroupId) {
-              group = g;
-              break;
-            }
-          }
-        } catch (_) {}
-      }
-    }
-
-    final navigator = navigatorKey.currentState;
-    if (navigator == null) return;
-    if (group != null) {
-      navigator.push(
-        MaterialPageRoute(
-          builder: (_) => GamerChatScreen(groupChat: group),
-        ),
-      );
-    }
-    // If group could not be found, user is already cleanly positioned on the Messages -> Groups tab.
   }
 
   Future<void> _navigateToNewsDetail(

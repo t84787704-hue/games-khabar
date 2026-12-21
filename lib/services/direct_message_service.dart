@@ -51,6 +51,13 @@ class DirectMessageService {
   static final Map<String, Set<String>> _userAliasesCache = {};
   static final Set<String> _ensuredUserRecordIds = {};
   static final Map<String, List<ChatMessage>> _conversationMessagesCache = {};
+  static final Map<String, Set<StreamController<List<ChatMessage>>>>
+      _activeDmStreamControllers = {};
+  static bool _dmCacheWarmedFromDisk = false;
+  static const String _dmMessagesKeyPrefix = 'dm_messages_cache_v1_';
+  static const String _dmMessagesIndexKey = 'dm_messages_cache_index_v1';
+  static const int _maxCachedMessagesPerPair = 80;
+  static const int _maxCachedPairsOnDisk = 40;
   static final Map<String, bool> _showOnlineLastSeenCache = {};
   static final Map<String, Map<String, bool>> _perUserDmPermissionsCache = {};
   static final Map<String, DmAccessResult> _dmAccessCache = {};
@@ -380,6 +387,8 @@ class DirectMessageService {
     List<ChatMessage> messages, {
     Set<String>? extraIds1,
     Set<String>? extraIds2,
+    bool persistToPrefs = true,
+    bool emitToActiveStreams = false,
   }) {
     final ids1 = <String>{
       userId1.trim().toLowerCase(),
@@ -395,18 +404,194 @@ class DirectMessageService {
     }..removeWhere((e) => e.isEmpty);
 
     final snapshot = List<ChatMessage>.unmodifiable(messages);
+    final pairKeys = <String>{};
     for (final c1 in ids1) {
       for (final c2 in ids2) {
         if (c1 == c2) continue;
         final key = _pairCacheKey(c1, c2);
         if (key.isNotEmpty) {
           _conversationMessagesCache[key] = snapshot;
+          pairKeys.add(key);
+        }
+      }
+    }
+
+    if (persistToPrefs) {
+      final canonicalKey = _pairCacheKey(
+        _normalizeIdForCache(userId1),
+        _normalizeIdForCache(userId2),
+      );
+      if (canonicalKey.isNotEmpty) {
+        unawaited(_saveCachedMessagesToPrefs(canonicalKey, snapshot));
+      }
+    }
+
+    if (emitToActiveStreams && pairKeys.isNotEmpty) {
+      final emitted = <StreamController<List<ChatMessage>>>{};
+      for (final key in pairKeys) {
+        final controllers = _activeDmStreamControllers[key];
+        if (controllers == null) continue;
+        for (final ctrl in List<StreamController<List<ChatMessage>>>.from(controllers)) {
+          if (!ctrl.isClosed && emitted.add(ctrl)) {
+            ctrl.add(snapshot);
+          }
         }
       }
     }
   }
 
-  void _upsertMessageInCache(ChatMessage message) {
+  Future<void> _saveCachedMessagesToPrefs(
+    String pairKey,
+    List<ChatMessage> messages,
+  ) async {
+    final cleanKey = pairKey.trim().toLowerCase();
+    if (cleanKey.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final tail = messages.length > _maxCachedMessagesPerPair
+          ? messages.sublist(messages.length - _maxCachedMessagesPerPair)
+          : messages;
+      await prefs.setString(
+        '$_dmMessagesKeyPrefix$cleanKey',
+        jsonEncode(tail.map((m) => m.toMap()).toList()),
+      );
+
+      final index = List<String>.from(
+        prefs.getStringList(_dmMessagesIndexKey) ?? const <String>[],
+      );
+      index.remove(cleanKey);
+      index.insert(0, cleanKey);
+      while (index.length > _maxCachedPairsOnDisk) {
+        final evicted = index.removeLast();
+        unawaited(prefs.remove('$_dmMessagesKeyPrefix$evicted'));
+      }
+      await prefs.setStringList(_dmMessagesIndexKey, index);
+    } catch (_) {}
+  }
+
+  /// Fast local disk lookup for a DM pair (`~3–8ms`), hydrating the in-memory
+  /// cache so cold-start opens and notification taps render before any network call.
+  Future<List<ChatMessage>> loadCachedMessagesFromPrefs({
+    required String userId1,
+    required String userId2,
+  }) async {
+    if (userId1.trim().isEmpty || userId2.trim().isEmpty) return const [];
+    final inMemory = getCachedMessages(userId1: userId1, userId2: userId2);
+    if (inMemory.isNotEmpty) return inMemory;
+
+    final candidates1 = <String>{
+      _normalizeIdForCache(userId1),
+      userId1.trim().toLowerCase(),
+      ..._knownUuidsSync(userId1).map((e) => e.toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+    final candidates2 = <String>{
+      _normalizeIdForCache(userId2),
+      userId2.trim().toLowerCase(),
+      ..._knownUuidsSync(userId2).map((e) => e.toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      List<ChatMessage>? best;
+      for (final c1 in candidates1) {
+        for (final c2 in candidates2) {
+          if (c1 == c2) continue;
+          final pairKey = _pairCacheKey(c1, c2);
+          final raw = prefs.getString('$_dmMessagesKeyPrefix$pairKey');
+          if (raw == null || raw.trim().isEmpty) continue;
+          final decoded = jsonDecode(raw);
+          if (decoded is! List) continue;
+          final parsed = <ChatMessage>[];
+          for (final item in decoded) {
+            if (item is Map) {
+              final msg = ChatMessage.fromMap(Map<String, dynamic>.from(item));
+              if (!msg.isGroupMessage && !msg.isSilentGroupSync) {
+                parsed.add(msg);
+              }
+            }
+          }
+          parsed.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+          if (parsed.isNotEmpty &&
+              (best == null || parsed.length > best.length)) {
+            best = parsed;
+          }
+        }
+      }
+      if (best != null && best.isNotEmpty) {
+        cacheMessagesForPair(
+          userId1,
+          userId2,
+          best,
+          persistToPrefs: false,
+        );
+        return List<ChatMessage>.unmodifiable(best);
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  /// Warms up recent DM thread caches & local deletion state from SharedPreferences
+  /// on app launch so opening any recent chat or notification has 0ms blank screen.
+  Future<void> warmUpRecentCachesFromDisk() async {
+    if (_dmCacheWarmedFromDisk) return;
+    _dmCacheWarmedFromDisk = true;
+    try {
+      final uid = (_client.auth.currentUser?.id ??
+              GamerAuthService().currentUid ??
+              '')
+          .trim();
+      if (uid.isNotEmpty) {
+        unawaited(_ensurePerUserDeletionStateLoaded(uid, false, true));
+      }
+      unawaited(_ensureDmReadStateLoaded());
+      final prefs = await SharedPreferences.getInstance();
+      final index =
+          prefs.getStringList(_dmMessagesIndexKey) ?? const <String>[];
+      for (final pairKey in index.take(16)) {
+        if (_conversationMessagesCache.containsKey(pairKey)) continue;
+        final raw = prefs.getString('$_dmMessagesKeyPrefix$pairKey');
+        if (raw == null || raw.trim().isEmpty) continue;
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is! List) continue;
+          final parsed = <ChatMessage>[];
+          for (final item in decoded) {
+            if (item is Map) {
+              final msg = ChatMessage.fromMap(Map<String, dynamic>.from(item));
+              if (!msg.isGroupMessage && !msg.isSilentGroupSync) {
+                parsed.add(msg);
+              }
+            }
+          }
+          if (parsed.isNotEmpty) {
+            parsed.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+            _conversationMessagesCache[pairKey] =
+                List<ChatMessage>.unmodifiable(parsed);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  /// Immediately hydrates an incoming push/notification message into local memory,
+  /// disk cache, and any active DM stream so notification taps display instantly.
+  void hydrateMessageFromNotification(ChatMessage message) {
+    if (message.senderId.trim().isEmpty || message.receiverId.trim().isEmpty) {
+      return;
+    }
+    if (message.isGroupMessage || message.isSilentGroupSync) return;
+    _upsertMessageInCache(
+      message,
+      emitToActiveStreams: true,
+      persistToPrefs: true,
+    );
+  }
+
+  void _upsertMessageInCache(
+    ChatMessage message, {
+    bool emitToActiveStreams = true,
+    bool persistToPrefs = true,
+  }) {
     if (message.senderId.isEmpty || message.receiverId.isEmpty) return;
     final existing = List<ChatMessage>.from(
       getCachedMessages(
@@ -414,18 +599,47 @@ class DirectMessageService {
         userId2: message.receiverId,
       ),
     );
-    final idx = message.id.isNotEmpty
+    int idx = message.id.isNotEmpty
         ? existing.indexWhere(
             (m) => m.id.toLowerCase() == message.id.toLowerCase(),
           )
         : -1;
+    // Also deduplicate a notification-hydrated synthetic entry against the real DB row
+    if (idx < 0 && message.message.trim().isNotEmpty) {
+      final msgText = message.message.trim();
+      final sNorm = _normalizeIdForCache(message.senderId);
+      idx = existing.indexWhere((m) {
+        final isNotifTemp = m.id.startsWith('notif_') || message.id.startsWith('notif_');
+        if (!isNotifTemp) return false;
+        return _normalizeIdForCache(m.senderId) == sNorm &&
+            m.message.trim() == msgText &&
+            m.createdAt.difference(message.createdAt).inSeconds.abs() <= 45;
+      });
+    }
     if (idx >= 0) {
-      existing[idx] = message;
+      final prev = existing[idx];
+      final preferIncomingId = !message.id.startsWith('notif_') &&
+          message.id.isNotEmpty;
+      final mergedDeleted =
+          prev.isDeletedForEveryone || message.isDeletedForEveryone;
+      existing[idx] = message.copyWith(
+        id: preferIncomingId ? message.id : prev.id,
+        isRead: prev.isRead || message.isRead,
+        seenAt: prev.seenAt ?? message.seenAt,
+        isDeletedForEveryone: mergedDeleted,
+        deletedBy: prev.deletedBy ?? message.deletedBy,
+      );
     } else {
       existing.add(message);
-      existing.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     }
-    cacheMessagesForPair(message.senderId, message.receiverId, existing);
+    existing.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    cacheMessagesForPair(
+      message.senderId,
+      message.receiverId,
+      existing,
+      persistToPrefs: persistToPrefs,
+      emitToActiveStreams: emitToActiveStreams,
+    );
   }
 
   static String formatLastSeen(DateTime? lastSeenUtc, {bool isOnline = false}) {
@@ -1525,6 +1739,27 @@ class DirectMessageService {
           .trim();
     }
 
+    String resolvedName = '';
+    for (final row in [userRow, profRowMatch]) {
+      if (row == null) continue;
+      for (final k in const [
+        'full_name',
+        'display_name',
+        'displayName',
+        'name',
+        'username',
+      ]) {
+        final v = (row[k] ?? '').toString().trim();
+        if (v.isNotEmpty &&
+            v.toLowerCase() != 'null' &&
+            v.toLowerCase() != 'gamer') {
+          resolvedName = v;
+          break;
+        }
+      }
+      if (resolvedName.isNotEmpty) break;
+    }
+
     if (userRow != null) {
       for (final candidate in lookupIds) {
         _userProfileRowCache[candidate.toLowerCase()] = userRow;
@@ -1537,6 +1772,7 @@ class DirectMessageService {
       'game': game,
       'lastSeen': lastSeenUtc,
       'photo': photo,
+      'name': resolvedName,
       'showOnlineLastSeen': showOnlineLastSeen,
       'allowDirectMessages': allowDirectMessages,
     };
@@ -3288,22 +3524,37 @@ class DirectMessageService {
       return;
     }
 
-    // Load per-user soft-deletion state so hidden messages / cleared chats stay hidden for this user only
-    await _ensurePerUserDeletionStateLoaded(userId1);
+    // 1. Load local-only deletion state (~2ms, ZERO network) so cached messages
+    //    render immediately on Frame 0 / cold start without waiting for Supabase.
+    await _ensurePerUserDeletionStateLoaded(userId1, false, true);
     final mySyncAliases = <String>{
       userId1.trim().toLowerCase(),
       SupabaseService.toUuid(userId1).toLowerCase(),
       ..._knownUuidsSync(userId1).map((e) => e.toLowerCase()),
     };
 
-    // 1. Immediately emit cached messages if available so the UI renders history on Frame 0
-    final initialCached = getCachedMessages(userId1: userId1, userId2: userId2)
-        .where((m) => !_isMessageHiddenForCurrentUser(
-              messageId: m.id,
-              createdAtUtc: m.createdAt.toUtc(),
-              partnerId: userId2,
-            ))
-        .toList();
+    // 2. Immediately emit in-memory cache (0ms) or disk cache (~5ms) before ANY network call.
+    List<ChatMessage> initialCached =
+        getCachedMessages(userId1: userId1, userId2: userId2)
+            .where((m) => !_isMessageHiddenForCurrentUser(
+                  messageId: m.id,
+                  createdAtUtc: m.createdAt.toUtc(),
+                  partnerId: userId2,
+                ))
+            .toList();
+    if (initialCached.isEmpty) {
+      final fromDisk = await loadCachedMessagesFromPrefs(
+        userId1: userId1,
+        userId2: userId2,
+      );
+      initialCached = fromDisk
+          .where((m) => !_isMessageHiddenForCurrentUser(
+                messageId: m.id,
+                createdAtUtc: m.createdAt.toUtc(),
+                partnerId: userId2,
+              ))
+          .toList();
+    }
     if (initialCached.isNotEmpty) {
       yield initialCached;
     }
@@ -3336,6 +3587,34 @@ class DirectMessageService {
     String orCondition = buildOrCondition();
 
     final controller = StreamController<List<ChatMessage>>();
+    final registeredPairKeys = <String>{};
+
+    void registerActivePairKeys() {
+      final ids1 = <String>{
+        userId1.trim().toLowerCase(),
+        _normalizeIdForCache(userId1),
+        ...uuids1,
+      }..removeWhere((e) => e.isEmpty);
+      final ids2 = <String>{
+        userId2.trim().toLowerCase(),
+        _normalizeIdForCache(userId2),
+        ...uuids2,
+      }..removeWhere((e) => e.isEmpty);
+      for (final c1 in ids1) {
+        for (final c2 in ids2) {
+          if (c1 == c2) continue;
+          final key = _pairCacheKey(c1, c2);
+          if (key.isNotEmpty && registeredPairKeys.add(key)) {
+            _activeDmStreamControllers
+                .putIfAbsent(key, () => <StreamController<List<ChatMessage>>>{})
+                .add(controller);
+          }
+        }
+      }
+    }
+
+    registerActivePairKeys();
+
     Timer? pollTimer;
     RealtimeChannel? realtimeChannel;
     bool isFetching = false;
@@ -3350,6 +3629,80 @@ class DirectMessageService {
       return q > 0 ? t.substring(0, q) : t;
     }
 
+    List<ChatMessage> deduplicateMessages(List<ChatMessage> rawMessages) {
+      final sorted = List<ChatMessage>.from(rawMessages)
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      final deduplicated = <ChatMessage>[];
+      for (final candidate in sorted) {
+        final candAudio = normalizeUrlForDedup(candidate.resolvedAudioUrl);
+        final candImg = normalizeUrlForDedup(candidate.resolvedImageUrl);
+        final candText = candidate.message.trim();
+
+        bool isDuplicate = false;
+        for (int i = deduplicated.length - 1; i >= 0; i--) {
+          final prev = deduplicated[i];
+          final diffSec =
+              candidate.createdAt.difference(prev.createdAt).inSeconds.abs();
+          final eitherNotif =
+              prev.id.startsWith('notif_') || candidate.id.startsWith('notif_');
+          if (!eitherNotif && diffSec > 5) break;
+          if (eitherNotif && diffSec > 60) continue;
+          if (_normalizeIdForCache(prev.senderId) !=
+                  _normalizeIdForCache(candidate.senderId) ||
+              _normalizeIdForCache(prev.receiverId) !=
+                  _normalizeIdForCache(candidate.receiverId)) {
+            continue;
+          }
+          final prevAudio = normalizeUrlForDedup(prev.resolvedAudioUrl);
+          final prevImg = normalizeUrlForDedup(prev.resolvedImageUrl);
+          final prevText = prev.message.trim();
+
+          final sameId = prev.id.isNotEmpty &&
+              candidate.id.isNotEmpty &&
+              prev.id.toLowerCase() == candidate.id.toLowerCase();
+          final sameAudio = candAudio.isNotEmpty &&
+              prevAudio.isNotEmpty &&
+              candAudio == prevAudio;
+          final sameImg =
+              candImg.isNotEmpty && prevImg.isNotEmpty && candImg == prevImg;
+          final sameText = candAudio.isEmpty &&
+              prevAudio.isEmpty &&
+              candImg.isEmpty &&
+              prevImg.isEmpty &&
+              candText.isNotEmpty &&
+              candText == prevText &&
+              (eitherNotif ? diffSec <= 60 : diffSec <= 2);
+
+          if (sameId || sameAudio || sameImg || sameText) {
+            final mergedDeleted =
+                prev.isDeletedForEveryone || candidate.isDeletedForEveryone;
+            final resolvedId = (!candidate.id.startsWith('notif_') &&
+                    candidate.id.isNotEmpty)
+                ? candidate.id
+                : prev.id;
+            deduplicated[i] = prev.copyWith(
+              id: resolvedId,
+              isRead: prev.isRead || candidate.isRead,
+              seenAt: prev.seenAt ?? candidate.seenAt,
+              reactions: mergedDeleted
+                  ? const {}
+                  : (candidate.reactions.isNotEmpty
+                      ? candidate.reactions
+                      : prev.reactions),
+              isDeletedForEveryone: mergedDeleted,
+              deletedBy: prev.deletedBy ?? candidate.deletedBy,
+            );
+            isDuplicate = true;
+            break;
+          }
+        }
+        if (!isDuplicate) {
+          deduplicated.add(candidate);
+        }
+      }
+      return deduplicated;
+    }
+
     Future<void> fetchAndEmit() async {
       if (isDisposing || controller.isClosed) return;
       if (isFetching) {
@@ -3359,14 +3712,20 @@ class DirectMessageService {
       final activeCondition = orCondition;
       if (activeCondition.isEmpty) {
         if (aliasesResolved && !controller.isClosed) {
-          controller.add(const []);
+          final fallback =
+              getCachedMessages(userId1: userId1, userId2: userId2);
+          controller.add(fallback);
         }
         return;
       }
       isFetching = true;
       try {
+        // Sync cloud per-user deletion state in background without blocking initial cache render
+        unawaited(_ensurePerUserDeletionStateLoaded(userId1));
+
         final combinedById = <String, ChatMessage>{};
         final withoutId = <ChatMessage>[];
+        bool serverFetchSucceeded = false;
 
         void ingestRow(Map<String, dynamic> rawMap) {
           final msg = ChatMessage.fromMap(rawMap);
@@ -3429,6 +3788,7 @@ class DirectMessageService {
                     .order('created_at', ascending: false)
                     .limit(120);
                 _hasLegacyMessagesTable = true;
+                serverFetchSucceeded = true;
                 for (final r in (msgRows as List).reversed) {
                   if (r is Map) ingestRow(Map<String, dynamic>.from(r));
                 }
@@ -3449,6 +3809,7 @@ class DirectMessageService {
                   .or(activeCondition)
                   .order('created_at', ascending: false)
                   .limit(120);
+              serverFetchSucceeded = true;
               for (final r in (rows as List).reversed) {
                 if (r is Map) ingestRow(Map<String, dynamic>.from(r));
               }
@@ -3459,76 +3820,48 @@ class DirectMessageService {
           }(),
         ]);
 
-        final rawMessages = <ChatMessage>[
-          ...combinedById.values,
-          ...withoutId,
-        ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-
-        final deduplicated = <ChatMessage>[];
-        for (final candidate in rawMessages) {
-          final candAudio = normalizeUrlForDedup(candidate.resolvedAudioUrl);
-          final candImg = normalizeUrlForDedup(candidate.resolvedImageUrl);
-          final candText = candidate.message.trim();
-
-          bool isDuplicate = false;
-          for (int i = deduplicated.length - 1; i >= 0; i--) {
-            final prev = deduplicated[i];
-            final diffSec =
-                candidate.createdAt.difference(prev.createdAt).inSeconds.abs();
-            if (diffSec > 5) break;
-            if (prev.senderId.toLowerCase() !=
-                    candidate.senderId.toLowerCase() ||
-                prev.receiverId.toLowerCase() !=
-                    candidate.receiverId.toLowerCase()) {
-              continue;
-            }
-            final prevAudio = normalizeUrlForDedup(prev.resolvedAudioUrl);
-            final prevImg = normalizeUrlForDedup(prev.resolvedImageUrl);
-            final prevText = prev.message.trim();
-
-            final sameAudio = candAudio.isNotEmpty &&
-                prevAudio.isNotEmpty &&
-                candAudio == prevAudio;
-            final sameImg =
-                candImg.isNotEmpty && prevImg.isNotEmpty && candImg == prevImg;
-            final sameText = candAudio.isEmpty &&
-                prevAudio.isEmpty &&
-                candImg.isEmpty &&
-                prevImg.isEmpty &&
-                candText.isNotEmpty &&
-                candText == prevText &&
-                diffSec <= 2;
-
-            if (sameAudio || sameImg || sameText) {
-              final mergedDeleted =
-                  prev.isDeletedForEveryone || candidate.isDeletedForEveryone;
-              deduplicated[i] = prev.copyWith(
-                isRead: prev.isRead || candidate.isRead,
-                seenAt: prev.seenAt ?? candidate.seenAt,
-                reactions: mergedDeleted
-                    ? const {}
-                    : (prev.reactions.isNotEmpty
-                        ? prev.reactions
-                        : candidate.reactions),
-                isDeletedForEveryone: mergedDeleted,
-                deletedBy: prev.deletedBy ?? candidate.deletedBy,
-              );
-              isDuplicate = true;
-              break;
-            }
+        // If offline (fetch failed), preserve cached visible messages for offline reading.
+        // If online fetch succeeded, keep only very recent freshly-hydrated notification/optimistic
+        // messages (<= 45s) in case the server read-replica lags momentarily.
+        final nowUtc = DateTime.now().toUtc();
+        for (final cachedMsg
+            in getCachedMessages(userId1: userId1, userId2: userId2)) {
+          if (cachedMsg.isGroupMessage || cachedMsg.isSilentGroupSync) continue;
+          if (_isMessageHiddenForCurrentUser(
+            messageId: cachedMsg.id,
+            createdAtUtc: cachedMsg.createdAt.toUtc(),
+            partnerId: userId2,
+            partnerExtraIds: uuids2,
+          )) {
+            continue;
           }
-          if (!isDuplicate) {
-            deduplicated.add(candidate);
+          final isFreshTransient = cachedMsg.id.startsWith('notif_') ||
+              cachedMsg.id.startsWith('temp_') ||
+              nowUtc.difference(cachedMsg.createdAt.toUtc()).inSeconds.abs() <=
+                  20;
+          if (serverFetchSucceeded && !isFreshTransient) {
+            continue;
+          }
+          if (cachedMsg.id.isNotEmpty) {
+            combinedById.putIfAbsent(cachedMsg.id.toLowerCase(), () => cachedMsg);
+          } else {
+            withoutId.add(cachedMsg);
           }
         }
 
-        if (deduplicated.isNotEmpty || aliasesResolved) {
+        final deduplicated = deduplicateMessages(<ChatMessage>[
+          ...combinedById.values,
+          ...withoutId,
+        ]);
+
+        if (deduplicated.isNotEmpty || (serverFetchSucceeded && aliasesResolved)) {
           cacheMessagesForPair(
             userId1,
             userId2,
             deduplicated,
             extraIds1: uuids1,
             extraIds2: uuids2,
+            persistToPrefs: true,
           );
           if (!isDisposing && !controller.isClosed) {
             controller.add(deduplicated);
@@ -3545,79 +3878,155 @@ class DirectMessageService {
       }
     }
 
-    // 2. Kick off the fast immediate fetch right away while resolving full aliases in parallel
-    final initialFastFetchFuture =
-        orCondition.isNotEmpty ? fetchAndEmit() : Future<void>.value();
-
-    final resolutionResults = await Future.wait<dynamic>([
-      resolveToTableId(userId1),
-      resolveToTableId(userId2),
-      getUserAliases(userId1),
-      getUserAliases(userId2),
-    ]);
-
-    final u1 = (resolutionResults[0] as String).trim();
-    final u2 = (resolutionResults[1] as String).trim();
-    final aliases1 = resolutionResults[2] as Set<String>;
-    final aliases2 = resolutionResults[3] as Set<String>;
-
-    final prevCount1 = uuids1.length;
-    final prevCount2 = uuids2.length;
-
-    for (final a in aliases1) {
-      if (_uuidRegex.hasMatch(a)) uuids1.add(a.toLowerCase());
-    }
-    for (final a in aliases2) {
-      if (_uuidRegex.hasMatch(a)) uuids2.add(a.toLowerCase());
-    }
-    if (u1.isNotEmpty && _uuidRegex.hasMatch(u1)) uuids1.add(u1.toLowerCase());
-    if (u2.isNotEmpty && _uuidRegex.hasMatch(u2)) uuids2.add(u2.toLowerCase());
-
-    aliasesResolved = true;
-    final updatedCondition = buildOrCondition();
-    final conditionChanged = updatedCondition != orCondition ||
-        uuids1.length != prevCount1 ||
-        uuids2.length != prevCount2;
-    orCondition = updatedCondition;
-
-    await initialFastFetchFuture;
-    if (conditionChanged ||
-        getCachedMessages(userId1: userId1, userId2: userId2).isEmpty) {
-      await fetchAndEmit();
-    }
-
+    // 3. Direct zero-reload Realtime ingestion for instant incoming DM delivery
     void handleRealtimePayload(PostgresChangePayload payload) {
+      if (isDisposing || controller.isClosed) return;
+      final eventType = payload.eventType;
       final newRec = payload.newRecord;
       final oldRec = payload.oldRecord;
+
+      if (eventType == PostgresChangeEvent.delete) {
+        final delId = (oldRec['id'] ?? '').toString().trim().toLowerCase();
+        if (delId.isNotEmpty) {
+          final currentList =
+              getCachedMessages(userId1: userId1, userId2: userId2);
+          final nextList = currentList
+              .where((m) => m.id.toLowerCase() != delId)
+              .toList();
+          if (nextList.length != currentList.length) {
+            cacheMessagesForPair(
+              userId1,
+              userId2,
+              nextList,
+              extraIds1: uuids1,
+              extraIds2: uuids2,
+              persistToPrefs: true,
+            );
+            if (!controller.isClosed) {
+              controller.add(nextList);
+            }
+            requestConversationsRefresh();
+          }
+        } else {
+          unawaited(fetchAndEmit());
+        }
+        return;
+      }
+
+      if (newRec.isEmpty) {
+        unawaited(fetchAndEmit());
+        return;
+      }
+
       final sId = (newRec['sender_id'] ?? oldRec['sender_id'] ?? '')
           .toString()
+          .trim()
           .toLowerCase();
       final rId = (newRec['receiver_id'] ?? oldRec['receiver_id'] ?? '')
           .toString()
+          .trim()
           .toLowerCase();
       if (sId.isEmpty && rId.isEmpty) {
-        fetchAndEmit();
+        unawaited(fetchAndEmit());
         return;
       }
-      final involvesPair =
+
+      final involvesExactPair =
           (uuids1.contains(sId) && uuids2.contains(rId)) ||
-          (uuids2.contains(sId) && uuids1.contains(rId)) ||
-          uuids1.contains(sId) ||
-          uuids1.contains(rId) ||
-          uuids2.contains(sId) ||
-          uuids2.contains(rId);
-      if (involvesPair) {
-        fetchAndEmit();
-        if (payload.eventType == PostgresChangeEvent.delete ||
-            payload.eventType == PostgresChangeEvent.update) {
+          (uuids2.contains(sId) && uuids1.contains(rId));
+      final mightInvolveUnresolvedAlias = !aliasesResolved &&
+          (uuids1.contains(sId) ||
+              uuids1.contains(rId) ||
+              uuids2.contains(sId) ||
+              uuids2.contains(rId));
+
+      if (!involvesExactPair && !mightInvolveUnresolvedAlias) {
+        return;
+      }
+
+      final rawMap = Map<String, dynamic>.from(newRec);
+      final incomingMsg = ChatMessage.fromMap(rawMap);
+      if (incomingMsg.isGroupMessage || incomingMsg.isSilentGroupSync) return;
+
+      if (!involvesExactPair) {
+        // Alias set wasn't finished resolving yet; trigger background fetch safely
+        unawaited(fetchAndEmit());
+        return;
+      }
+
+      final isHidden = _isRawRowHiddenForCurrentUser(
+        rawMap,
+        myAliases: {...mySyncAliases, ...uuids1},
+        partnerId: userId2,
+        partnerExtraIds: uuids2,
+      );
+
+      final currentList = List<ChatMessage>.from(
+        getCachedMessages(userId1: userId1, userId2: userId2),
+      );
+
+      if (isHidden) {
+        final nextList = currentList
+            .where((m) =>
+                m.id.isEmpty ||
+                m.id.toLowerCase() != incomingMsg.id.toLowerCase())
+            .toList();
+        if (nextList.length != currentList.length) {
+          cacheMessagesForPair(
+            userId1,
+            userId2,
+            nextList,
+            extraIds1: uuids1,
+            extraIds2: uuids2,
+            persistToPrefs: true,
+          );
+          if (!controller.isClosed) {
+            controller.add(nextList);
+          }
           requestConversationsRefresh();
         }
+        return;
       }
+
+      // Directly upsert/append the Realtime row into cache & emit in <1ms!
+      final existingIdx = incomingMsg.id.isNotEmpty
+          ? currentList.indexWhere(
+              (m) => m.id.toLowerCase() == incomingMsg.id.toLowerCase(),
+            )
+          : -1;
+      if (existingIdx >= 0) {
+        final prev = currentList[existingIdx];
+        final mergedDeleted =
+            prev.isDeletedForEveryone || incomingMsg.isDeletedForEveryone;
+        currentList[existingIdx] = incomingMsg.copyWith(
+          isRead: prev.isRead || incomingMsg.isRead,
+          seenAt: prev.seenAt ?? incomingMsg.seenAt,
+          isDeletedForEveryone: mergedDeleted,
+          deletedBy: prev.deletedBy ?? incomingMsg.deletedBy,
+        );
+      } else {
+        currentList.add(incomingMsg);
+      }
+
+      final nextList = deduplicateMessages(currentList);
+      cacheMessagesForPair(
+        userId1,
+        userId2,
+        nextList,
+        extraIds1: uuids1,
+        extraIds2: uuids2,
+        persistToPrefs: true,
+      );
+      if (!controller.isClosed) {
+        controller.add(nextList);
+      }
+      requestConversationsRefresh();
     }
 
+    // 4. Subscribe to Supabase Realtime IMMEDIATELY (do NOT block on alias/DB queries)
     try {
       final channelName =
-          'dm_chat_${u1.isNotEmpty ? u1 : userId1}_${u2.isNotEmpty ? u2 : userId2}_${DateTime.now().microsecondsSinceEpoch}';
+          'dm_chat_${_normalizeIdForCache(userId1)}_${_normalizeIdForCache(userId2)}_${DateTime.now().microsecondsSinceEpoch}';
       realtimeChannel = _client
           .channel(channelName)
           .onPostgresChanges(
@@ -3643,7 +4052,8 @@ class DirectMessageService {
                   .toString()
                   .trim()
                   .toLowerCase();
-              final myAuth = (_client.auth.currentUser?.id ?? '').trim().toLowerCase();
+              final myAuth =
+                  (_client.auth.currentUser?.id ?? '').trim().toLowerCase();
               if (recUserId.isEmpty || myAuth.isEmpty || recUserId == myAuth) {
                 unawaited(_ensurePerUserDeletionStateLoaded(userId1, true)
                     .then((_) => fetchAndEmit()));
@@ -3654,6 +4064,61 @@ class DirectMessageService {
     } catch (e) {
       debugPrint('[DMS] Realtime subscription fallback to polling: $e');
     }
+
+    // 5. Kick off background revalidation + alias resolution WITHOUT blocking controller.stream!
+    final initialFastFetchFuture =
+        orCondition.isNotEmpty ? fetchAndEmit() : Future<void>.value();
+
+    unawaited(() async {
+      try {
+        final resolutionResults = await Future.wait<dynamic>([
+          resolveToTableId(userId1),
+          resolveToTableId(userId2),
+          getUserAliases(userId1),
+          getUserAliases(userId2),
+        ]);
+        if (isDisposing || controller.isClosed) return;
+
+        final u1 = (resolutionResults[0] as String).trim();
+        final u2 = (resolutionResults[1] as String).trim();
+        final aliases1 = resolutionResults[2] as Set<String>;
+        final aliases2 = resolutionResults[3] as Set<String>;
+
+        final prevCount1 = uuids1.length;
+        final prevCount2 = uuids2.length;
+
+        for (final a in aliases1) {
+          if (_uuidRegex.hasMatch(a)) uuids1.add(a.toLowerCase());
+        }
+        for (final a in aliases2) {
+          if (_uuidRegex.hasMatch(a)) uuids2.add(a.toLowerCase());
+        }
+        if (u1.isNotEmpty && _uuidRegex.hasMatch(u1)) {
+          uuids1.add(u1.toLowerCase());
+        }
+        if (u2.isNotEmpty && _uuidRegex.hasMatch(u2)) {
+          uuids2.add(u2.toLowerCase());
+        }
+
+        aliasesResolved = true;
+        registerActivePairKeys();
+        final updatedCondition = buildOrCondition();
+        final conditionChanged = updatedCondition != orCondition ||
+            uuids1.length != prevCount1 ||
+            uuids2.length != prevCount2;
+        orCondition = updatedCondition;
+
+        await initialFastFetchFuture;
+        if (isDisposing || controller.isClosed) return;
+        if (conditionChanged ||
+            getCachedMessages(userId1: userId1, userId2: userId2).isEmpty) {
+          await fetchAndEmit();
+        }
+      } catch (e) {
+        aliasesResolved = true;
+        debugPrint('[DMS] background alias resolution note: $e');
+      }
+    }());
 
     pollTimer = Timer.periodic(const Duration(seconds: 45), (_) {
       fetchAndEmit();
@@ -3666,6 +4131,13 @@ class DirectMessageService {
     } finally {
       isDisposing = true;
       pollTimer.cancel();
+      for (final key in registeredPairKeys) {
+        final set = _activeDmStreamControllers[key];
+        set?.remove(controller);
+        if (set != null && set.isEmpty) {
+          _activeDmStreamControllers.remove(key);
+        }
+      }
       if (realtimeChannel != null) {
         try {
           await _client.removeChannel(realtimeChannel);
@@ -4663,9 +5135,11 @@ class DirectMessageService {
     return raw.trim().toLowerCase();
   }
 
-  Future<void> _ensurePerUserDeletionStateLoaded(
-    [String? userId, bool forceCloudSync = false]
-  ) async {
+  Future<void> _ensurePerUserDeletionStateLoaded([
+    String? userId,
+    bool forceCloudSync = false,
+    bool skipNetworkSync = false,
+  ]) async {
     final scopeKey = _resolveDeletionScopeUserKey(userId);
     if (scopeKey.isEmpty) return;
 
@@ -4764,6 +5238,7 @@ class DirectMessageService {
     }
 
     // Sync authoritative per-user rows from public.user_conversation_state (strictly filtered by auth.uid())
+    if (skipNetworkSync) return;
     final authUid = (_client.auth.currentUser?.id ?? '').trim();
     final bool shouldSyncCloud = authUid.isNotEmpty &&
         (userChanged ||
@@ -4901,8 +5376,13 @@ class DirectMessageService {
   Future<void> ensurePerUserDeletionStateLoaded([
     String? userId,
     bool forceCloudSync = false,
+    bool skipNetworkSync = false,
   ]) =>
-      _ensurePerUserDeletionStateLoaded(userId, forceCloudSync);
+      _ensurePerUserDeletionStateLoaded(
+        userId,
+        forceCloudSync,
+        skipNetworkSync,
+      );
 
   DateTime? getCachedGenericClearedBefore(String conversationKey) {
     final key = conversationKey.trim().toLowerCase();

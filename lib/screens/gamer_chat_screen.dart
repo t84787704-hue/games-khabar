@@ -33,6 +33,8 @@ class GamerChatScreen extends StatefulWidget {
   final String otherUserPhoto;
   final bool otherUserVerified;
   final DmGroupChat? groupChat;
+  final ChatMessage? initialNotificationMessage;
+  final String? highlightMessageId;
 
   const GamerChatScreen({
     super.key,
@@ -41,6 +43,8 @@ class GamerChatScreen extends StatefulWidget {
     this.otherUserPhoto = '',
     this.otherUserVerified = false,
     this.groupChat,
+    this.initialNotificationMessage,
+    this.highlightMessageId,
   });
 
   @override
@@ -64,6 +68,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
 
   bool _initialLoad = true;
   bool _hasCompletedInitialFetch = false;
+  bool _hasDiskCacheCheckCompleted = false;
+  bool _hasReceivedStreamData = false;
   List<ChatMessage> _loadedServerMessages = [];
   bool _isOtherUserOnline = false;
   bool _otherUserShowOnlineLastSeen = false;
@@ -81,8 +87,19 @@ class _GamerChatScreenState extends State<GamerChatScreen>
   String _effectiveMyId = '';
   String _effectiveOtherId = '';
   String _otherUserPhoto = '';
+  String _resolvedOtherUserName = '';
   Stream<List<ChatMessage>>? _chatStream;
   Timer? _presencePollTimer;
+
+  String? _highlightedMessageId;
+  Timer? _highlightClearTimer;
+  bool _didScrollToHighlight = false;
+  int _lastRenderedMessageCount = 0;
+  final GlobalKey _highlightedItemKey = GlobalKey();
+
+  String get _displayOtherUserName => _resolvedOtherUserName.isNotEmpty
+      ? _resolvedOtherUserName
+      : widget.otherUserName;
 
   final List<_OptimisticMessage> _optimisticMessages = [];
   final Set<String> _deletedMessageIds = {};
@@ -180,17 +197,39 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     _otherUserPhoto = DirectMessageService.normalizeAvatarUrl(
       _isGroupChat ? _activeGroupChat!.avatarUrl : widget.otherUserPhoto,
     );
+    _resolvedOtherUserName = widget.otherUserName.trim();
+
+    final rawHighlightId =
+        (widget.highlightMessageId ?? widget.initialNotificationMessage?.id ?? '')
+            .trim();
+    if (rawHighlightId.isNotEmpty) {
+      _highlightedMessageId = rawHighlightId;
+      _highlightClearTimer = Timer(const Duration(milliseconds: 2800), () {
+        if (!mounted) return;
+        setState(() {
+          _highlightedMessageId = null;
+        });
+      });
+    }
 
     if (_isGroupChat) {
       _otherUserAllowDirectMessages = true;
       _myDmUnlockedForPartner = true;
       _iLockedThem = false;
       _theyLockedMe = false;
-      final cachedGroupMsgs =
-          _groupService.getCachedGroupMessages(_activeGroupChat!.id);
+      if (widget.initialNotificationMessage != null) {
+        _groupService.hydrateGroupMessageFromNotification(
+          _activeGroupChat!.id,
+          widget.initialNotificationMessage!,
+        );
+      }
+      final cachedGroupMsgs = _mergeNotificationMessageIfMissing(
+        _groupService.getCachedGroupMessages(_activeGroupChat!.id),
+      );
       if (cachedGroupMsgs.isNotEmpty) {
         _loadedServerMessages = List<ChatMessage>.from(cachedGroupMsgs);
         _hasCompletedInitialFetch = true;
+        _hasDiskCacheCheckCompleted = true;
         _initialLoad = false;
         _scrollToBottom(animate: false);
       }
@@ -198,6 +237,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         group: _activeGroupChat!,
         currentUserId: _effectiveMyId,
       );
+      unawaited(_hydrateFromDiskCache());
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
       NotificationService().setActiveChat(groupId: _activeGroupChat!.id);
       _initIds();
@@ -219,6 +259,12 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             cachedShow && cachedPresence['lastSeen'] is DateTime
                 ? (cachedPresence['lastSeen'] as DateTime)
                 : null;
+        final cachedName = (cachedPresence['name'] ?? '').toString().trim();
+        if (cachedName.isNotEmpty &&
+            (_resolvedOtherUserName.isEmpty ||
+                _resolvedOtherUserName.toLowerCase() == 'gamer')) {
+          _resolvedOtherUserName = cachedName;
+        }
       }
       DirectMessageService.presenceTickNotifier
           .addListener(_onSharedPresenceUpdated);
@@ -226,13 +272,21 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       _myDmUnlockedForPartner = true;
       _iLockedThem = false;
       _theyLockedMe = false;
-      final cached = _dmService.getCachedMessages(
-        userId1: _effectiveMyId,
-        userId2: _effectiveOtherId,
+      if (widget.initialNotificationMessage != null) {
+        _dmService.hydrateMessageFromNotification(
+          widget.initialNotificationMessage!,
+        );
+      }
+      final cached = _mergeNotificationMessageIfMissing(
+        _dmService.getCachedMessages(
+          userId1: _effectiveMyId,
+          userId2: _effectiveOtherId,
+        ),
       );
       if (cached.isNotEmpty) {
         _loadedServerMessages = List<ChatMessage>.from(cached);
         _hasCompletedInitialFetch = true;
+        _hasDiskCacheCheckCompleted = true;
         _initialLoad = false;
         _scrollToBottom(animate: false);
       }
@@ -240,6 +294,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         userId1: _effectiveMyId,
         userId2: _effectiveOtherId,
       );
+      unawaited(_hydrateFromDiskCache());
       _dmService.updateUserPresence(userId: _effectiveMyId, force: true);
       NotificationService().setActiveChat(
         partnerId: _effectiveOtherId,
@@ -256,6 +311,134 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       if (!_isGroupChat) {
         _fetchOtherUserStatus();
       }
+    });
+  }
+
+  List<ChatMessage> _mergeNotificationMessageIfMissing(
+    List<ChatMessage> baseList,
+  ) {
+    final notifMsg = widget.initialNotificationMessage;
+    if (notifMsg == null) return baseList;
+    final ageSec =
+        DateTime.now().toUtc().difference(notifMsg.createdAt.toUtc()).inSeconds.abs();
+    if (ageSec > 90 && baseList.isNotEmpty) return baseList;
+
+    final nId = notifMsg.id.trim().toLowerCase();
+    final nGmsgId = (notifMsg.groupMessageId ?? '').trim().toLowerCase();
+    final nSenderUuid = SupabaseService.toUuid(notifMsg.senderId).toLowerCase();
+    final nText = notifMsg.message.trim();
+    final nImg = notifMsg.resolvedImageUrl;
+
+    final alreadyPresent = baseList.any((m) {
+      if (nId.isNotEmpty && m.id.trim().toLowerCase() == nId) return true;
+      if (nGmsgId.isNotEmpty &&
+          (m.groupMessageId ?? '').trim().toLowerCase() == nGmsgId) {
+        return true;
+      }
+      final mSenderUuid = SupabaseService.toUuid(m.senderId).toLowerCase();
+      if (mSenderUuid != nSenderUuid) return false;
+      final dt = m.createdAt
+          .toUtc()
+          .difference(notifMsg.createdAt.toUtc())
+          .inSeconds
+          .abs();
+      if (dt > 120) return false;
+      return (nText.isNotEmpty && m.message.trim() == nText) ||
+          (nImg.isNotEmpty && m.resolvedImageUrl == nImg);
+    });
+    if (alreadyPresent) return baseList;
+    final merged = List<ChatMessage>.from(baseList)..add(notifMsg);
+    merged.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    return merged;
+  }
+
+  Future<void> _hydrateFromDiskCache() async {
+    try {
+      List<ChatMessage> diskMessages;
+      if (_isGroupChat && _activeGroupChat != null) {
+        diskMessages = await _groupService
+            .loadCachedGroupMessagesFromPrefs(_activeGroupChat!.id);
+      } else {
+        diskMessages = await _dmService.loadCachedMessagesFromPrefs(
+          userId1: _effectiveMyId,
+          userId2: _effectiveOtherId,
+        );
+      }
+      final merged = _mergeNotificationMessageIfMissing(diskMessages);
+      if (!mounted) return;
+      if (merged.isNotEmpty &&
+          (_loadedServerMessages.isEmpty ||
+              (!_hasReceivedStreamData &&
+                  merged.length > _loadedServerMessages.length))) {
+        setState(() {
+          _loadedServerMessages = List<ChatMessage>.from(merged);
+          _hasCompletedInitialFetch = true;
+          _hasDiskCacheCheckCompleted = true;
+          _initialLoad = false;
+        });
+        if (_highlightedMessageId != null) {
+          _scrollToHighlightedOrBottom();
+        } else {
+          _scrollToBottom(animate: false);
+        }
+      } else if (!_hasDiskCacheCheckCompleted) {
+        setState(() {
+          _hasDiskCacheCheckCompleted = true;
+        });
+      }
+    } catch (_) {
+      if (mounted && !_hasDiskCacheCheckCompleted) {
+        setState(() {
+          _hasDiskCacheCheckCompleted = true;
+        });
+      }
+    }
+  }
+
+  bool _matchesHighlightedMessage(ChatMessage m) {
+    final targetId = (_highlightedMessageId ?? '').trim().toLowerCase();
+    if (targetId.isEmpty) return false;
+    if (m.id.trim().toLowerCase() == targetId) return true;
+    if ((m.groupMessageId ?? '').trim().toLowerCase() == targetId) return true;
+    final notifMsg = widget.initialNotificationMessage;
+    if (notifMsg != null && targetId == notifMsg.id.trim().toLowerCase()) {
+      final nSenderUuid = SupabaseService.toUuid(notifMsg.senderId).toLowerCase();
+      final mSenderUuid = SupabaseService.toUuid(m.senderId).toLowerCase();
+      if (nSenderUuid == mSenderUuid) {
+        final dt = m.createdAt
+            .toUtc()
+            .difference(notifMsg.createdAt.toUtc())
+            .inSeconds
+            .abs();
+        if (dt <= 120) {
+          final nText = notifMsg.message.trim();
+          final nImg = notifMsg.resolvedImageUrl;
+          if ((nText.isNotEmpty && m.message.trim() == nText) ||
+              (nImg.isNotEmpty && m.resolvedImageUrl == nImg)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  void _scrollToHighlightedOrBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _highlightedItemKey.currentContext;
+      if (ctx != null) {
+        try {
+          Scrollable.ensureVisible(
+            ctx,
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOutCubic,
+            alignment: 0.72,
+          );
+          return;
+        } catch (_) {}
+      }
+      _scrollToBottom(animate: false);
     });
   }
 
@@ -523,6 +706,11 @@ class _GamerChatScreenState extends State<GamerChatScreen>
         final fetchedPhoto = DirectMessageService.normalizeAvatarUrl(
           status['photo']?.toString(),
         );
+        final fetchedName = (status['name'] ?? '').toString().trim();
+        final shouldUpdateName = fetchedName.isNotEmpty &&
+            (_resolvedOtherUserName.isEmpty ||
+                _resolvedOtherUserName.toLowerCase() == 'gamer') &&
+            fetchedName != _resolvedOtherUserName;
         final shouldUpdatePhoto =
             fetchedPhoto.isNotEmpty && fetchedPhoto != _otherUserPhoto;
         final shouldUpdateLastSeen = showOnlineLastSeen
@@ -543,6 +731,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             _iLockedThem != nextILockedThem ||
             _theyLockedMe != nextTheyLockedMe ||
             shouldUpdatePhoto ||
+            shouldUpdateName ||
             shouldUpdateLastSeen) {
           setState(() {
             _isOtherUserOnline = online;
@@ -560,6 +749,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             }
             if (shouldUpdatePhoto) {
               _otherUserPhoto = fetchedPhoto;
+            }
+            if (shouldUpdateName) {
+              _resolvedOtherUserName = fetchedName;
             }
           });
         }
@@ -759,6 +951,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     DirectMessageService.presenceTickNotifier
         .removeListener(_onSharedPresenceUpdated);
     _presencePollTimer?.cancel();
+    _highlightClearTimer?.cancel();
     _recordingTimer?.cancel();
     if (_isRecordingVoice) {
       unawaited(_cancelVoiceRecordingOnDispose());
@@ -3205,7 +3398,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                     _otherUserPhoto.isNotEmpty
                                         ? _otherUserPhoto
                                         : widget.otherUserPhoto,
-                                    widget.otherUserName,
+                                    _displayOtherUserName,
                                     40,
                                   ),
                           ),
@@ -3249,7 +3442,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                 child: Text(
                                   _isGroupChat
                                       ? _activeGroupChat!.name
-                                      : widget.otherUserName,
+                                      : _displayOtherUserName,
                                   style: TextStyle(
                                     color: ThemeService.textPrimary,
                                     fontWeight: FontWeight.bold,
@@ -3342,12 +3535,20 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                   stream: _chatStream,
                   builder: (context, snapshot) {
                     if (snapshot.hasData) {
-                      _loadedServerMessages = snapshot.data!;
+                      final incoming =
+                          _mergeNotificationMessageIfMissing(snapshot.data!);
+                      // Never overwrite populated cached messages with an empty snapshot
+                      // while a stream is still rebinding/initializing.
+                      if (incoming.isNotEmpty ||
+                          snapshot.connectionState != ConnectionState.waiting) {
+                        _loadedServerMessages = incoming;
+                        _hasReceivedStreamData = true;
+                      }
                       _hasCompletedInitialFetch = true;
+                      _hasDiskCacheCheckCompleted = true;
                     }
 
-                    final serverMessages =
-                        snapshot.data ?? _loadedServerMessages;
+                    final serverMessages = _loadedServerMessages;
                     _checkRecentPartnerActivityFromMessages(
                       serverMessages,
                       myUid,
@@ -3357,21 +3558,45 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                       myUid,
                     );
 
-                    // While initial chat history is still loading, never show the empty prompt
-                    final isWaitingInitialHistory = !_hasCompletedInitialFetch ||
-                        (snapshot.connectionState == ConnectionState.waiting &&
-                            _loadedServerMessages.isEmpty &&
-                            !snapshot.hasData);
+                    // Cache-first: never block or show a blank spinner if cached or
+                    // notification-hydrated messages are already available.
+                    final isWaitingInitialHistory = messages.isEmpty &&
+                        (!_hasDiskCacheCheckCompleted ||
+                            !_hasCompletedInitialFetch);
 
-                    if (isWaitingInitialHistory && messages.isEmpty) {
+                    if (isWaitingInitialHistory) {
                       return const Center(
                         child: CircularProgressIndicator(color: neonCyan),
                       );
                     }
 
+                    final bool grewWithNewMessage =
+                        _lastRenderedMessageCount > 0 &&
+                            messages.length > _lastRenderedMessageCount;
+                    _lastRenderedMessageCount = messages.length;
+
                     if (_initialLoad && messages.isNotEmpty) {
                       _initialLoad = false;
-                      _scrollToBottom(animate: false);
+                      if (_highlightedMessageId != null &&
+                          !_didScrollToHighlight) {
+                        _didScrollToHighlight = true;
+                        _scrollToHighlightedOrBottom();
+                      } else {
+                        _scrollToBottom(animate: false);
+                      }
+                    } else if (_highlightedMessageId != null &&
+                        !_didScrollToHighlight &&
+                        messages.isNotEmpty) {
+                      _didScrollToHighlight = true;
+                      _scrollToHighlightedOrBottom();
+                    } else if (grewWithNewMessage) {
+                      final nearBottom = !_scrollController.hasClients ||
+                          (_scrollController.position.maxScrollExtent -
+                                  _scrollController.offset) <
+                              240;
+                      if (nearBottom) {
+                        _scrollToBottom(animate: true);
+                      }
                     } else if (_initialLoad && _hasCompletedInitialFetch) {
                       _initialLoad = false;
                     }
@@ -3399,6 +3624,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                         final m = messages[i];
                         final isMyMsg = _isMessageFromMe(m.senderId, myUid);
                         final isLatestMyMsg = isMyMsg && i == lastMyMsgIndex;
+                        final isHighlighted = _matchesHighlightedMessage(m);
 
                         bool showDate = false;
                         if (i == 0) {
@@ -3427,6 +3653,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                               m,
                               isMyMsg,
                               isLatestMyMsg: isLatestMyMsg,
+                              isHighlighted: isHighlighted,
+                              itemKey: isHighlighted ? _highlightedItemKey : null,
                             ),
                           ],
                         );
@@ -4274,6 +4502,8 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     ChatMessage m,
     bool isMyMsg, {
     bool isLatestMyMsg = false,
+    bool isHighlighted = false,
+    Key? itemKey,
   }) {
     if (m.isSystemMessage) {
       return Center(
@@ -4365,6 +4595,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     );
 
     return Align(
+      key: itemKey,
       alignment: isMyMsg ? Alignment.centerRight : Alignment.centerLeft,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -4376,7 +4607,9 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                 ? () => _retryFailedMessage(opt!)
                 : () => _showMessageOptions(m, isMyMsg),
             onLongPress: () => _showMessageOptions(m, isMyMsg),
-            child: Container(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 350),
+              curve: Curves.easeOut,
               width: hasImage ? imageBubbleWidth : null,
               margin: EdgeInsets.only(
                 top: 5,
@@ -4403,18 +4636,26 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                     : null,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
-                  color: isDeletedForAll
-                      ? ThemeService.border
-                      : (hasFailed
-                          ? const Color(0xFFFF4655)
-                          : (isMyMsg
-                              ? neonCyan.withOpacity(0.5)
-                              : ThemeService.border)),
-                  width: 1,
+                  color: isHighlighted
+                      ? const Color(0xFFFF7A00)
+                      : (isDeletedForAll
+                          ? ThemeService.border
+                          : (hasFailed
+                              ? const Color(0xFFFF4655)
+                              : (isMyMsg
+                                  ? neonCyan.withOpacity(0.5)
+                                  : ThemeService.border))),
+                  width: isHighlighted ? 2.0 : 1,
                 ),
                 boxShadow: isDeletedForAll
                     ? const []
                     : [
+                        if (isHighlighted)
+                          BoxShadow(
+                            color: const Color(0xFFFF7A00).withOpacity(0.32),
+                            blurRadius: 12,
+                            spreadRadius: 1,
+                          ),
                         BoxShadow(
                           color: isMyMsg
                               ? (hasFailed

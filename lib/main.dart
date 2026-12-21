@@ -15,6 +15,8 @@ import 'screens/banned_screen.dart';
 import 'screens/gamer_privacy_policy_screen.dart';
 import 'screens/gamer_terms_of_service_screen.dart';
 import 'services/notification_service.dart';
+import 'services/direct_message_service.dart';
+import 'services/dm_group_chat_service.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
@@ -190,6 +192,11 @@ void main() async {
     // BP_Rewarded_Android, and BP_Interstitial_Android in the background.
     unawaited(UnityAdsService.instance.initialize(autoPreload: true));
   }
+
+  // Warm recent DM & Group chat disk caches in background so tapping any chat
+  // or notification renders messages immediately on frame 0.
+  unawaited(DirectMessageService().warmUpRecentCachesFromDisk());
+  unawaited(DmGroupChatService().warmUpRecentGroupCachesFromDisk());
 
   runApp(
     EasyLocalization(

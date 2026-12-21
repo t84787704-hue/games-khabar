@@ -585,6 +585,7 @@ class DmGroupChatService {
   static final Map<String, Set<String>> _readGroupMessageKeys = {};
   static bool _groupReadStateLoaded = false;
   static bool _groupReadBaselineMigrated = false;
+  static bool _groupCachesWarmedFromDisk = false;
 
   static final ValueNotifier<int> groupRevisionNotifier = ValueNotifier<int>(0);
 
@@ -618,7 +619,8 @@ class DmGroupChatService {
     final clean = id.trim().toLowerCase();
     return clean.isEmpty ||
         clean.startsWith('temp_') ||
-        clean.startsWith('gmsg_');
+        clean.startsWith('gmsg_') ||
+        clean.startsWith('notif_');
   }
 
   static String _groupMsgDedupeKey(ChatMessage msg) {
@@ -898,6 +900,36 @@ class DmGroupChatService {
       }
     }
 
+    // Deduplicate notification-hydrated synthetic IDs against confirmed server rows
+    if (matchedKey == null) {
+      final incomingIsNotif = normalized.id.trim().toLowerCase().startsWith('notif_');
+      final incSenderUuid = SupabaseService.toUuid(normalized.senderId).toLowerCase();
+      final incText = normalized.message.trim();
+      final incImg = normalized.resolvedImageUrl;
+      final incAudio = normalized.resolvedAudioUrl;
+      for (final entry in byKey.entries) {
+        final existing = entry.value;
+        final existingIsNotif = existing.id.trim().toLowerCase().startsWith('notif_');
+        if (!incomingIsNotif && !existingIsNotif) continue;
+        final exSenderUuid = SupabaseService.toUuid(existing.senderId).toLowerCase();
+        if (exSenderUuid != incSenderUuid) continue;
+        final diffSec = existing.createdAt
+            .toUtc()
+            .difference(normalized.createdAt.toUtc())
+            .inSeconds
+            .abs();
+        if (diffSec > 120) continue;
+        final sameContent = (incText.isNotEmpty &&
+                existing.message.trim() == incText) ||
+            (incImg.isNotEmpty && existing.resolvedImageUrl == incImg) ||
+            (incAudio.isNotEmpty && existing.resolvedAudioUrl == incAudio);
+        if (sameContent) {
+          matchedKey = entry.key;
+          break;
+        }
+      }
+    }
+
     if (matchedKey == null) {
       byKey[incomingKey] = normalized;
     } else {
@@ -1123,6 +1155,50 @@ class DmGroupChatService {
       }
     } catch (_) {}
     return const [];
+  }
+
+  Future<void> ensureGroupsRegistryLoadedFromPrefs() =>
+      _loadGroupsRegistryFromPrefs();
+
+  Future<List<ChatMessage>> loadCachedGroupMessagesFromPrefs(String groupId) =>
+      _loadCachedGroupMessagesFromPrefs(groupId);
+
+  /// Warms the in-memory group registry and recent group message caches from disk
+  /// during app startup so opening any recent group chat renders in 0ms.
+  Future<void> warmUpRecentGroupCachesFromDisk() async {
+    if (_groupCachesWarmedFromDisk) return;
+    _groupCachesWarmedFromDisk = true;
+    try {
+      await _loadGroupsRegistryFromPrefs();
+      final recentGroups = _groupsCache.values.toList()
+        ..sort((a, b) => b.lastMessageTime.compareTo(a.lastMessageTime));
+      final targets = recentGroups.take(8).toList();
+      await Future.wait(
+        targets.map((g) => _loadCachedGroupMessagesFromPrefs(g.id)),
+      );
+    } catch (e) {
+      debugPrint('[DmGroupChatService] warmUpRecentGroupCachesFromDisk note: $e');
+    }
+  }
+
+  /// Hydrates a group message immediately from an incoming notification payload
+  /// (tap or foreground FCM) into memory/disk cache and any active open streams.
+  void hydrateGroupMessageFromNotification(
+    String groupId,
+    ChatMessage message,
+  ) {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty || message.isSilentGroupSync) return;
+    final normalized = (message.groupId == null || message.groupId!.isEmpty)
+        ? message.copyWith(groupId: cleanId)
+        : message;
+    final updated = _upsertGroupMessageInCache(
+      cleanId,
+      normalized,
+      emitToStream: true,
+      persistToPrefs: true,
+    );
+    _recalculateGroupLastMessage(cleanId, updated);
   }
 
   Future<void> _saveCachedGroupMessagesToPrefs(
@@ -3627,7 +3703,9 @@ class DmGroupChatService {
     required DmGroupChat group,
     required String currentUserId,
   }) async* {
-    await _dmService.ensurePerUserDeletionStateLoaded(currentUserId);
+    // Load local-only deletion/clear state first (~2ms, zero network wait)
+    // so cached group messages render immediately on frame 0.
+    await _dmService.ensurePerUserDeletionStateLoaded(currentUserId, false, true);
 
     final cachedMemory = getCachedGroupMessages(group.id)
         .where((m) => !_isGroupMessageHiddenForCurrentUser(m, groupId: group.id))
@@ -3768,7 +3846,7 @@ class DmGroupChatService {
       if (isDisposing || controller.isClosed || isFetching) return;
       isFetching = true;
       try {
-        await _dmService.ensurePerUserDeletionStateLoaded(currentUserId);
+        unawaited(_dmService.ensurePerUserDeletionStateLoaded(currentUserId));
         final byDedupeKey = <String, ChatMessage>{};
         final serverSeenKeys = <String>{};
         bool serverFetchSucceeded = false;
@@ -3901,8 +3979,9 @@ class DmGroupChatService {
             }(),
         ]);
 
-        // If online fetch succeeded, only keep genuinely in-flight optimistic messages
-        // (never resurrect stale/deleted messages from disk cache).
+        // If online fetch succeeded, only keep genuinely in-flight optimistic or
+        // freshly notification-hydrated messages (never resurrect stale/deleted
+        // messages from disk cache, and never duplicate a confirmed server row).
         // If offline (fetch failed), preserve cached visible messages for offline reading.
         final nowUtc = DateTime.now().toUtc();
         for (final cachedMsg in getCachedGroupMessages(group.id)) {
@@ -3910,10 +3989,36 @@ class DmGroupChatService {
           if (_isGroupMessageHiddenForCurrentUser(cachedMsg, groupId: group.id)) {
             continue;
           }
-          final isInFlightOptimistic = _isTemporaryMessageId(cachedMsg.id) ||
-              nowUtc.difference(cachedMsg.createdAt.toUtc()).inSeconds.abs() <= 15;
+          final isNotifHydrated =
+              cachedMsg.id.trim().toLowerCase().startsWith('notif_');
+          final ageSec =
+              nowUtc.difference(cachedMsg.createdAt.toUtc()).inSeconds.abs();
+          final isInFlightOptimistic = _isTemporaryMessageId(cachedMsg.id)
+              ? ageSec <= 60
+              : ageSec <= 15;
           if (serverFetchSucceeded && !isInFlightOptimistic) {
             continue;
+          }
+          if (isNotifHydrated && serverFetchSucceeded) {
+            final cSenderUuid =
+                SupabaseService.toUuid(cachedMsg.senderId).toLowerCase();
+            final cText = cachedMsg.message.trim();
+            final cImg = cachedMsg.resolvedImageUrl;
+            final alreadyMatchedOnServer = byDedupeKey.values.any((s) {
+              if (SupabaseService.toUuid(s.senderId).toLowerCase() !=
+                  cSenderUuid) {
+                return false;
+              }
+              final dt = s.createdAt
+                  .toUtc()
+                  .difference(cachedMsg.createdAt.toUtc())
+                  .inSeconds
+                  .abs();
+              if (dt > 120) return false;
+              return (cText.isNotEmpty && s.message.trim() == cText) ||
+                  (cImg.isNotEmpty && s.resolvedImageUrl == cImg);
+            });
+            if (alreadyMatchedOnServer) continue;
           }
           final k = _groupMsgDedupeKey(cachedMsg);
           byDedupeKey.putIfAbsent(k, () => cachedMsg);
