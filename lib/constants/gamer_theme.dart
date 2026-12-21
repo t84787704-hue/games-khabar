@@ -118,6 +118,10 @@ class GamerTheme {
     'New State Mobile': '🚀',
     'PES / eFootball': '⚽',
     'Asphalt 9': '🏎️',
+    'BGMI / PUBG Mobile': '🎖️',
+    'COD Mobile': '🎯',
+    'FC Mobile / eFootball': '⚽',
+    'Other / Unranked': '🎮',
   };
 
   static const Map<String, String> gameBadgeEmoji = gameEmojis;
@@ -156,6 +160,10 @@ class GamerTheme {
     'New State Mobile': Color(0xFF06B6D4),
     'PES / eFootball': Color(0xFF10B981),
     'Asphalt 9': Color(0xFFEC4899),
+    'BGMI / PUBG Mobile': Color(0xFFFF7A00),
+    'COD Mobile': Color(0xFF00D2FF),
+    'FC Mobile / eFootball': Color(0xFF10B981),
+    'Other / Unranked': Color(0xFF64748B),
   };
 
   static ThemeData get themeData {

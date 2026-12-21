@@ -90,3 +90,7 @@ CREATE TABLE IF NOT EXISTS public.tournament_claim_locks (
 );
 ALTER TABLE public.tournament_claim_locks DISABLE ROW LEVEL SECURITY;
 
+-- Dynamic per-game rank profile columns on public.users
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS primary_game TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS primary_rank TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS game_ranks JSONB DEFAULT '{}'::jsonb;

@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../constants/game_ranks_data.dart';
 import '../models/gamer_user_model.dart';
 import 'supabase_service.dart';
 import 'notification_service.dart';
@@ -87,6 +88,9 @@ class GamerAuthService {
       await prefs.remove('user_ign_$uid');
       await prefs.remove('user_role_$uid');
       await prefs.remove('user_gender_$uid');
+      await prefs.remove('user_primary_game_$uid');
+      await prefs.remove('user_primary_rank_$uid');
+      await prefs.remove('user_game_ranks_$uid');
     } catch (_) {}
   }
 
@@ -138,17 +142,65 @@ class GamerAuthService {
         }
       }
 
+      String resolvedPrimaryGame = gamer.primaryGame;
+      String resolvedPrimaryRank = gamer.primaryRank;
+      final Map<String, String> mergedGameRanks = <String, String>{};
+
+      final rawLocalRanks = prefs.getString('user_game_ranks_${gamer.uid}');
+      if (rawLocalRanks != null && rawLocalRanks.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawLocalRanks);
+          if (decoded is Map) {
+            mergedGameRanks.addAll(GameRanksData.sanitizeGameRanks(decoded));
+          }
+        } catch (_) {}
+      }
+      // Remote Supabase game_ranks take precedence over local cache per game.
+      mergedGameRanks.addAll(GameRanksData.sanitizeGameRanks(gamer.gameRanks));
+
+      if (resolvedPrimaryGame.trim().isEmpty) {
+        final localGame = prefs.getString('user_primary_game_${gamer.uid}');
+        if (localGame != null && localGame.trim().isNotEmpty) {
+          resolvedPrimaryGame = localGame.trim();
+        }
+      }
+      if (resolvedPrimaryRank.trim().isEmpty) {
+        final localRank = prefs.getString('user_primary_rank_${gamer.uid}');
+        if (localRank != null && localRank.trim().isNotEmpty) {
+          resolvedPrimaryRank = localRank.trim();
+        }
+      }
+
+      final bool gameRanksChanged = mergedGameRanks.length != gamer.gameRanks.length ||
+          mergedGameRanks.entries.any((e) => gamer.gameRanks[e.key] != e.value);
+
       if (resolvedAge != gamer.age ||
           resolvedDob != gamer.dateOfBirth ||
           resolvedIgn != gamer.inGameName ||
           resolvedRole != gamer.preferredRole ||
-          resolvedGender != gamer.gender) {
+          resolvedGender != gamer.gender ||
+          resolvedPrimaryGame != gamer.primaryGame ||
+          resolvedPrimaryRank != gamer.primaryRank ||
+          gameRanksChanged) {
         return gamer.copyWith(
           age: resolvedAge,
           dateOfBirth: resolvedDob,
           inGameName: resolvedIgn,
           preferredRole: resolvedRole,
           gender: resolvedGender,
+          primaryGame: resolvedPrimaryGame,
+          primaryRank: resolvedPrimaryRank,
+          favoriteGame: resolvedPrimaryGame.isNotEmpty
+              ? resolvedPrimaryGame
+              : gamer.favoriteGame,
+          selectedGame: resolvedPrimaryGame.isNotEmpty
+              ? resolvedPrimaryGame
+              : gamer.selectedGame,
+          selectedRank: resolvedPrimaryRank.isNotEmpty
+              ? resolvedPrimaryRank
+              : gamer.selectedRank,
+          rank: resolvedPrimaryRank.isNotEmpty ? resolvedPrimaryRank : gamer.rank,
+          gameRanks: mergedGameRanks,
         );
       }
     } catch (_) {}
@@ -831,6 +883,21 @@ class GamerAuthService {
       final cleanDisplayName = user.displayName.trim().isNotEmpty ? user.displayName.trim() : cleanUsername;
       final authEmail = _supabase.auth.currentUser?.email?.trim() ?? '';
 
+      final String resolvedPrimaryGame = user.primaryGame.trim().isNotEmpty
+          ? user.primaryGame.trim()
+          : (user.favoriteGame.trim().isNotEmpty
+              ? user.favoriteGame.trim()
+              : GameRanksData.defaultGame);
+      final String resolvedPrimaryRank = user.primaryRank.trim().isNotEmpty
+          ? user.primaryRank.trim()
+          : (user.selectedRank.trim().isNotEmpty
+              ? user.selectedRank.trim()
+              : (user.rank.trim().isNotEmpty
+                  ? user.rank.trim()
+                  : GameRanksData.unrankedLabel));
+      final Map<String, String> cleanGameRanks =
+          GameRanksData.sanitizeGameRanks(user.gameRanks);
+
       final corePayload = <String, dynamic>{
         'uid': user.uid,
         if (authEmail.isNotEmpty) 'email': authEmail,
@@ -840,8 +907,8 @@ class GamerAuthService {
         'cover_url': user.coverUrl,
         'bio': user.bio.trim(),
         'game_id': cleanGameId,
-        'game_name': user.favoriteGame.isNotEmpty ? user.favoriteGame : 'BGMI',
-        'gamer_rank': user.rank.isNotEmpty ? user.rank : 'Bronze',
+        'game_name': resolvedPrimaryGame,
+        'gamer_rank': resolvedPrimaryRank,
         if (user.rankScreenshot.isNotEmpty) 'rank_proof_url': user.rankScreenshot,
         'coins': user.coins,
         'is_verified': user.isVerified,
@@ -897,10 +964,10 @@ class GamerAuthService {
 
       // Best-effort update for optional extended columns (ignore if any column is absent in DB)
       final extendedPayload = <String, dynamic>{
-        'favorite_game': user.favoriteGame,
-        'selected_game': user.selectedGame.isNotEmpty ? user.selectedGame : user.favoriteGame,
-        'rank': user.rank.isNotEmpty ? user.rank : 'Bronze',
-        'selected_rank': user.selectedRank.isNotEmpty ? user.selectedRank : 'Bronze',
+        'favorite_game': resolvedPrimaryGame,
+        'selected_game': resolvedPrimaryGame,
+        'rank': resolvedPrimaryRank,
+        'selected_rank': resolvedPrimaryRank,
         'is_rank_verified': user.isRankVerified,
         'rank_status': user.rankStatus.isNotEmpty ? user.rankStatus : 'none',
         'in_game_name': user.inGameName.trim(),
@@ -918,6 +985,31 @@ class GamerAuthService {
             .or('id.eq.${user.uid},uid.eq.${user.uid}');
       } catch (extError) {
         debugPrint('[GamerAuthService] optional extended update note: $extError');
+      }
+
+      // Best-effort update for structured per-game rank columns (`primary_game`,
+      // `primary_rank`, `game_ranks` JSONB) isolated so missing columns never
+      // roll back other profile updates.
+      final gameRanksPayload = <String, dynamic>{
+        'primary_game': resolvedPrimaryGame,
+        'primary_rank': resolvedPrimaryRank,
+        'game_ranks': cleanGameRanks,
+      };
+      try {
+        await _supabase
+            .from('users')
+            .update(gameRanksPayload)
+            .or('id.eq.${user.uid},uid.eq.${user.uid}');
+      } catch (ranksErr) {
+        debugPrint('[GamerAuthService] game_ranks batch update note: $ranksErr');
+        for (final entry in gameRanksPayload.entries) {
+          try {
+            await _supabase
+                .from('users')
+                .update({entry.key: entry.value})
+                .or('id.eq.${user.uid},uid.eq.${user.uid}');
+          } catch (_) {}
+        }
       }
 
       if (user.gender.trim().isNotEmpty) {
@@ -956,6 +1048,12 @@ class GamerAuthService {
           if (user.gender.trim().isNotEmpty) {
             await prefs.setString('user_gender_${user.uid}', user.gender.trim());
           }
+          await prefs.setString('user_primary_game_${user.uid}', resolvedPrimaryGame);
+          await prefs.setString('user_primary_rank_${user.uid}', resolvedPrimaryRank);
+          await prefs.setString(
+            'user_game_ranks_${user.uid}',
+            jsonEncode(cleanGameRanks),
+          );
         } catch (_) {}
         final savedUser = user.copyWith(
           username: cleanUsername,
@@ -964,6 +1062,13 @@ class GamerAuthService {
           inGameName: user.inGameName.trim(),
           preferredRole: user.preferredRole,
           gender: user.gender.trim(),
+          favoriteGame: resolvedPrimaryGame,
+          selectedGame: resolvedPrimaryGame,
+          primaryGame: resolvedPrimaryGame,
+          rank: resolvedPrimaryRank,
+          selectedRank: resolvedPrimaryRank,
+          primaryRank: resolvedPrimaryRank,
+          gameRanks: cleanGameRanks,
         );
         currentGamerNotifier.value = savedUser;
         profileLoadErrorNotifier.value = false;

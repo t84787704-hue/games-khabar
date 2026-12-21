@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'package:games_khabar/services/supabase_service.dart';
 import 'package:flutter/material.dart';
+import '../constants/game_ranks_data.dart';
 import '../utils/local_time_utils.dart';
 
 enum RankBadgeType {
@@ -144,8 +146,11 @@ class GamerUser {
   final String bio;
   final String favoriteGame;
   final String selectedGame;
+  final String primaryGame;
   final String rank;
   final String selectedRank;
+  final String primaryRank;
+  final Map<String, String> gameRanks;
   final double kdRatio;
   final RankBadgeType rankBadgeType;
   final int followersCount;
@@ -226,10 +231,13 @@ class GamerUser {
     this.photoUrl = '',
     this.coverUrl = '',
     this.bio = '',
-    this.favoriteGame = 'BGMI',
+    this.favoriteGame = 'BGMI / PUBG Mobile',
     this.selectedGame = '',
-    this.rank = 'Bronze',
+    this.primaryGame = '',
+    this.rank = 'Unranked',
     this.selectedRank = '',
+    this.primaryRank = '',
+    this.gameRanks = const <String, String>{},
     this.kdRatio = 0.0,
     this.rankBadgeType = RankBadgeType.none,
     this.followersCount = 0,
@@ -340,8 +348,12 @@ class GamerUser {
   bool get isAlliesPublic => isFollowingPublic;
 
   String get avatarUrl => photoUrl;
-  String get gameName => favoriteGame.isNotEmpty ? favoriteGame : selectedGame;
-  String get gamerRank => rank.isNotEmpty ? rank : selectedRank;
+  String get gameName => primaryGame.isNotEmpty
+      ? primaryGame
+      : (favoriteGame.isNotEmpty ? favoriteGame : selectedGame);
+  String get gamerRank => primaryRank.isNotEmpty
+      ? primaryRank
+      : (rank.isNotEmpty ? rank : selectedRank);
 
   String get email {
     final auth = SupabaseService.client.auth.currentUser;
@@ -643,13 +655,60 @@ class GamerUser {
         parsedGames.any((g) => g.isVerified || g.status == 'approved');
 
     final int userLevel = (data['level'] as num?)?.toInt() ?? 1;
-    final String rawRank = data['tier']?.toString() ??
-        data['selected_rank']?.toString() ??
-        data['selectedRank']?.toString() ??
-        data['rank']?.toString() ??
-        data['gamer_rank']?.toString() ??
-        '';
-    final String resolvedRank = rawRank.isNotEmpty ? rawRank : 'Bronze';
+    final String rawPrimaryGame = [
+      data['primary_game'],
+      data['primaryGame'],
+      data['selected_game'],
+      data['selectedGame'],
+      data['favorite_game'],
+      data['favoriteGame'],
+      data['game_name'],
+      data['game'],
+    ].map((e) => e?.toString().trim() ?? '').firstWhere(
+          (s) => s.isNotEmpty && s.toLowerCase() != 'null',
+          orElse: () => '',
+        );
+
+    final String rawRank = [
+      data['primary_rank'],
+      data['primaryRank'],
+      data['selected_rank'],
+      data['selectedRank'],
+      data['gamer_rank'],
+      data['rank'],
+      data['tier'],
+    ].map((e) => e?.toString().trim() ?? '').firstWhere(
+          (s) =>
+              s.isNotEmpty &&
+              s.toLowerCase() != 'null' &&
+              s.toLowerCase() != 'none' &&
+              s.toLowerCase() != 'skip',
+          orElse: () => '',
+        );
+    final String resolvedRank = rawRank.isNotEmpty ? rawRank : 'Unranked';
+
+    Map<String, String> parsedGameRanks = <String, String>{};
+    final dynamic rawGameRanksField = data['game_ranks'] ?? data['gameRanks'];
+    if (rawGameRanksField is Map) {
+      parsedGameRanks = GameRanksData.sanitizeGameRanks(rawGameRanksField);
+    } else if (rawGameRanksField is String && rawGameRanksField.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawGameRanksField);
+        if (decoded is Map) {
+          parsedGameRanks = GameRanksData.sanitizeGameRanks(decoded);
+        }
+      } catch (_) {}
+    }
+
+    final String? canonicalPrimary =
+        GameRanksData.resolveCanonicalGame(rawPrimaryGame);
+    if (canonicalPrimary != null && !parsedGameRanks.containsKey(canonicalPrimary)) {
+      final validPrimaryRank =
+          GameRanksData.resolveValidRank(canonicalPrimary, rawRank);
+      if (validPrimaryRank != null) {
+        parsedGameRanks[canonicalPrimary] = validPrimaryRank;
+      }
+    }
 
     final DateTime? vipPassExpires = parseDate(
         data['vipTournamentPassUntil'] ?? data['vip_tournament_pass_until']);
@@ -790,23 +849,32 @@ class GamerUser {
             orElse: () => '',
           ),
       bio: data['bio']?.toString() ?? '',
-      favoriteGame: (data['favoriteGame'] ??
+      favoriteGame: (data['primary_game'] ??
+              data['primaryGame'] ??
+              data['favoriteGame'] ??
               data['favorite_game'] ??
               data['game_name'] ??
               data['game'] ??
-              'BGMI')
+              'BGMI / PUBG Mobile')
           .toString(),
-      selectedGame: data['selectedGame']?.toString() ??
+      selectedGame: data['primary_game']?.toString() ??
+          data['primaryGame']?.toString() ??
+          data['selectedGame']?.toString() ??
           data['selected_game']?.toString() ??
           data['favoriteGame']?.toString() ??
           data['favorite_game']?.toString() ??
           data['game_name']?.toString() ??
           data['game']?.toString() ??
-          'BGMI',
+          'BGMI / PUBG Mobile',
+      primaryGame: rawPrimaryGame,
       rank: resolvedRank,
-      selectedRank: data['selectedRank']?.toString() ??
+      selectedRank: data['primary_rank']?.toString() ??
+          data['primaryRank']?.toString() ??
+          data['selectedRank']?.toString() ??
           data['selected_rank']?.toString() ??
           resolvedRank,
+      primaryRank: rawRank,
+      gameRanks: Map<String, String>.unmodifiable(parsedGameRanks),
       kdRatio: (data['kd'] as num?)?.toDouble() ??
           (data['kdRatio'] as num?)?.toDouble() ??
           0.0,
@@ -981,8 +1049,14 @@ class GamerUser {
       'bio': bio.trim(),
       'favoriteGame': favoriteGame,
       'selectedGame': selectedGame.isNotEmpty ? selectedGame : favoriteGame,
+      'primaryGame': primaryGame.isNotEmpty ? primaryGame : favoriteGame,
+      'primary_game': primaryGame.isNotEmpty ? primaryGame : favoriteGame,
       'rank': rank.trim(),
       'selectedRank': selectedRank.isNotEmpty ? selectedRank : rank.trim(),
+      'primaryRank': primaryRank.isNotEmpty ? primaryRank : (selectedRank.isNotEmpty ? selectedRank : rank.trim()),
+      'primary_rank': primaryRank.isNotEmpty ? primaryRank : (selectedRank.isNotEmpty ? selectedRank : rank.trim()),
+      'gameRanks': gameRanks,
+      'game_ranks': gameRanks,
       'tier': rank.trim(),
       'kdRatio': kdRatio,
       'kd': kdRatio,
@@ -1091,8 +1165,11 @@ class GamerUser {
     String? bio,
     String? favoriteGame,
     String? selectedGame,
+    String? primaryGame,
     String? rank,
     String? selectedRank,
+    String? primaryRank,
+    Map<String, String>? gameRanks,
     double? kdRatio,
     RankBadgeType? rankBadgeType,
     int? followersCount,
@@ -1171,8 +1248,13 @@ class GamerUser {
       bio: bio ?? this.bio,
       favoriteGame: favoriteGame ?? this.favoriteGame,
       selectedGame: selectedGame ?? this.selectedGame,
+      primaryGame: primaryGame ?? this.primaryGame,
       rank: rank ?? this.rank,
       selectedRank: selectedRank ?? this.selectedRank,
+      primaryRank: primaryRank ?? this.primaryRank,
+      gameRanks: gameRanks != null
+          ? Map<String, String>.unmodifiable(gameRanks)
+          : this.gameRanks,
       kdRatio: kdRatio ?? this.kdRatio,
       rankBadgeType: rankBadgeType ?? this.rankBadgeType,
       followersCount: followersCount ?? this.followersCount,

@@ -3,6 +3,7 @@
 // File: lib/screens/create_gamer_id_screen.dart
 // ═══════════════════════════════════════════════════════════════════════════════
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/cupertino.dart'
     show
@@ -18,8 +19,8 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../constants/game_ranks_data.dart';
 import '../constants/gamer_theme.dart';
-import '../constants/mobile_games_rank_data.dart';
 import '../models/gamer_user_model.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
@@ -60,8 +61,10 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
   DateTime? _selectedDob;
   int? _legacyAge;
 
-  String _selectedGame = 'BGMI';
-  String _selectedRankGame = 'BGMI (Battlegrounds Mobile India)';
+  String? _selectedGame = GameRanksData.defaultGame;
+  String? _selectedRank;
+  Map<String, String> _gameRanks = <String, String>{};
+  bool _hasUserEditedGameOrRank = false;
   String _selectedRole = 'All-Rounder';
   String _selectedGender = '';
   String _photoUrl = '';
@@ -134,19 +137,36 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
           ? normalizedSourceGender
           : authGender;
       _bioController.text = sourceUser.bio;
-      _selectedGame = GamerTheme.favoriteGames.contains(sourceUser.favoriteGame)
-          ? sourceUser.favoriteGame
-          : 'BGMI';
-      _selectedRankGame = MobileGamesRankData.resolveGameName(
-        sourceUser.selectedGame.isNotEmpty ? sourceUser.selectedGame : sourceUser.favoriteGame,
+      _gameRanks = Map<String, String>.from(
+        GameRanksData.sanitizeGameRanks(sourceUser.gameRanks),
       );
-      final rawUserRank =
-          sourceUser.selectedRank.isNotEmpty ? sourceUser.selectedRank : sourceUser.rank;
-      _rankController.text = (rawUserRank.isNotEmpty &&
-              rawUserRank != 'None' &&
-              rawUserRank != 'Skip')
-          ? rawUserRank
-          : 'Bronze';
+      final rawInitialGame = sourceUser.primaryGame.trim().isNotEmpty
+          ? sourceUser.primaryGame.trim()
+          : (sourceUser.selectedGame.trim().isNotEmpty
+              ? sourceUser.selectedGame.trim()
+              : sourceUser.favoriteGame.trim());
+      _selectedGame = GameRanksData.resolveCanonicalGame(rawInitialGame) ??
+          GameRanksData.defaultGame;
+
+      final rawUserRank = sourceUser.primaryRank.trim().isNotEmpty
+          ? sourceUser.primaryRank.trim()
+          : (sourceUser.selectedRank.trim().isNotEmpty
+              ? sourceUser.selectedRank.trim()
+              : sourceUser.rank.trim());
+      final savedFromMap =
+          GameRanksData.resolveValidRank(_selectedGame, _gameRanks[_selectedGame]);
+      final savedFromPrimary =
+          GameRanksData.resolveValidRank(_selectedGame, rawUserRank);
+      final resolvedInitialRank = savedFromMap ?? savedFromPrimary;
+      if (resolvedInitialRank != null) {
+        _selectedRank = resolvedInitialRank;
+        _gameRanks[_selectedGame!] = resolvedInitialRank;
+      } else {
+        _selectedRank = _selectedGame == GameRanksData.otherGame
+            ? GameRanksData.unrankedLabel
+            : null;
+      }
+      _rankController.text = _selectedRank ?? '';
       final rawGameId = sourceUser.gameId.trim();
       _gameIdController.text =
           (!widget.isEditing && rawGameId == '12345') ? '' : rawGameId;
@@ -167,7 +187,10 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
         _displayNameController.text = authName;
         if (authAvatar.isNotEmpty) _photoUrl = authAvatar;
       }
-      _rankController.text = 'Bronze';
+      _selectedGame = GameRanksData.defaultGame;
+      _selectedRank = null;
+      _gameRanks = <String, String>{};
+      _rankController.text = '';
       _gameIdController.text = '';
       _ignController.text = '';
       _selectedRole = 'All-Rounder';
@@ -191,7 +214,31 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
       final localIgn = prefs.getString('user_ign_$uid');
       final localRole = prefs.getString('user_role_$uid');
       final localGender = prefs.getString('user_gender_$uid');
+      final localPrimaryGame = prefs.getString('user_primary_game_$uid');
+      final localPrimaryRank = prefs.getString('user_primary_rank_$uid');
+      final rawLocalGameRanks = prefs.getString('user_game_ranks_$uid');
+      Map<String, String> localGameRanks = <String, String>{};
+      if (rawLocalGameRanks != null && rawLocalGameRanks.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawLocalGameRanks);
+          if (decoded is Map) {
+            localGameRanks = GameRanksData.sanitizeGameRanks(decoded);
+          }
+        } catch (_) {}
+      }
       final data = await SupabaseService.getUser(uid);
+      Map<String, String> dbGameRanks = <String, String>{};
+      final rawDbGameRanks = data?['game_ranks'] ?? data?['gameRanks'];
+      if (rawDbGameRanks is Map) {
+        dbGameRanks = GameRanksData.sanitizeGameRanks(rawDbGameRanks);
+      } else if (rawDbGameRanks is String && rawDbGameRanks.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawDbGameRanks);
+          if (decoded is Map) {
+            dbGameRanks = GameRanksData.sanitizeGameRanks(decoded);
+          }
+        } catch (_) {}
+      }
       if (mounted) {
         setState(() {
           if (_ignController.text.trim().isEmpty) {
@@ -213,6 +260,67 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
           if (resolvedGender.isNotEmpty) {
             _selectedGender = resolvedGender;
           }
+
+          // Merge persisted per-game ranks without clobbering in-session edits.
+          if (_hasUserEditedGameOrRank) {
+            final mergedRanks = <String, String>{
+              ...localGameRanks,
+              ...dbGameRanks,
+              ..._gameRanks,
+            };
+            _gameRanks = mergedRanks;
+          } else {
+            final mergedRanks = <String, String>{
+              ...localGameRanks,
+              ..._gameRanks,
+              ...dbGameRanks,
+            };
+            final rawDbGame = (data?['primary_game'] ??
+                    data?['primaryGame'] ??
+                    data?['selected_game'] ??
+                    data?['favorite_game'] ??
+                    data?['game_name'] ??
+                    '')
+                .toString()
+                .trim();
+            final resolvedGame = GameRanksData.resolveCanonicalGame(
+                  rawDbGame.isNotEmpty ? rawDbGame : localPrimaryGame,
+                ) ??
+                _selectedGame;
+
+            final rawDbRank = (data?['primary_rank'] ??
+                    data?['primaryRank'] ??
+                    data?['selected_rank'] ??
+                    data?['gamer_rank'] ??
+                    data?['rank'] ??
+                    '')
+                .toString()
+                .trim();
+            final candidatePrimaryRank =
+                rawDbRank.isNotEmpty ? rawDbRank : (localPrimaryRank ?? '').trim();
+
+            if (resolvedGame != null) {
+              final validPrimary =
+                  GameRanksData.resolveValidRank(resolvedGame, candidatePrimaryRank);
+              if (validPrimary != null && !mergedRanks.containsKey(resolvedGame)) {
+                mergedRanks[resolvedGame] = validPrimary;
+              }
+              _gameRanks = mergedRanks;
+              _selectedGame = resolvedGame;
+              final activeRank = GameRanksData.resolveValidRank(
+                resolvedGame,
+                _gameRanks[resolvedGame] ?? candidatePrimaryRank,
+              );
+              _selectedRank = activeRank ??
+                  (resolvedGame == GameRanksData.otherGame
+                      ? GameRanksData.unrankedLabel
+                      : null);
+              _rankController.text = _selectedRank ?? '';
+            } else {
+              _gameRanks = mergedRanks;
+            }
+          }
+
           if (_selectedDob == null) {
             final rawDbDob = data?['date_of_birth'] ?? data?['dateOfBirth'] ?? data?['dob'];
             DateTime? parsedDbDob;
@@ -456,6 +564,19 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
       return;
     }
 
+    final String? validatedPrimaryGame =
+        GameRanksData.resolveCanonicalGame(_selectedGame);
+    if (validatedPrimaryGame == null ||
+        !GAME_RANKS.containsKey(validatedPrimaryGame)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select your primary game before saving.'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSaving = true);
     try {
       if (!isSameExistingUsername) {
@@ -492,11 +613,23 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
         if (uploaded.isNotEmpty) finalCoverUrl = uploaded;
       }
 
-      final enteredRank = _rankController.text.trim().isNotEmpty
-          ? _rankController.text.trim()
-          : 'Bronze';
+      final String primaryGame = validatedPrimaryGame;
+      final Map<String, String> finalGameRanks = Map<String, String>.from(
+        GameRanksData.sanitizeGameRanks(_gameRanks),
+      );
+      final String? validSelectedRank =
+          GameRanksData.resolveValidRank(primaryGame, _selectedRank);
+      final String primaryRank = validSelectedRank ?? GameRanksData.unrankedLabel;
+      if (validSelectedRank != null) {
+        finalGameRanks[primaryGame] = validSelectedRank;
+      } else if (primaryGame == GameRanksData.otherGame) {
+        finalGameRanks[primaryGame] = GameRanksData.unrankedLabel;
+      } else {
+        finalGameRanks.remove(primaryGame);
+      }
+
       final enteredIgn = _ignController.text.trim();
-      final existing = widget.existingUser;
+      final existing = widget.existingUser ?? GamerAuthService().currentGamer;
       final gamerUser = GamerUser(
         uid: uid,
         username: rawUsername,
@@ -506,10 +639,14 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
         photoUrl: finalPhotoUrl,
         coverUrl: finalCoverUrl.isNotEmpty ? finalCoverUrl : (existing?.coverUrl ?? ''),
         bio: _bioController.text.trim(),
-        favoriteGame: _selectedGame,
-        selectedGame: _selectedRankGame,
-        selectedRank: enteredRank,
-        rank: enteredRank,
+        favoriteGame: primaryGame,
+        selectedGame: primaryGame,
+        primaryGame: primaryGame,
+        selectedRank: primaryRank,
+        rank: primaryRank,
+        primaryRank: primaryRank,
+        gameRanks: finalGameRanks,
+        games: existing?.games ?? const [],
         rankScreenshot: existing?.rankScreenshot ?? '',
         rankStatus: existing?.rankStatus ?? 'None',
         isRankVerified: existing?.isRankVerified ?? false,
@@ -1412,44 +1549,125 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
 
                       const SizedBox(height: 14),
 
-                      // 6. Favorite Game Dropdown Chip
+                      // 6. Primary Game Selector Dropdown (placed directly above Select Your Rank)
+                      Text(
+                        'Primary Game',
+                        style: TextStyle(
+                          color: primaryTextColor,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                         decoration: BoxDecoration(
                           color: cardColor,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: borderColor),
+                          border: Border.all(
+                            color: _selectedGame != null
+                                ? const Color(0xFFFF7A00).withOpacity(0.55)
+                                : borderColor,
+                          ),
                         ),
                         child: DropdownButtonHideUnderline(
                           child: DropdownButton<String>(
-                            value: GamerTheme.favoriteGames.contains(_selectedGame)
+                            value: (_selectedGame != null &&
+                                    GAME_RANKS.containsKey(_selectedGame))
                                 ? _selectedGame
-                                : GamerTheme.favoriteGames.first,
+                                : null,
+                            hint: Row(
+                              children: [
+                                const Text('🎮', style: TextStyle(fontSize: 15)),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Select your primary game',
+                                  style: TextStyle(
+                                    color: subTextColor.withOpacity(0.75),
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                              ],
+                            ),
                             isExpanded: true,
                             dropdownColor: cardColor,
-                            icon: Icon(Icons.keyboard_arrow_down_rounded, color: subTextColor),
-                            items: GamerTheme.favoriteGames.map((game) {
+                            icon: Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              color: subTextColor,
+                            ),
+                            selectedItemBuilder: (context) {
+                              return GameRanksData.games.map((game) {
+                                final emoji = GameRanksData.getEmoji(game);
+                                return Row(
+                                  children: [
+                                    Text(emoji, style: const TextStyle(fontSize: 15)),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        game,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: primaryTextColor,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              }).toList();
+                            },
+                            items: GameRanksData.games.map((game) {
+                              final emoji = GameRanksData.getEmoji(game);
+                              final savedRank = GameRanksData.resolveValidRank(
+                                game,
+                                _gameRanks[game],
+                              );
                               return DropdownMenuItem<String>(
                                 value: game,
                                 child: Row(
                                   children: [
-                                    const Text('⭐', style: TextStyle(fontSize: 15)),
+                                    Text(emoji, style: const TextStyle(fontSize: 15)),
                                     const SizedBox(width: 10),
-                                    Text(
-                                      game,
-                                      style: TextStyle(
-                                        color: primaryTextColor,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14,
+                                    Expanded(
+                                      child: Text(
+                                        game,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: primaryTextColor,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                        ),
                                       ),
                                     ),
+                                    if (savedRank != null) ...[
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFFF7A00).withOpacity(0.12),
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                        child: Text(
+                                          savedRank,
+                                          style: const TextStyle(
+                                            color: Color(0xFFFF7A00),
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               );
                             }).toList(),
                             onChanged: (val) {
                               if (val != null) {
-                                setState(() => _selectedGame = val);
+                                _onGameSelected(val);
                               }
                             },
                           ),
@@ -1458,7 +1676,7 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
 
                       const SizedBox(height: 18),
 
-                      // 7. Game Rank (Select Your Rank + 3x3 Grid)
+                      // 7. Dynamic Game Rank Selector (driven strictly by GAME_RANKS[_selectedGame])
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -1470,38 +1688,140 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
                               fontSize: 13,
                             ),
                           ),
-                          Text(
-                            _selectedGame,
-                            style: const TextStyle(
-                              color: Color(0xFFFF7A00),
-                              fontWeight: FontWeight.bold,
-                              fontSize: 11.5,
+                          if (_selectedGame != null)
+                            Flexible(
+                              child: Container(
+                                margin: const EdgeInsets.only(left: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFF7A00).withOpacity(0.12),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: const Color(0xFFFF7A00).withOpacity(0.35),
+                                  ),
+                                ),
+                                child: Text(
+                                  _selectedGame!,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFFFF7A00),
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
                         ],
                       ),
                       const SizedBox(height: 10),
 
-                      // 3x3 Grid of Ranks
-                      GridView.count(
-                        crossAxisCount: 3,
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        crossAxisSpacing: 8,
-                        mainAxisSpacing: 8,
-                        childAspectRatio: 2.3,
-                        children: [
-                          _buildRankGridItem('Bronze', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                          _buildRankGridItem('Silver', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                          _buildRankGridItem('Gold', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                          _buildRankGridItem('Platinum', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                          _buildRankGridItem('Diamond', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                          _buildRankGridItem('Crown', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                          _buildRankGridItem('Ace Master', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                          _buildRankGridItem('Ace Dominator', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                          _buildRankGridItem('Conqueror', isDark: isDark, secondaryCard: secondaryCard, borderColor: borderColor, primaryTextColor: primaryTextColor),
-                        ],
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: cardColor,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: borderColor),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: GameRanksData.ranksForGame(_selectedGame)
+                                  .map(
+                                    (rank) => _buildRankChipItem(
+                                      rank,
+                                      isDark: isDark,
+                                      secondaryCard: secondaryCard,
+                                      borderColor: borderColor,
+                                      primaryTextColor: primaryTextColor,
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Icon(
+                                  _selectedRank != null
+                                      ? Icons.verified_outlined
+                                      : Icons.info_outline_rounded,
+                                  size: 13,
+                                  color: _selectedRank != null
+                                      ? const Color(0xFFFF7A00)
+                                      : subTextColor,
+                                ),
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Text(
+                                    _selectedRank != null
+                                        ? 'Selected rank for ${_selectedGame ?? ''}: $_selectedRank'
+                                        : 'No rank selected yet for ${_selectedGame ?? 'this game'} (saves as Unranked).',
+                                    style: TextStyle(
+                                      color: subTextColor,
+                                      fontSize: 11,
+                                      fontWeight: _selectedRank != null
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
+
+                      if (_gameRanks.entries
+                          .where((e) => e.key != _selectedGame)
+                          .isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          'Saved ranks for your other games',
+                          style: TextStyle(
+                            color: subTextColor,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: _gameRanks.entries
+                              .where((e) => e.key != _selectedGame)
+                              .map((entry) {
+                            return InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: () => _onGameSelected(entry.key),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: secondaryCard,
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(color: borderColor),
+                                ),
+                                child: Text(
+                                  '${GameRanksData.getEmoji(entry.key)} ${entry.key}: ${entry.value}',
+                                  style: TextStyle(
+                                    color: primaryTextColor,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
                       const SizedBox(height: 6),
                       Text(
                         'Select your current in-season tier for squad & tournament matchmaking.',
@@ -1652,48 +1972,96 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
     );
   }
 
-  Widget _buildRankGridItem(
+  void _onGameSelected(String newGame) {
+    final canonical = GameRanksData.resolveCanonicalGame(newGame);
+    if (canonical == null || !GAME_RANKS.containsKey(canonical)) return;
+
+    setState(() {
+      _hasUserEditedGameOrRank = true;
+
+      // Preserve the previously selected game's valid rank before switching.
+      if (_selectedGame != null && _selectedRank != null) {
+        final validPrev =
+            GameRanksData.resolveValidRank(_selectedGame, _selectedRank);
+        if (validPrev != null) {
+          _gameRanks[_selectedGame!] = validPrev;
+        }
+      }
+
+      _selectedGame = canonical;
+
+      // Pre-select the saved rank for the newly selected game if present;
+      // otherwise reset to null (or 'Unranked' for 'Other / Unranked') so a
+      // stale rank from another game is never kept.
+      final savedForNewGame =
+          GameRanksData.resolveValidRank(canonical, _gameRanks[canonical]);
+      if (savedForNewGame != null) {
+        _selectedRank = savedForNewGame;
+      } else {
+        _selectedRank = canonical == GameRanksData.otherGame
+            ? GameRanksData.unrankedLabel
+            : null;
+      }
+      _rankController.text = _selectedRank ?? '';
+    });
+  }
+
+  void _onRankSelected(String rank) {
+    final game = _selectedGame;
+    if (game == null) return;
+    final validRank = GameRanksData.resolveValidRank(game, rank);
+    if (validRank == null) return;
+
+    setState(() {
+      _hasUserEditedGameOrRank = true;
+      _selectedRank = validRank;
+      _rankController.text = validRank;
+      _gameRanks[game] = validRank;
+    });
+  }
+
+  Widget _buildRankChipItem(
     String rank, {
     required bool isDark,
     required Color secondaryCard,
     required Color borderColor,
     required Color primaryTextColor,
   }) {
-    final currentRank = _rankController.text.trim().isNotEmpty
-        ? _rankController.text.trim()
-        : 'Bronze';
-    final isSelected = currentRank.toLowerCase() == rank.toLowerCase();
+    final bool isSelected = _selectedRank != null &&
+        _selectedRank!.toLowerCase() == rank.toLowerCase();
     return InkWell(
-      onTap: () => setState(() => _rankController.text = rank),
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
+      onTap: () => _onRankSelected(rank),
+      borderRadius: BorderRadius.circular(10),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: isSelected ? const Color(0xFFFF7A00) : secondaryCard,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(
             color: isSelected ? const Color(0xFFFF7A00) : borderColor,
+            width: isSelected ? 1.5 : 1,
           ),
         ),
         child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              isSelected ? Icons.check_circle_rounded : Icons.military_tech_outlined,
+              isSelected
+                  ? Icons.check_circle_rounded
+                  : Icons.military_tech_outlined,
               size: 14,
               color: isSelected
                   ? Colors.white
                   : (isDark ? const Color(0xFF8B949E) : const Color(0xFF475569)),
             ),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                rank,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isSelected ? Colors.white : primaryTextColor,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 11,
-                ),
+            const SizedBox(width: 5),
+            Text(
+              rank,
+              style: TextStyle(
+                color: isSelected ? Colors.white : primaryTextColor,
+                fontWeight: FontWeight.bold,
+                fontSize: 12,
               ),
             ),
           ],
