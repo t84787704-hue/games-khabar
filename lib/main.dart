@@ -101,6 +101,9 @@ void main() async {
   if (AdMobConfig.isSupportedPlatform) {
     earlyAdsInit = AdMobConfig.ensureInitialized();
   }
+  if (UnityAdsConfig.isSupportedPlatform) {
+    unawaited(UnityAdsService.instance.initialize(autoPreload: true));
+  }
 
   // ✅ Configure aggressive in-memory decoded image cache (600 images / 128 MB)
   // alongside CachedNetworkImage disk cache so avatars, team icons, and feed
@@ -183,7 +186,9 @@ void main() async {
     );
   }
   if (UnityAdsConfig.isSupportedPlatform) {
-    unawaited(UnityAdsService.instance.initialize());
+    // Initialize Unity Ads and immediately preload BP_Banner_Android,
+    // BP_Rewarded_Android, and BP_Interstitial_Android in the background.
+    unawaited(UnityAdsService.instance.initialize(autoPreload: true));
   }
 
   runApp(

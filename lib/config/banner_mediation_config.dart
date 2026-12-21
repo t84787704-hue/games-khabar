@@ -101,7 +101,7 @@ class BannerMediationConfig {
   static const int maxNetworks = 4;
 
   /// Per-network load timeout before falling back to the next network.
-  static const Duration perNetworkLoadTimeout = Duration(seconds: 12);
+  static const Duration perNetworkLoadTimeout = Duration(seconds: 4);
 
   /// All 4 banner network slots (2 active + 2 reserved placeholders).
   /// Adjust [expectedEcpm] values here to reorder waterfall priority anytime.

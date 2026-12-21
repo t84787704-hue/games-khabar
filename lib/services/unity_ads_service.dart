@@ -36,6 +36,29 @@ class UnityAdShowCallbacks {
   });
 }
 
+/// Detailed result from attempting to show a Unity full-screen placement
+/// (Rewarded or Interstitial), distinguishing verified completion (`COMPLETED`),
+/// early dismiss (`SKIPPED`), and load/show failure.
+class UnityAdShowResult {
+  final String placementId;
+  final bool shown;
+  final bool completed;
+  final bool skipped;
+  final String? errorCode;
+  final String? message;
+
+  const UnityAdShowResult({
+    required this.placementId,
+    required this.shown,
+    required this.completed,
+    required this.skipped,
+    this.errorCode,
+    this.message,
+  });
+
+  bool get failed => !shown;
+}
+
 /// Callbacks for Unity Ads Banner lifecycle events.
 class UnityBannerAdCallbacks {
   final void Function(String placementId)? onLoaded;
@@ -54,8 +77,9 @@ class UnityBannerAdCallbacks {
   });
 }
 
-/// Singleton service managing Unity Ads SDK initialization, loading, showing,
-/// error handling, and disposal on Android via a dedicated native MethodChannel.
+/// Singleton service managing Unity Ads SDK initialization, background
+/// preloading (Rewarded, Interstitial, and Banner), showing, error handling,
+/// diagnostics, and disposal on Android via a dedicated native MethodChannel.
 class UnityAdsService {
   UnityAdsService._internal() {
     _channel.setMethodCallHandler(_handleNativeCallback);
@@ -63,6 +87,8 @@ class UnityAdsService {
 
   static final UnityAdsService instance = UnityAdsService._internal();
   factory UnityAdsService() => instance;
+
+  static const List<int> _retryDelaysSeconds = <int>[4, 10, 20, 40];
 
   final MethodChannel _channel =
       const MethodChannel(UnityAdsConfig.methodChannelName);
@@ -72,16 +98,24 @@ class UnityAdsService {
   Future<bool>? _initFuture;
 
   final Map<String, bool> _loadedPlacements = <String, bool>{};
+  final Map<String, bool> _shownInProgress = <String, bool>{};
+  final Map<String, int> _retryAttempts = <String, int>{};
+  final Map<String, Timer?> _retryTimers = <String, Timer?>{};
+  final Map<String, int> _preloadedBannerCounts = <String, int>{};
   final Map<String, UnityAdLoadCallbacks> _loadCallbacks =
       <String, UnityAdLoadCallbacks>{};
   final Map<String, UnityAdShowCallbacks> _showCallbacks =
       <String, UnityAdShowCallbacks>{};
   final Map<String, Completer<bool>> _loadCompleters =
       <String, Completer<bool>>{};
-  final Map<String, Completer<bool>> _showCompleters =
-      <String, Completer<bool>>{};
+  final Map<String, Completer<UnityAdShowResult>> _showCompleters =
+      <String, Completer<UnityAdShowResult>>{};
   final Map<int, UnityBannerAdCallbacks> _bannerCallbacks =
       <int, UnityBannerAdCallbacks>{};
+
+  /// Notifies listeners whenever a Unity placement or banner preload changes
+  /// readiness so dual-network selectors can react immediately.
+  final ValueNotifier<int> readinessVersionNotifier = ValueNotifier<int>(0);
 
   bool get isInitialized => _isInitialized;
   bool get isTestMode => _testMode;
@@ -95,10 +129,45 @@ class UnityAdsService {
   bool get isInterstitialLoaded =>
       isPlacementLoaded(UnityAdsConfig.interstitialPlacementId);
 
+  int preloadedBannerCount([
+    String placementId = UnityAdsConfig.bannerPlacementId,
+  ]) =>
+      _preloadedBannerCounts[placementId] ?? 0;
+
+  bool hasPreloadedBanner([
+    String placementId = UnityAdsConfig.bannerPlacementId,
+  ]) =>
+      preloadedBannerCount(placementId) > 0;
+
+  void _logDiag(
+    String event, {
+    String? placementId,
+    String? errorCode,
+    String? message,
+    String? extra,
+  }) {
+    final parts = <String>[
+      'network=UnityAds',
+      'event=$event',
+      if (placementId != null && placementId.isNotEmpty)
+        'placementId=$placementId',
+      if (errorCode != null && errorCode.isNotEmpty) 'errorCode=$errorCode',
+      if (message != null && message.isNotEmpty) 'message=$message',
+      if (extra != null && extra.isNotEmpty) extra,
+    ];
+    debugPrint('[AdDiag] ${parts.join(' | ')}');
+  }
+
+  void _bumpReadiness() {
+    readinessVersionNotifier.value = readinessVersionNotifier.value + 1;
+  }
+
   /// Safely initializes the Unity Ads Android SDK once with the configured
-  /// Game ID (`800535993`) and development test-mode toggle.
+  /// Game ID (`800535993`) and automatically preloads Rewarded, Interstitial,
+  /// and Banner placements in the background for zero-delay UX.
   Future<bool> initialize({
     bool? testMode,
+    bool autoPreload = true,
     VoidCallback? onComplete,
     void Function(String errorCode, String message)? onFailed,
   }) async {
@@ -108,6 +177,9 @@ class UnityAdsService {
 
     final bool resolvedTestMode = testMode ?? UnityAdsConfig.defaultTestMode;
     if (_isInitialized) {
+      if (autoPreload) {
+        unawaited(preloadAll());
+      }
       onComplete?.call();
       return true;
     }
@@ -115,6 +187,9 @@ class UnityAdsService {
     if (_initFuture != null) {
       final ok = await _initFuture!;
       if (ok) {
+        if (autoPreload) {
+          unawaited(preloadAll());
+        }
         onComplete?.call();
       } else {
         onFailed?.call('INIT_FAILED', 'Unity Ads initialization did not succeed');
@@ -126,22 +201,34 @@ class UnityAdsService {
     final completer = Completer<bool>();
     _initFuture = completer.future;
 
+    _logDiag(
+      'init_start',
+      extra: 'gameId=${UnityAdsConfig.androidGameId} testMode=$_testMode',
+    );
+
     try {
       final result = await _channel
           .invokeMapMethod<String, dynamic>('initialize', <String, dynamic>{
         'gameId': UnityAdsConfig.androidGameId,
         'testMode': _testMode,
-      });
+      }).timeout(const Duration(seconds: 15));
 
       final bool success = result?['success'] == true;
       _isInitialized = success;
       if (success) {
+        _logDiag(
+          'init_success',
+          extra: 'gameId=${UnityAdsConfig.androidGameId} testMode=$_testMode',
+        );
+        if (autoPreload) {
+          unawaited(preloadAll());
+        }
         onComplete?.call();
       } else {
         final code = (result?['errorCode'] ?? 'INIT_FAILED').toString();
         final message =
             (result?['message'] ?? 'Unity Ads initialization failed').toString();
-        debugPrint('[UnityAdsService] Init failed ($code): $message');
+        _logDiag('init_failed', errorCode: code, message: message);
         onFailed?.call(code, message);
       }
       if (!completer.isCompleted) {
@@ -152,7 +239,7 @@ class UnityAdsService {
       }
       return success;
     } catch (e) {
-      debugPrint('[UnityAdsService] Init exception: $e');
+      _logDiag('init_exception', errorCode: 'EXCEPTION', message: e.toString());
       onFailed?.call('EXCEPTION', e.toString());
       if (!completer.isCompleted) {
         completer.complete(false);
@@ -162,25 +249,109 @@ class UnityAdsService {
     }
   }
 
+  /// Warms up Rewarded (`BP_Rewarded_Android`), Interstitial
+  /// (`BP_Interstitial_Android`), and Banner (`BP_Banner_Android`) in the
+  /// background so ads are ready before the user reaches any trigger.
+  Future<void> preloadAll() async {
+    if (!UnityAdsConfig.isSupportedPlatform) return;
+    if (!_isInitialized) {
+      final ok = await initialize(autoPreload: false);
+      if (!ok) return;
+    }
+
+    // Start banner preload immediately so feed & bottom bars fill on entry.
+    unawaited(preloadBanner());
+
+    // Preload Rewarded and Interstitial right away (slightly staggered so
+    // slow 4G links don't choke all 3 sockets at once).
+    if (!isRewardedLoaded &&
+        _loadCompleters[UnityAdsConfig.rewardedPlacementId] == null) {
+      unawaited(loadRewardedAd());
+    }
+    Future<void>.delayed(const Duration(milliseconds: 450), () {
+      if (_isInitialized &&
+          !isInterstitialLoaded &&
+          _loadCompleters[UnityAdsConfig.interstitialPlacementId] == null) {
+        unawaited(loadInterstitialAd());
+      }
+    });
+  }
+
+  /// Requests native preloading of a Unity Banner (`BP_Banner_Android`) into
+  /// the Android-side cache pool for zero-delay display.
+  Future<void> preloadBanner({
+    String placementId = UnityAdsConfig.bannerPlacementId,
+    int width = UnityAdsConfig.bannerWidth,
+    int height = UnityAdsConfig.bannerHeight,
+  }) async {
+    if (!UnityAdsConfig.isSupportedPlatform) return;
+    if (!_isInitialized) {
+      final ok = await initialize(autoPreload: false);
+      if (!ok) return;
+    }
+    try {
+      _logDiag(
+        'banner_preload_request',
+        placementId: placementId,
+        extra: 'size=${width}x$height',
+      );
+      await _channel.invokeMethod<void>('preloadBanner', <String, dynamic>{
+        'placementId': placementId,
+        'width': width,
+        'height': height,
+      });
+    } catch (e) {
+      _logDiag(
+        'banner_preload_exception',
+        placementId: placementId,
+        errorCode: 'EXCEPTION',
+        message: e.toString(),
+      );
+    }
+  }
+
   /// Loads a Unity Rewarded ad (`BP_Rewarded_Android`).
   Future<bool> loadRewardedAd({
     String placementId = UnityAdsConfig.rewardedPlacementId,
     UnityAdLoadCallbacks? callbacks,
+    Duration timeout = const Duration(seconds: 20),
   }) {
-    return loadPlacement(placementId: placementId, callbacks: callbacks);
+    return loadPlacement(
+      placementId: placementId,
+      callbacks: callbacks,
+      timeout: timeout,
+    );
   }
 
   /// Shows a Unity Rewarded ad (`BP_Rewarded_Android`).
-  /// Returns `true` when the user completes the rewarded video.
+  /// Returns `true` ONLY when the user finishes the video (`COMPLETED`).
   Future<bool> showRewardedAd({
     String placementId = UnityAdsConfig.rewardedPlacementId,
     UnityAdShowCallbacks? callbacks,
     bool autoLoadIfNeeded = true,
-  }) {
-    return showPlacement(
+    Duration loadTimeout = const Duration(seconds: 8),
+  }) async {
+    final result = await showPlacementDetailed(
       placementId: placementId,
       callbacks: callbacks,
       autoLoadIfNeeded: autoLoadIfNeeded,
+      loadTimeout: loadTimeout,
+    );
+    return result.completed;
+  }
+
+  /// Shows a Unity Rewarded ad (`BP_Rewarded_Android`) with detailed outcome.
+  Future<UnityAdShowResult> showRewardedAdDetailed({
+    String placementId = UnityAdsConfig.rewardedPlacementId,
+    UnityAdShowCallbacks? callbacks,
+    bool autoLoadIfNeeded = true,
+    Duration loadTimeout = const Duration(seconds: 8),
+  }) {
+    return showPlacementDetailed(
+      placementId: placementId,
+      callbacks: callbacks,
+      autoLoadIfNeeded: autoLoadIfNeeded,
+      loadTimeout: loadTimeout,
     );
   }
 
@@ -188,20 +359,45 @@ class UnityAdsService {
   Future<bool> loadInterstitialAd({
     String placementId = UnityAdsConfig.interstitialPlacementId,
     UnityAdLoadCallbacks? callbacks,
+    Duration timeout = const Duration(seconds: 20),
   }) {
-    return loadPlacement(placementId: placementId, callbacks: callbacks);
+    return loadPlacement(
+      placementId: placementId,
+      callbacks: callbacks,
+      timeout: timeout,
+    );
   }
 
   /// Shows a Unity Interstitial ad (`BP_Interstitial_Android`).
+  /// Returns `true` whenever the interstitial successfully displayed and closed
+  /// (whether completed or skipped after the skippable countdown).
   Future<bool> showInterstitialAd({
     String placementId = UnityAdsConfig.interstitialPlacementId,
     UnityAdShowCallbacks? callbacks,
     bool autoLoadIfNeeded = true,
-  }) {
-    return showPlacement(
+    Duration loadTimeout = const Duration(seconds: 6),
+  }) async {
+    final result = await showPlacementDetailed(
       placementId: placementId,
       callbacks: callbacks,
       autoLoadIfNeeded: autoLoadIfNeeded,
+      loadTimeout: loadTimeout,
+    );
+    return result.shown;
+  }
+
+  /// Shows a Unity Interstitial ad (`BP_Interstitial_Android`) with detailed outcome.
+  Future<UnityAdShowResult> showInterstitialAdDetailed({
+    String placementId = UnityAdsConfig.interstitialPlacementId,
+    UnityAdShowCallbacks? callbacks,
+    bool autoLoadIfNeeded = true,
+    Duration loadTimeout = const Duration(seconds: 6),
+  }) {
+    return showPlacementDetailed(
+      placementId: placementId,
+      callbacks: callbacks,
+      autoLoadIfNeeded: autoLoadIfNeeded,
+      loadTimeout: loadTimeout,
     );
   }
 
@@ -209,6 +405,7 @@ class UnityAdsService {
   Future<bool> loadPlacement({
     required String placementId,
     UnityAdLoadCallbacks? callbacks,
+    Duration timeout = const Duration(seconds: 20),
   }) async {
     if (!UnityAdsConfig.isSupportedPlatform) {
       callbacks?.onFailed?.call(
@@ -219,8 +416,13 @@ class UnityAdsService {
       return false;
     }
 
+    if (isPlacementLoaded(placementId)) {
+      callbacks?.onLoaded?.call(placementId);
+      return true;
+    }
+
     if (!_isInitialized) {
-      final ok = await initialize(testMode: _testMode);
+      final ok = await initialize(testMode: _testMode, autoPreload: false);
       if (!ok) {
         callbacks?.onFailed?.call(
           placementId,
@@ -237,11 +439,18 @@ class UnityAdsService {
 
     final existingCompleter = _loadCompleters[placementId];
     if (existingCompleter != null && !existingCompleter.isCompleted) {
-      return existingCompleter.future;
+      return existingCompleter.future.timeout(
+        timeout,
+        onTimeout: () => isPlacementLoaded(placementId),
+      );
     }
+
+    _retryTimers[placementId]?.cancel();
+    _retryTimers.remove(placementId);
 
     final completer = Completer<bool>();
     _loadCompleters[placementId] = completer;
+    _logDiag('load_start', placementId: placementId);
 
     try {
       await _channel.invokeMethod<void>('loadAd', <String, dynamic>{
@@ -249,6 +458,12 @@ class UnityAdsService {
       });
     } catch (e) {
       _loadedPlacements[placementId] = false;
+      _logDiag(
+        'load_exception',
+        placementId: placementId,
+        errorCode: 'LOAD_EXCEPTION',
+        message: e.toString(),
+      );
       _loadCallbacks.remove(placementId)?.onFailed?.call(
             placementId,
             'LOAD_EXCEPTION',
@@ -258,29 +473,59 @@ class UnityAdsService {
       if (!completer.isCompleted) {
         completer.complete(false);
       }
+      _scheduleRetryPreload(placementId);
       return false;
     }
 
     return completer.future.timeout(
-      const Duration(seconds: 25),
+      timeout,
       onTimeout: () {
-        _loadedPlacements[placementId] = false;
+        if (isPlacementLoaded(placementId)) return true;
+        _logDiag(
+          'load_timeout',
+          placementId: placementId,
+          errorCode: 'TIMEOUT',
+          message:
+              'Timed out after ${timeout.inSeconds}s waiting for Unity Ad placement $placementId.',
+        );
         _loadCallbacks.remove(placementId)?.onFailed?.call(
               placementId,
               'TIMEOUT',
               'Timed out waiting for Unity Ad placement $placementId to load.',
             );
-        _loadCompleters.remove(placementId);
+        // Keep background load completion listening if native finishes slightly late;
+        // remove active completer only if it matches this call.
+        if (identical(_loadCompleters[placementId], completer)) {
+          _loadCompleters.remove(placementId);
+        }
         return false;
       },
     );
   }
 
-  /// Generic full-screen placement presenter with load/show/error/close callbacks.
+  /// Backwards-compatible full-screen placement presenter.
   Future<bool> showPlacement({
     required String placementId,
     UnityAdShowCallbacks? callbacks,
     bool autoLoadIfNeeded = true,
+    Duration loadTimeout = const Duration(seconds: 8),
+  }) async {
+    final result = await showPlacementDetailed(
+      placementId: placementId,
+      callbacks: callbacks,
+      autoLoadIfNeeded: autoLoadIfNeeded,
+      loadTimeout: loadTimeout,
+    );
+    return result.completed;
+  }
+
+  /// Detailed full-screen placement presenter with non-blocking timeout guards
+  /// and automatic background refill after close.
+  Future<UnityAdShowResult> showPlacementDetailed({
+    required String placementId,
+    UnityAdShowCallbacks? callbacks,
+    bool autoLoadIfNeeded = true,
+    Duration loadTimeout = const Duration(seconds: 8),
   }) async {
     if (!UnityAdsConfig.isSupportedPlatform) {
       callbacks?.onFailed?.call(
@@ -288,38 +533,77 @@ class UnityAdsService {
         'UNSUPPORTED_PLATFORM',
         'Unity Ads is only enabled on Android.',
       );
-      return false;
+      return UnityAdShowResult(
+        placementId: placementId,
+        shown: false,
+        completed: false,
+        skipped: false,
+        errorCode: 'UNSUPPORTED_PLATFORM',
+        message: 'Unity Ads is only enabled on Android.',
+      );
     }
 
     if (!_isInitialized) {
-      final ok = await initialize(testMode: _testMode);
+      final ok = await initialize(testMode: _testMode, autoPreload: false);
       if (!ok) {
         callbacks?.onFailed?.call(
           placementId,
           'NOT_INITIALIZED',
           'Unity Ads SDK is not initialized.',
         );
-        return false;
+        return UnityAdShowResult(
+          placementId: placementId,
+          shown: false,
+          completed: false,
+          skipped: false,
+          errorCode: 'NOT_INITIALIZED',
+          message: 'Unity Ads SDK is not initialized.',
+        );
       }
     }
 
     if (!isPlacementLoaded(placementId)) {
       if (!autoLoadIfNeeded) {
+        _logDiag(
+          'show_skipped_not_ready',
+          placementId: placementId,
+          errorCode: 'NOT_READY',
+        );
         callbacks?.onFailed?.call(
           placementId,
           'NOT_READY',
           'Unity Ad placement $placementId is not loaded.',
         );
-        return false;
+        // Kick off background load for next trigger without blocking now.
+        unawaited(loadPlacement(placementId: placementId));
+        return UnityAdShowResult(
+          placementId: placementId,
+          shown: false,
+          completed: false,
+          skipped: false,
+          errorCode: 'NOT_READY',
+          message: 'Unity Ad placement $placementId is not loaded.',
+        );
       }
-      final loaded = await loadPlacement(placementId: placementId);
+      final loaded = await loadPlacement(
+        placementId: placementId,
+        timeout: loadTimeout,
+      );
       if (!loaded) {
         callbacks?.onFailed?.call(
           placementId,
           'LOAD_FAILED',
           'Failed to load Unity Ad placement $placementId before showing.',
         );
-        return false;
+        return UnityAdShowResult(
+          placementId: placementId,
+          shown: false,
+          completed: false,
+          skipped: false,
+          errorCode: 'LOAD_FAILED',
+          message:
+              'Failed to load Unity Ad placement $placementId before showing.',
+        );
       }
     }
 
@@ -327,8 +611,10 @@ class UnityAdsService {
       _showCallbacks[placementId] = callbacks;
     }
 
-    final completer = Completer<bool>();
+    final completer = Completer<UnityAdShowResult>();
     _showCompleters[placementId] = completer;
+    _shownInProgress[placementId] = false;
+    _logDiag('show_request', placementId: placementId);
 
     try {
       await _channel.invokeMethod<void>('showAd', <String, dynamic>{
@@ -336,19 +622,104 @@ class UnityAdsService {
       });
     } catch (e) {
       _loadedPlacements[placementId] = false;
+      _shownInProgress.remove(placementId);
+      _logDiag(
+        'show_exception',
+        placementId: placementId,
+        errorCode: 'SHOW_EXCEPTION',
+        message: e.toString(),
+      );
       _showCallbacks.remove(placementId)?.onFailed?.call(
             placementId,
             'SHOW_EXCEPTION',
             e.toString(),
           );
       _showCompleters.remove(placementId);
+      final failResult = UnityAdShowResult(
+        placementId: placementId,
+        shown: false,
+        completed: false,
+        skipped: false,
+        errorCode: 'SHOW_EXCEPTION',
+        message: e.toString(),
+      );
       if (!completer.isCompleted) {
-        completer.complete(false);
+        completer.complete(failResult);
       }
-      return false;
+      _scheduleRefillAfterShow(placementId);
+      return failResult;
     }
 
-    return completer.future;
+    return completer.future.timeout(
+      const Duration(seconds: 120),
+      onTimeout: () {
+        final wasShown = _shownInProgress.remove(placementId) == true;
+        _loadedPlacements[placementId] = false;
+        _showCallbacks.remove(placementId)?.onClosed?.call(placementId);
+        if (identical(_showCompleters[placementId], completer)) {
+          _showCompleters.remove(placementId);
+        }
+        _logDiag(
+          'show_timeout',
+          placementId: placementId,
+          errorCode: 'SHOW_TIMEOUT',
+          extra: 'wasShown=$wasShown',
+        );
+        _scheduleRefillAfterShow(placementId);
+        return UnityAdShowResult(
+          placementId: placementId,
+          shown: wasShown,
+          completed: false,
+          skipped: wasShown,
+          errorCode: 'SHOW_TIMEOUT',
+          message: 'Unity Ad show timed out waiting for completion callback.',
+        );
+      },
+    );
+  }
+
+  void _scheduleRefillAfterShow(String placementId) {
+    if (!UnityAdsConfig.isSupportedPlatform || !_isInitialized) return;
+    _retryAttempts[placementId] = 0;
+    _retryTimers[placementId]?.cancel();
+    _retryTimers[placementId] = Timer(const Duration(milliseconds: 1500), () {
+      if (!isPlacementLoaded(placementId) &&
+          _loadCompleters[placementId] == null) {
+        unawaited(loadPlacement(placementId: placementId));
+      }
+    });
+  }
+
+  void _scheduleRetryPreload(String placementId) {
+    if (!UnityAdsConfig.isSupportedPlatform || !_isInitialized) return;
+    if (isPlacementLoaded(placementId)) return;
+    final attempt = _retryAttempts[placementId] ?? 0;
+    if (attempt >= _retryDelaysSeconds.length) return;
+    final delaySec = _retryDelaysSeconds[attempt];
+    _retryAttempts[placementId] = attempt + 1;
+    _retryTimers[placementId]?.cancel();
+    _retryTimers[placementId] = Timer(Duration(seconds: delaySec), () {
+      if (!isPlacementLoaded(placementId) &&
+          _loadCompleters[placementId] == null) {
+        unawaited(loadPlacement(placementId: placementId));
+      }
+    });
+  }
+
+  void _scheduleBannerPreloadRetry(String placementId) {
+    if (!UnityAdsConfig.isSupportedPlatform || !_isInitialized) return;
+    if (hasPreloadedBanner(placementId)) return;
+    final key = 'banner:$placementId';
+    final attempt = _retryAttempts[key] ?? 0;
+    if (attempt >= _retryDelaysSeconds.length) return;
+    final delaySec = _retryDelaysSeconds[attempt];
+    _retryAttempts[key] = attempt + 1;
+    _retryTimers[key]?.cancel();
+    _retryTimers[key] = Timer(Duration(seconds: delaySec), () {
+      if (!hasPreloadedBanner(placementId)) {
+        unawaited(preloadBanner(placementId: placementId));
+      }
+    });
   }
 
   /// Registers banner lifecycle callbacks for an active native BannerView ID.
@@ -376,7 +747,10 @@ class UnityAdsService {
 
   /// Clears cached load/show state and listeners for a specific placement.
   void disposePlacement(String placementId) {
+    _retryTimers.remove(placementId)?.cancel();
+    _retryAttempts.remove(placementId);
     _loadedPlacements.remove(placementId);
+    _shownInProgress.remove(placementId);
     _loadCallbacks.remove(placementId);
     _showCallbacks.remove(placementId);
     final loadC = _loadCompleters.remove(placementId);
@@ -385,7 +759,16 @@ class UnityAdsService {
     }
     final showC = _showCompleters.remove(placementId);
     if (showC != null && !showC.isCompleted) {
-      showC.complete(false);
+      showC.complete(
+        UnityAdShowResult(
+          placementId: placementId,
+          shown: false,
+          completed: false,
+          skipped: false,
+          errorCode: 'DISPOSED',
+          message: 'Placement disposed before completion.',
+        ),
+      );
     }
   }
 
@@ -397,6 +780,10 @@ class UnityAdsService {
 
   /// Disposes all tracked placement callbacks and active native banner views.
   Future<void> disposeAll() async {
+    for (final timer in _retryTimers.values) {
+      timer?.cancel();
+    }
+    _retryTimers.clear();
     final bannerIds = _bannerCallbacks.keys.toList(growable: false);
     for (final id in bannerIds) {
       await disposeBanner(id);
@@ -424,15 +811,22 @@ class UnityAdsService {
     switch (call.method) {
       case 'onAdLoaded':
         _loadedPlacements[placementId] = true;
+        _retryAttempts[placementId] = 0;
+        _retryTimers.remove(placementId)?.cancel();
+        _logDiag('load_success', placementId: placementId);
         _loadCallbacks.remove(placementId)?.onLoaded?.call(placementId);
         final c = _loadCompleters.remove(placementId);
         if (c != null && !c.isCompleted) c.complete(true);
+        _bumpReadiness();
         break;
 
       case 'onAdLoadFailed':
         _loadedPlacements[placementId] = false;
-        debugPrint(
-          '[UnityAdsService] Load failed for $placementId ($errorCode): $message',
+        _logDiag(
+          'load_failed',
+          placementId: placementId,
+          errorCode: errorCode,
+          message: message,
         );
         _loadCallbacks
             .remove(placementId)
@@ -440,20 +834,32 @@ class UnityAdsService {
             ?.call(placementId, errorCode, message);
         final c = _loadCompleters.remove(placementId);
         if (c != null && !c.isCompleted) c.complete(false);
+        _scheduleRetryPreload(placementId);
         break;
 
       case 'onAdShowStart':
         _loadedPlacements[placementId] = false;
+        _shownInProgress[placementId] = true;
+        _logDiag('show_start', placementId: placementId);
         _showCallbacks[placementId]?.onShown?.call(placementId);
         break;
 
       case 'onAdShowClick':
+        _logDiag('show_click', placementId: placementId);
         _showCallbacks[placementId]?.onClicked?.call(placementId);
         break;
 
       case 'onAdShowComplete':
         final state = (args['state'] ?? '').toString().toUpperCase();
         final completed = state == 'COMPLETED';
+        final skipped = !completed;
+        _shownInProgress.remove(placementId);
+        _loadedPlacements[placementId] = false;
+        _logDiag(
+          'show_complete',
+          placementId: placementId,
+          extra: 'state=$state',
+        );
         final cb = _showCallbacks.remove(placementId);
         if (completed) {
           cb?.onCompleted?.call(placementId);
@@ -462,23 +868,85 @@ class UnityAdsService {
         }
         cb?.onClosed?.call(placementId);
         final c = _showCompleters.remove(placementId);
-        if (c != null && !c.isCompleted) c.complete(completed);
+        if (c != null && !c.isCompleted) {
+          c.complete(
+            UnityAdShowResult(
+              placementId: placementId,
+              shown: true,
+              completed: completed,
+              skipped: skipped,
+            ),
+          );
+        }
+        _scheduleRefillAfterShow(placementId);
         break;
 
       case 'onAdShowFailure':
         _loadedPlacements[placementId] = false;
-        debugPrint(
-          '[UnityAdsService] Show failed for $placementId ($errorCode): $message',
+        _shownInProgress.remove(placementId);
+        _logDiag(
+          'show_failed',
+          placementId: placementId,
+          errorCode: errorCode,
+          message: message,
         );
         final cb = _showCallbacks.remove(placementId);
         cb?.onFailed?.call(placementId, errorCode, message);
         cb?.onClosed?.call(placementId);
         final c = _showCompleters.remove(placementId);
-        if (c != null && !c.isCompleted) c.complete(false);
+        if (c != null && !c.isCompleted) {
+          c.complete(
+            UnityAdShowResult(
+              placementId: placementId,
+              shown: false,
+              completed: false,
+              skipped: false,
+              errorCode: errorCode,
+              message: message,
+            ),
+          );
+        }
+        _scheduleRefillAfterShow(placementId);
+        break;
+
+      case 'onBannerPreloaded':
+        final cachedCount = (args['cachedCount'] as num?)?.toInt() ?? 1;
+        _preloadedBannerCounts[placementId] = cachedCount;
+        _retryAttempts.remove('banner:$placementId');
+        _retryTimers.remove('banner:$placementId')?.cancel();
+        _logDiag(
+          'banner_preloaded',
+          placementId: placementId,
+          extra: 'cachedCount=$cachedCount',
+        );
+        _bumpReadiness();
+        break;
+
+      case 'onBannerCacheCountChanged':
+        final cachedCount = (args['cachedCount'] as num?)?.toInt() ?? 0;
+        _preloadedBannerCounts[placementId] = cachedCount;
+        break;
+
+      case 'onBannerPreloadFailed':
+        final cachedCount = (args['cachedCount'] as num?)?.toInt() ?? 0;
+        _preloadedBannerCounts[placementId] = cachedCount;
+        _logDiag(
+          'banner_preload_failed',
+          placementId: placementId,
+          errorCode: errorCode,
+          message: message,
+        );
+        _scheduleBannerPreloadRetry(placementId);
         break;
 
       case 'onBannerLoaded':
         final viewId = (args['viewId'] as num?)?.toInt();
+        final fromCache = args['fromCache'] == true;
+        _logDiag(
+          'banner_show',
+          placementId: placementId,
+          extra: 'viewId=$viewId fromCache=$fromCache',
+        );
         if (viewId != null) {
           _bannerCallbacks[viewId]?.onLoaded?.call(placementId);
         }
@@ -486,8 +954,12 @@ class UnityAdsService {
 
       case 'onBannerFailed':
         final viewId = (args['viewId'] as num?)?.toInt();
-        debugPrint(
-          '[UnityAdsService] Banner failed for $placementId ($errorCode): $message',
+        _logDiag(
+          'banner_failed',
+          placementId: placementId,
+          errorCode: errorCode,
+          message: message,
+          extra: 'viewId=$viewId',
         );
         if (viewId != null) {
           _bannerCallbacks[viewId]
@@ -498,6 +970,11 @@ class UnityAdsService {
 
       case 'onBannerClicked':
         final viewId = (args['viewId'] as num?)?.toInt();
+        _logDiag(
+          'banner_clicked',
+          placementId: placementId,
+          extra: 'viewId=$viewId',
+        );
         if (viewId != null) {
           _bannerCallbacks[viewId]?.onClicked?.call(placementId);
         }

@@ -4,7 +4,9 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../config/admob_config.dart';
 import '../config/banner_mediation_config.dart';
 import '../services/ad_free_service.dart';
+import '../services/dual_ad_manager.dart';
 import '../services/theme_service.dart';
+import '../services/unity_ads_service.dart';
 import 'unity_banner_ad_widget.dart';
 
 /// Slot layout & lifecycle context passed to every registered banner network
@@ -190,6 +192,27 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
       admobUnitIdOverride: widget.admobUnitIdOverride,
     ).where((entry) => BannerNetworkRegistry.hasAdapter(entry.networkKey)).toList();
 
+    // When AdMob is currently in unfilled/unverified cooldown and Unity Ads is
+    // available, promote Unity to index 0 for zero-delay display while keeping
+    // AdMob in the list as fallback. Once cooldown expires, AdMob returns to #1.
+    if (prioritized.length > 1 &&
+        prioritized.first.networkKey == BannerNetworkKeys.admob &&
+        DualAdManager.instance.isAdMobInCooldown(AdFormatType.banner)) {
+      final unityIdx = prioritized
+          .indexWhere((e) => e.networkKey == BannerNetworkKeys.unity);
+      if (unityIdx > 0) {
+        final unityEntry = prioritized.removeAt(unityIdx);
+        prioritized.insert(0, unityEntry);
+        DualAdManager.logEvent(
+          network: 'UnityAds',
+          placementId: unityEntry.placementId,
+          event: 'banner_instant_select_admob_cooldown',
+          slot: 'bottom_banner',
+          extra: 'preloaded=${UnityAdsService.instance.hasPreloadedBanner()}',
+        );
+      }
+    }
+
     _waterfall = prioritized;
     _activeIndex = 0;
     _cycleGeneration++;
@@ -217,9 +240,23 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
           return;
         }
         final entry = _waterfall[expectedIndex];
-        debugPrint(
-          '[MultiNetworkBannerBar] ${entry.displayName} (${entry.networkKey}) timed out; falling back.',
-        );
+        if (entry.networkKey == BannerNetworkKeys.admob) {
+          DualAdManager.instance.recordAdMobFailure(
+            AdFormatType.banner,
+            placementId: entry.placementId,
+            errorCode: 'TIMEOUT',
+            message: 'Banner load timed out; falling back to Unity Ads',
+            slot: 'bottom_banner',
+          );
+        } else {
+          DualAdManager.logEvent(
+            network: entry.displayName,
+            placementId: entry.placementId,
+            event: 'load_timeout',
+            slot: 'bottom_banner',
+            errorCode: 'TIMEOUT',
+          );
+        }
         _advanceWaterfall(expectedGen, expectedIndex);
       },
     );
@@ -238,9 +275,22 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
 
     if (!_hasActiveFill) {
       final entry = _waterfall[expectedIndex];
-      debugPrint(
-        '[MultiNetworkBannerBar] Filled via ${entry.displayName} (eCPM=${entry.expectedEcpm.toStringAsFixed(2)}, placement=${entry.placementId})',
-      );
+      if (entry.networkKey == BannerNetworkKeys.admob) {
+        DualAdManager.instance.recordAdMobSuccess(
+          AdFormatType.banner,
+          placementId: entry.placementId,
+          slot: 'bottom_banner',
+          event: 'banner_show',
+        );
+      } else {
+        DualAdManager.instance.recordUnityEvent(
+          AdFormatType.banner,
+          placementId: entry.placementId,
+          event: 'banner_show',
+          slot: 'bottom_banner',
+          extra: 'eCPM=${entry.expectedEcpm.toStringAsFixed(2)}',
+        );
+      }
       setState(() {
         _hasActiveFill = true;
         _waterfallExhausted = false;
@@ -258,9 +308,26 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
       return;
     }
     final entry = _waterfall[expectedIndex];
-    debugPrint(
-      '[MultiNetworkBannerBar] ${entry.displayName} (${entry.networkKey}) failed ($reason); advancing waterfall.',
-    );
+    if (entry.networkKey == BannerNetworkKeys.admob) {
+      final codeMatch = RegExp(r'AdMob error (\d+)').firstMatch(reason);
+      final errorCode = codeMatch?.group(1) ?? 'BANNER_FAILED';
+      DualAdManager.instance.recordAdMobFailure(
+        AdFormatType.banner,
+        placementId: entry.placementId,
+        errorCode: errorCode,
+        message: reason,
+        slot: 'bottom_banner',
+      );
+    } else {
+      DualAdManager.instance.recordUnityEvent(
+        AdFormatType.banner,
+        placementId: entry.placementId,
+        event: 'banner_failed',
+        slot: 'bottom_banner',
+        errorCode: 'BANNER_FAILED',
+        message: reason,
+      );
+    }
     _advanceWaterfall(expectedGen, expectedIndex);
   }
 

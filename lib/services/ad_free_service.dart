@@ -5,6 +5,9 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:easy_localization/easy_localization.dart';
 import '../config/admob_config.dart';
+import '../config/unity_ads_config.dart';
+import 'dual_ad_manager.dart';
+import 'unity_ads_service.dart';
 
 class AdFreeService {
   static final AdFreeService _instance = AdFreeService._internal();
@@ -23,7 +26,7 @@ class AdFreeService {
   static final ValueNotifier<bool> isLoadingAdNotifier =
       ValueNotifier<bool>(false);
 
-  /// True while the post-Win-Proof upload confirmation + rewarded video ad flow
+  /// True while the post-Win-Proof upload confirmation + video ad flow
   /// is active. Win-proof screens listen to this via PopScope to keep the screen
   /// from navigating back until the video ad completes and is closed via 'X'.
   static final ValueNotifier<bool> isPostWinProofAdFlowActiveNotifier =
@@ -33,8 +36,8 @@ class AdFreeService {
   Timer? _preloadRetryTimer;
   bool _isInitialized = false;
 
-  // Shared pre-buffered Rewarded Video Ad used across Sponsored Ad, Ad-Free,
-  // and post-Win-Proof triggers to eliminate 4G/slow-network stuttering.
+  // Shared pre-buffered AdMob Rewarded Video Ad used across Sponsored Ad,
+  // Ad-Free, and post-Win-Proof triggers alongside Unity Ads preloaded placements.
   RewardedAd? _preloadedPostActionAd;
   bool _isPreloadingPostActionAd = false;
   bool _isShowingPostActionAd = false;
@@ -42,6 +45,11 @@ class AdFreeService {
   int _preloadRetryAttempt = 0;
 
   static const List<int> _preloadRetryDelaysSec = <int>[5, 12, 25, 45];
+
+  bool get hasPreloadedAdMobRewarded => _preloadedPostActionAd != null;
+  bool get hasAnyPreloadedRewarded =>
+      _preloadedPostActionAd != null ||
+      UnityAdsService.instance.isRewardedLoaded;
 
   /// Initialize AdFreeService by reading stored timestamp from SharedPreferences
   Future<void> init() async {
@@ -133,10 +141,11 @@ class AdFreeService {
     }
   }
 
-  /// Takes a pre-buffered RewardedAd if available, otherwise loads one with a
-  /// generous slow-network timeout (and one automatic retry on slow 4G/3G).
+  /// Takes a pre-buffered AdMob RewardedAd if available, otherwise loads one
+  /// within [timeout] without blocking indefinitely.
   Future<RewardedAd?> _acquireBufferedOrLoadRewardedAd({
-    Duration timeout = const Duration(seconds: 18),
+    Duration timeout = const Duration(seconds: 6),
+    bool allowRetry = false,
   }) async {
     if (_preloadedPostActionAd != null) {
       final cached = _preloadedPostActionAd;
@@ -144,20 +153,34 @@ class AdFreeService {
       return cached;
     }
 
+    if (!AdMobConfig.isSupportedPlatform) return null;
+
     final bool sdkReady = await AdMobConfig.ensureInitialized();
-    if (!sdkReady) return null;
+    if (!sdkReady) {
+      DualAdManager.instance.recordAdMobFailure(
+        AdFormatType.rewarded,
+        placementId: AdMobConfig.rewardedAdUnitId,
+        errorCode: 'SDK_NOT_READY',
+        message: 'AdMob SDK not initialized',
+      );
+      return null;
+    }
+
+    if (!allowRetry) {
+      return _loadSingleRewardedAdWithTimeout(timeout: timeout);
+    }
 
     // First attempt
     final firstHalf = Duration(
-      milliseconds: (timeout.inMilliseconds * 0.65).round().clamp(6000, 15000),
+      milliseconds: (timeout.inMilliseconds * 0.65).round().clamp(3500, 10000),
     );
     RewardedAd? ad = await _loadSingleRewardedAdWithTimeout(timeout: firstHalf);
     if (ad != null) return ad;
 
-    // Second attempt for slow / fluctuating 4G connections
+    // Second attempt if time permits
     final remainingMs = timeout.inMilliseconds - firstHalf.inMilliseconds;
-    if (remainingMs >= 3500) {
-      await Future.delayed(const Duration(milliseconds: 900));
+    if (remainingMs >= 2500) {
+      await Future.delayed(const Duration(milliseconds: 600));
       if (_preloadedPostActionAd != null) {
         final lateCached = _preloadedPostActionAd;
         _preloadedPostActionAd = null;
@@ -170,14 +193,291 @@ class AdFreeService {
     return ad;
   }
 
-  /// Load and display rewarded ad on user button tap (uses pre-buffered video
-  /// ad when available to prevent 4G/slow-network stuttering).
+  /// Shows a cached AdMob [RewardedAd] and returns a record of
+  /// `(shown, earnedReward)`. Never throws.
+  Future<({bool shown, bool earnedReward})> _presentAdMobRewardedAd(
+    RewardedAd ad, {
+    required String slot,
+  }) async {
+    final completer = Completer<({bool shown, bool earnedReward})>();
+    bool shown = false;
+    bool earnedReward = false;
+
+    _isVideoAdPlaying = true;
+    _preloadRetryTimer?.cancel();
+
+    try {
+      await ad.setImmersiveMode(true);
+    } catch (_) {}
+
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdShowedFullScreenContent: (RewardedAd shownAd) {
+        shown = true;
+        DualAdManager.instance.recordAdMobSuccess(
+          AdFormatType.rewarded,
+          placementId: AdMobConfig.rewardedAdUnitId,
+          slot: slot,
+          event: 'show_start',
+        );
+      },
+      onAdDismissedFullScreenContent: (RewardedAd dismissedAd) {
+        _isVideoAdPlaying = false;
+        dismissedAd.dispose();
+        DualAdManager.logEvent(
+          network: 'AdMob',
+          placementId: AdMobConfig.rewardedAdUnitId,
+          event: 'show_complete',
+          slot: slot,
+          extra: 'earnedReward=$earnedReward',
+        );
+        if (!completer.isCompleted) {
+          completer.complete((shown: true, earnedReward: earnedReward));
+        }
+      },
+      onAdFailedToShowFullScreenContent: (RewardedAd failedAd, AdError error) {
+        _isVideoAdPlaying = false;
+        failedAd.dispose();
+        DualAdManager.instance.recordAdMobFailure(
+          AdFormatType.rewarded,
+          placementId: AdMobConfig.rewardedAdUnitId,
+          errorCode: '${error.code}',
+          message: error.message,
+          slot: slot,
+          event: 'show_failed',
+        );
+        if (!completer.isCompleted) {
+          completer.complete((shown: false, earnedReward: earnedReward));
+        }
+      },
+    );
+
+    try {
+      await ad.show(
+        onUserEarnedReward: (AdWithoutView shownAd, RewardItem reward) {
+          earnedReward = true;
+          DualAdManager.logEvent(
+            network: 'AdMob',
+            placementId: AdMobConfig.rewardedAdUnitId,
+            event: 'reward_earned',
+            slot: slot,
+            extra: 'amount=${reward.amount} type=${reward.type}',
+          );
+        },
+      );
+    } catch (e) {
+      _isVideoAdPlaying = false;
+      ad.dispose();
+      DualAdManager.instance.recordAdMobFailure(
+        AdFormatType.rewarded,
+        placementId: AdMobConfig.rewardedAdUnitId,
+        errorCode: 'SHOW_EXCEPTION',
+        message: e.toString(),
+        slot: slot,
+        event: 'show_exception',
+      );
+      if (!completer.isCompleted) {
+        completer.complete((shown: shown, earnedReward: earnedReward));
+      }
+    }
+
+    return completer.future.timeout(
+      const Duration(seconds: 120),
+      onTimeout: () {
+        _isVideoAdPlaying = false;
+        return (shown: shown, earnedReward: earnedReward);
+      },
+    );
+  }
+
+  /// Presents Unity `BP_Rewarded_Android` and returns its detailed result.
+  Future<UnityAdShowResult> _presentUnityRewardedAd({
+    required String slot,
+    bool autoLoadIfNeeded = true,
+    Duration loadTimeout = const Duration(seconds: 7),
+  }) async {
+    _isVideoAdPlaying = true;
+    _preloadRetryTimer?.cancel();
+    try {
+      DualAdManager.instance.recordUnityEvent(
+        AdFormatType.rewarded,
+        placementId: UnityAdsConfig.rewardedPlacementId,
+        event: 'select_show',
+        slot: slot,
+        extra: 'preloaded=${UnityAdsService.instance.isRewardedLoaded}',
+      );
+      final result = await UnityAdsService.instance.showRewardedAdDetailed(
+        placementId: UnityAdsConfig.rewardedPlacementId,
+        autoLoadIfNeeded: autoLoadIfNeeded,
+        loadTimeout: loadTimeout,
+      );
+      DualAdManager.instance.recordUnityEvent(
+        AdFormatType.rewarded,
+        placementId: result.placementId,
+        event: result.completed
+            ? 'reward_earned'
+            : (result.skipped ? 'show_skipped' : 'show_failed'),
+        slot: slot,
+        errorCode: result.errorCode,
+        message: result.message,
+      );
+      return result;
+    } finally {
+      _isVideoAdPlaying = false;
+    }
+  }
+
+  /// Presents Unity `BP_Interstitial_Android` (used as non-rewarded fallback
+  /// for proof upload when rewarded placements are unavailable).
+  Future<UnityAdShowResult> _presentUnityInterstitialAd({
+    required String slot,
+    bool autoLoadIfNeeded = true,
+    Duration loadTimeout = const Duration(seconds: 4),
+  }) async {
+    _isVideoAdPlaying = true;
+    _preloadRetryTimer?.cancel();
+    try {
+      DualAdManager.instance.recordUnityEvent(
+        AdFormatType.interstitial,
+        placementId: UnityAdsConfig.interstitialPlacementId,
+        event: 'select_show',
+        slot: slot,
+        extra: 'preloaded=${UnityAdsService.instance.isInterstitialLoaded}',
+      );
+      final result = await UnityAdsService.instance.showInterstitialAdDetailed(
+        placementId: UnityAdsConfig.interstitialPlacementId,
+        autoLoadIfNeeded: autoLoadIfNeeded,
+        loadTimeout: loadTimeout,
+      );
+      DualAdManager.instance.recordUnityEvent(
+        AdFormatType.interstitial,
+        placementId: result.placementId,
+        event: result.shown ? 'show_closed' : 'show_failed',
+        slot: slot,
+        errorCode: result.errorCode,
+        message: result.message,
+      );
+      return result;
+    } finally {
+      _isVideoAdPlaying = false;
+    }
+  }
+
+  /// Dual-network Rewarded Ad execution (AdMob + Unity `BP_Rewarded_Android`).
+  ///
+  /// - Picks whichever network already has a ready preloaded ad (AdMob first
+  ///   when both are ready; Unity immediately when AdMob is unverified/unfilled
+  ///   or not yet cached).
+  /// - Never shows two ads for the same trigger.
+  /// - Returns `(shown, earnedReward)` where `earnedReward` is true ONLY on
+  ///   verified completion (`onUserEarnedReward` or Unity `COMPLETED`).
+  Future<({bool shown, bool earnedReward, String network})>
+      _showDualNetworkRewarded({
+    required String slot,
+    Duration admobLoadTimeout = const Duration(seconds: 6),
+    Duration unityLoadTimeout = const Duration(seconds: 7),
+  }) async {
+    final bool admobReady = _preloadedPostActionAd != null;
+    final bool unityReady = UnityAdsService.instance.isRewardedLoaded;
+    final bool preferUnityFirst = DualAdManager.instance.shouldPreferUnityNow(
+      AdFormatType.rewarded,
+      admobReady: admobReady,
+      unityReady: unityReady,
+    );
+
+    DualAdManager.logEvent(
+      network: preferUnityFirst ? 'UnityAds' : 'AdMob',
+      placementId: preferUnityFirst
+          ? UnityAdsConfig.rewardedPlacementId
+          : AdMobConfig.rewardedAdUnitId,
+      event: 'dual_select',
+      slot: slot,
+      extra:
+          'admobReady=$admobReady unityReady=$unityReady admobCooldown=${DualAdManager.instance.isAdMobInCooldown(AdFormatType.rewarded)}',
+    );
+
+    if (preferUnityFirst) {
+      // 1. Try Unity BP_Rewarded_Android first (either already ready or AdMob in cooldown)
+      final unityResult = await _presentUnityRewardedAd(
+        slot: slot,
+        autoLoadIfNeeded: true,
+        loadTimeout: unityLoadTimeout,
+      );
+      if (unityResult.shown) {
+        return (
+          shown: true,
+          earnedReward: unityResult.completed,
+          network: 'UnityAds',
+        );
+      }
+
+      // 2. Unity did not fill/show -> fall back to AdMob
+      if (AdMobConfig.isSupportedPlatform) {
+        final admobAd = await _acquireBufferedOrLoadRewardedAd(
+          timeout: admobLoadTimeout,
+        );
+        if (admobAd != null) {
+          final res = await _presentAdMobRewardedAd(admobAd, slot: slot);
+          if (res.shown) {
+            return (
+              shown: true,
+              earnedReward: res.earnedReward,
+              network: 'AdMob',
+            );
+          }
+        }
+      }
+      return (shown: false, earnedReward: false, network: 'none');
+    }
+
+    // AdMob primary path (verified/ready or healthy)
+    final admobAd = await _acquireBufferedOrLoadRewardedAd(
+      timeout: admobLoadTimeout,
+    );
+    if (admobAd != null) {
+      final res = await _presentAdMobRewardedAd(admobAd, slot: slot);
+      if (res.shown) {
+        return (
+          shown: true,
+          earnedReward: res.earnedReward,
+          network: 'AdMob',
+        );
+      }
+    }
+
+    // Immediate failover to Unity BP_Rewarded_Android when AdMob fails/unfilled
+    if (UnityAdsConfig.isSupportedPlatform) {
+      DualAdManager.logEvent(
+        network: 'UnityAds',
+        placementId: UnityAdsConfig.rewardedPlacementId,
+        event: 'fallback_from_admob',
+        slot: slot,
+        extra: 'unityReady=${UnityAdsService.instance.isRewardedLoaded}',
+      );
+      final unityResult = await _presentUnityRewardedAd(
+        slot: slot,
+        autoLoadIfNeeded: true,
+        loadTimeout: unityLoadTimeout,
+      );
+      if (unityResult.shown) {
+        return (
+          shown: true,
+          earnedReward: unityResult.completed,
+          network: 'UnityAds',
+        );
+      }
+    }
+
+    return (shown: false, earnedReward: false, network: 'none');
+  }
+
+  /// Load and display rewarded ad on user button tap (1-hour Ad-Free).
+  /// Uses pre-buffered AdMob or Unity `BP_Rewarded_Android` for zero-delay UX.
   Future<void> showRewardedAd(BuildContext context) async {
     if (isLoadingAdNotifier.value || _isVideoAdPlaying) return;
 
     isLoadingAdNotifier.value = true;
 
-    if (context.mounted && _preloadedPostActionAd == null) {
+    if (context.mounted && !hasAnyPreloadedRewarded) {
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -209,13 +509,14 @@ class AdFreeService {
     }
 
     try {
-      final RewardedAd? ad = await _acquireBufferedOrLoadRewardedAd(
-        timeout: const Duration(seconds: 18),
+      final result = await _showDualNetworkRewarded(
+        slot: 'ad_free_1h',
+        admobLoadTimeout: const Duration(seconds: 6),
+        unityLoadTimeout: const Duration(seconds: 7),
       );
       isLoadingAdNotifier.value = false;
 
-      if (ad == null || !context.mounted) {
-        ad?.dispose();
+      if (!result.shown) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
           ScaffoldMessenger.of(context).showSnackBar(
@@ -228,98 +529,58 @@ class AdFreeService {
             ),
           );
         }
-        _scheduleNextPreloadAfterPlayback();
         return;
       }
 
-      _isVideoAdPlaying = true;
-      // Pause background preload retries while video plays so 4G bandwidth is
-      // dedicated strictly to smooth video playback.
-      _preloadRetryTimer?.cancel();
-
-      try {
-        await ad.setImmersiveMode(true);
-      } catch (_) {}
-
-      ad.fullScreenContentCallback = FullScreenContentCallback(
-        onAdShowedFullScreenContent: (RewardedAd shownAd) {
-          debugPrint('Rewarded ad showed full screen.');
-        },
-        onAdDismissedFullScreenContent: (RewardedAd dismissedAd) {
-          debugPrint('Rewarded ad dismissed.');
-          _isVideoAdPlaying = false;
-          dismissedAd.dispose();
-          _scheduleNextPreloadAfterPlayback();
-        },
-        onAdFailedToShowFullScreenContent: (RewardedAd failedAd, AdError error) {
-          debugPrint('Rewarded ad failed to show: $error');
-          _isVideoAdPlaying = false;
-          failedAd.dispose();
-          _scheduleNextPreloadAfterPlayback();
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                backgroundColor: const Color(0xFF1E1F28),
-                content: Text(
-                  'failed_to_display_ad'.tr(args: [error.message]),
-                  style: const TextStyle(color: Colors.redAccent),
-                ),
+      if (result.earnedReward) {
+        await activateAdFree(duration: const Duration(hours: 1));
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF1E1F28),
+              behavior: SnackBarBehavior.floating,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: const BorderSide(color: Color(0xFF00FF88), width: 1.5),
               ),
-            );
-          }
-        },
-      );
-
-      await ad.show(
-        onUserEarnedReward: (AdWithoutView shownAd, RewardItem reward) async {
-          debugPrint('User earned reward: ${reward.amount} ${reward.type}');
-          await activateAdFree(duration: const Duration(hours: 1));
-
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).hideCurrentSnackBar();
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                backgroundColor: const Color(0xFF1E1F28),
-                behavior: SnackBarBehavior.floating,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  side: const BorderSide(color: Color(0xFF00FF88), width: 1.5),
-                ),
-                duration: const Duration(seconds: 4),
-                content: Row(
-                  children: [
-                    const Icon(Icons.bolt, color: Color(0xFF00FF88), size: 22),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'ad_free_active_one_hour'.tr(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        ),
+              duration: const Duration(seconds: 4),
+              content: Row(
+                children: [
+                  const Icon(Icons.bolt, color: Color(0xFF00FF88), size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'ad_free_active_one_hour'.tr(),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            );
-          }
-        },
-      );
+            ),
+          );
+        }
+      }
     } catch (e) {
+      debugPrint('Rewarded ad error: $e');
+    } finally {
       isLoadingAdNotifier.value = false;
       _isVideoAdPlaying = false;
-      debugPrint('Rewarded ad error: $e');
       _scheduleNextPreloadAfterPlayback();
     }
   }
 
   /// =========================================================================
-  /// Show Rewarded Ad for Action (earn coins, join tournament, etc.)
-  /// Uses pre-buffered RewardedAd for smooth 4G/slow-network playback.
+  /// Show Rewarded Ad for Action (Watch Ad +25 Coins, join tournament, etc.)
+  /// Uses dual-network pre-buffered Rewarded Ad (AdMob + Unity
+  /// `BP_Rewarded_Android`) for zero-delay playback.
   /// When [requireRewardEarned] is true (e.g., 25-Coin rewards), [onRewardEarned]
-  /// is invoked strictly when AdMob's `onUserEarnedReward` callback fires.
+  /// is invoked STRICTLY on verified completion (`onUserEarnedReward` for AdMob
+  /// or `COMPLETED` for Unity `BP_Rewarded_Android`).
   /// =========================================================================
   Future<void> showRewardedAdForAction({
     required BuildContext context,
@@ -334,7 +595,7 @@ class AdFreeService {
     }
     isLoadingAdNotifier.value = true;
 
-    if (context.mounted && _preloadedPostActionAd == null) {
+    if (context.mounted && !hasAnyPreloadedRewarded) {
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -389,16 +650,26 @@ class AdFreeService {
     }
 
     try {
-      final RewardedAd? ad = await _acquireBufferedOrLoadRewardedAd(
-        timeout: const Duration(seconds: 16),
+      final result = await _showDualNetworkRewarded(
+        slot: 'rewarded_action:$actionTitle',
+        admobLoadTimeout: const Duration(seconds: 6),
+        unityLoadTimeout: const Duration(seconds: 7),
       );
       isLoadingAdNotifier.value = false;
 
-      if (ad == null) {
-        _scheduleNextPreloadAfterPlayback();
+      if (result.earnedReward) {
+        if (!rewardGiven) {
+          rewardGiven = true;
+          onRewardEarned();
+        }
+        return;
+      }
+
+      if (result.shown && !result.earnedReward) {
+        // User closed/skipped early before verified completion.
         if (requireRewardEarned) {
-          notifyIncomplete('No video ad available right now. Please try again shortly.');
-        } else if (!rewardGiven && context.mounted) {
+          notifyIncomplete('Watch the full video ad to earn your reward.');
+        } else if (context.mounted) {
           _showFallbackAdDialog(context, actionTitle, () {
             if (!rewardGiven) {
               rewardGiven = true;
@@ -409,84 +680,21 @@ class AdFreeService {
         return;
       }
 
-      if (!context.mounted) {
-        // Return unused preloaded ad to cache instead of throwing it away.
-        if (_preloadedPostActionAd == null) {
-          _preloadedPostActionAd = ad;
-        } else {
-          ad.dispose();
-        }
-        notifyIncomplete(null);
-        return;
-      }
-
-      _isVideoAdPlaying = true;
-      _preloadRetryTimer?.cancel();
-
-      try {
-        await ad.setImmersiveMode(true);
-      } catch (_) {}
-
-      ad.fullScreenContentCallback = FullScreenContentCallback(
-        onAdShowedFullScreenContent: (shownAd) {
-          debugPrint('Rewarded ad showed for action: $actionTitle');
-        },
-        onAdDismissedFullScreenContent: (dismissedAd) {
-          debugPrint('Rewarded ad dismissed (rewardGiven=$rewardGiven).');
-          _isVideoAdPlaying = false;
-          dismissedAd.dispose();
-          _scheduleNextPreloadAfterPlayback();
-
-          if (!rewardGiven) {
-            if (requireRewardEarned) {
-              notifyIncomplete('Watch the full video ad to earn your reward.');
-            } else if (context.mounted) {
-              _showFallbackAdDialog(context, actionTitle, () {
-                if (!rewardGiven) {
-                  rewardGiven = true;
-                  onRewardEarned();
-                }
-              });
-            }
-          }
-        },
-        onAdFailedToShowFullScreenContent: (failedAd, err) {
-          debugPrint('Rewarded ad failed to show: $err');
-          _isVideoAdPlaying = false;
-          failedAd.dispose();
-          _scheduleNextPreloadAfterPlayback();
-          if (!rewardGiven) {
-            if (requireRewardEarned) {
-              notifyIncomplete('Video ad could not be displayed. Please try again.');
-            } else if (context.mounted) {
-              _showFallbackAdDialog(context, actionTitle, () {
-                if (!rewardGiven) {
-                  rewardGiven = true;
-                  onRewardEarned();
-                }
-              });
-            }
-          }
-        },
-      );
-
-      await ad.show(
-        onUserEarnedReward: (AdWithoutView shownAd, RewardItem reward) {
-          debugPrint(
-            '[AdFreeService] User earned reward for action ($actionTitle): '
-            '${reward.amount} ${reward.type}',
-          );
+      // Neither AdMob nor Unity Ads could load/show a rewarded ad.
+      if (requireRewardEarned) {
+        notifyIncomplete(
+          'No video ad available right now. Please try again shortly.',
+        );
+      } else if (!rewardGiven && context.mounted) {
+        _showFallbackAdDialog(context, actionTitle, () {
           if (!rewardGiven) {
             rewardGiven = true;
             onRewardEarned();
           }
-        },
-      );
+        });
+      }
     } catch (e) {
-      isLoadingAdNotifier.value = false;
-      _isVideoAdPlaying = false;
       debugPrint('Rewarded ad for action error: $e');
-      _scheduleNextPreloadAfterPlayback();
       if (!rewardGiven) {
         if (requireRewardEarned) {
           notifyIncomplete('Video ad failed to load. Please try again.');
@@ -499,6 +707,10 @@ class AdFreeService {
           });
         }
       }
+    } finally {
+      isLoadingAdNotifier.value = false;
+      _isVideoAdPlaying = false;
+      _scheduleNextPreloadAfterPlayback();
     }
   }
 
@@ -619,7 +831,6 @@ class AdFreeService {
   /// Schedules a delayed background preload strictly AFTER video playback ends
   /// so background downloads never compete with active 4G video ad streaming.
   void _scheduleNextPreloadAfterPlayback() {
-    if (!AdMobConfig.isSupportedPlatform) return;
     _preloadRetryTimer?.cancel();
     _preloadRetryTimer = Timer(const Duration(seconds: 2), () {
       if (!_isVideoAdPlaying && !_isShowingPostActionAd) {
@@ -628,9 +839,14 @@ class AdFreeService {
     });
   }
 
-  /// Preloads a Rewarded Video Ad in the background with exponential retry
-  /// backoff so ads buffer ahead of time even on slow 4G/3G networks.
+  /// Preloads BOTH AdMob Rewarded Video Ad and Unity Ads (`BP_Rewarded_Android`,
+  /// `BP_Interstitial_Android`, `BP_Banner_Android`) in the background so ads
+  /// are buffered ahead of time for zero-delay triggers.
   Future<void> preloadPostActionVideoAd() async {
+    if (UnityAdsConfig.isSupportedPlatform) {
+      unawaited(UnityAdsService.instance.preloadAll());
+    }
+
     if (!AdMobConfig.isSupportedPlatform ||
         _preloadedPostActionAd != null ||
         _isPreloadingPostActionAd ||
@@ -648,6 +864,12 @@ class AdFreeService {
         return;
       }
 
+      DualAdManager.logEvent(
+        network: 'AdMob',
+        placementId: AdMobConfig.rewardedAdUnitId,
+        event: 'preload_start',
+      );
+
       RewardedAd.load(
         adUnitId: AdMobConfig.rewardedAdUnitId,
         request: const AdRequest(),
@@ -657,12 +879,20 @@ class AdFreeService {
             _preloadRetryAttempt = 0;
             _preloadedPostActionAd?.dispose();
             _preloadedPostActionAd = ad;
-            debugPrint('[AdFreeService] Rewarded video pre-buffered and ready.');
+            DualAdManager.instance.recordAdMobSuccess(
+              AdFormatType.rewarded,
+              placementId: AdMobConfig.rewardedAdUnitId,
+              event: 'preload_success',
+            );
           },
           onAdFailedToLoad: (LoadAdError error) {
             _isPreloadingPostActionAd = false;
-            debugPrint(
-              '[AdFreeService] Rewarded video preload failed (attempt $_preloadRetryAttempt): $error',
+            DualAdManager.instance.recordAdMobFailure(
+              AdFormatType.rewarded,
+              placementId: AdMobConfig.rewardedAdUnitId,
+              errorCode: '${error.code}',
+              message: error.message,
+              event: 'preload_failed',
             );
             _schedulePreloadRetryOnFailure();
           },
@@ -670,7 +900,13 @@ class AdFreeService {
       );
     } catch (e) {
       _isPreloadingPostActionAd = false;
-      debugPrint('[AdFreeService] Post-action video preload exception: $e');
+      DualAdManager.instance.recordAdMobFailure(
+        AdFormatType.rewarded,
+        placementId: AdMobConfig.rewardedAdUnitId,
+        errorCode: 'PRELOAD_EXCEPTION',
+        message: e.toString(),
+        event: 'preload_exception',
+      );
       _schedulePreloadRetryOnFailure();
     }
   }
@@ -689,15 +925,21 @@ class AdFreeService {
   }
 
   /// Displays a clear "Your proof has been uploaded" confirmation FIRST so the
-  /// user is assured their proof was saved, then plays the pre-buffered
-  /// Rewarded Video Ad while locking back navigation until the video ad
-  /// completes and is closed via the top 'X' button.
+  /// user is assured their proof was saved, then plays the highest-priority
+  /// ready video ad:
+  /// 1. AdMob RewardedAd (when verified & ready)
+  /// 2. Unity `BP_Rewarded_Android`
+  /// 3. Unity `BP_Interstitial_Android`
+  ///
+  /// Never blocks or fails proof submission when ads are unavailable or slow.
   Future<void> showPostWinProofVideoAd(
     BuildContext context, {
     String source = 'win_proof_upload',
     String? confirmationSubtitle,
   }) async {
-    if (!AdMobConfig.isSupportedPlatform || _isShowingPostActionAd) {
+    if ((!AdMobConfig.isSupportedPlatform &&
+            !UnityAdsConfig.isSupportedPlatform) ||
+        _isShowingPostActionAd) {
       return;
     }
     if (!context.mounted) return;
@@ -721,8 +963,8 @@ class AdFreeService {
     }
 
     try {
-      // 1. Show a clear, unmistakable confirmation first so the user knows
-      //    their win proof uploaded safely before the video ad starts.
+      // 1. Show clear confirmation immediately so the user knows their win
+      //    proof uploaded safely before any video ad opens.
       final ValueNotifier<String> statusText =
           ValueNotifier<String>('Starting video ad...');
 
@@ -842,100 +1084,153 @@ class AdFreeService {
         }),
       );
 
-      // 2. Simultaneously guarantee the "Your proof has been uploaded" message
-      //    stays visible for at least 1.8s AND ensure the Rewarded Video Ad is
-      //    fully buffered (allowing up to 15s on slow 4G/3G networks).
+      // 2. Keep the confirmation visible for at least 1.4s while checking
+      //    instant preloaded ads across AdMob, Unity Rewarded, and Unity
+      //    Interstitial — capping any on-demand fetch to 3.5s so proof upload
+      //    is NEVER stalled or blocked.
       final Future<void> minVisibilityFuture =
-          Future<void>.delayed(const Duration(milliseconds: 1800));
-      final Future<RewardedAd?> adLoadFuture = _acquireBufferedOrLoadRewardedAd(
-        timeout: const Duration(seconds: 15),
-      );
+          Future<void>.delayed(const Duration(milliseconds: 1400));
+
+      RewardedAd? readyAdMobAd;
+      if (_preloadedPostActionAd != null) {
+        readyAdMobAd = _preloadedPostActionAd;
+        _preloadedPostActionAd = null;
+      }
+
+      final bool hasInstantUnityRewarded =
+          UnityAdsService.instance.isRewardedLoaded;
+      final bool hasInstantUnityInterstitial =
+          UnityAdsService.instance.isInterstitialLoaded;
+
+      if (readyAdMobAd == null &&
+          !hasInstantUnityRewarded &&
+          !hasInstantUnityInterstitial) {
+        if (dialogOpen) {
+          statusText.value = 'Preparing sponsored video...';
+        }
+        // Race fast non-blocking loads in parallel (max 3.5s)
+        final List<Future<void>> warmFetches = <Future<void>>[];
+        if (AdMobConfig.isSupportedPlatform &&
+            !DualAdManager.instance.isAdMobInCooldown(AdFormatType.rewarded)) {
+          warmFetches.add(
+            _acquireBufferedOrLoadRewardedAd(
+              timeout: const Duration(milliseconds: 3500),
+            ).then((ad) {
+              if (ad != null) {
+                if (readyAdMobAd == null) {
+                  readyAdMobAd = ad;
+                } else if (_preloadedPostActionAd == null) {
+                  _preloadedPostActionAd = ad;
+                } else {
+                  ad.dispose();
+                }
+              }
+            }),
+          );
+        }
+        if (UnityAdsConfig.isSupportedPlatform) {
+          warmFetches.add(
+            UnityAdsService.instance
+                .loadRewardedAd(timeout: const Duration(milliseconds: 3500))
+                .then((_) {}),
+          );
+          warmFetches.add(
+            UnityAdsService.instance
+                .loadInterstitialAd(
+                    timeout: const Duration(milliseconds: 3500))
+                .then((_) {}),
+          );
+        }
+        if (warmFetches.isNotEmpty) {
+          await Future.wait(warmFetches).timeout(
+            const Duration(milliseconds: 3600),
+            onTimeout: () => const <void>[],
+          );
+        }
+      }
 
       await minVisibilityFuture;
 
-      RewardedAd? adToShow;
-      bool adAlreadyDone = false;
-      adLoadFuture.then((_) => adAlreadyDone = true);
-      if (!adAlreadyDone && dialogOpen) {
-        statusText.value = 'Loading video ad...';
-      }
-      adToShow = await adLoadFuture;
+      final bool unityRewardedNow = UnityAdsService.instance.isRewardedLoaded;
+      final bool unityInterstitialNow =
+          UnityAdsService.instance.isInterstitialLoaded;
 
-      if (adToShow == null || !context.mounted) {
-        adToShow?.dispose();
-        // Keep confirmation briefly readable even if network had no ad fill
-        await Future<void>.delayed(const Duration(milliseconds: 400));
+      if (readyAdMobAd == null &&
+          !unityRewardedNow &&
+          !unityInterstitialNow) {
+        DualAdManager.logEvent(
+          network: 'DualAdManager',
+          placementId: 'BP_Rewarded_Android|BP_Interstitial_Android',
+          event: 'post_proof_no_ad_proceed_cleanly',
+          slot: source,
+        );
         closeConfirmationDialogIfOpen();
         return;
       }
 
       // 3. Close the confirmation dialog right as the fullscreen video ad opens.
-      //    Keep isPostWinProofAdFlowActiveNotifier = true until the video ad
-      //    completes and the user taps the top 'X' close button.
       closeConfirmationDialogIfOpen();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
       if (!context.mounted) {
-        if (_preloadedPostActionAd == null) {
-          _preloadedPostActionAd = adToShow;
-        } else {
-          adToShow.dispose();
+        if (readyAdMobAd != null) {
+          if (_preloadedPostActionAd == null) {
+            _preloadedPostActionAd = readyAdMobAd;
+          } else {
+            readyAdMobAd!.dispose();
+          }
         }
         return;
       }
 
-      _isVideoAdPlaying = true;
-      _preloadRetryTimer?.cancel();
+      bool adWasShown = false;
 
-      try {
-        await adToShow.setImmersiveMode(true);
-      } catch (_) {}
+      // Priority 1: Ready AdMob RewardedAd (when verified & cached)
+      if (readyAdMobAd != null) {
+        final res = await _presentAdMobRewardedAd(readyAdMobAd!, slot: source);
+        adWasShown = res.shown;
+      }
 
-      final completer = Completer<void>();
-      adToShow.fullScreenContentCallback = FullScreenContentCallback(
-        onAdShowedFullScreenContent: (RewardedAd ad) {
-          debugPrint('[AdFreeService] Post-Win-Proof video ad shown ($source)');
-        },
-        onAdDismissedFullScreenContent: (RewardedAd ad) {
-          debugPrint(
-            '[AdFreeService] Post-Win-Proof video ad dismissed via close button ($source)',
-          );
-          _isVideoAdPlaying = false;
-          ad.dispose();
-          if (!completer.isCompleted) completer.complete();
-        },
-        onAdFailedToShowFullScreenContent: (RewardedAd ad, AdError error) {
-          debugPrint(
-            '[AdFreeService] Post-Win-Proof video ad failed to show ($source): $error',
-          );
-          _isVideoAdPlaying = false;
-          ad.dispose();
-          if (!completer.isCompleted) completer.complete();
-        },
-      );
+      // Priority 2: Unity BP_Rewarded_Android
+      if (!adWasShown &&
+          UnityAdsConfig.isSupportedPlatform &&
+          UnityAdsService.instance.isRewardedLoaded) {
+        final res = await _presentUnityRewardedAd(
+          slot: source,
+          autoLoadIfNeeded: false,
+        );
+        adWasShown = res.shown;
+      }
 
-      await adToShow.show(
-        onUserEarnedReward: (AdWithoutView ad, RewardItem reward) {
-          debugPrint(
-            '[AdFreeService] Post-Win-Proof video ad completed ($source): ${reward.amount} ${reward.type}',
-          );
-        },
-      );
+      // Priority 3: Unity BP_Interstitial_Android fallback
+      if (!adWasShown &&
+          UnityAdsConfig.isSupportedPlatform &&
+          UnityAdsService.instance.isInterstitialLoaded) {
+        DualAdManager.logEvent(
+          network: 'UnityAds',
+          placementId: UnityAdsConfig.interstitialPlacementId,
+          event: 'fallback_to_interstitial',
+          slot: source,
+        );
+        final res = await _presentUnityInterstitialAd(
+          slot: source,
+          autoLoadIfNeeded: false,
+        );
+        adWasShown = res.shown;
+      }
 
-      // Hold the flow (and keep back-nav locked) until the user closes the
-      // completed video ad via the top 'X' button.
-      await completer.future.timeout(
-        const Duration(seconds: 120),
-        onTimeout: () {
-          _isVideoAdPlaying = false;
-        },
-      );
-
-      // Brief settle guard after closing the ad so stray back events don't pop
-      // the underlying screen accidentally.
-      await Future<void>.delayed(const Duration(milliseconds: 220));
+      if (adWasShown) {
+        // Brief settle guard after closing the ad so stray back events don't pop
+        // the underlying screen accidentally.
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+      }
     } catch (e) {
-      debugPrint(
-        '[AdFreeService] Post-Win-Proof video ad error ($source): $e',
+      DualAdManager.logEvent(
+        network: 'DualAdManager',
+        placementId: 'post_win_proof',
+        event: 'post_proof_error_proceed_cleanly',
+        slot: source,
+        errorCode: 'EXCEPTION',
+        message: e.toString(),
       );
     } finally {
       closeConfirmationDialogIfOpen();
@@ -958,6 +1253,11 @@ class AdFreeService {
         request: const AdRequest(),
         rewardedAdLoadCallback: RewardedAdLoadCallback(
           onAdLoaded: (RewardedAd ad) {
+            DualAdManager.instance.recordAdMobSuccess(
+              AdFormatType.rewarded,
+              placementId: AdMobConfig.rewardedAdUnitId,
+              event: 'on_demand_load_success',
+            );
             if (timedOut || completer.isCompleted) {
               // Keep it cached for the next ad playback rather than wasting it.
               if (_preloadedPostActionAd == null) {
@@ -970,16 +1270,24 @@ class AdFreeService {
             completer.complete(ad);
           },
           onAdFailedToLoad: (LoadAdError error) {
-            debugPrint(
-              '[AdFreeService] On-demand rewarded video load failed: $error',
+            DualAdManager.instance.recordAdMobFailure(
+              AdFormatType.rewarded,
+              placementId: AdMobConfig.rewardedAdUnitId,
+              errorCode: '${error.code}',
+              message: error.message,
+              event: 'on_demand_load_failed',
             );
             if (!completer.isCompleted) completer.complete(null);
           },
         ),
       );
     } catch (e) {
-      debugPrint(
-        '[AdFreeService] On-demand rewarded video load exception: $e',
+      DualAdManager.instance.recordAdMobFailure(
+        AdFormatType.rewarded,
+        placementId: AdMobConfig.rewardedAdUnitId,
+        errorCode: 'LOAD_EXCEPTION',
+        message: e.toString(),
+        event: 'on_demand_load_exception',
       );
       if (!completer.isCompleted) completer.complete(null);
     }
@@ -988,6 +1296,14 @@ class AdFreeService {
       timeout,
       onTimeout: () {
         timedOut = true;
+        DualAdManager.instance.recordAdMobFailure(
+          AdFormatType.rewarded,
+          placementId: AdMobConfig.rewardedAdUnitId,
+          errorCode: 'TIMEOUT',
+          message:
+              'AdMob rewarded on-demand load timed out after ${timeout.inMilliseconds}ms',
+          event: 'on_demand_load_timeout',
+        );
         return null;
       },
     );
@@ -995,7 +1311,7 @@ class AdFreeService {
 }
 
 /// Locks back navigation on win-proof screens while the "Your proof has been
-/// uploaded" confirmation and Rewarded Video Ad flow are active, releasing
+/// uploaded" confirmation and Video Ad flow are active, releasing
 /// only after the video ad completes and is closed via the top 'X' button.
 class PostWinProofPopGuard extends StatelessWidget {
   final Widget child;
@@ -1013,4 +1329,3 @@ class PostWinProofPopGuard extends StatelessWidget {
     );
   }
 }
-

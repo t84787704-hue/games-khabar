@@ -6,9 +6,8 @@ import '../services/theme_service.dart';
 import '../services/unity_ads_service.dart';
 
 /// Displays a Unity Ads Android Banner (`BP_Banner_Android`) via a native
-/// Android `PlatformView`, with clean padding, clipping/overflow protection,
-/// text-scaling isolation, and zero-height collapse when unloaded, Ad-Free,
-/// keyboard-open, or failed.
+/// Android `PlatformView`, attaching immediately to preloaded native banner
+/// views when cached and cleanly disposing/reloading on scroll.
 class UnityBannerAdWidget extends StatefulWidget {
   final String placementId;
   final int width;
@@ -17,6 +16,9 @@ class UnityBannerAdWidget extends StatefulWidget {
   final bool respectBottomSafeArea;
   final double horizontalPadding;
   final double verticalPadding;
+  final bool reserveExplicitHeight;
+  final bool hideWhenKeyboardVisible;
+  final Color? backgroundColor;
   final void Function(String placementId)? onLoaded;
   final void Function(String placementId, String errorCode, String message)?
       onFailed;
@@ -33,6 +35,9 @@ class UnityBannerAdWidget extends StatefulWidget {
     this.respectBottomSafeArea = false,
     this.horizontalPadding = 12.0,
     this.verticalPadding = 6.0,
+    this.reserveExplicitHeight = false,
+    this.hideWhenKeyboardVisible = true,
+    this.backgroundColor,
     this.onLoaded,
     this.onFailed,
     this.onClicked,
@@ -53,7 +58,15 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
   @override
   void initState() {
     super.initState();
-    _ensureSdkReady();
+    // Synchronous fast path when Unity SDK is already initialized so preloaded
+    // banners mount on Frame 0 with zero delay.
+    if (UnityAdsConfig.isSupportedPlatform &&
+        !AdFreeService().isAdFree &&
+        UnityAdsService.instance.isInitialized) {
+      _sdkReady = true;
+    } else {
+      _ensureSdkReady();
+    }
   }
 
   Future<void> _ensureSdkReady() async {
@@ -125,7 +138,9 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
       return const SizedBox.shrink();
     }
 
-    final bool keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final bool keyboardVisible =
+        widget.hideWhenKeyboardVisible &&
+        MediaQuery.viewInsetsOf(context).bottom > 0;
 
     return ValueListenableBuilder<DateTime?>(
       valueListenable: AdFreeService.adFreeUntilNotifier,
@@ -146,7 +161,8 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
             final double bannerWidth = widget.width.toDouble() <= contentMaxWidth
                 ? widget.width.toDouble()
                 : contentMaxWidth;
-            final double bannerHeight = widget.height.toDouble().clamp(50.0, 120.0);
+            final double bannerHeight =
+                widget.height.toDouble().clamp(50.0, 120.0);
 
             final Widget platformView = MediaQuery.withNoTextScaling(
               child: SizedBox(
@@ -165,26 +181,28 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
               ),
             );
 
+            final bool showFullBox = _isLoaded || widget.reserveExplicitHeight;
             final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
-            final double containerHeight = _isLoaded
+            final double containerHeight = showFullBox
                 ? (bannerHeight + (widget.verticalPadding * 2) + topBorderWidth)
                 : 0.0;
+            final Color resolvedBg =
+                widget.backgroundColor ?? ThemeService.bottomNavBg;
 
             // Keep AndroidView in one stable tree position so it is never
-            // recreated when transitioning from loading -> loaded, while
-            // collapsing to exact zero height until the banner is ready.
+            // recreated when transitioning from loading -> loaded.
             final Widget bannerContent = Container(
               width: double.infinity,
               height: containerHeight,
-              padding: _isLoaded
+              padding: showFullBox
                   ? EdgeInsets.symmetric(
                       horizontal: widget.horizontalPadding,
                       vertical: widget.verticalPadding,
                     )
                   : EdgeInsets.zero,
-              decoration: _isLoaded
+              decoration: showFullBox
                   ? BoxDecoration(
-                      color: ThemeService.bottomNavBg,
+                      color: resolvedBg,
                       border: widget.showTopDivider
                           ? Border(
                               top: BorderSide(
@@ -197,10 +215,10 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
                   : null,
               alignment: Alignment.center,
               child: SizedBox(
-                width: _isLoaded ? bannerWidth : double.infinity,
-                height: _isLoaded ? bannerHeight : 0.0,
+                width: showFullBox ? bannerWidth : double.infinity,
+                height: showFullBox ? bannerHeight : 0.0,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(_isLoaded ? 6 : 0),
+                  borderRadius: BorderRadius.circular(showFullBox ? 6 : 0),
                   child: OverflowBox(
                     alignment: Alignment.center,
                     minWidth: 0,
@@ -220,7 +238,7 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
             );
 
             final Widget wrapped = widget.respectBottomSafeArea
-                ? SafeArea(top: false, bottom: _isLoaded, child: bannerContent)
+                ? SafeArea(top: false, bottom: showFullBox, child: bannerContent)
                 : bannerContent;
 
             return Offstage(

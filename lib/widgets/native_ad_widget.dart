@@ -2,8 +2,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../config/admob_config.dart';
+import '../config/unity_ads_config.dart';
 import '../services/ad_free_service.dart';
+import '../services/dual_ad_manager.dart';
 import '../services/theme_service.dart';
+import '../services/unity_ads_service.dart';
+import 'unity_banner_ad_widget.dart';
 
 class _PooledNativeAdEntry {
   final NativeAd ad;
@@ -36,6 +40,16 @@ class NativeAdPreloadPool {
   int _inFlightLoads = 0;
   int _retryAttempt = 0;
   Timer? _retryTimer;
+
+  bool hasReadyAd({
+    required bool isDark,
+    String? adUnitId,
+  }) {
+    final String resolvedUnitId = adUnitId ?? AdMobConfig.nativeAdUnitId;
+    return _readyPool.any(
+      (e) => e.isDark == isDark && e.adUnitId == resolvedUnitId,
+    );
+  }
 
   static NativeTemplateStyle buildTemplateStyle(bool isDark) {
     final Color cardBg = isDark ? const Color(0xFF18191A) : Colors.white;
@@ -77,10 +91,14 @@ class NativeAdPreloadPool {
     );
   }
 
-  /// Warms up the pool for the current theme so feed Native Ads are already
-  /// loaded before the user scrolls to them.
+  /// Warms up both AdMob Native Ad pool and Unity Banner cache for the current
+  /// theme so feed ad slots are already loaded before the user scrolls to them.
   void warmUp({String? adUnitId}) {
-    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) return;
+    if (AdFreeService().isAdFree) return;
+    if (UnityAdsConfig.isSupportedPlatform) {
+      unawaited(UnityAdsService.instance.preloadBanner());
+    }
+    if (!AdMobConfig.isSupportedPlatform) return;
     final bool isDark = ThemeService.isDarkMode;
     final String resolvedUnitId = adUnitId ?? AdMobConfig.nativeAdUnitId;
 
@@ -126,7 +144,9 @@ class NativeAdPreloadPool {
       (e) => e.isDark == isDark && e.adUnitId == adUnitId,
     );
     if (idx == -1) {
-      warmUp(adUnitId: adUnitId);
+      if (!DualAdManager.instance.isAdMobInCooldown(AdFormatType.native)) {
+        warmUp(adUnitId: adUnitId);
+      }
       return null;
     }
     final claimed = _readyPool.removeAt(idx);
@@ -156,6 +176,12 @@ class NativeAdPreloadPool {
           _inFlightLoads = (_inFlightLoads - 1).clamp(0, 99);
           _retryAttempt = 0;
           _retryTimer?.cancel();
+          DualAdManager.instance.recordAdMobSuccess(
+            AdFormatType.native,
+            placementId: adUnitId,
+            slot: 'feed_native_pool',
+            event: 'preload_success',
+          );
           if (AdFreeService().isAdFree ||
               ThemeService.isDarkMode != isDark ||
               _readyPool.length >= _targetPoolSize) {
@@ -175,8 +201,13 @@ class NativeAdPreloadPool {
         onAdFailedToLoad: (Ad failedAd, LoadAdError error) {
           _inFlightLoads = (_inFlightLoads - 1).clamp(0, 99);
           failedAd.dispose();
-          debugPrint(
-            '[NativeAdPreloadPool] Preload failed (template=$useBuiltInTemplate): $error',
+          DualAdManager.instance.recordAdMobFailure(
+            AdFormatType.native,
+            placementId: adUnitId,
+            errorCode: '${error.code}',
+            message: error.message,
+            slot: 'feed_native_pool',
+            event: 'preload_failed',
           );
           if (!useBuiltInTemplate) {
             unawaited(_loadOneForPool(
@@ -216,7 +247,14 @@ class NativeAdPreloadPool {
       await ad.load();
     } catch (e) {
       _inFlightLoads = (_inFlightLoads - 1).clamp(0, 99);
-      debugPrint('[NativeAdPreloadPool] Preload exception: $e');
+      DualAdManager.instance.recordAdMobFailure(
+        AdFormatType.native,
+        placementId: adUnitId,
+        errorCode: 'PRELOAD_EXCEPTION',
+        message: e.toString(),
+        slot: 'feed_native_pool',
+        event: 'preload_exception',
+      );
       _schedulePoolRetry(adUnitId);
     }
   }
@@ -233,19 +271,20 @@ class NativeAdPreloadPool {
   }
 }
 
-/// Feed-native Google AdMob card that blends seamlessly with Gamers ID feed
-/// posts and collapses cleanly to zero height while loading, on load failure,
-/// or while Ad-Free is active.
-///
-/// Uses [NativeAdPreloadPool] when [usePreloadPool] is true so feed Native Ads
-/// display immediately during continuous or slow scrolling, and falls back to
-/// resilient direct loading with 5-attempt slow-network backoff otherwise.
+/// Dual-network Feed Ad Card:
+/// - Prefers Google AdMob Native Advanced when verified/ready (via
+///   [NativeAdPreloadPool] or direct load) with zero duplicate stacking.
+/// - Immediately falls back to Unity Ads (`BP_Banner_Android`, preloaded via
+///   [UnityAdsService]) with explicit height and clean dispose/reload on scroll
+///   whenever AdMob is unverified, unfilled, or times out.
+/// - Collapses cleanly to zero height if both networks fail or Ad-Free is active.
 class NativeAdWidget extends StatefulWidget {
   final String? adUnitId;
   final EdgeInsetsGeometry? margin;
   final double? height;
   final bool matchFeedCardStyle;
   final bool usePreloadPool;
+  final bool enableUnityBannerFallback;
 
   const NativeAdWidget({
     super.key,
@@ -254,6 +293,7 @@ class NativeAdWidget extends StatefulWidget {
     this.height,
     this.matchFeedCardStyle = true,
     this.usePreloadPool = false,
+    this.enableUnityBannerFallback = true,
   });
 
   @override
@@ -264,6 +304,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   static const int _maxRetryAttempts = 5;
   static const List<int> _retryDelaysSeconds = <int>[3, 6, 12, 20, 30];
+  static const Duration _admobFailoverTimeout = Duration(seconds: 4);
 
   NativeAd? _nativeAd;
   bool _isAdLoaded = false;
@@ -274,10 +315,20 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   int _retryAttempt = 0;
   Timer? _retryTimer;
 
-  // Keep alive BOTH while loading and once loaded so ListView.builder never
-  // disposes a feed Native Ad slot mid-load during continuous scrolling.
+  // Unity BP_Banner_Android fallback state (strictly mutually exclusive with
+  // AdMob NativeAd so the two networks never stack in the same slot).
+  bool _usingUnityFallback = false;
+  bool _unityFallbackFailed = false;
+  Timer? _admobFailoverTimer;
+
+  // Keep AdMob NativeAd alive while loading/loaded, but let Unity Banner feed
+  // cards dispose cleanly when scrolled offscreen and reload instantly from the
+  // preloaded native pool when scrolled back into view.
   @override
-  bool get wantKeepAlive => _isAdLoaded || _isLoading;
+  bool get wantKeepAlive => !_usingUnityFallback && (_isAdLoaded || _isLoading);
+
+  bool get _canFallbackToUnity =>
+      widget.enableUnityBannerFallback && UnityAdsConfig.isSupportedPlatform;
 
   @override
   void initState() {
@@ -290,13 +341,13 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
           .addListener(_onPoolAdReady);
     }
 
-    // Attempt synchronous claim from preload pool so feed ads appear immediately
-    // on Frame 0 during continuous or slow scrolling.
-    if (widget.usePreloadPool &&
-        AdMobConfig.isSupportedPlatform &&
-        !AdFreeService().isAdFree) {
-      final bool isDark = ThemeService.isDarkMode;
-      final String adUnitId = widget.adUnitId ?? AdMobConfig.nativeAdUnitId;
+    if (AdFreeService().isAdFree) return;
+
+    final bool isDark = ThemeService.isDarkMode;
+    final String adUnitId = widget.adUnitId ?? AdMobConfig.nativeAdUnitId;
+
+    // 1. Instant Frame-0 AdMob path when a preloaded NativeAd is ready.
+    if (widget.usePreloadPool && AdMobConfig.isSupportedPlatform) {
       final pooled = NativeAdPreloadPool.instance.takeReady(
         isDark: isDark,
         adUnitId: adUnitId,
@@ -307,17 +358,80 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
         _adFailedToLoad = false;
         _usingBuiltInTemplate = pooled.usedBuiltInTemplate;
         _loadedForDarkTheme = pooled.isDark;
+        DualAdManager.instance.recordAdMobSuccess(
+          AdFormatType.native,
+          placementId: adUnitId,
+          slot: 'feed_card',
+          event: 'show_from_pool',
+        );
         return;
       }
     }
 
-    // Start loading immediately (no extra post-frame delay) so slow connections
-    // and continuous scrolling begin fetching as soon as the slot enters cacheExtent.
+    // 2. Instant zero-delay Unity BP_Banner_Android path when AdMob is not
+    //    ready and either Unity already has a preloaded banner OR AdMob is in
+    //    unfilled/unverified cooldown.
+    if (_canFallbackToUnity &&
+        DualAdManager.instance.shouldPreferUnityNow(
+          AdFormatType.native,
+          admobReady: false,
+          unityReady: UnityAdsService.instance.hasPreloadedBanner(),
+        )) {
+      _usingUnityFallback = true;
+      _unityFallbackFailed = false;
+      DualAdManager.instance.recordUnityEvent(
+        AdFormatType.banner,
+        placementId: UnityAdsConfig.bannerPlacementId,
+        event: 'feed_card_instant_select',
+        slot: 'feed_card',
+        extra:
+            'preloaded=${UnityAdsService.instance.hasPreloadedBanner()} admobCooldown=${DualAdManager.instance.isAdMobInCooldown(AdFormatType.native)}',
+      );
+      // Keep AdMob pool warming in background once cooldown clears so AdMob
+      // automatically resumes priority on future slots when verified.
+      if (widget.usePreloadPool &&
+          AdMobConfig.isSupportedPlatform &&
+          !DualAdManager.instance.isAdMobInCooldown(AdFormatType.native)) {
+        NativeAdPreloadPool.instance.warmUp(adUnitId: adUnitId);
+      }
+      return;
+    }
+
+    // 3. Otherwise load AdMob NativeAd with fast 4s failover to Unity Banner.
     _loadNativeAd();
   }
 
+  void _activateUnityFallback(String reason) {
+    if (!mounted || !_canFallbackToUnity || _isAdLoaded || _usingUnityFallback) {
+      return;
+    }
+    _admobFailoverTimer?.cancel();
+    _admobFailoverTimer = null;
+    _disposeAd();
+    DualAdManager.instance.recordUnityEvent(
+      AdFormatType.banner,
+      placementId: UnityAdsConfig.bannerPlacementId,
+      event: 'feed_card_fallback_from_admob',
+      slot: 'feed_card',
+      extra: 'reason=$reason',
+    );
+    setState(() {
+      _usingUnityFallback = true;
+      _unityFallbackFailed = false;
+      _adFailedToLoad = false;
+    });
+    updateKeepAlive();
+  }
+
   void _onPoolAdReady() {
-    if (!mounted || _isAdLoaded || AdFreeService().isAdFree) return;
+    // Never replace an active Unity fallback card in place (prevents flicker or
+    // double-network stacking in the same slot).
+    if (!mounted ||
+        _isAdLoaded ||
+        _usingUnityFallback ||
+        AdFreeService().isAdFree) {
+      return;
+    }
     final bool isDark = ThemeService.isDarkMode;
     final String adUnitId = widget.adUnitId ?? AdMobConfig.nativeAdUnitId;
     final pooled = NativeAdPreloadPool.instance.takeReady(
@@ -326,6 +440,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     );
     if (pooled == null) return;
 
+    _admobFailoverTimer?.cancel();
     _retryTimer?.cancel();
     _nativeAd?.dispose();
     setState(() {
@@ -346,6 +461,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
         mounted &&
         !_isAdLoaded &&
         !_isLoading &&
+        !_usingUnityFallback &&
         !AdFreeService().isAdFree) {
       _retryAttempt = 0;
       _adFailedToLoad = false;
@@ -355,6 +471,10 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
 
   void _onThemeChanged() {
     if (!mounted) return;
+    if (_usingUnityFallback) {
+      setState(() {});
+      return;
+    }
     final currentDark = ThemeService.isDarkMode;
     if (_loadedForDarkTheme != null && _loadedForDarkTheme != currentDark) {
       _retryAttempt = 0;
@@ -366,9 +486,12 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   void _onAdFreeChanged() {
     if (!mounted) return;
     if (AdFreeService().isAdFree) {
+      _admobFailoverTimer?.cancel();
       _disposeAd();
-      setState(() {});
-    } else if (_nativeAd == null && !_isLoading) {
+      setState(() {
+        _usingUnityFallback = false;
+      });
+    } else if (_nativeAd == null && !_isLoading && !_usingUnityFallback) {
       _retryAttempt = 0;
       _adFailedToLoad = false;
       _loadNativeAd();
@@ -379,19 +502,47 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     if (!AdMobConfig.isSupportedPlatform ||
         AdFreeService().isAdFree ||
         _isLoading ||
-        _isAdLoaded) {
+        _isAdLoaded ||
+        _usingUnityFallback) {
+      if (!AdMobConfig.isSupportedPlatform && _canFallbackToUnity) {
+        _activateUnityFallback('ADMOB_UNSUPPORTED');
+      }
       return;
     }
 
     _isLoading = true;
     updateKeepAlive();
 
+    if (_canFallbackToUnity) {
+      _admobFailoverTimer?.cancel();
+      _admobFailoverTimer = Timer(_admobFailoverTimeout, () {
+        if (!mounted || _isAdLoaded || _usingUnityFallback) return;
+        final String adUnitId = widget.adUnitId ?? AdMobConfig.nativeAdUnitId;
+        DualAdManager.instance.recordAdMobFailure(
+          AdFormatType.native,
+          placementId: adUnitId,
+          errorCode: 'TIMEOUT',
+          message: 'AdMob NativeAd timed out after 4s; switching to Unity Banner',
+          slot: 'feed_card',
+        );
+        _activateUnityFallback('ADMOB_TIMEOUT');
+      });
+    }
+
     final bool sdkReady = await AdMobConfig.ensureInitialized();
-    if (!sdkReady || !mounted || AdFreeService().isAdFree || _isAdLoaded) {
+    if (!sdkReady ||
+        !mounted ||
+        AdFreeService().isAdFree ||
+        _isAdLoaded ||
+        _usingUnityFallback) {
       _isLoading = false;
       updateKeepAlive();
-      if (!sdkReady && mounted && !_isAdLoaded) {
-        _scheduleRetry(useBuiltInTemplate: true);
+      if (!sdkReady && mounted && !_isAdLoaded && !_usingUnityFallback) {
+        if (_canFallbackToUnity) {
+          _activateUnityFallback('ADMOB_SDK_NOT_READY');
+        } else {
+          _scheduleRetry(useBuiltInTemplate: true);
+        }
       }
       return;
     }
@@ -406,10 +557,17 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
         _isLoading = false;
         _retryAttempt = 0;
         _retryTimer?.cancel();
-        if (!mounted || _isAdLoaded) {
+        _admobFailoverTimer?.cancel();
+        if (!mounted || _isAdLoaded || _usingUnityFallback) {
           loadedAd.dispose();
           return;
         }
+        DualAdManager.instance.recordAdMobSuccess(
+          AdFormatType.native,
+          placementId: adUnitId,
+          slot: 'feed_card',
+          event: 'load_success',
+        );
         setState(() {
           _nativeAd = loadedAd as NativeAd;
           _isAdLoaded = true;
@@ -419,11 +577,23 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       },
       onAdFailedToLoad: (Ad failedAd, LoadAdError error) {
         _isLoading = false;
-        debugPrint(
-          '[NativeAdWidget] Native Ad failed to load (attempt ${_retryAttempt + 1}, template=$useBuiltInTemplate): $error',
+        DualAdManager.instance.recordAdMobFailure(
+          AdFormatType.native,
+          placementId: adUnitId,
+          errorCode: '${error.code}',
+          message: error.message,
+          slot: 'feed_card',
         );
         failedAd.dispose();
-        if (!mounted || _isAdLoaded) return;
+        if (!mounted || _isAdLoaded || _usingUnityFallback) return;
+
+        // Immediately switch to Unity BP_Banner_Android instead of stalling
+        // the feed card across multi-second AdMob retries.
+        if (_canFallbackToUnity) {
+          _activateUnityFallback('ADMOB_ERROR_${error.code}');
+          return;
+        }
+
         final bool willRetry = _retryAttempt < _maxRetryAttempts;
         setState(() {
           _nativeAd = null;
@@ -469,10 +639,18 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       await ad.load();
     } catch (e) {
       _isLoading = false;
-      debugPrint(
-        '[NativeAdWidget] Native Ad exception (template=$useBuiltInTemplate): $e',
+      DualAdManager.instance.recordAdMobFailure(
+        AdFormatType.native,
+        placementId: adUnitId,
+        errorCode: 'LOAD_EXCEPTION',
+        message: e.toString(),
+        slot: 'feed_card',
       );
-      if (!mounted || _isAdLoaded) return;
+      if (!mounted || _isAdLoaded || _usingUnityFallback) return;
+      if (_canFallbackToUnity) {
+        _activateUnityFallback('ADMOB_EXCEPTION');
+        return;
+      }
       final bool willRetry = _retryAttempt < _maxRetryAttempts;
       setState(() {
         _nativeAd = null;
@@ -487,7 +665,12 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   }
 
   void _scheduleRetry({required bool useBuiltInTemplate}) {
-    if (!mounted || AdFreeService().isAdFree || _isAdLoaded) return;
+    if (!mounted ||
+        AdFreeService().isAdFree ||
+        _isAdLoaded ||
+        _usingUnityFallback) {
+      return;
+    }
     if (_retryAttempt >= _maxRetryAttempts) return;
     _retryAttempt++;
     final int delayIndex =
@@ -495,7 +678,11 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     final int delaySeconds = _retryDelaysSeconds[delayIndex];
     _retryTimer?.cancel();
     _retryTimer = Timer(Duration(seconds: delaySeconds), () {
-      if (!mounted || AdFreeService().isAdFree || _isAdLoaded || _isLoading) {
+      if (!mounted ||
+          AdFreeService().isAdFree ||
+          _isAdLoaded ||
+          _isLoading ||
+          _usingUnityFallback) {
         return;
       }
       _loadNativeAd(useBuiltInTemplate: useBuiltInTemplate);
@@ -503,6 +690,8 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   }
 
   void _disposeAd() {
+    _admobFailoverTimer?.cancel();
+    _admobFailoverTimer = null;
     _retryTimer?.cancel();
     _retryTimer = null;
     _nativeAd?.dispose();
@@ -524,21 +713,151 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     super.dispose();
   }
 
+  Widget _buildUnityFeedFallbackCard() {
+    if (_unityFallbackFailed) {
+      return const SizedBox.shrink();
+    }
+
+    // Explicit card height (header 26dp + 66dp banner container = 92dp)
+    // so scrolling stays smooth with zero layout jumps and clean dispose/reload.
+    const double explicitBannerCardHeight = 92.0;
+
+    final Widget inner = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 26.0,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                MediaQuery.withNoTextScaling(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: ThemeService.cardSecondary,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      'Sponsored',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        height: 1.1,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        SizedBox(
+          width: double.infinity,
+          height: 66.0,
+          child: UnityBannerAdWidget(
+            placementId: UnityAdsConfig.bannerPlacementId,
+            width: UnityAdsConfig.bannerWidth,
+            height: UnityAdsConfig.bannerHeight,
+            showTopDivider: false,
+            respectBottomSafeArea: false,
+            horizontalPadding: 12.0,
+            verticalPadding: 8.0,
+            reserveExplicitHeight: true,
+            hideWhenKeyboardVisible: false,
+            backgroundColor: ThemeService.card,
+            onLoaded: (placementId) {
+              DualAdManager.instance.recordUnityEvent(
+                AdFormatType.banner,
+                placementId: placementId,
+                event: 'feed_card_banner_show',
+                slot: 'feed_card',
+              );
+            },
+            onFailed: (placementId, code, message) {
+              DualAdManager.instance.recordUnityEvent(
+                AdFormatType.banner,
+                placementId: placementId,
+                event: 'feed_card_banner_failed',
+                slot: 'feed_card',
+                errorCode: code,
+                message: message,
+              );
+              if (mounted) {
+                setState(() {
+                  _unityFallbackFailed = true;
+                });
+              }
+            },
+          ),
+        ),
+      ],
+    );
+
+    if (widget.matchFeedCardStyle) {
+      return Card(
+        margin: widget.margin ??
+            const EdgeInsets.symmetric(vertical: 4, horizontal: 0),
+        elevation: 0,
+        color: ThemeService.card,
+        surfaceTintColor: Colors.transparent,
+        shape: Border(
+          top: BorderSide(color: ThemeService.border, width: 0.5),
+          bottom: BorderSide(color: ThemeService.border, width: 0.5),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          width: double.infinity,
+          height: explicitBannerCardHeight,
+          child: inner,
+        ),
+      );
+    }
+
+    return Container(
+      margin: widget.margin ??
+          const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      width: double.infinity,
+      height: explicitBannerCardHeight,
+      decoration: BoxDecoration(
+        color: ThemeService.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: ThemeService.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: inner,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
 
-    if (!AdMobConfig.isSupportedPlatform) {
+    if (!AdMobConfig.isSupportedPlatform &&
+        !UnityAdsConfig.isSupportedPlatform) {
       return const SizedBox.shrink();
     }
 
     return ValueListenableBuilder<DateTime?>(
       valueListenable: AdFreeService.adFreeUntilNotifier,
       builder: (context, _, __) {
-        final bool canShowAd = !AdFreeService().isAdFree &&
-            !_adFailedToLoad &&
-            _isAdLoaded &&
-            _nativeAd != null;
+        if (AdFreeService().isAdFree) {
+          return const SizedBox.shrink();
+        }
+
+        // Mutually exclusive Unity BP_Banner_Android fallback card
+        if (_usingUnityFallback) {
+          return _buildUnityFeedFallbackCard();
+        }
+
+        final bool canShowAd =
+            !_adFailedToLoad && _isAdLoaded && _nativeAd != null;
 
         final double requestedHeight = widget.height ?? 330.0;
         final double adHeight = _usingBuiltInTemplate

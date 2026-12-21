@@ -4,13 +4,16 @@ import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.unity3d.ads.IUnityAdsInitializationListener
 import com.unity3d.ads.IUnityAdsLoadListener
 import com.unity3d.ads.IUnityAdsShowListener
 import com.unity3d.ads.UnityAds
+import com.unity3d.ads.UnityAdsShowOptions
 import com.unity3d.services.banners.BannerErrorInfo
 import com.unity3d.services.banners.BannerView
 import com.unity3d.services.banners.UnityBannerSize
@@ -20,6 +23,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -28,9 +32,9 @@ import java.util.concurrent.ConcurrentHashMap
  * Exposes:
  * - MethodChannel `com.gameskhabar.games_khabar/unity_ads` for SDK init,
  *   Rewarded (`BP_Rewarded_Android`), Interstitial (`BP_Interstitial_Android`),
- *   and banner lifecycle management.
+ *   preloaded Banner pool (`BP_Banner_Android`), and banner lifecycle management.
  * - PlatformView `com.gameskhabar.games_khabar/unity_banner_view` for
- *   Unity Ads Banner (`BP_Banner_Android`).
+ *   instant zero-delay Unity Ads Banner rendering (`BP_Banner_Android`).
  */
 class UnityAdsManager(
     private val activity: Activity,
@@ -38,15 +42,23 @@ class UnityAdsManager(
 ) : MethodChannel.MethodCallHandler {
 
     companion object {
+        private const val TAG = "GamersIdAds"
         const val CHANNEL_NAME = "com.gameskhabar.games_khabar/unity_ads"
         const val BANNER_VIEW_TYPE = "com.gameskhabar.games_khabar/unity_banner_view"
         const val DEFAULT_ANDROID_GAME_ID = "800535993"
         const val DEFAULT_BANNER_PLACEMENT = "BP_Banner_Android"
+        private const val MAX_PRELOADED_BANNERS_PER_PLACEMENT = 2
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
     private val activeBanners = ConcurrentHashMap<Int, UnityBannerPlatformView>()
+
+    // Main-thread guarded preload pools for zero-delay feed & bottom banners
+    private val readyPreloadedBanners = HashMap<String, ArrayDeque<BannerView>>()
+    private val loadingPreloadedBanners = HashMap<String, MutableSet<BannerView>>()
+    @Volatile
+    private var isManagerDisposed = false
 
     init {
         methodChannel.setMethodCallHandler(this)
@@ -81,6 +93,22 @@ class UnityAdsManager(
                 showPlacement(placementId)
                 result.success(true)
             }
+            "preloadBanner" -> {
+                val placementId = (call.argument<String>("placementId") ?: DEFAULT_BANNER_PLACEMENT).trim()
+                    .ifEmpty { DEFAULT_BANNER_PLACEMENT }
+                val width = (call.argument<Number>("width")?.toInt() ?: 320).coerceIn(1, 728)
+                val height = (call.argument<Number>("height")?.toInt() ?: 50).coerceIn(50, 120)
+                preloadBannerInternal(placementId, width, height)
+                result.success(true)
+            }
+            "getPreloadedBannerCount" -> {
+                val placementId = (call.argument<String>("placementId") ?: DEFAULT_BANNER_PLACEMENT).trim()
+                    .ifEmpty { DEFAULT_BANNER_PLACEMENT }
+                mainHandler.post {
+                    val count = readyPreloadedBanners[placementId]?.size ?: 0
+                    result.success(count)
+                }
+            }
             "disposeBanner" -> {
                 val viewId = call.argument<Int>("viewId")
                 if (viewId != null) {
@@ -94,6 +122,7 @@ class UnityAdsManager(
 
     private fun initializeSdk(gameId: String, testMode: Boolean, result: MethodChannel.Result) {
         if (UnityAds.isInitialized) {
+            Log.d(TAG, "[UnityAds] initialize already complete gameId=$gameId")
             result.success(mapOf("success" to true))
             return
         }
@@ -101,6 +130,7 @@ class UnityAdsManager(
         mainHandler.post {
             var responded = false
             try {
+                Log.d(TAG, "[UnityAds] initialize start gameId=$gameId testMode=$testMode")
                 UnityAds.initialize(
                     activity.applicationContext,
                     gameId,
@@ -109,6 +139,7 @@ class UnityAdsManager(
                         override fun onInitializationComplete() {
                             if (responded) return
                             responded = true
+                            Log.i(TAG, "[UnityAds] initialize complete gameId=$gameId testMode=$testMode")
                             mainHandler.post {
                                 result.success(mapOf("success" to true))
                             }
@@ -120,12 +151,15 @@ class UnityAdsManager(
                         ) {
                             if (responded) return
                             responded = true
+                            val code = error?.name ?: "INIT_FAILED"
+                            val msg = message ?: "Unity Ads initialization failed"
+                            Log.e(TAG, "[UnityAds] initialize failed gameId=$gameId errorCode=$code message=$msg")
                             mainHandler.post {
                                 result.success(
                                     mapOf(
                                         "success" to false,
-                                        "errorCode" to (error?.name ?: "INIT_FAILED"),
-                                        "message" to (message ?: "Unity Ads initialization failed")
+                                        "errorCode" to code,
+                                        "message" to msg
                                     )
                                 )
                             }
@@ -135,6 +169,7 @@ class UnityAdsManager(
             } catch (e: Exception) {
                 if (!responded) {
                     responded = true
+                    Log.e(TAG, "[UnityAds] initialize exception gameId=$gameId error=${e.message}")
                     result.success(
                         mapOf(
                             "success" to false,
@@ -149,14 +184,30 @@ class UnityAdsManager(
 
     private fun loadPlacement(placementId: String) {
         mainHandler.post {
+            if (isManagerDisposed) return@post
+            if (!UnityAds.isInitialized) {
+                Log.w(TAG, "[UnityAds] load blocked (SDK not initialized) placementId=$placementId")
+                sendCallback(
+                    "onAdLoadFailed",
+                    mapOf(
+                        "placementId" to placementId,
+                        "errorCode" to "NOT_INITIALIZED",
+                        "message" to "Unity Ads SDK is not initialized"
+                    )
+                )
+                return@post
+            }
             try {
+                Log.d(TAG, "[UnityAds] load start placementId=$placementId")
                 UnityAds.load(
                     placementId,
                     object : IUnityAdsLoadListener {
                         override fun onUnityAdsAdLoaded(loadedPlacementId: String?) {
+                            val resolvedId = loadedPlacementId ?: placementId
+                            Log.i(TAG, "[UnityAds] load success placementId=$resolvedId")
                             sendCallback(
                                 "onAdLoaded",
-                                mapOf("placementId" to (loadedPlacementId ?: placementId))
+                                mapOf("placementId" to resolvedId)
                             )
                         }
 
@@ -165,18 +216,23 @@ class UnityAdsManager(
                             error: UnityAds.UnityAdsLoadError?,
                             message: String?
                         ) {
+                            val resolvedId = failedPlacementId ?: placementId
+                            val code = error?.name ?: "LOAD_FAILED"
+                            val msg = message ?: "Failed to load Unity ad"
+                            Log.w(TAG, "[UnityAds] load failed placementId=$resolvedId errorCode=$code message=$msg")
                             sendCallback(
                                 "onAdLoadFailed",
                                 mapOf(
-                                    "placementId" to (failedPlacementId ?: placementId),
-                                    "errorCode" to (error?.name ?: "LOAD_FAILED"),
-                                    "message" to (message ?: "Failed to load Unity ad")
+                                    "placementId" to resolvedId,
+                                    "errorCode" to code,
+                                    "message" to msg
                                 )
                             )
                         }
                     }
                 )
             } catch (e: Exception) {
+                Log.e(TAG, "[UnityAds] load exception placementId=$placementId error=${e.message}")
                 sendCallback(
                     "onAdLoadFailed",
                     mapOf(
@@ -191,7 +247,8 @@ class UnityAdsManager(
 
     private fun showPlacement(placementId: String) {
         mainHandler.post {
-            if (activity.isFinishing || activity.isDestroyed) {
+            if (isManagerDisposed || activity.isFinishing || activity.isDestroyed) {
+                Log.w(TAG, "[UnityAds] show failed (activity unavailable) placementId=$placementId")
                 sendCallback(
                     "onAdShowFailure",
                     mapOf(
@@ -203,37 +260,60 @@ class UnityAdsManager(
                 return@post
             }
 
+            if (!UnityAds.isInitialized) {
+                Log.w(TAG, "[UnityAds] show failed (SDK not initialized) placementId=$placementId")
+                sendCallback(
+                    "onAdShowFailure",
+                    mapOf(
+                        "placementId" to placementId,
+                        "errorCode" to "NOT_INITIALIZED",
+                        "message" to "Unity Ads SDK is not initialized"
+                    )
+                )
+                return@post
+            }
+
             try {
+                Log.d(TAG, "[UnityAds] show start placementId=$placementId")
                 UnityAds.show(
                     activity,
                     placementId,
+                    UnityAdsShowOptions(),
                     object : IUnityAdsShowListener {
                         override fun onUnityAdsShowFailure(
                             failedPlacementId: String?,
                             error: UnityAds.UnityAdsShowError?,
                             message: String?
                         ) {
+                            val resolvedId = failedPlacementId ?: placementId
+                            val code = error?.name ?: "SHOW_FAILED"
+                            val msg = message ?: "Failed to display Unity ad"
+                            Log.w(TAG, "[UnityAds] show failed placementId=$resolvedId errorCode=$code message=$msg")
                             sendCallback(
                                 "onAdShowFailure",
                                 mapOf(
-                                    "placementId" to (failedPlacementId ?: placementId),
-                                    "errorCode" to (error?.name ?: "SHOW_FAILED"),
-                                    "message" to (message ?: "Failed to display Unity ad")
+                                    "placementId" to resolvedId,
+                                    "errorCode" to code,
+                                    "message" to msg
                                 )
                             )
                         }
 
                         override fun onUnityAdsShowStart(startedPlacementId: String?) {
+                            val resolvedId = startedPlacementId ?: placementId
+                            Log.i(TAG, "[UnityAds] show started placementId=$resolvedId")
                             sendCallback(
                                 "onAdShowStart",
-                                mapOf("placementId" to (startedPlacementId ?: placementId))
+                                mapOf("placementId" to resolvedId)
                             )
                         }
 
                         override fun onUnityAdsShowClick(clickedPlacementId: String?) {
+                            val resolvedId = clickedPlacementId ?: placementId
+                            Log.d(TAG, "[UnityAds] show clicked placementId=$resolvedId")
                             sendCallback(
                                 "onAdShowClick",
-                                mapOf("placementId" to (clickedPlacementId ?: placementId))
+                                mapOf("placementId" to resolvedId)
                             )
                         }
 
@@ -241,17 +321,21 @@ class UnityAdsManager(
                             completedPlacementId: String?,
                             state: UnityAds.UnityAdsShowCompletionState?
                         ) {
+                            val resolvedId = completedPlacementId ?: placementId
+                            val resolvedState = state?.name ?: "SKIPPED"
+                            Log.i(TAG, "[UnityAds] show complete placementId=$resolvedId state=$resolvedState")
                             sendCallback(
                                 "onAdShowComplete",
                                 mapOf(
-                                    "placementId" to (completedPlacementId ?: placementId),
-                                    "state" to (state?.name ?: "SKIPPED")
+                                    "placementId" to resolvedId,
+                                    "state" to resolvedState
                                 )
                             )
                         }
                     }
                 )
             } catch (e: Exception) {
+                Log.e(TAG, "[UnityAds] show exception placementId=$placementId error=${e.message}")
                 sendCallback(
                     "onAdShowFailure",
                     mapOf(
@@ -264,8 +348,126 @@ class UnityAdsManager(
         }
     }
 
-    private fun sendCallback(method: String, arguments: Map<String, Any?>) {
+    /**
+     * Preloads a Unity [BannerView] in the background so Feed and bottom banner
+     * slots render immediately on screen entry with zero network delay.
+     */
+    private fun preloadBannerInternal(placementId: String, width: Int, height: Int) {
         mainHandler.post {
+            if (isManagerDisposed || activity.isFinishing || activity.isDestroyed) return@post
+            if (!UnityAds.isInitialized) {
+                Log.d(TAG, "[UnityAds] banner preload skipped (not initialized) placementId=$placementId")
+                return@post
+            }
+
+            val readyQueue = readyPreloadedBanners.getOrPut(placementId) { ArrayDeque() }
+            val loadingSet = loadingPreloadedBanners.getOrPut(placementId) { mutableSetOf() }
+
+            if (readyQueue.size + loadingSet.size >= MAX_PRELOADED_BANNERS_PER_PLACEMENT) {
+                return@post
+            }
+
+            try {
+                Log.d(TAG, "[UnityAds] banner preload start placementId=$placementId size=${width}x${height}")
+                val banner = BannerView(activity, placementId, UnityBannerSize(width, height))
+                loadingSet.add(banner)
+                banner.listener = object : BannerView.Listener() {
+                    override fun onBannerLoaded(bannerAdView: BannerView?) {
+                        mainHandler.post {
+                            loadingSet.remove(banner)
+                            if (isManagerDisposed || activity.isFinishing || activity.isDestroyed) {
+                                safeDestroyBanner(banner)
+                                return@post
+                            }
+                            if (readyQueue.size >= MAX_PRELOADED_BANNERS_PER_PLACEMENT) {
+                                safeDestroyBanner(banner)
+                                return@post
+                            }
+                            readyQueue.addLast(banner)
+                            Log.i(
+                                TAG,
+                                "[UnityAds] banner preload ready placementId=$placementId cachedCount=${readyQueue.size}"
+                            )
+                            sendCallback(
+                                "onBannerPreloaded",
+                                mapOf(
+                                    "placementId" to placementId,
+                                    "cachedCount" to readyQueue.size
+                                )
+                            )
+                        }
+                    }
+
+                    override fun onBannerFailedToLoad(
+                        bannerAdView: BannerView?,
+                        errorInfo: BannerErrorInfo?
+                    ) {
+                        mainHandler.post {
+                            loadingSet.remove(banner)
+                            safeDestroyBanner(banner)
+                            val code = errorInfo?.errorCode?.name ?: "BANNER_PRELOAD_FAILED"
+                            val msg = errorInfo?.errorMessage ?: "Failed to preload Unity banner"
+                            Log.w(
+                                TAG,
+                                "[UnityAds] banner preload failed placementId=$placementId errorCode=$code message=$msg"
+                            )
+                            sendCallback(
+                                "onBannerPreloadFailed",
+                                mapOf(
+                                    "placementId" to placementId,
+                                    "errorCode" to code,
+                                    "message" to msg,
+                                    "cachedCount" to readyQueue.size
+                                )
+                            )
+                        }
+                    }
+                }
+                banner.load()
+            } catch (e: Exception) {
+                Log.e(TAG, "[UnityAds] banner preload exception placementId=$placementId error=${e.message}")
+                sendCallback(
+                    "onBannerPreloadFailed",
+                    mapOf(
+                        "placementId" to placementId,
+                        "errorCode" to "EXCEPTION",
+                        "message" to (e.message ?: "Unity banner preload exception"),
+                        "cachedCount" to (readyPreloadedBanners[placementId]?.size ?: 0)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun takePreloadedBanner(placementId: String): BannerView? {
+        val queue = readyPreloadedBanners[placementId] ?: return null
+        val banner = if (queue.isNotEmpty()) queue.removeFirst() else null
+        if (banner != null) {
+            sendCallback(
+                "onBannerCacheCountChanged",
+                mapOf(
+                    "placementId" to placementId,
+                    "cachedCount" to queue.size
+                )
+            )
+        }
+        return banner
+    }
+
+    private fun safeDestroyBanner(banner: BannerView?) {
+        if (banner == null) return
+        try {
+            banner.listener = null
+            (banner.parent as? ViewGroup)?.removeView(banner)
+            banner.destroy()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun sendCallback(method: String, arguments: Map<String, Any?>) {
+        if (isManagerDisposed) return
+        mainHandler.post {
+            if (isManagerDisposed) return@post
             try {
                 methodChannel.invokeMethod(method, arguments)
             } catch (_: Exception) {
@@ -274,9 +476,23 @@ class UnityAdsManager(
     }
 
     fun dispose() {
+        isManagerDisposed = true
         val banners = activeBanners.values.toList()
         activeBanners.clear()
         banners.forEach { it.dispose() }
+        mainHandler.post {
+            readyPreloadedBanners.values.forEach { queue ->
+                while (queue.isNotEmpty()) {
+                    safeDestroyBanner(queue.removeFirst())
+                }
+            }
+            readyPreloadedBanners.clear()
+            loadingPreloadedBanners.values.forEach { set ->
+                set.forEach { safeDestroyBanner(it) }
+                set.clear()
+            }
+            loadingPreloadedBanners.clear()
+        }
         methodChannel.setMethodCallHandler(null)
     }
 
@@ -303,8 +519,8 @@ class UnityAdsManager(
     private inner class UnityBannerPlatformView(
         private val viewId: Int,
         private val placementId: String,
-        width: Int,
-        height: Int
+        private val width: Int,
+        private val height: Int
     ) : PlatformView {
 
         private val container = FrameLayout(activity).apply {
@@ -316,53 +532,61 @@ class UnityAdsManager(
 
         init {
             mainHandler.post {
-                if (isDisposed || activity.isFinishing || activity.isDestroyed) return@post
+                if (isDisposed || isManagerDisposed || activity.isFinishing || activity.isDestroyed) {
+                    return@post
+                }
+                if (!UnityAds.isInitialized) {
+                    Log.w(TAG, "[UnityAds] banner view failed (SDK not initialized) viewId=$viewId placementId=$placementId")
+                    sendCallback(
+                        "onBannerFailed",
+                        mapOf(
+                            "viewId" to viewId,
+                            "placementId" to placementId,
+                            "errorCode" to "NOT_INITIALIZED",
+                            "message" to "Unity Ads SDK is not initialized"
+                        )
+                    )
+                    return@post
+                }
+
                 try {
                     val density = activity.resources.displayMetrics.density
                     val widthPx = (width * density).toInt().coerceAtLeast(1)
                     val heightPx = (height * density).toInt().coerceAtLeast(1)
-                    val banner = BannerView(activity, placementId, UnityBannerSize(width, height))
-                    banner.listener = object : BannerView.Listener() {
-                        override fun onBannerLoaded(bannerAdView: BannerView?) {
-                            if (isDisposed) return
-                            sendCallback(
-                                "onBannerLoaded",
-                                mapOf("viewId" to viewId, "placementId" to placementId)
-                            )
-                        }
 
-                        override fun onBannerClick(bannerAdView: BannerView?) {
-                            if (isDisposed) return
-                            sendCallback(
-                                "onBannerClicked",
-                                mapOf("viewId" to viewId, "placementId" to placementId)
+                    // 1. Instant path: attach a preloaded BannerView from the pool with zero delay.
+                    val cachedBanner = takePreloadedBanner(placementId)
+                    if (cachedBanner != null) {
+                        (cachedBanner.parent as? ViewGroup)?.removeView(cachedBanner)
+                        cachedBanner.listener = createBannerListener()
+                        container.removeAllViews()
+                        container.addView(
+                            cachedBanner,
+                            FrameLayout.LayoutParams(
+                                widthPx,
+                                heightPx,
+                                Gravity.CENTER
                             )
-                        }
-
-                        override fun onBannerFailedToLoad(
-                            bannerAdView: BannerView?,
-                            errorInfo: BannerErrorInfo?
-                        ) {
-                            if (isDisposed) return
-                            sendCallback(
-                                "onBannerFailed",
-                                mapOf(
-                                    "viewId" to viewId,
-                                    "placementId" to placementId,
-                                    "errorCode" to (errorInfo?.errorCode?.name ?: "BANNER_LOAD_FAILED"),
-                                    "message" to (errorInfo?.errorMessage ?: "Failed to load Unity banner")
-                                )
+                        )
+                        bannerView = cachedBanner
+                        Log.i(TAG, "[UnityAds] banner attached from preload cache viewId=$viewId placementId=$placementId")
+                        sendCallback(
+                            "onBannerLoaded",
+                            mapOf(
+                                "viewId" to viewId,
+                                "placementId" to placementId,
+                                "fromCache" to true
                             )
-                        }
-
-                        override fun onBannerLeftApplication(bannerAdView: BannerView?) {
-                            if (isDisposed) return
-                            sendCallback(
-                                "onBannerLeftApplication",
-                                mapOf("viewId" to viewId, "placementId" to placementId)
-                            )
-                        }
+                        )
+                        // Immediately replenish cache for the next feed / screen banner slot.
+                        preloadBannerInternal(placementId, width, height)
+                        return@post
                     }
+
+                    // 2. Live load path when pool was empty.
+                    Log.d(TAG, "[UnityAds] banner live load start viewId=$viewId placementId=$placementId size=${width}x${height}")
+                    val banner = BannerView(activity, placementId, UnityBannerSize(width, height))
+                    banner.listener = createBannerListener()
 
                     container.removeAllViews()
                     container.addView(
@@ -376,6 +600,7 @@ class UnityAdsManager(
                     bannerView = banner
                     banner.load()
                 } catch (e: Exception) {
+                    Log.e(TAG, "[UnityAds] banner creation exception viewId=$viewId placementId=$placementId error=${e.message}")
                     sendCallback(
                         "onBannerFailed",
                         mapOf(
@@ -389,6 +614,62 @@ class UnityAdsManager(
             }
         }
 
+        private fun createBannerListener(): BannerView.Listener {
+            return object : BannerView.Listener() {
+                override fun onBannerLoaded(bannerAdView: BannerView?) {
+                    if (isDisposed) return
+                    Log.i(TAG, "[UnityAds] banner loaded viewId=$viewId placementId=$placementId")
+                    sendCallback(
+                        "onBannerLoaded",
+                        mapOf(
+                            "viewId" to viewId,
+                            "placementId" to placementId,
+                            "fromCache" to false
+                        )
+                    )
+                    // Warm up one more banner for subsequent feed cards.
+                    preloadBannerInternal(placementId, width, height)
+                }
+
+                override fun onBannerClick(bannerAdView: BannerView?) {
+                    if (isDisposed) return
+                    Log.d(TAG, "[UnityAds] banner clicked viewId=$viewId placementId=$placementId")
+                    sendCallback(
+                        "onBannerClicked",
+                        mapOf("viewId" to viewId, "placementId" to placementId)
+                    )
+                }
+
+                override fun onBannerFailedToLoad(
+                    bannerAdView: BannerView?,
+                    errorInfo: BannerErrorInfo?
+                ) {
+                    if (isDisposed) return
+                    val code = errorInfo?.errorCode?.name ?: "BANNER_LOAD_FAILED"
+                    val msg = errorInfo?.errorMessage ?: "Failed to load Unity banner"
+                    Log.w(TAG, "[UnityAds] banner failed viewId=$viewId placementId=$placementId errorCode=$code message=$msg")
+                    sendCallback(
+                        "onBannerFailed",
+                        mapOf(
+                            "viewId" to viewId,
+                            "placementId" to placementId,
+                            "errorCode" to code,
+                            "message" to msg
+                        )
+                    )
+                }
+
+                override fun onBannerLeftApplication(bannerAdView: BannerView?) {
+                    if (isDisposed) return
+                    Log.d(TAG, "[UnityAds] banner left app viewId=$viewId placementId=$placementId")
+                    sendCallback(
+                        "onBannerLeftApplication",
+                        mapOf("viewId" to viewId, "placementId" to placementId)
+                    )
+                }
+            }
+        }
+
         override fun getView(): View = container
 
         override fun dispose() {
@@ -396,11 +677,8 @@ class UnityAdsManager(
             isDisposed = true
             activeBanners.remove(viewId)
             mainHandler.post {
-                try {
-                    bannerView?.listener = null
-                    bannerView?.destroy()
-                } catch (_: Exception) {
-                }
+                Log.d(TAG, "[UnityAds] banner disposed viewId=$viewId placementId=$placementId")
+                safeDestroyBanner(bannerView)
                 bannerView = null
                 container.removeAllViews()
             }
