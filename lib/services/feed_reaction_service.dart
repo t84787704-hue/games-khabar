@@ -837,7 +837,7 @@ class FeedReactionService {
           })
           .select()
           .maybeSingle();
-      if (res is Map) {
+      if (res != null) {
         insertedRow = Map<String, dynamic>.from(res);
       }
     } catch (_) {
@@ -852,7 +852,7 @@ class FeedReactionService {
             })
             .select()
             .maybeSingle();
-        if (res is Map) {
+        if (res != null) {
           insertedRow = Map<String, dynamic>.from(res);
         }
       } catch (_) {
@@ -865,7 +865,7 @@ class FeedReactionService {
             })
             .select()
             .maybeSingle();
-        if (res is Map) {
+        if (res != null) {
           insertedRow = Map<String, dynamic>.from(res);
         }
       }
