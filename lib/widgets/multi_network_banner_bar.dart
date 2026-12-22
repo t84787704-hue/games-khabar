@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../config/admob_config.dart';
 import '../config/banner_mediation_config.dart';
-import '../services/ad_free_service.dart';
 import '../services/dual_ad_manager.dart';
 import '../services/theme_service.dart';
 import '../services/unity_ads_service.dart';
@@ -139,7 +138,6 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    AdFreeService.adFreeUntilNotifier.addListener(_onAdFreeChanged);
     _startWaterfallCycle(resetBackoff: true);
   }
 
@@ -156,21 +154,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
     if (state == AppLifecycleState.resumed &&
         mounted &&
         !_hasActiveFill &&
-        _waterfallExhausted &&
-        !AdFreeService().isAdFree) {
-      _startWaterfallCycle(resetBackoff: true);
-    }
-  }
-
-  void _onAdFreeChanged() {
-    if (!mounted) return;
-    if (AdFreeService().isAdFree) {
-      _cancelTimers();
-      setState(() {
-        _hasActiveFill = false;
-        _waterfallExhausted = true;
-      });
-    } else if (!_hasActiveFill) {
+        _waterfallExhausted) {
       _startWaterfallCycle(resetBackoff: true);
     }
   }
@@ -217,7 +201,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
     _activeIndex = 0;
     _cycleGeneration++;
     _hasActiveFill = false;
-    _waterfallExhausted = prioritized.isEmpty || AdFreeService().isAdFree;
+    _waterfallExhausted = prioritized.isEmpty;
 
     if (!_waterfallExhausted) {
       _armAttemptTimeout(_cycleGeneration, _activeIndex);
@@ -360,7 +344,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
   }
 
   void _scheduleNextCycle() {
-    if (!mounted || AdFreeService().isAdFree) return;
+    if (!mounted) return;
     if (_completedCycles >= _maxWaterfallCycles) return;
 
     final int delayIndex =
@@ -370,7 +354,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
 
     _retryCycleTimer?.cancel();
     _retryCycleTimer = Timer(Duration(seconds: delaySeconds), () {
-      if (!mounted || AdFreeService().isAdFree || _hasActiveFill) return;
+      if (!mounted || _hasActiveFill) return;
       _startWaterfallCycle(resetBackoff: false);
     });
   }
@@ -378,56 +362,49 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    AdFreeService.adFreeUntilNotifier.removeListener(_onAdFreeChanged);
     _cancelTimers();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<DateTime?>(
-      valueListenable: AdFreeService.adFreeUntilNotifier,
-      builder: (context, _, __) {
-        if (AdFreeService().isAdFree ||
-            _waterfallExhausted ||
-            _waterfall.isEmpty ||
-            _activeIndex < 0 ||
-            _activeIndex >= _waterfall.length) {
-          return const SizedBox.shrink();
-        }
+    if (_waterfallExhausted ||
+        _waterfall.isEmpty ||
+        _activeIndex < 0 ||
+        _activeIndex >= _waterfall.length) {
+      return const SizedBox.shrink();
+    }
 
-        final entry = _waterfall[_activeIndex];
-        final adapter = BannerNetworkRegistry.adapterFor(entry.networkKey);
-        if (adapter == null) {
-          return const SizedBox.shrink();
-        }
+    final entry = _waterfall[_activeIndex];
+    final adapter = BannerNetworkRegistry.adapterFor(entry.networkKey);
+    if (adapter == null) {
+      return const SizedBox.shrink();
+    }
 
-        final int gen = _cycleGeneration;
-        final int idx = _activeIndex;
+    final int gen = _cycleGeneration;
+    final int idx = _activeIndex;
 
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            KeyedSubtree(
-              key: ValueKey<String>(
-                'banner_waterfall_${entry.networkKey}_${idx}_$gen',
-              ),
-              child: adapter(
-                context,
-                BannerNetworkSlotContext(
-                  entry: entry,
-                  showTopDivider: widget.showTopDivider,
-                  respectBottomSafeArea: widget.respectBottomSafeArea,
-                  horizontalPadding: widget.horizontalPadding,
-                  verticalPadding: widget.verticalPadding,
-                  onLoaded: () => _handleNetworkLoaded(gen, idx),
-                  onFailed: (reason) => _handleNetworkFailed(gen, idx, reason),
-                ),
-              ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        KeyedSubtree(
+          key: ValueKey<String>(
+            'banner_waterfall_${entry.networkKey}_${idx}_$gen',
+          ),
+          child: adapter(
+            context,
+            BannerNetworkSlotContext(
+              entry: entry,
+              showTopDivider: widget.showTopDivider,
+              respectBottomSafeArea: widget.respectBottomSafeArea,
+              horizontalPadding: widget.horizontalPadding,
+              verticalPadding: widget.verticalPadding,
+              onLoaded: () => _handleNetworkLoaded(gen, idx),
+              onFailed: (reason) => _handleNetworkFailed(gen, idx, reason),
             ),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -459,7 +436,7 @@ class _AdMobWaterfallBannerSlotState extends State<_AdMobWaterfallBannerSlot> {
   int? _loadedWidth;
 
   void _scheduleLoad(int availableWidth) {
-    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) return;
+    if (!AdMobConfig.isSupportedPlatform) return;
     if (availableWidth <= 0 || _isLoading || _loadScheduled || _failedReported) {
       return;
     }
@@ -478,8 +455,8 @@ class _AdMobWaterfallBannerSlotState extends State<_AdMobWaterfallBannerSlot> {
   }
 
   Future<void> _loadBanner(int availableWidth) async {
-    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) {
-      _reportFailed('UNSUPPORTED_OR_AD_FREE');
+    if (!AdMobConfig.isSupportedPlatform) {
+      _reportFailed('UNSUPPORTED_PLATFORM');
       return;
     }
     if (availableWidth <= 0 || _isLoading) return;
@@ -489,7 +466,7 @@ class _AdMobWaterfallBannerSlotState extends State<_AdMobWaterfallBannerSlot> {
 
     try {
       final bool sdkReady = await AdMobConfig.ensureInitialized();
-      if (!sdkReady || !mounted || AdFreeService().isAdFree) {
+      if (!sdkReady || !mounted) {
         _isLoading = false;
         if (!sdkReady) {
           _reportFailed('ADMOB_SDK_NOT_READY');
@@ -524,7 +501,7 @@ class _AdMobWaterfallBannerSlotState extends State<_AdMobWaterfallBannerSlot> {
         }
       }
 
-      if (!mounted || AdFreeService().isAdFree) {
+      if (!mounted) {
         _isLoading = false;
         return;
       }
@@ -612,7 +589,7 @@ class _AdMobWaterfallBannerSlotState extends State<_AdMobWaterfallBannerSlot> {
 
   @override
   Widget build(BuildContext context) {
-    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) {
+    if (!AdMobConfig.isSupportedPlatform) {
       return const SizedBox.shrink();
     }
 

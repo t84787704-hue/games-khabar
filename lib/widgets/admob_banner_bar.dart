@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../config/admob_config.dart';
-import '../services/ad_free_service.dart';
 import '../services/theme_service.dart';
 import 'multi_network_banner_bar.dart';
 
@@ -64,14 +63,12 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
     if (_standaloneListenersAttached) return;
     _standaloneListenersAttached = true;
     WidgetsBinding.instance.addObserver(this);
-    AdFreeService.adFreeUntilNotifier.addListener(_onAdFreeChanged);
   }
 
   void _detachStandaloneListeners() {
     if (!_standaloneListenersAttached) return;
     _standaloneListenersAttached = false;
     WidgetsBinding.instance.removeObserver(this);
-    AdFreeService.adFreeUntilNotifier.removeListener(_onAdFreeChanged);
   }
 
   @override
@@ -92,8 +89,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
     if (state == AppLifecycleState.resumed &&
         mounted &&
         !_isLoaded &&
-        !_isLoading &&
-        !AdFreeService().isAdFree) {
+        !_isLoading) {
       final width = _loadedWidth ?? MediaQuery.sizeOf(context).width.floor();
       if (width > 0) {
         _retryAttempt = 0;
@@ -103,21 +99,8 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
     }
   }
 
-  void _onAdFreeChanged() {
-    if (!mounted) return;
-    if (AdFreeService().isAdFree) {
-      _retryTimer?.cancel();
-      _disposeBanner();
-      setState(() {});
-    } else if (_bannerAd == null && !_isLoading) {
-      _retryAttempt = 0;
-      final width = _loadedWidth ?? MediaQuery.sizeOf(context).width.floor();
-      _maybeLoadBanner(width);
-    }
-  }
-
   void _scheduleLoadForWidth(int availableWidth) {
-    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) return;
+    if (!AdMobConfig.isSupportedPlatform) return;
     if (availableWidth <= 0 || _isLoading || _loadScheduled) return;
     if (_bannerAd != null &&
         _loadedWidth != null &&
@@ -138,7 +121,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
     int availableWidth, {
     bool useStandardBannerFallback = false,
   }) async {
-    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) {
+    if (!AdMobConfig.isSupportedPlatform) {
       return;
     }
     if (availableWidth <= 0 || _isLoading) return;
@@ -148,7 +131,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
 
     try {
       final bool sdkReady = await AdMobConfig.ensureInitialized();
-      if (!sdkReady || !mounted || AdFreeService().isAdFree) {
+      if (!sdkReady || !mounted) {
         _isLoading = false;
         _loadedWidth = null;
         if (!sdkReady && mounted) {
@@ -191,7 +174,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
         }
       }
 
-      if (!mounted || AdFreeService().isAdFree) {
+      if (!mounted) {
         _isLoading = false;
         return;
       }
@@ -282,7 +265,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
     int availableWidth, {
     required bool useStandardBannerFallback,
   }) {
-    if (!mounted || AdFreeService().isAdFree) return;
+    if (!mounted) return;
     if (_retryAttempt >= _maxRetryAttempts) {
       return;
     }
@@ -292,7 +275,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
     final int delaySeconds = _retryDelaysSeconds[delayIndex];
     _retryTimer?.cancel();
     _retryTimer = Timer(Duration(seconds: delaySeconds), () {
-      if (!mounted || AdFreeService().isAdFree || _isLoaded || _isLoading) {
+      if (!mounted || _isLoaded || _isLoading) {
         return;
       }
       _maybeLoadBanner(
@@ -350,85 +333,76 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
             _loadedWidth != null &&
             (_loadedWidth! - availableWidth).abs() >= 24;
 
-        if (!AdFreeService().isAdFree &&
-            !_isLoading &&
+        if (!_isLoading &&
             availableWidth > 0 &&
             (needsInitialLoad || needsWidthReload)) {
           _scheduleLoadForWidth(availableWidth);
         }
 
-        return ValueListenableBuilder<DateTime?>(
-          valueListenable: AdFreeService.adFreeUntilNotifier,
-          builder: (context, _, __) {
-            if (AdFreeService().isAdFree ||
-                !_isLoaded ||
-                _bannerAd == null ||
-                _adSize == null) {
-              return const SizedBox.shrink();
-            }
+        if (!_isLoaded || _bannerAd == null || _adSize == null) {
+          return const SizedBox.shrink();
+        }
 
-            final double contentMaxWidth =
-                (rawMaxWidth - (widget.horizontalPadding * 2))
-                    .clamp(0.0, rawMaxWidth);
-            final double bannerWidth = _adSize!.width.toDouble() <= contentMaxWidth
-                ? _adSize!.width.toDouble()
-                : contentMaxWidth;
-            final double bannerHeight =
-                _adSize!.height.toDouble().clamp(50.0, 120.0);
-            final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
+        final double contentMaxWidth =
+            (rawMaxWidth - (widget.horizontalPadding * 2))
+                .clamp(0.0, rawMaxWidth);
+        final double bannerWidth = _adSize!.width.toDouble() <= contentMaxWidth
+            ? _adSize!.width.toDouble()
+            : contentMaxWidth;
+        final double bannerHeight =
+            _adSize!.height.toDouble().clamp(50.0, 120.0);
+        final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
 
-            final double containerHeight =
-                bannerHeight + (widget.verticalPadding * 2) + topBorderWidth;
+        final double containerHeight =
+            bannerHeight + (widget.verticalPadding * 2) + topBorderWidth;
 
-            final Widget bannerContent = Container(
-              width: double.infinity,
-              height: containerHeight,
-              padding: EdgeInsets.symmetric(
-                horizontal: widget.horizontalPadding,
-                vertical: widget.verticalPadding,
-              ),
-              decoration: BoxDecoration(
-                color: ThemeService.bottomNavBg,
-                border: widget.showTopDivider
-                    ? Border(
-                        top: BorderSide(
-                          color: ThemeService.bottomNavBorder,
-                          width: topBorderWidth,
-                        ),
-                      )
-                    : null,
-              ),
-              alignment: Alignment.center,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: MediaQuery.withNoTextScaling(
-                  child: SizedBox(
-                    width: bannerWidth,
-                    height: bannerHeight,
-                    child: AdWidget(
-                      key: ValueKey<int>(_bannerAd!.hashCode),
-                      ad: _bannerAd!,
+        final Widget bannerContent = Container(
+          width: double.infinity,
+          height: containerHeight,
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.horizontalPadding,
+            vertical: widget.verticalPadding,
+          ),
+          decoration: BoxDecoration(
+            color: ThemeService.bottomNavBg,
+            border: widget.showTopDivider
+                ? Border(
+                    top: BorderSide(
+                      color: ThemeService.bottomNavBorder,
+                      width: topBorderWidth,
                     ),
-                  ),
+                  )
+                : null,
+          ),
+          alignment: Alignment.center,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: MediaQuery.withNoTextScaling(
+              child: SizedBox(
+                width: bannerWidth,
+                height: bannerHeight,
+                child: AdWidget(
+                  key: ValueKey<int>(_bannerAd!.hashCode),
+                  ad: _bannerAd!,
                 ),
               ),
-            );
+            ),
+          ),
+        );
 
-            final Widget wrapped = widget.respectBottomSafeArea
-                ? SafeArea(
-                    top: false,
-                    child: bannerContent,
-                  )
-                : bannerContent;
+        final Widget wrapped = widget.respectBottomSafeArea
+            ? SafeArea(
+                top: false,
+                child: bannerContent,
+              )
+            : bannerContent;
 
-            // Keep AdWidget mounted via Offstage when keyboard opens so it
-            // collapses cleanly to zero height without throwing PlatformView
-            // re-attachment errors when the keyboard closes.
-            return Offstage(
-              offstage: keyboardVisible,
-              child: wrapped,
-            );
-          },
+        // Keep AdWidget mounted via Offstage when keyboard opens so it
+        // collapses cleanly to zero height without throwing PlatformView
+        // re-attachment errors when the keyboard closes.
+        return Offstage(
+          offstage: keyboardVisible,
+          child: wrapped,
         );
       },
     );

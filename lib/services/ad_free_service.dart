@@ -14,15 +14,11 @@ class AdFreeService {
   factory AdFreeService() => _instance;
   AdFreeService._internal();
 
-  static const String prefsKey = 'ad_free_until';
+  static const String _legacyAdFreePrefsKey = 'ad_free_until';
   // Centralized Google Mobile Ads production Rewarded Ad Unit ID
   static String get rewardedAdUnitId => AdMobConfig.rewardedAdUnitId;
 
-  // ValueNotifiers for reactive UI updates
-  static final ValueNotifier<DateTime?> adFreeUntilNotifier =
-      ValueNotifier<DateTime?>(null);
-  static final ValueNotifier<String> remainingTimeNotifier =
-      ValueNotifier<String>('');
+  // ValueNotifiers for reactive UI updates (video ad loading & post-win-proof flow)
   static final ValueNotifier<bool> isLoadingAdNotifier =
       ValueNotifier<bool>(false);
 
@@ -32,12 +28,11 @@ class AdFreeService {
   static final ValueNotifier<bool> isPostWinProofAdFlowActiveNotifier =
       ValueNotifier<bool>(false);
 
-  Timer? _tickerTimer;
   Timer? _preloadRetryTimer;
   bool _isInitialized = false;
 
-  // Shared pre-buffered AdMob Rewarded Video Ad used across Sponsored Ad,
-  // Ad-Free, and post-Win-Proof triggers alongside Unity Ads preloaded placements.
+  // Shared pre-buffered AdMob Rewarded Video Ad used across Watch Ad (+25 Coins)
+  // and post-Win-Proof triggers alongside Unity Ads preloaded placements.
   RewardedAd? _preloadedPostActionAd;
   bool _isPreloadingPostActionAd = false;
   bool _isShowingPostActionAd = false;
@@ -51,93 +46,18 @@ class AdFreeService {
       _preloadedPostActionAd != null ||
       UnityAdsService.instance.isRewardedLoaded;
 
-  /// Initialize AdFreeService by reading stored timestamp from SharedPreferences
+  /// Initialize video ad service and clear any legacy ad-suppression timestamp
+  /// so AdMob and Unity Ads always load and display normally.
   Future<void> init() async {
     if (_isInitialized) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final timestamp = prefs.getInt(prefsKey);
-      if (timestamp != null) {
-        final savedDate = DateTime.fromMillisecondsSinceEpoch(timestamp);
-        if (DateTime.now().isBefore(savedDate)) {
-          adFreeUntilNotifier.value = savedDate;
-          _updateRemainingTime();
-          _startTicker();
-        } else {
-          await prefs.remove(prefsKey);
-          adFreeUntilNotifier.value = null;
-          remainingTimeNotifier.value = '';
-        }
+      if (prefs.containsKey(_legacyAdFreePrefsKey)) {
+        await prefs.remove(_legacyAdFreePrefsKey);
       }
       _isInitialized = true;
     } catch (e) {
       debugPrint('AdFreeService init error: $e');
-    }
-  }
-
-  /// Check whether user currently has active ad-free status
-  bool get isAdFree {
-    final until = adFreeUntilNotifier.value;
-    if (until == null) return false;
-    return DateTime.now().isBefore(until);
-  }
-
-  /// Get remaining time string formatted
-  String get remainingFormatted {
-    final until = adFreeUntilNotifier.value;
-    if (until == null) return '';
-    final diff = until.difference(DateTime.now());
-    if (diff.isNegative) return '';
-
-    if (diff.inHours > 0) {
-      final hours = diff.inHours;
-      final minutes = diff.inMinutes % 60;
-      return '${hours}h ${minutes}m left';
-    } else if (diff.inMinutes > 0) {
-      return '${diff.inMinutes}m left';
-    } else {
-      return '${diff.inSeconds}s left';
-    }
-  }
-
-  void _updateRemainingTime() {
-    if (!isAdFree) {
-      remainingTimeNotifier.value = '';
-      if (adFreeUntilNotifier.value != null) {
-        adFreeUntilNotifier.value = null;
-      }
-      _tickerTimer?.cancel();
-      _tickerTimer = null;
-    } else {
-      remainingTimeNotifier.value = remainingFormatted;
-    }
-  }
-
-  void _startTicker() {
-    _tickerTimer?.cancel();
-    _tickerTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (isAdFree) {
-        _updateRemainingTime();
-      } else {
-        _updateRemainingTime();
-        timer.cancel();
-      }
-    });
-  }
-
-  /// Set ad-free duration and save to SharedPreferences
-  Future<void> activateAdFree(
-      {Duration duration = const Duration(hours: 1)}) async {
-    final until = DateTime.now().add(duration);
-    adFreeUntilNotifier.value = until;
-    _updateRemainingTime();
-    _startTicker();
-
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(prefsKey, until.millisecondsSinceEpoch);
-    } catch (e) {
-      debugPrint('Error saving ad-free timestamp: $e');
     }
   }
 
@@ -497,140 +417,6 @@ class AdFreeService {
       message:
           lastErrorMessage ?? 'No rewarded ad available from AdMob or Unity',
     );
-  }
-
-  /// Load and display rewarded ad on user button tap (1-hour Ad-Free).
-  /// Uses pre-buffered AdMob or Unity `BP_Rewarded_Android` for zero-delay UX.
-  /// Returns [VideoAdPlayResult] indicating the exact serving network
-  /// (`"AdMob"` or `"Unity"`) and `placementId`.
-  Future<VideoAdPlayResult> showRewardedAd(BuildContext context) async {
-    if (isLoadingAdNotifier.value || _isVideoAdPlaying) {
-      return const VideoAdPlayResult.none(
-        formatLabel: 'Rewarded',
-        errorCode: 'BUSY',
-        message: 'Another video ad is already loading or playing',
-      );
-    }
-
-    isLoadingAdNotifier.value = true;
-
-    if (context.mounted && !hasAnyPreloadedRewarded) {
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: const Color(0xFF1E1F28),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-          content: Row(
-            children: [
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF00FF88)),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                'loading_rewarded_ad'.tr(),
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    VideoAdPlayResult result = const VideoAdPlayResult.none(
-      formatLabel: 'Rewarded',
-      errorCode: 'UNKNOWN',
-    );
-
-    try {
-      result = await _showDualNetworkRewarded(
-        slot: 'ad_free_1h',
-        admobLoadTimeout: const Duration(seconds: 6),
-        unityLoadTimeout: const Duration(seconds: 7),
-      );
-      isLoadingAdNotifier.value = false;
-
-      DualAdManager.instance.recordVideoAdServed(
-        result,
-        context: context.mounted ? context : null,
-        slot: 'ad_free_1h',
-      );
-
-      if (!result.shown) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: const Color(0xFF1E1F28),
-              content: Text(
-                'ad_could_not_be_loaded'.tr(args: ['Slow network or no fill']),
-                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
-              ),
-            ),
-          );
-        }
-        return result;
-      }
-
-      if (result.earnedReward) {
-        await activateAdFree(duration: const Duration(hours: 1));
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: const Color(0xFF1E1F28),
-              behavior: SnackBarBehavior.floating,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: const BorderSide(color: Color(0xFF00FF88), width: 1.5),
-              ),
-              duration: const Duration(seconds: 4),
-              content: Row(
-                children: [
-                  const Icon(Icons.bolt, color: Color(0xFF00FF88), size: 22),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'ad_free_active_one_hour'.tr(),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-      }
-      return result;
-    } catch (e) {
-      debugPrint('Rewarded ad error: $e');
-      result = VideoAdPlayResult.none(
-        formatLabel: 'Rewarded',
-        errorCode: 'EXCEPTION',
-        message: e.toString(),
-      );
-      DualAdManager.instance.recordVideoAdServed(
-        result,
-        slot: 'ad_free_1h',
-      );
-      return result;
-    } finally {
-      isLoadingAdNotifier.value = false;
-      _isVideoAdPlaying = false;
-      _scheduleNextPreloadAfterPlayback();
-    }
   }
 
   /// =========================================================================

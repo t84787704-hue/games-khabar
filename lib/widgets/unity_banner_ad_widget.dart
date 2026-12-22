@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../config/unity_ads_config.dart';
-import '../services/ad_free_service.dart';
 import '../services/theme_service.dart';
 import '../services/unity_ads_service.dart';
 
@@ -62,7 +61,6 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
     // Synchronous fast path when Unity SDK is already initialized so preloaded
     // banners mount on Frame 0 with zero delay.
     if (UnityAdsConfig.isSupportedPlatform &&
-        !AdFreeService().isAdFree &&
         UnityAdsService.instance.isInitialized) {
       _sdkReady = true;
     } else {
@@ -71,7 +69,7 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
   }
 
   Future<void> _ensureSdkReady() async {
-    if (!UnityAdsConfig.isSupportedPlatform || AdFreeService().isAdFree) return;
+    if (!UnityAdsConfig.isSupportedPlatform) return;
     final ok = await UnityAdsService.instance.initialize();
     if (!mounted) return;
     if (ok) {
@@ -146,105 +144,96 @@ class _UnityBannerAdWidgetState extends State<UnityBannerAdWidget> {
         widget.hideWhenKeyboardVisible &&
         MediaQuery.viewInsetsOf(context).bottom > 0;
 
-    return ValueListenableBuilder<DateTime?>(
-      valueListenable: AdFreeService.adFreeUntilNotifier,
-      builder: (context, _, __) {
-        if (AdFreeService().isAdFree) {
-          return const SizedBox.shrink();
-        }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double rawMaxWidth = constraints.maxWidth.isFinite &&
+                constraints.maxWidth > 0
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final double contentMaxWidth =
+            (rawMaxWidth - (widget.horizontalPadding * 2))
+                .clamp(0.0, rawMaxWidth);
 
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final double rawMaxWidth = constraints.maxWidth.isFinite &&
-                    constraints.maxWidth > 0
-                ? constraints.maxWidth
-                : MediaQuery.sizeOf(context).width;
-            final double contentMaxWidth =
-                (rawMaxWidth - (widget.horizontalPadding * 2))
-                    .clamp(0.0, rawMaxWidth);
+        // Always request Unity's standard 320x50 banner size so Unity Ads
+        // never rejects odd widths, then scale down gracefully if needed.
+        final double standardWidth = widget.width.toDouble().clamp(320.0, 728.0);
+        final double bannerHeight =
+            widget.height.toDouble().clamp(50.0, 120.0);
+        final double renderWidth = standardWidth <= contentMaxWidth
+            ? standardWidth
+            : contentMaxWidth;
 
-            // Always request Unity's standard 320x50 banner size so Unity Ads
-            // never rejects odd widths, then scale down gracefully if needed.
-            final double standardWidth = widget.width.toDouble().clamp(320.0, 728.0);
-            final double bannerHeight =
-                widget.height.toDouble().clamp(50.0, 120.0);
-            final double renderWidth = standardWidth <= contentMaxWidth
-                ? standardWidth
-                : contentMaxWidth;
-
-            final Widget platformView = MediaQuery.withNoTextScaling(
+        final Widget platformView = MediaQuery.withNoTextScaling(
+          child: SizedBox(
+            width: renderWidth,
+            height: bannerHeight,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.center,
               child: SizedBox(
-                width: renderWidth,
+                width: standardWidth,
                 height: bannerHeight,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.center,
-                  child: SizedBox(
-                    width: standardWidth,
-                    height: bannerHeight,
-                    child: AndroidView(
-                      viewType: UnityAdsConfig.bannerViewType,
-                      creationParams: <String, dynamic>{
-                        'placementId': widget.placementId,
-                        'width': standardWidth.toInt(),
-                        'height': bannerHeight.toInt(),
-                      },
-                      creationParamsCodec: const StandardMessageCodec(),
-                      onPlatformViewCreated: _onPlatformViewCreated,
-                    ),
-                  ),
+                child: AndroidView(
+                  viewType: UnityAdsConfig.bannerViewType,
+                  creationParams: <String, dynamic>{
+                    'placementId': widget.placementId,
+                    'width': standardWidth.toInt(),
+                    'height': bannerHeight.toInt(),
+                  },
+                  creationParamsCodec: const StandardMessageCodec(),
+                  onPlatformViewCreated: _onPlatformViewCreated,
                 ),
               ),
-            );
+            ),
+          ),
+        );
 
-            final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
-            final double containerHeight =
-                bannerHeight + (widget.verticalPadding * 2) + topBorderWidth;
-            final Color resolvedBg =
-                widget.backgroundColor ?? ThemeService.bottomNavBg;
+        final double topBorderWidth = widget.showTopDivider ? 0.75 : 0.0;
+        final double containerHeight =
+            bannerHeight + (widget.verticalPadding * 2) + topBorderWidth;
+        final Color resolvedBg =
+            widget.backgroundColor ?? ThemeService.bottomNavBg;
 
-            // Keep AndroidView at real non-zero size (320x50) and alpha=1.0
-            // inside Offstage when unloaded so Android renders the WebView
-            // reliably with zero blank-frame glitches, while collapsing layout
-            // space cleanly to 0dp until loaded (unless parent controls Offstage
-            // via reserveExplicitHeight).
-            final Widget bannerContent = Container(
-              width: double.infinity,
-              height: containerHeight,
-              padding: EdgeInsets.symmetric(
-                horizontal: widget.horizontalPadding,
-                vertical: widget.verticalPadding,
-              ),
-              decoration: BoxDecoration(
-                color: resolvedBg,
-                border: widget.showTopDivider
-                    ? Border(
-                        top: BorderSide(
-                          color: ThemeService.bottomNavBorder,
-                          width: topBorderWidth,
-                        ),
-                      )
-                    : null,
-              ),
-              alignment: Alignment.center,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: platformView,
-              ),
-            );
+        // Keep AndroidView at real non-zero size (320x50) and alpha=1.0
+        // inside Offstage when unloaded so Android renders the WebView
+        // reliably with zero blank-frame glitches, while collapsing layout
+        // space cleanly to 0dp until loaded (unless parent controls Offstage
+        // via reserveExplicitHeight).
+        final Widget bannerContent = Container(
+          width: double.infinity,
+          height: containerHeight,
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.horizontalPadding,
+            vertical: widget.verticalPadding,
+          ),
+          decoration: BoxDecoration(
+            color: resolvedBg,
+            border: widget.showTopDivider
+                ? Border(
+                    top: BorderSide(
+                      color: ThemeService.bottomNavBorder,
+                      width: topBorderWidth,
+                    ),
+                  )
+                : null,
+          ),
+          alignment: Alignment.center,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: platformView,
+          ),
+        );
 
-            final Widget wrapped = widget.respectBottomSafeArea
-                ? SafeArea(top: false, child: bannerContent)
-                : bannerContent;
+        final Widget wrapped = widget.respectBottomSafeArea
+            ? SafeArea(top: false, child: bannerContent)
+            : bannerContent;
 
-            final bool shouldHide =
-                keyboardVisible || (!widget.reserveExplicitHeight && !_isLoaded);
+        final bool shouldHide =
+            keyboardVisible || (!widget.reserveExplicitHeight && !_isLoaded);
 
-            return Offstage(
-              offstage: shouldHide,
-              child: wrapped,
-            );
-          },
+        return Offstage(
+          offstage: shouldHide,
+          child: wrapped,
         );
       },
     );

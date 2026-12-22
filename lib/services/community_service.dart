@@ -4,7 +4,6 @@ import 'gamer_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/community_post_model.dart';
 import '../utils/admin_security.dart';
-import 'ad_free_service.dart';
 import 'supabase_service.dart';
 
 class CommunityService {
@@ -72,7 +71,7 @@ class CommunityService {
   }
 
   bool get isUserVIP {
-    return AdFreeService().isAdFree || isAdminUser();
+    return isAdminUser();
   }
 
   /// Check if text contains bad words: ["gali", "bc", "mc"]

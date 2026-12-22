@@ -36,7 +36,9 @@ import '../services/verification_service.dart';
 import '../widgets/rank_badge_widget.dart';
 import '../widgets/blue_tick_badge.dart';
 import '../services/app_share_service.dart';
+import '../services/feed_reaction_service.dart';
 import '../services/supabase_service.dart';
+import '../widgets/feed_engagement_widgets.dart';
 
 class PostCard extends StatefulWidget {
   final dynamic post;
@@ -253,6 +255,12 @@ class _PostCardState extends State<PostCard> {
     _checkVerification();
     _checkIfReposted();
     _syncLiveEngagementCounts();
+    if (postId.isNotEmpty) {
+      FeedReactionService.instance.fetchBatchEngagement(
+        [postId],
+        currentUserId: widget.currentUserId ?? _authService.currentUid ?? '',
+      );
+    }
   }
 
   @override
@@ -1235,158 +1243,47 @@ class _PostCardState extends State<PostCard> {
               ),
             ),
 
-          const SizedBox(height: 8),
-          const Divider(color: GamerTheme.borderDark, height: 1),
+          const SizedBox(height: 4),
 
-          // Bottom Action Bar: Like, Comment, Repost, Share
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                // Like Button
-                StreamBuilder<bool>(
-                  stream: _getLikeStream(currentUid),
-                  builder: (context, snapshot) {
-                    final streamLiked = snapshot.data;
-                    final bool isLiked = _optimisticIsLiked ?? streamLiked ?? false;
-                    final int rawLikes = _liveLikesCount ?? likesCount;
-                    final int displayedLikes = isLiked && rawLikes <= 0 ? 1 : (rawLikes < 0 ? 0 : rawLikes);
-                    return InkWell(
-                      onTap: () {
-                        if (currentUid.isEmpty) return;
-                        final bool nextLiked = !isLiked;
-                        final int currentVal = displayedLikes;
-                        setState(() {
-                          _optimisticIsLiked = nextLiked;
-                          _liveLikesCount = nextLiked
-                              ? currentVal + 1
-                              : (currentVal > 0 ? currentVal - 1 : 0);
-                        });
-                        _socialService.toggleLike(
-                          postId: postId,
-                          userId: currentUid,
-                          postAuthorId: userId,
-                        );
-                      },
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                        child: Row(
-                          children: [
-                            Icon(
-                              isLiked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                              color: isLiked ? GamerTheme.redAccent : GamerTheme.textGray,
-                              size: 19,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              '$displayedLikes',
-                              style: TextStyle(
-                                color: isLiked ? GamerTheme.redAccent : GamerTheme.textGray,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+          // Facebook-style multi-reaction summary + Like, Comment, Repost, Share row
+          Builder(
+            builder: (context) {
+              final int baseReposts = _liveRepostsCount ?? repostsCount;
+              final int calcReposts = (baseReposts + _repostsCountDelta) < 0
+                  ? 0
+                  : (baseReposts + _repostsCountDelta);
+              final int displayedReposts =
+                  _isRepostedByMe && calcReposts <= 0 ? 1 : calcReposts;
+              final String myName =
+                  _authService.currentGamer?.displayName.trim().isNotEmpty == true
+                      ? _authService.currentGamer!.displayName.trim()
+                      : (_authService.currentGamer?.username.trim() ?? 'Gamer');
+              final String myAvatar =
+                  _authService.currentGamer?.photoUrl.trim() ?? '';
 
-                // Comment Button
-                InkWell(
-                  onTap: widget.onCommentTap ?? _showCommentsSheet,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.chat_bubble_outline_rounded,
-                          color: GamerTheme.textGray,
-                          size: 18,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '${_liveCommentsCount ?? commentsCount}',
-                          style: const TextStyle(
-                            color: GamerTheme.textGray,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                // Repost Button
-                Builder(
-                  builder: (context) {
-                    final int baseReposts = _liveRepostsCount ?? repostsCount;
-                    final int calcReposts = (baseReposts + _repostsCountDelta) < 0
-                        ? 0
-                        : (baseReposts + _repostsCountDelta);
-                    final int displayedReposts =
-                        _isRepostedByMe && calcReposts <= 0 ? 1 : calcReposts;
-                    return InkWell(
-                      onTap: _showRepostSheet,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.repeat_rounded,
-                              color: _isRepostedByMe ? const Color(0xFF00FF88) : GamerTheme.textGray,
-                              size: 19,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              '$displayedReposts',
-                              style: TextStyle(
-                                color: _isRepostedByMe ? const Color(0xFF00FF88) : GamerTheme.textGray,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-
-                // Share Button
-                InkWell(
-                  onTap: _sharePost,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.share_outlined,
-                          color: GamerTheme.textGray,
-                          size: 18,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          'share'.tr(),
-                          style: const TextStyle(
-                            color: GamerTheme.textGray,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              return FeedEngagementSection(
+                key: ValueKey('post_card_engagement_$postId'),
+                targetId: postId,
+                currentUserId: currentUid,
+                currentUsername: myName,
+                currentAvatarUrl: myAvatar,
+                initialLikesCount: _liveLikesCount ?? likesCount,
+                initialUserLiked: _optimisticIsLiked ?? false,
+                initialCommentsCount: _liveCommentsCount ?? commentsCount,
+                repostsCount: displayedReposts,
+                isReposted: _isRepostedByMe,
+                onRepostTap: _showRepostSheet,
+                onShareTap: _sharePost,
+                onCommentTapOverride: widget.onCommentTap,
+                onReactionChanged: (summary) {
+                  _liveLikesCount = summary.totalCount;
+                  _optimisticIsLiked = summary.userReaction != null;
+                },
+                onCommentCountChanged: (count) {
+                  _liveCommentsCount = count;
+                },
+              );
+            },
           ),
         ],
       ),

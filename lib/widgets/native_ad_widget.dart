@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../config/admob_config.dart';
 import '../config/unity_ads_config.dart';
-import '../services/ad_free_service.dart';
 import '../services/dual_ad_manager.dart';
 import '../services/theme_service.dart';
 import '../services/unity_ads_service.dart';
@@ -94,7 +93,6 @@ class NativeAdPreloadPool {
   /// Warms up both AdMob Native Ad pool and Unity Banner cache for the current
   /// theme so feed ad slots are already loaded before the user scrolls to them.
   void warmUp({String? adUnitId}) {
-    if (AdFreeService().isAdFree) return;
     if (UnityAdsConfig.isSupportedPlatform) {
       unawaited(UnityAdsService.instance.preloadBanner());
     }
@@ -159,13 +157,13 @@ class NativeAdPreloadPool {
     required String adUnitId,
     required bool useBuiltInTemplate,
   }) async {
-    if (!AdMobConfig.isSupportedPlatform || AdFreeService().isAdFree) return;
+    if (!AdMobConfig.isSupportedPlatform) return;
     if (_readyPool.length + _inFlightLoads >= _targetPoolSize) return;
 
     _inFlightLoads++;
     try {
       final bool sdkReady = await AdMobConfig.ensureInitialized();
-      if (!sdkReady || AdFreeService().isAdFree) {
+      if (!sdkReady) {
         _inFlightLoads = (_inFlightLoads - 1).clamp(0, 99);
         _schedulePoolRetry(adUnitId);
         return;
@@ -182,8 +180,7 @@ class NativeAdPreloadPool {
             slot: 'feed_native_pool',
             event: 'preload_success',
           );
-          if (AdFreeService().isAdFree ||
-              ThemeService.isDarkMode != isDark ||
+          if (ThemeService.isDarkMode != isDark ||
               _readyPool.length >= _targetPoolSize) {
             loadedAd.dispose();
             return;
@@ -260,7 +257,6 @@ class NativeAdPreloadPool {
   }
 
   void _schedulePoolRetry(String adUnitId) {
-    if (AdFreeService().isAdFree) return;
     if (_retryAttempt >= _retryDelaysSeconds.length) return;
     final delaySec = _retryDelaysSeconds[_retryAttempt];
     _retryAttempt++;
@@ -343,13 +339,10 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     ThemeService.themeModeNotifier.addListener(_onThemeChanged);
-    AdFreeService.adFreeUntilNotifier.addListener(_onAdFreeChanged);
     if (widget.usePreloadPool) {
       NativeAdPreloadPool.instance.readyVersionNotifier
           .addListener(_onPoolAdReady);
     }
-
-    if (AdFreeService().isAdFree) return;
 
     final bool isDark = ThemeService.isDarkMode;
     final String adUnitId = widget.adUnitId ?? AdMobConfig.nativeAdUnitId;
@@ -434,10 +427,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   void _onPoolAdReady() {
     // Never replace an active Unity fallback card in place (prevents flicker or
     // double-network stacking in the same slot).
-    if (!mounted ||
-        _isAdLoaded ||
-        _usingUnityFallback ||
-        AdFreeService().isAdFree) {
+    if (!mounted || _isAdLoaded || _usingUnityFallback) {
       return;
     }
     final bool isDark = ThemeService.isDarkMode;
@@ -469,8 +459,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
         mounted &&
         !_isAdLoaded &&
         !_isLoading &&
-        !_usingUnityFallback &&
-        !AdFreeService().isAdFree) {
+        !_usingUnityFallback) {
       _retryAttempt = 0;
       _adFailedToLoad = false;
       _loadNativeAd();
@@ -491,26 +480,8 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     }
   }
 
-  void _onAdFreeChanged() {
-    if (!mounted) return;
-    if (AdFreeService().isAdFree) {
-      _admobFailoverTimer?.cancel();
-      _unityRetryTimer?.cancel();
-      _disposeAd();
-      setState(() {
-        _usingUnityFallback = false;
-        _unityBannerLoaded = false;
-      });
-    } else if (_nativeAd == null && !_isLoading && !_usingUnityFallback) {
-      _retryAttempt = 0;
-      _adFailedToLoad = false;
-      _loadNativeAd();
-    }
-  }
-
   Future<void> _loadNativeAd({bool useBuiltInTemplate = false}) async {
     if (!AdMobConfig.isSupportedPlatform ||
-        AdFreeService().isAdFree ||
         _isLoading ||
         _isAdLoaded ||
         _usingUnityFallback) {
@@ -543,7 +514,6 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     final bool sdkReady = await AdMobConfig.ensureInitialized();
     if (!sdkReady ||
         !mounted ||
-        AdFreeService().isAdFree ||
         _isAdLoaded ||
         _usingUnityFallback) {
       _isLoading = false;
@@ -676,10 +646,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   }
 
   void _scheduleRetry({required bool useBuiltInTemplate}) {
-    if (!mounted ||
-        AdFreeService().isAdFree ||
-        _isAdLoaded ||
-        _usingUnityFallback) {
+    if (!mounted || _isAdLoaded || _usingUnityFallback) {
       return;
     }
     if (_retryAttempt >= _maxRetryAttempts) return;
@@ -689,11 +656,7 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     final int delaySeconds = _retryDelaysSeconds[delayIndex];
     _retryTimer?.cancel();
     _retryTimer = Timer(Duration(seconds: delaySeconds), () {
-      if (!mounted ||
-          AdFreeService().isAdFree ||
-          _isAdLoaded ||
-          _isLoading ||
-          _usingUnityFallback) {
+      if (!mounted || _isAdLoaded || _isLoading || _usingUnityFallback) {
         return;
       }
       _loadNativeAd(useBuiltInTemplate: useBuiltInTemplate);
@@ -718,14 +681,14 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
 
     // Allow 1 silent retry (while staying hidden via Offstage — ZERO flash!)
     // in case Unity Ads was still warming up on cold start or hit transient load lag.
-    if (_unityRetryCount < _maxUnityBannerRetries && !AdFreeService().isAdFree) {
+    if (_unityRetryCount < _maxUnityBannerRetries) {
       _unityRetryCount++;
       setState(() {
         _unityBannerLoaded = false;
       });
       _unityRetryTimer?.cancel();
       _unityRetryTimer = Timer(const Duration(seconds: 3), () {
-        if (!mounted || _unityBannerLoaded || AdFreeService().isAdFree) return;
+        if (!mounted || _unityBannerLoaded) return;
         setState(() {
           _unityBannerInstanceId++;
           _unityFallbackFailed = false;
@@ -757,7 +720,6 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     ThemeService.themeModeNotifier.removeListener(_onThemeChanged);
-    AdFreeService.adFreeUntilNotifier.removeListener(_onAdFreeChanged);
     if (widget.usePreloadPool) {
       NativeAdPreloadPool.instance.readyVersionNotifier
           .removeListener(_onPoolAdReady);
@@ -771,16 +733,16 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       return const SizedBox.shrink();
     }
 
-    // Explicit non-zero Native-style card height (204dp):
+    // Explicit non-zero Native-style card height (150dp):
     //   12dp top + 40dp icon/header + 10dp gap + 74dp framed media/banner +
-    //   10dp gap + 44dp CTA button + 12dp bottom = 202dp (2dp guard).
+    //   12dp bottom = 148dp (2dp guard).
     // Wrapped in Offstage(offstage: !_unityBannerLoaded) so:
     // - While loading: 0dp layout height, ZERO "Sponsored" flash or flicker,
     //   yet AndroidView mounts at full 320x50 pixels and attaches from preload.
     // - Once onLoaded fires: Offstage flips to false in 1 frame without
     //   recreating the AndroidView, revealing the complete Native-style card.
     // - If failed/no-fill: unmounts cleanly to SizedBox.shrink() with zero flash.
-    const double explicitNativeCardHeight = 204.0;
+    const double explicitNativeCardHeight = 150.0;
     final bool showQaBadge = DualAdManager.instance.showAdNetworkDebugBadge;
 
     final Widget inner = Padding(
@@ -943,45 +905,6 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
               onFailed: _handleUnityFeedBannerFailed,
             ),
           ),
-          const SizedBox(height: 10.0),
-
-          // 3. Native-style CTA Button (triggers real 1-hour Ad-Free rewarded video)
-          SizedBox(
-            height: 44.0,
-            width: double.infinity,
-            child: MediaQuery.withNoTextScaling(
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  AdFreeService().showRewardedAd(context);
-                },
-                icon: const Icon(
-                  Icons.bolt_rounded,
-                  size: 17,
-                  color: Colors.white,
-                ),
-                label: const Text(
-                  'Go Ad-Free for 1 Hour',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.15,
-                  ),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1877F2),
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -1033,71 +956,62 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       return const SizedBox.shrink();
     }
 
-    return ValueListenableBuilder<DateTime?>(
-      valueListenable: AdFreeService.adFreeUntilNotifier,
-      builder: (context, _, __) {
-        if (AdFreeService().isAdFree) {
-          return const SizedBox.shrink();
-        }
+    // Mutually exclusive Unity BP_Banner_Android fallback card
+    if (_usingUnityFallback) {
+      return _buildUnityFeedFallbackCard();
+    }
 
-        // Mutually exclusive Unity BP_Banner_Android fallback card
-        if (_usingUnityFallback) {
-          return _buildUnityFeedFallbackCard();
-        }
+    final bool canShowAd =
+        !_adFailedToLoad && _isAdLoaded && _nativeAd != null;
 
-        final bool canShowAd =
-            !_adFailedToLoad && _isAdLoaded && _nativeAd != null;
+    final double requestedHeight = widget.height ?? 330.0;
+    final double adHeight = _usingBuiltInTemplate
+        ? (requestedHeight < 340.0 ? 360.0 : requestedHeight)
+        : requestedHeight;
 
-        final double requestedHeight = widget.height ?? 330.0;
-        final double adHeight = _usingBuiltInTemplate
-            ? (requestedHeight < 340.0 ? 360.0 : requestedHeight)
-            : requestedHeight;
+    Widget content;
+    if (!canShowAd) {
+      content = const SizedBox.shrink();
+    } else if (widget.matchFeedCardStyle) {
+      content = Card(
+        margin: widget.margin ??
+            const EdgeInsets.symmetric(vertical: 4, horizontal: 0),
+        elevation: 0,
+        color: ThemeService.card,
+        surfaceTintColor: Colors.transparent,
+        shape: Border(
+          top: BorderSide(color: ThemeService.border, width: 0.5),
+          bottom: BorderSide(color: ThemeService.border, width: 0.5),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          width: double.infinity,
+          height: adHeight,
+          child: AdWidget(
+            key: ValueKey<int>(_nativeAd!.hashCode),
+            ad: _nativeAd!,
+          ),
+        ),
+      );
+    } else {
+      content = Container(
+        margin: widget.margin ??
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        width: double.infinity,
+        height: adHeight,
+        decoration: BoxDecoration(
+          color: ThemeService.card,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: ThemeService.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: AdWidget(
+          key: ValueKey<int>(_nativeAd!.hashCode),
+          ad: _nativeAd!,
+        ),
+      );
+    }
 
-        Widget content;
-        if (!canShowAd) {
-          content = const SizedBox.shrink();
-        } else if (widget.matchFeedCardStyle) {
-          content = Card(
-            margin: widget.margin ??
-                const EdgeInsets.symmetric(vertical: 4, horizontal: 0),
-            elevation: 0,
-            color: ThemeService.card,
-            surfaceTintColor: Colors.transparent,
-            shape: Border(
-              top: BorderSide(color: ThemeService.border, width: 0.5),
-              bottom: BorderSide(color: ThemeService.border, width: 0.5),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: SizedBox(
-              width: double.infinity,
-              height: adHeight,
-              child: AdWidget(
-                key: ValueKey<int>(_nativeAd!.hashCode),
-                ad: _nativeAd!,
-              ),
-            ),
-          );
-        } else {
-          content = Container(
-            margin: widget.margin ??
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            width: double.infinity,
-            height: adHeight,
-            decoration: BoxDecoration(
-              color: ThemeService.card,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: ThemeService.border),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: AdWidget(
-              key: ValueKey<int>(_nativeAd!.hashCode),
-              ad: _nativeAd!,
-            ),
-          );
-        }
-
-        return content;
-      },
-    );
+    return content;
   }
 }

@@ -17,6 +17,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../data/fallback_images.dart';
 import '../services/app_share_service.dart';
+import '../services/feed_reaction_service.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/gamer_social_service.dart';
 import '../services/image_compression_service.dart';
@@ -29,6 +30,7 @@ import '../services/r2_storage_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../services/translation_service.dart';
+import '../widgets/feed_engagement_widgets.dart';
 import '../widgets/gamer_avatar.dart';
 import '../widgets/native_ad_widget.dart';
 import '../widgets/urdu_news_content.dart';
@@ -297,6 +299,16 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             posts = diskPosts;
             isLoading = false;
           });
+          final cachedIds = diskPosts
+              .map((p) => p['id']?.toString() ?? '')
+              .where((id) => id.isNotEmpty)
+              .toList();
+          unawaited(
+            FeedReactionService.instance.fetchBatchEngagement(
+              cachedIds,
+              currentUserId: currentUserId,
+            ),
+          );
         }
       }
     } catch (e) {
@@ -348,7 +360,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   Future<void> _initScreen() async {
-    // Load cached announcement immediately without waiting for network
+    // Load cached reactions, comment counts, and announcement immediately
+    unawaited(FeedReactionService.instance.ensureCacheLoaded());
     unawaited(_loadCachedAnnouncementFromDisk());
     // Run user info resolution and feed load concurrently so slow user query never blocks feed
     unawaited(_loadCurrentUserInfo());
@@ -357,6 +370,16 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         _globalFeedCacheTime != null &&
         DateTime.now().difference(_globalFeedCacheTime!).inSeconds < 120;
     if (hasFreshMemoryCache) {
+      final cachedIds = _globalCachedFeed!
+          .map((p) => p['id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      unawaited(
+        FeedReactionService.instance.fetchBatchEngagement(
+          cachedIds,
+          currentUserId: currentUserId,
+        ),
+      );
       _loadAnnouncement(force: true);
       return;
     }
@@ -666,6 +689,18 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       if (currentUsername.trim().isEmpty) {
         currentUsername = 'user_gamer'.tr();
       }
+      if (currentUserId.isNotEmpty && posts.isNotEmpty) {
+        final loadedIds = posts
+            .map((p) => p['id']?.toString() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toList();
+        unawaited(
+          FeedReactionService.instance.fetchBatchEngagement(
+            loadedIds,
+            currentUserId: currentUserId,
+          ),
+        );
+      }
     } catch (e) {
       debugPrint('User info resolve error: $e');
     }
@@ -756,6 +791,16 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             _visibleFeedCount = (_visibleFeedCount + _feedPageSize).clamp(0, posts.length);
             _globalCachedFeed = posts;
           });
+          final newIds = newPosts
+              .map((p) => p['id']?.toString() ?? '')
+              .where((id) => id.isNotEmpty)
+              .toList();
+          unawaited(
+            FeedReactionService.instance.fetchBatchEngagement(
+              newIds,
+              currentUserId: currentUserId,
+            ),
+          );
         }
       }
     } catch (e) {
@@ -949,7 +994,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           'user_id': 'system_steam',
           'username': '$source 🎮',
           'user_avatar': '',
-          'likes_count': (news['views'] as num?)?.toInt() ?? 250,
+          'likes_count': 0,
           'comments_count': 0,
           'created_at': effectiveCreatedAt,
           'published_at': effectiveCreatedAt,
@@ -1193,6 +1238,19 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
           isLoading = false;
         });
       }
+
+      // Batch-load Facebook-style multi-reactions & comment counts across ALL
+      // feed cards (user posts, reposts, Steam Gaming News, Free Fire, Destructoid).
+      final allFeedIds = combinedFeed
+          .map((p) => p['id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      unawaited(
+        FeedReactionService.instance.fetchBatchEngagement(
+          allFeedIds,
+          currentUserId: currentUserId,
+        ),
+      );
     } catch (e) {
       debugPrint('Feed error: $e');
       if (NetworkResilienceService.isTransientNetworkError(e)) {
@@ -1902,42 +1960,29 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
   }
 
   void _showComments(String postId, {bool isSteamNews = false}) {
-    if (isSteamNews) return;
-    showModalBottomSheet(
+    showFeedCommentsModal(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: ThemeService.card,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (_) => CommentSheet(
-        postId: postId,
-        currentUserId: currentUserId,
-        currentUsername: currentUsername,
-        onCommentCountUpdated: (newCount) {
-          if (!mounted) return;
-          setState(() {
-            final idx = posts.indexWhere((p) => p['id'].toString() == postId);
-            if (idx != -1) {
-              posts[idx]['comments_count'] = newCount;
-            }
-            if (_globalCachedFeed != null) {
-              final gIdx = _globalCachedFeed!.indexWhere((p) => p['id'].toString() == postId);
-              if (gIdx != -1) {
-                _globalCachedFeed![gIdx]['comments_count'] = newCount;
-              }
-            }
-          });
-        },
-      ),
-    ).then((newCount) {
-      if (newCount is int && mounted) {
+      targetId: postId,
+      currentUserId: currentUserId,
+      currentUsername: currentUsername,
+      currentAvatarUrl: currentAvatarUrl,
+      onCommentCountUpdated: (newCount) {
+        if (!mounted) return;
         setState(() {
           final idx = posts.indexWhere((p) => p['id'].toString() == postId);
-          if (idx != -1) posts[idx]['comments_count'] = newCount;
+          if (idx != -1) {
+            posts[idx]['comments_count'] = newCount;
+          }
+          if (_globalCachedFeed != null) {
+            final gIdx = _globalCachedFeed!
+                .indexWhere((p) => p['id'].toString() == postId);
+            if (gIdx != -1) {
+              _globalCachedFeed![gIdx]['comments_count'] = newCount;
+            }
+          }
         });
-      }
-    });
+      },
+    );
   }
 
   Future<void> _reportPost(String postId, String postContent, String postOwnerId) async {
@@ -2844,10 +2889,6 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                           ? (post['comments_count'] as num).toInt()
                           : int.tryParse(post['comments_count']?.toString() ?? '0') ?? 0;
 
-                      final String commentLabel = commentsCount > 0
-                          ? '$commentsCount ${commentsCount == 1 ? "comment" : "comments"}'
-                          : 'No comments';
-
                       final bool isReposted = repostedPostIds.contains(postId);
                       final int rawRepostsCount = (post['reposts_count'] is num)
                           ? (post['reposts_count'] as num).toInt()
@@ -3118,177 +3159,39 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                   ),
                                 ),
                               ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.all(4),
-                                        decoration: BoxDecoration(
-                                          color: isSteamNews ? const Color(0xFF00FF88) : const Color(0xFF1877F2),
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: Icon(
-                                          isSteamNews ? Icons.local_fire_department : Icons.thumb_up,
-                                          size: 11,
-                                          color: isSteamNews ? Colors.black : Colors.white,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        isSteamNews ? 'Steam Gaming News' : '$likesCount',
-                                        style: TextStyle(fontSize: 13, color: ThemeService.textSecondary),
-                                      ),
-                                    ],
-                                  ),
-                                  Row(
-                                    children: [
-                                      if (repostsCount > 0) ...[
-                                        Text(
-                                          '$repostsCount ${repostsCount == 1 ? "repost" : "reposts"}',
-                                          style: TextStyle(fontSize: 13, color: ThemeService.textSecondary),
-                                        ),
-                                        if (!isSteamNews && commentsCount > 0)
-                                          Padding(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                                            child: Text('•', style: TextStyle(color: ThemeService.textSecondary, fontSize: 12)),
-                                          ),
-                                      ],
-                                      if (!isSteamNews && commentsCount > 0)
-                                        Text(
-                                          commentLabel,
-                                          style: TextStyle(fontSize: 13, color: ThemeService.textSecondary),
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Divider(height: 1, color: ThemeService.border),
-                            Row(
-                              children: [
-                                if (isSteamNews)
-                                  Expanded(
-                                    child: InkWell(
-                                      onTap: () => _openNewsDetail(post),
-                                      child: const Padding(
-                                        padding: EdgeInsets.symmetric(vertical: 10),
-                                        child: Row(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Icon(Icons.menu_book_rounded, size: 16, color: Color(0xFF00FF88)),
-                                            SizedBox(width: 6),
-                                            Text(
-                                              'Read Full Story',
-                                              style: TextStyle(
-                                                color: Color(0xFF00FF88),
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 13,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  )
-                                else ...[
-                                  Expanded(
-                                    child: InkWell(
-                                      onTap: () => _handleLike(post),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(vertical: 10),
-                                        child: Row(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Icon(
-                                              isLiked ? Icons.thumb_up : Icons.thumb_up_outlined,
-                                              size: 18,
-                                              color: isLiked ? const Color(0xFF1877F2) : ThemeService.textSecondary,
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              'Like',
-                                              style: TextStyle(
-                                                color: isLiked ? const Color(0xFF1877F2) : ThemeService.textSecondary,
-                                                fontWeight: isLiked ? FontWeight.bold : FontWeight.normal,
-                                                fontSize: 12.5,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  Expanded(
-                                    child: InkWell(
-                                      onTap: () => _showComments(postId),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(vertical: 10),
-                                        child: Row(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Icon(Icons.chat_bubble_outline, size: 18, color: ThemeService.textSecondary),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              'Comment',
-                                              style: TextStyle(color: ThemeService.textSecondary, fontSize: 12.5),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                                Expanded(
-                                  child: InkWell(
-                                    onTap: () => _showRepostSheet(post),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 10),
-                                      child: Row(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        children: [
-                                          Icon(
-                                            Icons.repeat_rounded,
-                                            size: 18,
-                                            color: isReposted ? const Color(0xFF00FF88) : ThemeService.textSecondary,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            repostsCount > 0 ? '$repostsCount' : 'Repost',
-                                            style: TextStyle(
-                                              color: isReposted ? const Color(0xFF00FF88) : ThemeService.textSecondary,
-                                              fontWeight: isReposted ? FontWeight.bold : FontWeight.normal,
-                                              fontSize: 12.5,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Expanded(
-                                  child: InkWell(
-                                    onTap: () => _handleShare(post),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 10),
-                                      child: Row(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        children: [
-                                          Icon(Icons.share_outlined, size: 18, color: ThemeService.textSecondary),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            'Share',
-                                            style: TextStyle(color: ThemeService.textSecondary, fontSize: 12.5),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
+                            FeedEngagementSection(
+                              key: ValueKey('engagement_$postId'),
+                              targetId: postId,
+                              currentUserId: currentUserId,
+                              currentUsername: currentUsername,
+                              currentAvatarUrl: currentAvatarUrl,
+                              initialLikesCount: isSteamNews ? 0 : likesCount,
+                              initialUserLiked: isSteamNews ? false : isLiked,
+                              initialCommentsCount: commentsCount,
+                              repostsCount: repostsCount,
+                              isReposted: isReposted,
+                              onRepostTap: () => _showRepostSheet(post),
+                              onShareTap: () => _handleShare(post),
+                              onReactionChanged: (summary) {
+                                post['likes_count'] = summary.totalCount;
+                                if (summary.userReaction != null) {
+                                  likedPostIds.add(postId);
+                                } else {
+                                  likedPostIds.remove(postId);
+                                }
+                              },
+                              onCommentCountChanged: (newCount) {
+                                post['comments_count'] = newCount;
+                                if (_globalCachedFeed != null) {
+                                  final gIdx = _globalCachedFeed!.indexWhere(
+                                    (p) => p['id'].toString() == postId,
+                                  );
+                                  if (gIdx != -1) {
+                                    _globalCachedFeed![gIdx]['comments_count'] =
+                                        newCount;
+                                  }
+                                }
+                              },
                             ),
                           ],
                         ),

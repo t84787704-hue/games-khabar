@@ -11,6 +11,8 @@ import '../services/gaming_news_service.dart';
 import '../services/language_service.dart';
 import '../services/translation_service.dart';
 import '../services/app_share_service.dart';
+import '../services/feed_reaction_service.dart';
+import 'feed_engagement_widgets.dart';
 
 class NewsPostCard extends StatefulWidget {
   final GamingNewsModel news;
@@ -35,6 +37,11 @@ class _NewsPostCardState extends State<NewsPostCard> {
   void initState() {
     super.initState();
     _likeCount = widget.news.views >= 100 ? widget.news.views : 1840;
+    final uid = GamerAuthService().currentUid ?? '';
+    FeedReactionService.instance.fetchBatchEngagement(
+      ['steam_${widget.news.id}'],
+      currentUserId: uid,
+    );
   }
 
   void _ensureUrduContent(GamingNewsModel news) {
@@ -380,73 +387,27 @@ class _NewsPostCardState extends State<NewsPostCard> {
                 duration: const Duration(milliseconds: 280),
               ),
 
-              // Divider before footer
-              const Divider(color: Color(0xFF262E3D), height: 1),
+              // Facebook-style multi-reactions & comments section
+              FeedEngagementSection(
+                key: ValueKey('news_post_engagement_${news.id}'),
+                targetId: 'steam_${news.id}',
+                currentUserId: currentUid,
+                currentUsername:
+                    GamerAuthService().currentGamer?.displayName.trim().isNotEmpty == true
+                        ? GamerAuthService().currentGamer!.displayName.trim()
+                        : (GamerAuthService().currentGamer?.username.trim() ?? 'Gamer'),
+                currentAvatarUrl:
+                    GamerAuthService().currentGamer?.photoUrl.trim() ?? '',
+                onShareTap: () =>
+                    _onShare(displayTitle, displayContent, news.sourceUrl),
+              ),
 
-              // Footer: Like + Share + Bookmark + Read More
+              // Secondary footer bar: Bookmark + Read More
+              const Divider(color: Color(0xFF262E3D), height: 1),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: Row(
                   children: [
-                    // Like Button
-                    InkWell(
-                      onTap: _toggleLike,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              _isLiked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                              size: 18,
-                              color: _isLiked ? const Color(0xFFFF4757) : const Color(0xFF8B9BB4),
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '$_likeCount',
-                              style: TextStyle(
-                                color: _isLiked ? const Color(0xFFFF4757) : const Color(0xFF8B9BB4),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    const SizedBox(width: 8),
-
-                    // Share Button
-                    InkWell(
-                      onTap: () => _onShare(displayTitle, displayContent, news.sourceUrl),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.share_outlined,
-                              size: 17,
-                              color: Color(0xFF8B9BB4),
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'share'.tr(),
-                              style: const TextStyle(
-                                color: Color(0xFF8B9BB4),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    const SizedBox(width: 8),
 
                     // Bookmark Button
                     StreamBuilder<bool>(
