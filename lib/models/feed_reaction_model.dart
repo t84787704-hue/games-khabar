@@ -268,17 +268,50 @@ class FeedCommentItem {
   });
 
   factory FeedCommentItem.fromMap(Map<String, dynamic> map) {
-    final rawDate = map['created_at']?.toString();
+    final rawDate = (map['created_at'] ?? map['timestamp'])?.toString();
     final parsedDate =
-        rawDate != null ? DateTime.tryParse(rawDate) : null;
+        rawDate != null && rawDate.isNotEmpty ? DateTime.tryParse(rawDate) : null;
+    final rawContent = (map['content'] ??
+            map['text'] ??
+            map['body'] ??
+            map['comment'] ??
+            '')
+        .toString();
+    final rawUsername = (map['username'] ??
+            map['author_name'] ??
+            map['display_name'] ??
+            '')
+        .toString()
+        .trim();
+    final rawAvatar = (map['user_avatar'] ??
+            map['avatar_url'] ??
+            map['author_avatar'] ??
+            '')
+        .toString()
+        .trim();
     return FeedCommentItem(
-      id: (map['id'] ?? map['comment_id'] ?? '').toString(),
-      postId: (map['post_id'] ?? '').toString(),
-      userId: (map['user_id'] ?? '').toString(),
-      username: (map['username'] ?? map['author_name'] ?? 'Gamer').toString(),
-      avatarUrl: (map['user_avatar'] ?? map['avatar_url'] ?? '').toString(),
-      content: (map['content'] ?? '').toString(),
+      id: (map['id'] ?? map['comment_id'] ?? '').toString().trim(),
+      postId: (map['post_id'] ?? '').toString().trim(),
+      userId: (map['user_id'] ?? '').toString().trim(),
+      username: rawUsername.isNotEmpty ? rawUsername : 'Gamer',
+      avatarUrl: rawAvatar,
+      content: rawContent,
       createdAt: parsedDate ?? DateTime.now(),
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'post_id': postId,
+      'user_id': userId,
+      'username': username,
+      'user_avatar': avatarUrl,
+      'content': content,
+      'created_at': createdAt.toIso8601String(),
+    };
+  }
+
+  factory FeedCommentItem.fromJson(Map<String, dynamic> json) =>
+      FeedCommentItem.fromMap(json);
 }

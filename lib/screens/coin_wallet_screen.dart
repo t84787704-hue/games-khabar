@@ -1978,6 +1978,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
     TeamService.teamWalletRefreshTick.addListener(_onTeamWalletChanged);
     _currentWalletPage = widget.initialPage.clamp(0, 1);
     _walletPageController = PageController(initialPage: _currentWalletPage);
+    NativeAdPreloadPool.instance.warmUp();
     final String? initWeeklyTab = widget.initialGameTab;
     if (initWeeklyTab != null && initWeeklyTab.trim().isNotEmpty) {
       _selectedGameTab = TeamService.displayGameLabel(initWeeklyTab);
@@ -2545,6 +2546,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
     if (_currentWalletPage != index) {
       setState(() => _currentWalletPage = index);
     }
+    NativeAdPreloadPool.instance.warmUp();
     if (_walletPageController.hasClients) {
       _walletPageController.animateToPage(
         index,
@@ -4370,6 +4372,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                               if (_currentWalletPage != index) {
                                 setState(() => _currentWalletPage = index);
                               }
+                              NativeAdPreloadPool.instance.warmUp();
                             },
                             children: [
                               // Page 1 (Left): G-Coins Section (Strictly G-Coins balance, A-to-Z coin earning sources, team contributions/spending, and full coin passbook)
@@ -4398,12 +4401,14 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                         _buildFullPassbookAccessOption(isDark),
                                         const SizedBox(height: 14),
 
-                                        // 2b. Native Ad near upper/early scroll position above Sponsored Ad / lower coin sections
-                                        const NativeAdWidget(
-                                          key: ValueKey('wallet_gcoins_tab_native_ad'),
-                                          matchFeedCardStyle: false,
-                                          margin: EdgeInsets.only(bottom: 14),
-                                        ),
+                                        // 2b. Featured Partner / Native Ad near upper scroll position (active on G-Coins tab)
+                                        if (_currentWalletPage == 0)
+                                          const NativeAdWidget(
+                                            key: ValueKey('wallet_gcoins_tab_native_ad'),
+                                            matchFeedCardStyle: false,
+                                            usePreloadPool: true,
+                                            margin: EdgeInsets.only(bottom: 14),
+                                          ),
 
                                         // 3. Team Membership Status + Manual Personal-to-Team G-Coin Contribution Card
                                         _buildTeamMembershipStatusBanner(
@@ -8109,14 +8114,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
             isDark: isDark,
             isLoadingTeams: isLoadingTeams,
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
 
-          // Native Ad cleanly between upper "Weekly Reward Tournament Claims" card and lower "Weekly #1 Team Rewards" card
-          const NativeAdWidget(
-            key: ValueKey('wallet_rewards_tab_native_ad'),
-            matchFeedCardStyle: false,
-            margin: EdgeInsets.only(bottom: 16),
-          ),
+          // Featured Partner / Ad Sponsored card between top Tournament Rewards card and "Weekly #1 Team Rewards" card (matches G-Coins tab styling)
+          if (_currentWalletPage == 1)
+            const NativeAdWidget(
+              key: ValueKey('wallet_rewards_tab_native_ad'),
+              matchFeedCardStyle: false,
+              usePreloadPool: true,
+              margin: EdgeInsets.only(bottom: 14),
+            ),
 
           // 2. Lower Section: Weekly #1 Team Winner Rewards (Clearly separated below, grouped cleanly by Game: Free Fire & PUBG Mobile)
           _buildRedeemGameCurrencySection(

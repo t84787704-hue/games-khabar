@@ -22,12 +22,11 @@ String formatEngagementCount(int count) {
   return '$count';
 }
 
-/// Facebook-style feed engagement section:
-/// 1. Summary bar: overlapping top reaction emojis + total count on the left
-///    (tappable to open the Reaction Breakdown modal), and comment/repost
-///    counts on the right (tappable to open the Comments modal).
-/// 2. Action row: cleanly aligned Like (tap to toggle, long-press or desktop
-///    hover for the 6-emoji picker), Comment, Repost, and Share buttons.
+/// Facebook-style inline feed engagement bar:
+/// Single cleanly aligned action row with Like (showing active reaction icon
+/// + inline count pill right beside Like; tap to toggle, tap count pill for
+/// Reaction Breakdown modal, long-press or desktop hover for the 6-emoji
+/// picker), Comment (with inline count), Repost, and Share.
 class FeedEngagementSection extends StatefulWidget {
   final String targetId;
   final String currentUserId;
@@ -243,116 +242,33 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
         return ValueListenableBuilder<int>(
           valueListenable: _commentCountNotifier,
           builder: (context, commentsCount, _) {
-            final bool showSummaryRow = summary.totalCount > 0 ||
-                commentsCount > 0 ||
-                widget.repostsCount > 0;
             final FeedReactionType? activeReaction = summary.userReaction;
             final Color likeColor = activeReaction != null
                 ? activeReaction.color
                 : ThemeService.textSecondary;
+            final bool hasReactions = summary.totalCount > 0;
+            final List<FeedReactionType> topReactions = summary.topReactions;
+            final FeedReactionType? leadReaction =
+                topReactions.isNotEmpty ? topReactions.first : null;
+            // Show top reaction emoji inside the inline count pill when the
+            // user has not reacted yet OR when another reaction type also exists.
+            final bool showLeadEmojiInPill = hasReactions &&
+                leadReaction != null &&
+                (activeReaction == null || topReactions.length > 1);
 
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (showSummaryRow)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 9,
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        // Left: Top reaction icons + total count -> Breakdown modal
-                        if (summary.totalCount > 0)
-                          InkWell(
-                            onTap: _openReactionBreakdown,
-                            borderRadius: BorderRadius.circular(14),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 2,
-                                vertical: 2,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _StackedReactionBadges(
-                                    reactions: summary.topReactions,
-                                    ringColor: ThemeService.card,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    formatEngagementCount(summary.totalCount),
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                      color: ThemeService.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        else
-                          const SizedBox.shrink(),
-
-                        // Right: Comments count (+ Reposts count if > 0)
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (commentsCount > 0)
-                              InkWell(
-                                onTap: _openCommentsSheet,
-                                borderRadius: BorderRadius.circular(8),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 2,
-                                  ),
-                                  child: Text(
-                                    '$commentsCount ${commentsCount == 1 ? "Comment" : "Comments"}',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: ThemeService.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            if (commentsCount > 0 && widget.repostsCount > 0)
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 4),
-                                child: Text(
-                                  '•',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: ThemeService.textSecondary,
-                                  ),
-                                ),
-                              ),
-                            if (widget.repostsCount > 0)
-                              Text(
-                                '${widget.repostsCount} ${widget.repostsCount == 1 ? "Repost" : "Reposts"}',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: ThemeService.textSecondary,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-
                 Divider(height: 1, thickness: 0.7, color: ThemeService.border),
 
-                // Action Row: Like, Comment, Repost, Share
+                // Action Row: Like (with inline reaction count), Comment, Repost, Share
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Row(
                     children: [
-                      // 1. Like (Quick tap toggle + Long-press / Desktop Hover picker)
+                      // 1. Like (Quick tap toggle + Long-press / Desktop Hover picker + inline count -> Breakdown modal)
                       Expanded(
+                        flex: hasReactions ? 13 : 10,
                         child: MouseRegion(
                           onEnter: (_) {
                             _isHoveringTrigger = true;
@@ -369,7 +285,10 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
                             onLongPress: () =>
                                 _showReactionPicker(fromHover: false),
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 11,
+                                horizontal: 3,
+                              ),
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 mainAxisSize: MainAxisSize.min,
@@ -377,15 +296,18 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
                                   if (activeReaction != null)
                                     Text(
                                       activeReaction.emoji,
-                                      style: const TextStyle(fontSize: 16),
+                                      style: const TextStyle(
+                                        fontSize: 15.5,
+                                        height: 1.0,
+                                      ),
                                     )
                                   else
                                     Icon(
                                       Icons.thumb_up_outlined,
-                                      size: 18,
+                                      size: 17.5,
                                       color: likeColor,
                                     ),
-                                  const SizedBox(width: 5),
+                                  const SizedBox(width: 4),
                                   Flexible(
                                     child: Text(
                                       activeReaction?.label ?? 'Like',
@@ -396,10 +318,62 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
                                         fontWeight: activeReaction != null
                                             ? FontWeight.w700
                                             : FontWeight.w500,
-                                        fontSize: 12.5,
+                                        fontSize: 12,
                                       ),
                                     ),
                                   ),
+                                  if (hasReactions) ...[
+                                    const SizedBox(width: 4),
+                                    GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: _openReactionBreakdown,
+                                      onLongPress: () =>
+                                          _showReactionPicker(fromHover: false),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5.5,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: activeReaction != null
+                                              ? activeReaction.color
+                                                  .withOpacity(0.14)
+                                              : ThemeService.cardSecondary,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (showLeadEmojiInPill &&
+                                                leadReaction != null) ...[
+                                              Text(
+                                                leadReaction.emoji,
+                                                style: const TextStyle(
+                                                  fontSize: 10.5,
+                                                  height: 1.0,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 2.5),
+                                            ],
+                                            Text(
+                                              formatEngagementCount(
+                                                summary.totalCount,
+                                              ),
+                                              style: TextStyle(
+                                                color: activeReaction != null
+                                                    ? activeReaction.color
+                                                    : ThemeService.textSecondary,
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 11,
+                                                height: 1.1,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
@@ -407,23 +381,27 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
                         ),
                       ),
 
-                      // 2. Comment
+                      // 2. Comment (with inline count when > 0)
                       Expanded(
+                        flex: commentsCount > 0 ? 11 : 10,
                         child: InkWell(
                           borderRadius: BorderRadius.circular(8),
                           onTap: _openCommentsSheet,
                           child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 11,
+                              horizontal: 3,
+                            ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
                                   Icons.chat_bubble_outline_rounded,
-                                  size: 18,
+                                  size: 17.5,
                                   color: ThemeService.textSecondary,
                                 ),
-                                const SizedBox(width: 5),
+                                const SizedBox(width: 4),
                                 Flexible(
                                   child: Text(
                                     'Comment',
@@ -432,36 +410,51 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
                                     style: TextStyle(
                                       color: ThemeService.textSecondary,
                                       fontWeight: FontWeight.w500,
-                                      fontSize: 12.5,
+                                      fontSize: 12,
                                     ),
                                   ),
                                 ),
+                                if (commentsCount > 0) ...[
+                                  const SizedBox(width: 3.5),
+                                  Text(
+                                    formatEngagementCount(commentsCount),
+                                    style: TextStyle(
+                                      color: ThemeService.textSecondary,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 11.5,
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),
                         ),
                       ),
 
-                      // 3. Repost (when supported)
+                      // 3. Repost (when supported, with inline count when > 0)
                       if (widget.onRepostTap != null)
                         Expanded(
+                          flex: widget.repostsCount > 0 ? 11 : 10,
                           child: InkWell(
                             borderRadius: BorderRadius.circular(8),
                             onTap: widget.onRepostTap,
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 11,
+                                horizontal: 3,
+                              ),
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
                                     Icons.repeat_rounded,
-                                    size: 18,
+                                    size: 17.5,
                                     color: widget.isReposted
                                         ? const Color(0xFF00FF88)
                                         : ThemeService.textSecondary,
                                   ),
-                                  const SizedBox(width: 5),
+                                  const SizedBox(width: 4),
                                   Flexible(
                                     child: Text(
                                       'Repost',
@@ -474,10 +467,25 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
                                         fontWeight: widget.isReposted
                                             ? FontWeight.w700
                                             : FontWeight.w500,
-                                        fontSize: 12.5,
+                                        fontSize: 12,
                                       ),
                                     ),
                                   ),
+                                  if (widget.repostsCount > 0) ...[
+                                    const SizedBox(width: 3.5),
+                                    Text(
+                                      formatEngagementCount(
+                                        widget.repostsCount,
+                                      ),
+                                      style: TextStyle(
+                                        color: widget.isReposted
+                                            ? const Color(0xFF00FF88)
+                                            : ThemeService.textSecondary,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
@@ -486,21 +494,25 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
 
                       // 4. Share
                       Expanded(
+                        flex: 9,
                         child: InkWell(
                           borderRadius: BorderRadius.circular(8),
                           onTap: widget.onShareTap,
                           child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 11,
+                              horizontal: 3,
+                            ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
                                   Icons.share_outlined,
-                                  size: 18,
+                                  size: 17.5,
                                   color: ThemeService.textSecondary,
                                 ),
-                                const SizedBox(width: 5),
+                                const SizedBox(width: 4),
                                 Flexible(
                                   child: Text(
                                     'Share',
@@ -509,7 +521,7 @@ class _FeedEngagementSectionState extends State<FeedEngagementSection> {
                                     style: TextStyle(
                                       color: ThemeService.textSecondary,
                                       fontWeight: FontWeight.w500,
-                                      fontSize: 12.5,
+                                      fontSize: 12,
                                     ),
                                   ),
                                 ),
@@ -1181,6 +1193,7 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
   bool _loadingMore = false;
   bool _hasMore = true;
   bool _isPosting = false;
+  String? _loadError;
   int _page = 0;
 
   @override
@@ -1192,7 +1205,21 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
       _comments = cached;
       _loading = false;
     }
-    _loadComments();
+    _hydrateAndLoadComments();
+  }
+
+  Future<void> _hydrateAndLoadComments() async {
+    await FeedReactionService.instance.ensureCacheLoaded();
+    if (!mounted) return;
+    final diskCached =
+        FeedReactionService.instance.getCachedComments(widget.targetId);
+    if (diskCached.isNotEmpty && _comments.isEmpty) {
+      setState(() {
+        _comments = diskCached;
+        _loading = false;
+      });
+    }
+    await _loadComments();
   }
 
   @override
@@ -1220,6 +1247,14 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
     } else {
       _page = 0;
       _hasMore = true;
+      if (_comments.isEmpty && mounted) {
+        setState(() {
+          _loading = true;
+          _loadError = null;
+        });
+      } else {
+        _loadError = null;
+      }
     }
 
     try {
@@ -1239,6 +1274,7 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
               _comments.add(item);
             }
           }
+          _comments.sort((a, b) => a.createdAt.compareTo(b.createdAt));
         } else {
           _comments = fetched;
         }
@@ -1246,6 +1282,7 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
         _hasMore = fetched.length >= _pageSize;
         _loading = false;
         _loadingMore = false;
+        _loadError = null;
       });
       widget.onCommentCountUpdated?.call(
         FeedReactionService.instance
@@ -1258,6 +1295,9 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
         setState(() {
           _loading = false;
           _loadingMore = false;
+          if (_comments.isEmpty) {
+            _loadError = 'Could not load comments. Tap Retry to try again.';
+          }
         });
       }
     }
@@ -1274,10 +1314,12 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
       return;
     }
 
+    final normalizedTargetId =
+        FeedReactionService.instance.normalizeTargetId(widget.targetId);
     final tempId = 'optimistic_${DateTime.now().microsecondsSinceEpoch}';
     final optimisticComment = FeedCommentItem(
       id: tempId,
-      postId: widget.targetId,
+      postId: normalizedTargetId,
       userId: widget.currentUserId,
       username: widget.currentUsername.isNotEmpty
           ? widget.currentUsername
@@ -1290,6 +1332,7 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
 
     setState(() {
       _isPosting = true;
+      _loadError = null;
       _comments.add(optimisticComment);
     });
     _ctrl.clear();
@@ -1306,7 +1349,7 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
 
     try {
       final saved = await FeedReactionService.instance.addComment(
-        targetId: widget.targetId,
+        targetId: normalizedTargetId,
         userId: widget.currentUserId,
         username: widget.currentUsername,
         userAvatar: widget.currentAvatarUrl,
@@ -1314,15 +1357,21 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
       );
       if (!mounted) return;
       if (saved != null) {
+        final syncedCache =
+            FeedReactionService.instance.getCachedComments(normalizedTargetId);
         setState(() {
           final idx = _comments.indexWhere((c) => c.id == tempId);
           if (idx != -1) {
             _comments[idx] = saved;
+          } else if (syncedCache.isNotEmpty) {
+            _comments = syncedCache;
+          } else {
+            _comments.add(saved);
           }
         });
         widget.onCommentCountUpdated?.call(
           FeedReactionService.instance
-              .commentCountNotifierFor(widget.targetId)
+              .commentCountNotifierFor(normalizedTargetId)
               .value,
         );
       }
@@ -1604,24 +1653,41 @@ class _FeedCommentsBottomSheetState extends State<FeedCommentsBottomSheet> {
                         )
                       : _comments.isEmpty
                           ? Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.chat_bubble_outline_rounded,
-                                    size: 40,
-                                    color: ThemeService.textSecondary
-                                        .withOpacity(0.5),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    'no_comments_yet'.tr(),
-                                    style: TextStyle(
-                                      color: ThemeService.textSecondary,
-                                      fontSize: 14,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 24),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _loadError != null
+                                          ? Icons.cloud_off_rounded
+                                          : Icons.chat_bubble_outline_rounded,
+                                      size: 40,
+                                      color: ThemeService.textSecondary
+                                          .withOpacity(0.55),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      _loadError ?? 'no_comments_yet'.tr(),
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: ThemeService.textSecondary,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                    if (_loadError != null) ...[
+                                      const SizedBox(height: 12),
+                                      TextButton.icon(
+                                        onPressed: () => _loadComments(),
+                                        icon: const Icon(
+                                          Icons.refresh_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Retry'),
+                                      ),
+                                    ],
+                                  ],
+                                ),
                               ),
                             )
                           : ListView.builder(

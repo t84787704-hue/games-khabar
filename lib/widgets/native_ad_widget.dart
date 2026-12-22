@@ -304,7 +304,8 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
   static const int _maxRetryAttempts = 5;
   static const List<int> _retryDelaysSeconds = <int>[3, 6, 12, 20, 30];
   static const Duration _admobFailoverTimeout = Duration(milliseconds: 3500);
-  static const int _maxUnityBannerRetries = 1;
+  static const int _maxUnityBannerRetries = 3;
+  static const List<int> _unityRetryDelaysSeconds = <int>[2, 4, 8];
 
   NativeAd? _nativeAd;
   bool _isAdLoaded = false;
@@ -342,6 +343,10 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     if (widget.usePreloadPool) {
       NativeAdPreloadPool.instance.readyVersionNotifier
           .addListener(_onPoolAdReady);
+    }
+    if (_canFallbackToUnity) {
+      UnityAdsService.instance.readinessVersionNotifier
+          .addListener(_onUnityReadinessChanged);
     }
 
     final bool isDark = ThemeService.isDarkMode;
@@ -451,6 +456,18 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
       _retryAttempt = 0;
     });
     updateKeepAlive();
+  }
+
+  void _onUnityReadinessChanged() {
+    if (!mounted || !_usingUnityFallback || _unityBannerLoaded) return;
+    if (_unityFallbackFailed && UnityAdsService.instance.hasPreloadedBanner()) {
+      _unityRetryTimer?.cancel();
+      setState(() {
+        _unityRetryCount = 0;
+        _unityFallbackFailed = false;
+        _unityBannerInstanceId++;
+      });
+    }
   }
 
   @override
@@ -679,15 +696,18 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     );
     if (!mounted) return;
 
-    // Allow 1 silent retry (while staying hidden via Offstage — ZERO flash!)
-    // in case Unity Ads was still warming up on cold start or hit transient load lag.
+    // Allow silent retries (while staying hidden via Offstage — ZERO flash!)
+    // in case Unity Ads was still warming up or replenishing its banner pool.
     if (_unityRetryCount < _maxUnityBannerRetries) {
+      final int delaySec = _unityRetryDelaysSeconds[
+          _unityRetryCount.clamp(0, _unityRetryDelaysSeconds.length - 1)];
       _unityRetryCount++;
       setState(() {
         _unityBannerLoaded = false;
       });
+      unawaited(UnityAdsService.instance.preloadBanner());
       _unityRetryTimer?.cancel();
-      _unityRetryTimer = Timer(const Duration(seconds: 3), () {
+      _unityRetryTimer = Timer(Duration(seconds: delaySec), () {
         if (!mounted || _unityBannerLoaded) return;
         setState(() {
           _unityBannerInstanceId++;
@@ -723,6 +743,10 @@ class _NativeAdWidgetState extends State<NativeAdWidget>
     if (widget.usePreloadPool) {
       NativeAdPreloadPool.instance.readyVersionNotifier
           .removeListener(_onPoolAdReady);
+    }
+    if (_canFallbackToUnity) {
+      UnityAdsService.instance.readinessVersionNotifier
+          .removeListener(_onUnityReadinessChanged);
     }
     _disposeAd();
     super.dispose();
