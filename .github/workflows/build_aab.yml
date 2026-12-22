@@ -99,6 +99,8 @@ jobs:
           fi
 
       - name: Build Signed AAB (v1.0.3 / versionCode 4)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for attempt in 1 2 3; do
             echo "Building AAB (Attempt $attempt)..."
@@ -179,6 +181,8 @@ jobs:
           echo "PASS: native-debug-symbols.zip ready ($(du -h "$SYMBOLS_ZIP" | cut -f1))."
 
       - name: Build Split APKs (Lightweight ~25MB)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for attempt in 1 2 3; do
             echo "Building Split APKs (Attempt $attempt)..."
