@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:image_picker/image_picker.dart';
@@ -63,6 +64,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   String? _winnerLeaderId;
   bool _hasAutoShownResultDialog = false;
   Timer? _clockTickTimer;
+  String? _copiedCredentialKey;
+  Timer? _copyFeedbackTimer;
 
   bool _isFullTournamentRecord(Map<String, dynamic>? data) {
     if (data == null) return false;
@@ -235,7 +238,173 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   @override
   void dispose() {
     _clockTickTimer?.cancel();
+    _copyFeedbackTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _copyRoomCredential({
+    required String fieldKey,
+    required String label,
+    required String value,
+  }) async {
+    final cleanValue = value.trim();
+    if (cleanValue.isEmpty) return;
+
+    await HapticFeedback.lightImpact();
+    await Clipboard.setData(ClipboardData(text: cleanValue));
+
+    if (!mounted) return;
+    _copyFeedbackTimer?.cancel();
+    setState(() {
+      _copiedCredentialKey = fieldKey;
+    });
+    _copyFeedbackTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted && _copiedCredentialKey == fieldKey) {
+        setState(() {
+          _copiedCredentialKey = null;
+        });
+      }
+    });
+
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('$label copied: $cleanValue'),
+        backgroundColor: ThemeService.isDarkMode
+            ? const Color(0xFF00A855)
+            : const Color(0xFF059669),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Widget _buildCredentialCopyRow({
+    required String fieldKey,
+    required String label,
+    required String value,
+    required bool canCopy,
+    required bool isDark,
+    required Color accentGreen,
+    required Color textPri,
+    required Color textSec,
+  }) {
+    final bool isCopied = canCopy && _copiedCredentialKey == fieldKey;
+    final Color surfaceColor = isDark
+        ? Colors.black.withOpacity(0.28)
+        : Colors.white.withOpacity(0.86);
+    final Color borderColor = isCopied
+        ? accentGreen
+        : canCopy
+            ? accentGreen.withOpacity(isDark ? 0.35 : 0.30)
+            : textSec.withOpacity(0.20);
+
+    return Material(
+      color: surfaceColor,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: canCopy
+            ? () => _copyRoomCredential(
+                  fieldKey: fieldKey,
+                  label: label,
+                  value: value,
+                )
+            : null,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: double.infinity,
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: borderColor,
+              width: isCopied ? 1.4 : 1.0,
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: accentGreen.withOpacity(isDark ? 0.16 : 0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  label.toUpperCase(),
+                  style: TextStyle(
+                    color: isDark ? accentGreen : const Color(0xFF065F46),
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  value,
+                  softWrap: true,
+                  style: TextStyle(
+                    color: canCopy ? accentGreen : textSec,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w900,
+                    fontFamily: 'monospace',
+                    fontFeatures: const [ui.FontFeature.tabularFigures()],
+                    letterSpacing: 0.5,
+                    height: 1.25,
+                  ),
+                ),
+              ),
+              if (canCopy) ...[
+                const SizedBox(width: 8),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isCopied
+                        ? accentGreen
+                        : accentGreen.withOpacity(isDark ? 0.18 : 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: accentGreen.withOpacity(isCopied ? 1.0 : 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isCopied ? Icons.check_rounded : Icons.copy_rounded,
+                        size: 14,
+                        color: isCopied
+                            ? (isDark ? Colors.black : Colors.white)
+                            : accentGreen,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        isCopied ? 'Copied' : 'Copy',
+                        style: TextStyle(
+                          color: isCopied
+                              ? (isDark ? Colors.black : Colors.white)
+                              : accentGreen,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _resolveMyTeam() async {
@@ -3210,73 +3379,105 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
                         // Room Credentials Card (Room ID & Password) — hidden once completed
                         if (!isTournamentCompleted) ...[
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: roomId.isNotEmpty
-                                  ? const Color(0xFF00FF88).withOpacity(0.12)
-                                  : const Color(0xFFFF8A00).withOpacity(0.10),
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: roomId.isNotEmpty
-                                    ? const Color(0xFF00FF88).withOpacity(0.4)
-                                    : const Color(0xFFFF8A00).withOpacity(0.3),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  roomId.isNotEmpty
-                                      ? Icons.vpn_key_rounded
-                                      : Icons.lock_clock_rounded,
-                                  size: 20,
+                          Builder(
+                            builder: (context) {
+                              final bool showCredentials = roomId.isNotEmpty &&
+                                  (_isWithinRoomShareWindow(
+                                          matchTime, rawStatus) ||
+                                      _isUserRegistered);
+                              return Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
                                   color: roomId.isNotEmpty
                                       ? const Color(0xFF00FF88)
-                                      : const Color(0xFFFF8A00),
+                                          .withOpacity(0.12)
+                                      : const Color(0xFFFF8A00)
+                                          .withOpacity(0.10),
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: roomId.isNotEmpty
+                                        ? const Color(0xFF00FF88)
+                                            .withOpacity(0.4)
+                                        : const Color(0xFFFF8A00)
+                                            .withOpacity(0.3),
+                                  ),
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Match Time: $formattedDate',
-                                        style: TextStyle(
-                                          color: textPri,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 12.5,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          roomId.isNotEmpty
+                                              ? Icons.vpn_key_rounded
+                                              : Icons.lock_clock_rounded,
+                                          size: 19,
+                                          color: roomId.isNotEmpty
+                                              ? accentGreen
+                                              : const Color(0xFFFF8A00),
                                         ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      if (roomId.isNotEmpty &&
-                                          (_isWithinRoomShareWindow(
-                                                  matchTime, rawStatus) ||
-                                              _isUserRegistered)) ...[
-                                        Text(
-                                          'Room ID: $roomId • Pass: ${roomPass.isNotEmpty ? roomPass : "No Pass"}',
-                                          style: const TextStyle(
-                                            color: Color(0xFF00FF88),
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w900,
-                                            fontFamily: 'monospace',
-                                          ),
-                                        ),
-                                      ] else ...[
-                                        Text(
-                                          'Room ID & Password are shared 10–15m before match start for registered squads (entry locks 2–3m before start)',
-                                          style: TextStyle(
-                                            color: textSec,
-                                            fontSize: 12,
-                                            fontStyle: FontStyle.italic,
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Match Time: $formattedDate',
+                                            softWrap: true,
+                                            style: TextStyle(
+                                              color: textPri,
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 13,
+                                              height: 1.3,
+                                            ),
                                           ),
                                         ),
                                       ],
+                                    ),
+                                    if (showCredentials) ...[
+                                      const SizedBox(height: 10),
+                                      _buildCredentialCopyRow(
+                                        fieldKey: 'room_id',
+                                        label: 'Room ID',
+                                        value: roomId,
+                                        canCopy: true,
+                                        isDark: isDark,
+                                        accentGreen: accentGreen,
+                                        textPri: textPri,
+                                        textSec: textSec,
+                                      ),
+                                      const SizedBox(height: 8),
+                                      _buildCredentialCopyRow(
+                                        fieldKey: 'room_pass',
+                                        label: 'Pass',
+                                        value: roomPass.isNotEmpty
+                                            ? roomPass
+                                            : 'Not announced yet',
+                                        canCopy: roomPass.isNotEmpty,
+                                        isDark: isDark,
+                                        accentGreen: accentGreen,
+                                        textPri: textPri,
+                                        textSec: textSec,
+                                      ),
+                                    ] else ...[
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        roomId.isEmpty
+                                            ? 'Room ID & Password: Not announced yet — shared 10–15m before match start for registered squads (entry locks 2–3m before start).'
+                                            : 'Room ID & Password are shared 10–15m before match start for registered squads (entry locks 2–3m before start).',
+                                        softWrap: true,
+                                        style: TextStyle(
+                                          color: textSec,
+                                          fontSize: 12,
+                                          fontStyle: FontStyle.italic,
+                                          height: 1.38,
+                                        ),
+                                      ),
                                     ],
-                                  ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              );
+                            },
                           ),
                           const SizedBox(height: 14),
                         ],
