@@ -50,6 +50,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   List<Map<String, dynamic>> _tournaments = [];
 
   final Set<String> _registeredTournamentIds = {};
+  final Set<String> _proofSubmittedTournamentIds = {};
   String? _myTeamId;
   Timer? _countdownRefreshTimer;
 
@@ -558,6 +559,21 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
       await _evaluateEntryLockAndMinTeamsRule(resolvedTournaments);
 
+      final pageIds = resolvedTournaments
+          .map((t) => (t['id'] ?? '').toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toList();
+      final proofIds = await TeamService.fetchProofSubmittedTournamentIds(pageIds);
+      _proofSubmittedTournamentIds
+        ..clear()
+        ..addAll(proofIds);
+      for (final item in resolvedTournaments) {
+        final id = (item['id'] ?? '').toString().trim();
+        final bool hasProof = proofIds.contains(id) ||
+            TeamService.hasTournamentWinProofUploaded(item);
+        item['is_proof_submitted'] = hasProof;
+      }
+
       _cachedTournamentsByKey[_cacheKey] =
           List<Map<String, dynamic>>.from(resolvedTournaments);
       _lastFetchByKey[_cacheKey] = DateTime.now();
@@ -598,6 +614,20 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
       final nextBatch = _filterTournamentsForGame(rawList);
       await _evaluateEntryLockAndMinTeamsRule(nextBatch);
+
+      final nextIds = nextBatch
+          .map((t) => (t['id'] ?? '').toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toList();
+      final nextProofIds =
+          await TeamService.fetchProofSubmittedTournamentIds(nextIds);
+      _proofSubmittedTournamentIds.addAll(nextProofIds);
+      for (final item in nextBatch) {
+        final id = (item['id'] ?? '').toString().trim();
+        final bool hasProof = nextProofIds.contains(id) ||
+            TeamService.hasTournamentWinProofUploaded(item);
+        item['is_proof_submitted'] = hasProof;
+      }
 
       if (mounted) {
         setState(() {
@@ -725,6 +755,22 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     final isEntryLocked = _isWithin15MinEntryLock(tournament);
     final rawStatus =
         (tournament['status'] ?? 'upcoming').toString().trim().toLowerCase();
+    final bool isProofSubmitted =
+        _proofSubmittedTournamentIds.contains(tournamentId) ||
+            TeamService.hasTournamentWinProofUploaded(tournament);
+
+    if (isProofSubmitted || rawStatus == 'completed') {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Match completed — proof submitted. New team registrations are closed.',
+          ),
+          backgroundColor: Color(0xFFFF8A00),
+        ),
+      );
+      return;
+    }
 
     if (isFull) {
       if (!mounted) return;
@@ -773,6 +819,31 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     }
 
     setState(() => _registeringTournamentId = tournamentId);
+
+    // Live Supabase pre-flight guard before any coin deduction or registration insert
+    final bool liveProofSubmitted =
+        await TeamService.hasAnyProofSubmittedForTournament(
+      tournamentId,
+      tournament: tournament,
+    );
+    if (liveProofSubmitted) {
+      if (mounted) {
+        setState(() {
+          _proofSubmittedTournamentIds.add(tournamentId);
+          tournament['is_proof_submitted'] = true;
+          _registeringTournamentId = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Match completed — proof submitted. New team registrations are closed.',
+            ),
+            backgroundColor: Color(0xFFFF8A00),
+          ),
+        );
+      }
+      return;
+    }
 
     String? selectedTeamId = _myTeamId;
     if (!effectiveSoloMatch) {
@@ -1183,19 +1254,25 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                               .trim()
                               .toLowerCase();
                           final isCompleted = status == 'completed';
+                          final bool isProofSubmitted =
+                              _proofSubmittedTournamentIds.contains(tId) ||
+                                  TeamService.hasTournamentWinProofUploaded(
+                                      item);
+                          final bool isCompletedByProof =
+                              isCompleted || isProofSubmitted;
                           final matchTimeUtc =
                               _parseMatchTimeUtc(item['match_time']);
                           final isEntryWindowClosed =
                               _isWithin15MinEntryLock(item);
                           final roomIdStr =
                               (item['room_id'] ?? '').toString().trim();
-                          final isCancelled = (!isCompleted &&
+                          final isCancelled = (!isCompletedByProof &&
                                   isEntryWindowClosed &&
                                   roomIdStr.isEmpty &&
                                   currentTeams < 2 &&
                                   (status == 'cancelled' || currentTeams < 2)) ||
                               (matchTimeUtc == null && status == 'cancelled');
-                          final isEntryLocked = !isCompleted &&
+                          final isEntryLocked = !isCompletedByProof &&
                               !isCancelled &&
                               (isFull || isEntryWindowClosed);
 
@@ -1206,14 +1283,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
                           return InkWell(
                             borderRadius: BorderRadius.circular(16),
-                            onTap: isRegistered
+                            onTap: (isRegistered || isCompletedByProof)
                                 ? () {
                                     Navigator.push(
                                       context,
                                       MaterialPageRoute(
                                         builder: (_) => TournamentDetailScreen(
                                           tournament: item,
-                                          isRegistered: true,
+                                          isRegistered: isRegistered,
                                           selectedGameName: widget.gameName,
                                         ),
                                       ),
@@ -1228,7 +1305,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                 color: ThemeService.card,
                                 borderRadius: BorderRadius.circular(16),
                                 border: Border.all(
-                                  color: isCompleted
+                                  color: isCompletedByProof
                                       ? const Color(0xFFFFD700).withOpacity(0.5)
                                       : isCancelled
                                           ? const Color(0xFFFF4655)
@@ -1306,44 +1383,62 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                             color: isCompleted
                                                 ? const Color(0xFFFFD700)
                                                     .withOpacity(0.15)
-                                                : isCancelled
-                                                    ? const Color(0xFFFF4655)
+                                                : isProofSubmitted
+                                                    ? const Color(0xFFFF8A00)
                                                         .withOpacity(0.15)
-                                                    : (isWeeklyReward
-                                                            ? const Color(0xFFFFD700)
-                                                            : const Color(0xFF00FF88))
-                                                        .withOpacity(0.15),
+                                                    : isCancelled
+                                                        ? const Color(0xFFFF4655)
+                                                            .withOpacity(0.15)
+                                                        : (isWeeklyReward
+                                                                ? const Color(
+                                                                    0xFFFFD700)
+                                                                : const Color(
+                                                                    0xFF00FF88))
+                                                            .withOpacity(0.15),
                                             borderRadius:
                                                 BorderRadius.circular(20),
                                             border: Border.all(
                                               color: isCompleted
                                                   ? const Color(0xFFFFD700)
                                                       .withOpacity(0.4)
-                                                  : isCancelled
-                                                      ? const Color(0xFFFF4655)
-                                                          .withOpacity(0.4)
-                                                      : (isWeeklyReward
-                                                              ? const Color(0xFFFFD700)
-                                                              : const Color(0xFF00FF88))
-                                                          .withOpacity(0.35),
+                                                  : isProofSubmitted
+                                                      ? const Color(0xFFFF8A00)
+                                                          .withOpacity(0.45)
+                                                      : isCancelled
+                                                          ? const Color(
+                                                                  0xFFFF4655)
+                                                              .withOpacity(0.4)
+                                                          : (isWeeklyReward
+                                                                  ? const Color(
+                                                                      0xFFFFD700)
+                                                                  : const Color(
+                                                                      0xFF00FF88))
+                                                              .withOpacity(0.35),
                                             ),
                                           ),
                                           child: Text(
                                             isCompleted
                                                 ? 'Completed 🏆'
-                                                : isCancelled
-                                                    ? (entryFeeCoins > 0
-                                                        ? 'Cancelled (Refunded)'
-                                                        : 'Cancelled (< 2 Teams)')
-                                                    : prizeBadge,
+                                                : isProofSubmitted
+                                                    ? 'Completed · Proof Submitted'
+                                                    : isCancelled
+                                                        ? (entryFeeCoins > 0
+                                                            ? 'Cancelled (Refunded)'
+                                                            : 'Cancelled (< 2 Teams)')
+                                                        : prizeBadge,
                                             style: TextStyle(
                                               color: isCompleted
                                                   ? const Color(0xFFFFD700)
-                                                  : isCancelled
-                                                      ? const Color(0xFFFF4655)
-                                                      : (isWeeklyReward
-                                                          ? const Color(0xFFFFD700)
-                                                          : const Color(0xFF00FF88)),
+                                                  : isProofSubmitted
+                                                      ? const Color(0xFFFF8A00)
+                                                      : isCancelled
+                                                          ? const Color(
+                                                              0xFFFF4655)
+                                                          : (isWeeklyReward
+                                                              ? const Color(
+                                                                  0xFFFFD700)
+                                                              : const Color(
+                                                                  0xFF00FF88)),
                                               fontWeight: FontWeight.bold,
                                               fontSize: 11.5,
                                             ),
@@ -1483,7 +1578,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                           ),
                                         ),
                                       ),
-                                      if (isRegistered)
+                                      if (isRegistered || isCompletedByProof)
                                         InkWell(
                                           onTap: () {
                                             Navigator.push(
@@ -1492,7 +1587,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                 builder: (_) =>
                                                     TournamentDetailScreen(
                                                   tournament: item,
-                                                  isRegistered: true,
+                                                  isRegistered: isRegistered,
                                                   selectedGameName:
                                                       widget.gameName,
                                                 ),
@@ -1500,23 +1595,29 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                             ).then((_) => _fetchTournaments(
                                                 forceRefresh: true));
                                           },
-                                          child: const Row(
-                                            children: [
-                                              Text(
-                                                'View Details',
-                                                style: TextStyle(
-                                                  color: Color(0xFF38BDF8),
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.bold,
+                                          child: const Padding(
+                                            padding: EdgeInsets.symmetric(
+                                              vertical: 6,
+                                              horizontal: 4,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Text(
+                                                  'View Details',
+                                                  style: TextStyle(
+                                                    color: Color(0xFF38BDF8),
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
                                                 ),
-                                              ),
-                                              SizedBox(width: 2),
-                                              Icon(
-                                                Icons.arrow_forward_ios_rounded,
-                                                color: Color(0xFF38BDF8),
-                                                size: 10,
-                                              ),
-                                            ],
+                                                SizedBox(width: 2),
+                                                Icon(
+                                                  Icons.arrow_forward_ios_rounded,
+                                                  color: Color(0xFF38BDF8),
+                                                  size: 10,
+                                                ),
+                                              ],
+                                            ),
                                           ),
                                         ),
                                     ],
@@ -1534,45 +1635,58 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                         ),
                                         backgroundColor: isCompleted
                                             ? const Color(0xFFFFD700)
-                                            : isCancelled
-                                                ? const Color(0xFFFF4655)
-                                                    .withOpacity(0.15)
-                                                : isRegistered
-                                                    ? const Color(0xFF00FF88)
+                                            : isProofSubmitted
+                                                ? const Color(0xFFFF8A00)
+                                                    .withOpacity(0.16)
+                                                : isCancelled
+                                                    ? const Color(0xFFFF4655)
                                                         .withOpacity(0.15)
-                                                    : (isEntryLocked
-                                                        ? ThemeService
-                                                            .cardSecondary
-                                                        : const Color(
-                                                            0xFF00FF88)),
+                                                    : isRegistered
+                                                        ? const Color(
+                                                                0xFF00FF88)
+                                                            .withOpacity(0.15)
+                                                        : (isEntryLocked
+                                                            ? ThemeService
+                                                                .cardSecondary
+                                                            : const Color(
+                                                                0xFF00FF88)),
                                         foregroundColor: isCompleted
                                             ? Colors.black
-                                            : isCancelled
-                                                ? const Color(0xFFFF4655)
-                                                : isRegistered
-                                                    ? const Color(0xFF00FF88)
-                                                    : (isEntryLocked
-                                                        ? ThemeService
-                                                            .textSecondary
-                                                        : Colors.black),
+                                            : isProofSubmitted
+                                                ? const Color(0xFFFF8A00)
+                                                : isCancelled
+                                                    ? const Color(0xFFFF4655)
+                                                    : isRegistered
+                                                        ? const Color(
+                                                            0xFF00FF88)
+                                                        : (isEntryLocked
+                                                            ? ThemeService
+                                                                .textSecondary
+                                                            : Colors.black),
                                         elevation: 0,
                                         shape: RoundedRectangleBorder(
                                           borderRadius:
                                               BorderRadius.circular(10),
-                                          side: (!isCompleted && isRegistered)
+                                          side: isProofSubmitted && !isCompleted
                                               ? const BorderSide(
-                                                  color: Color(0xFF00FF88),
+                                                  color: Color(0xFFFF8A00),
                                                   width: 1.2,
                                                 )
-                                              : isCancelled
+                                              : (!isCompleted && isRegistered)
                                                   ? const BorderSide(
-                                                      color: Color(0xFFFF4655),
+                                                      color: Color(0xFF00FF88),
                                                       width: 1.2,
                                                     )
-                                                  : BorderSide.none,
+                                                  : isCancelled
+                                                      ? const BorderSide(
+                                                          color:
+                                                              Color(0xFFFF4655),
+                                                          width: 1.2,
+                                                        )
+                                                      : BorderSide.none,
                                         ),
                                       ),
-                                      onPressed: isCompleted
+                                      onPressed: isCompletedByProof
                                           ? () {
                                               Navigator.push(
                                                 context,
@@ -1622,19 +1736,21 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                           : Text(
                                               isCompleted
                                                   ? 'View Results & Winners 👑'
-                                                  : isCancelled
-                                                      ? (entryFeeCoins > 0
-                                                          ? 'Cancelled (< 2 Teams • Entry Fee Refunded)'
-                                                          : 'Cancelled (< 2 Teams)')
-                                                      : isRegistered
-                                                          ? '✓ Registered • View Details'
-                                                          : isFull
-                                                              ? 'Slots Full ($currentTeams / $maxTeams)'
-                                                              : isEntryWindowClosed
-                                                                  ? 'Entry Locked (2–3m Before Start • Match Proceeding)'
-                                                                  : (isWeeklyReward
-                                                                      ? 'Join Weekly Reward (8,000 G-Coins • Team Wallet)'
-                                                                      : 'Register / Join Squad (Free Entry)'),
+                                                  : isProofSubmitted
+                                                      ? 'Registration Closed · View Details'
+                                                      : isCancelled
+                                                          ? (entryFeeCoins > 0
+                                                              ? 'Cancelled (< 2 Teams • Entry Fee Refunded)'
+                                                              : 'Cancelled (< 2 Teams)')
+                                                          : isRegistered
+                                                              ? '✓ Registered • View Details'
+                                                              : isFull
+                                                                  ? 'Slots Full ($currentTeams / $maxTeams)'
+                                                                  : isEntryWindowClosed
+                                                                      ? 'Entry Locked (2–3m Before Start • Match Proceeding)'
+                                                                      : (isWeeklyReward
+                                                                          ? 'Join Weekly Reward (8,000 G-Coins • Team Wallet)'
+                                                                          : 'Register / Join Squad (Free Entry)'),
                                               textAlign: TextAlign.center,
                                               softWrap: true,
                                               maxLines: 3,
@@ -1645,16 +1761,20 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                 height: 1.25,
                                                 color: isCompleted
                                                     ? Colors.black
-                                                    : isCancelled
+                                                    : isProofSubmitted
                                                         ? const Color(
-                                                            0xFFFF4655)
-                                                        : isRegistered
+                                                            0xFFFF8A00)
+                                                        : isCancelled
                                                             ? const Color(
-                                                                0xFF00FF88)
-                                                            : (isEntryLocked
-                                                                ? ThemeService
-                                                                    .textSecondary
-                                                                : Colors.black),
+                                                                0xFFFF4655)
+                                                            : isRegistered
+                                                                ? const Color(
+                                                                    0xFF00FF88)
+                                                                : (isEntryLocked
+                                                                    ? ThemeService
+                                                                        .textSecondary
+                                                                    : Colors
+                                                                        .black),
                                               ),
                                             ),
                                     ),

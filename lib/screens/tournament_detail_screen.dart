@@ -674,20 +674,31 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       // Also sync win proof submission from reward_claims ('tourn_proof_<tId>') if tournament row didn't have proof_url yet
       if (_tournament != null && tId.isNotEmpty) {
         final curTProofUrl = _extractProofImageUrl(_tournament);
-        final curTStatus =
-            (_tournament!['status'] ?? '').toString().trim().toLowerCase();
         final curTProofStatus = (_tournament!['proof_status'] ?? '')
             .toString()
             .trim()
             .toLowerCase();
         if (curTProofUrl.isEmpty &&
-            curTStatus != 'completed' &&
             curTProofStatus != 'rejected' &&
             curTProofStatus != 'declined') {
           final proofFromClaims = await _fetchWinProofFromRewardClaims(tId);
           if (proofFromClaims != null) {
             _tournament!.addAll(proofFromClaims);
+            _tournament!['is_proof_submitted'] = true;
           }
+        }
+        final bool detectedProof =
+            TeamService.hasTournamentWinProofUploaded(_tournament) ||
+                _registrations.any((r) {
+                  final rStatus = (r['proof_status'] ?? '')
+                      .toString()
+                      .trim()
+                      .toLowerCase();
+                  final rUrl = _extractProofImageUrl(r);
+                  return _isActiveProofStatus(rStatus, rUrl);
+                });
+        if (detectedProof) {
+          _tournament!['is_proof_submitted'] = true;
         }
       }
 
@@ -1017,6 +1028,28 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         matchTimeStr != null ? DateTime.tryParse(matchTimeStr)?.toLocal() : null;
     final rawStatus =
         (_tournament?['status'] ?? 'upcoming').toString().trim().toLowerCase();
+    final bool isProofSubmitted =
+        TeamService.hasTournamentWinProofUploaded(_tournament) ||
+            _registrations.any((r) {
+              final rStatus =
+                  (r['proof_status'] ?? '').toString().trim().toLowerCase();
+              final rUrl = _extractProofImageUrl(r);
+              return _isActiveProofStatus(rStatus, rUrl);
+            });
+
+    if (isProofSubmitted || rawStatus == 'completed') {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Match completed — proof submitted. New team registrations are closed.',
+            ),
+            backgroundColor: Color(0xFFFF8A00),
+          ),
+        );
+      }
+      return;
+    }
 
     if (maxTeams > 0 && currentTeams >= maxTeams) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1066,6 +1099,30 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     Map<String, int> deductedAmounts = const {};
 
     try {
+      // Live Supabase pre-flight guard before coin deduction or registration insert
+      final bool liveProofSubmitted =
+          await TeamService.hasAnyProofSubmittedForTournament(
+        tId,
+        tournament: _tournament,
+      );
+      if (liveProofSubmitted) {
+        if (mounted) {
+          setState(() {
+            _tournament?['is_proof_submitted'] = true;
+            _isRegistering = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Match completed — proof submitted. New team registrations are closed.',
+              ),
+              backgroundColor: Color(0xFFFF8A00),
+            ),
+          );
+          await _loadTournamentData();
+        }
+        return;
+      }
       if (!effectiveSoloMatch) {
         try {
           if (_tournament != null) {
@@ -1646,12 +1703,16 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   bool _isActiveProofStatus(String status, String url) {
     final s = status.trim().toLowerCase();
     final u = url.trim();
-    if (s == 'rejected') return false;
-    if (s == 'under_review' ||
+    if (s == 'rejected' || s == 'declined') return false;
+    if (s == 'pending_review' ||
+        s == 'under_review' ||
         s == 'pending' ||
+        s == 'submitted' ||
         s == 'approved' ||
-        s == 'accepted') {
-      return u.isNotEmpty || s == 'approved' || s == 'accepted';
+        s == 'accepted' ||
+        s == 'completed' ||
+        s == 'delivered') {
+      return true;
     }
     return u.isNotEmpty;
   }
@@ -1900,16 +1961,16 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     }
     for (final r in rows) {
       final st = (r['status'] ?? '').toString().trim().toLowerCase();
-      if (st == 'rejected' || st == 'declined') {
+      if (st == 'rejected' || st == 'declined' || st == 'deleted') {
         return null;
       }
       final imgUrl = _extractProofImageUrl(r);
-      if (imgUrl.isEmpty) continue;
       final bool isApproved =
-          st == 'delivered' || st == 'approved' || st == 'completed';
+          st == 'delivered' || st == 'approved' || st == 'accepted' || st == 'completed';
       return {
-        'proof_url': imgUrl,
+        if (imgUrl.isNotEmpty) 'proof_url': imgUrl,
         'proof_status': isApproved ? 'approved' : 'under_review',
+        'is_proof_submitted': true,
         if ((r['team_id'] ?? '').toString().trim().isNotEmpty)
           'proof_team_id': r['team_id'].toString().trim(),
         if ((r['team_name'] ?? '').toString().trim().isNotEmpty)
@@ -2587,6 +2648,16 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         final bool isCompletedWithWinner = rawStatus == 'completed';
         final bool isTournamentCompleted =
             isProofApproved || isCompletedWithWinner;
+        final bool isProofSubmitted = hasProofUploaded ||
+            TeamService.hasTournamentWinProofUploaded(_tournament) ||
+            _registrations.any((r) {
+              final rStatus =
+                  (r['proof_status'] ?? '').toString().trim().toLowerCase();
+              final rUrl = _extractProofImageUrl(r);
+              return _isActiveProofStatus(rStatus, rUrl);
+            });
+        final bool isCompletedByProof =
+            isTournamentCompleted || isProofSubmitted;
 
         final hasValidWinner = isTournamentCompleted &&
             ((_winnerTeamName != null && _winnerTeamName!.isNotEmpty) ||
@@ -2639,15 +2710,15 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             rawStatus == 'active' ||
             rawStatus == 'ongoing' ||
             rawStatus == 'in_progress';
-        final bool isCancelledUnder2 = !isTournamentCompleted &&
+        final bool isCancelledUnder2 = !isCompletedByProof &&
             !isRoomActiveOrPublished &&
             ((isEntryWindowClosed &&
                     (rawStatus == 'cancelled' || currentTeams < 2)) ||
                 (matchTime == null && rawStatus == 'cancelled'));
-        final bool isEntryLockedProceeding = !isTournamentCompleted &&
+        final bool isEntryLockedProceeding = !isCompletedByProof &&
             !isCancelledUnder2 &&
             (isSlotsFull || isEntryWindowClosed);
-        final bool isRegistrationOpen = !isTournamentCompleted &&
+        final bool isRegistrationOpen = !isCompletedByProof &&
             !isCancelledUnder2 &&
             !isEntryLockedProceeding &&
             !isSlotsFull;
@@ -3259,8 +3330,75 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                 ),
                               ],
 
-                              // Primary Registration CTA Button
-                              if (!isTournamentCompleted) ...[
+                              // Registration Closed Banner (when win proof is submitted) OR Primary Registration CTA
+                              if (isProofSubmitted) ...[
+                                const SizedBox(height: 14),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 12,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFF8A00)
+                                        .withOpacity(isDark ? 0.14 : 0.10),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: const Color(0xFFFF8A00)
+                                          .withOpacity(0.45),
+                                      width: 1.2,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Padding(
+                                        padding: EdgeInsets.only(top: 1),
+                                        child: Icon(
+                                          Icons.lock_outline_rounded,
+                                          color: Color(0xFFFF8A00),
+                                          size: 19,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              'Match completed — proof submitted. New team registrations are closed.',
+                                              softWrap: true,
+                                              style: TextStyle(
+                                                color: isDark
+                                                    ? const Color(0xFFFFB74D)
+                                                    : const Color(0xFF9A3412),
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w800,
+                                                height: 1.35,
+                                              ),
+                                            ),
+                                            if (_isUserRegistered) ...[
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                isSoloMatch
+                                                    ? '✓ You participated in this match'
+                                                    : '✓ Your squad participated in this tournament',
+                                                style: TextStyle(
+                                                  color: accentGreen,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ] else if (!isTournamentCompleted) ...[
                                 const SizedBox(height: 14),
                                 SizedBox(
                                   width: double.infinity,
@@ -3377,8 +3515,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                         ),
                         const SizedBox(height: 14),
 
-                        // Room Credentials Card (Room ID & Password) — hidden once completed
-                        if (!isTournamentCompleted) ...[
+                        // Room Credentials Card (Room ID & Password) — preserved when proof is submitted
+                        if (!isTournamentCompleted || isProofSubmitted) ...[
                           Builder(
                             builder: (context) {
                               final bool showCredentials = roomId.isNotEmpty &&
