@@ -16,7 +16,7 @@ class TournamentService extends ChangeNotifier {
   }
 
   final CoinWalletService _walletService = CoinWalletService();
-  static const String _storageKey = 'cached_tournament_rooms_v3';
+  static const String _storageKey = 'cached_tournament_rooms_v4';
 
   List<TournamentRoom> _rooms = [];
   List<TournamentRoom> get rooms => List.unmodifiable(_rooms);
@@ -25,6 +25,9 @@ class TournamentService extends ChangeNotifier {
   Future<void> _loadFromLocal() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey('cached_tournament_rooms_v3')) {
+        await prefs.remove('cached_tournament_rooms_v3');
+      }
       final jsonStr = prefs.getString(_storageKey);
       if (jsonStr != null && jsonStr.isNotEmpty) {
         final List decoded = jsonDecode(jsonStr);
@@ -71,7 +74,7 @@ class TournamentService extends ChangeNotifier {
           map: config.defaultMap,
           platform: config.platform,
           serverRegion: 'tournament_server_region'.tr(),
-          rules: 'tournament_default_rules'.tr(),
+          rules: TournamentRoom.kDefaultRules,
           entryFee: 'tournament_free_entry_ad'.tr(),
           prize: 'tournament_prize_coins'.tr(args: ['500']),
           prizePool: 'tournament_prize_coins'.tr(args: ['500']),

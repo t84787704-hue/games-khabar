@@ -46,6 +46,9 @@ class TournamentRoom {
   final String? disputeProofUrl;
   final DateTime? disputedAt;
 
+  static const String kDefaultRules =
+      'میچ کے وقت جتنے کھلاڑی آئیں گے، فارمیٹ اسی حساب سے خود بخود تبدیل ہو جائے گا: 8 کھلاڑی = 4v4، 6 کھلاڑی = 3v3، 4 کھلاڑی = 2v2 (ڈوئو)۔ ٹورنامنٹ منسوخ نہیں ہوگا؛ کم کھلاڑی ہونے پر موجودہ کھلاڑیوں کے ساتھ میچ شروع کر دیا جائے گا (یا کوئی نہ آئے تو اگلے ٹائم سلاٹ میں منتقل ہو جائے گا)۔';
+
   const TournamentRoom({
     required this.id,
     required this.hostId,
@@ -58,7 +61,7 @@ class TournamentRoom {
     this.map = 'Erangel',
     this.platform = 'Mobile',
     this.serverRegion = 'Asia / India',
-    this.rules = 'Fair play only. No emulators or hacks allowed.',
+    this.rules = kDefaultRules,
     this.entryFee = 'FREE',
     this.prize = '💰 500 Coins Prize',
     this.prizePool = '',
@@ -328,7 +331,12 @@ class TournamentRoom {
       map: data['map'] ?? 'Default',
       platform: data['platform'] ?? 'Mobile',
       serverRegion: data['serverRegion'] ?? data['server_region'] ?? 'Asia / India',
-      rules: data['rules'] ?? 'Fair play only. No emulators or hacks allowed.',
+      rules: (data['rules'] != null &&
+              data['rules'].toString().trim().isNotEmpty &&
+              !data['rules'].toString().contains('Fair play only. No emulators or hacks allowed.') &&
+              !data['rules'].toString().contains('All joined teams play together in one room'))
+          ? data['rules'].toString()
+          : kDefaultRules,
       entryFee: data['entryFee']?.toString().replaceAll('₹', '') ?? (feeCoins > 0 ? '$feeCoins Coins' : 'FREE'),
       prize: cleanPrize,
       prizePool: pPool,
@@ -532,7 +540,12 @@ class TournamentRoom {
       map: json['map'] ?? 'Default',
       platform: json['platform'] ?? 'Mobile',
       serverRegion: json['serverRegion'] ?? 'Asia / India',
-      rules: json['rules'] ?? 'Fair play only. No emulators or hacks allowed.',
+      rules: (json['rules'] != null &&
+              json['rules'].toString().trim().isNotEmpty &&
+              !json['rules'].toString().contains('Fair play only. No emulators or hacks allowed.') &&
+              !json['rules'].toString().contains('All joined teams play together in one room'))
+          ? json['rules'].toString()
+          : kDefaultRules,
       entryFee: json['entryFee']?.toString().replaceAll('₹', '') ?? (feeCoins > 0 ? '$feeCoins Coins' : 'FREE'),
       prize: cleanPrize,
       prizePool: pPool,

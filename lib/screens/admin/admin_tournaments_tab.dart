@@ -2,6 +2,7 @@
 // CLEAN TOURNAMENT MANAGEMENT TAB — Single View with Floating/Bottom Create Button
 // ===============================================================================
 
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/supabase_service.dart';
@@ -419,9 +420,6 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     );
   }
 
-  static const String kLastTeamStandingRule =
-      'All joined teams play together in one room; the last team standing wins the prize pool.';
-
   String _getFormatSlotMeaning(String format) {
     final lower = format.trim().toLowerCase();
     if (lower == 'solo') {
@@ -465,7 +463,10 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final format = (data['match_format'] ?? data['format'] ?? 'Squad 4v4').toString();
     final prizePool = data['prize_pool'] ?? data['prize'] ?? '1000';
     final entryFee = data['entry_fee'] ?? 'Free';
-    final int maxSlots = int.tryParse((data['max_slots'] ?? data['total_teams'] ?? 25).toString()) ?? 25;
+    final int maxSlots = TeamService.resolveMaxSlotsForTournament(
+      data,
+      formatOverride: format,
+    );
     final int joinedSlots = int.tryParse((data['joined_teams_count'] ?? data['teams_joined'] ?? data['current_teams'] ?? 0).toString()) ?? 0;
     final status = (data['status'] ?? 'upcoming').toString().toLowerCase();
     final roomId = (data['room_id'] ?? '').toString();
@@ -707,13 +708,31 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                 Icon(Icons.emoji_events_rounded, size: 14, color: greenText),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: Text(
-                    kLastTeamStandingRule,
-                    style: TextStyle(
-                      color: isDark ? Colors.white : const Color(0xFF000000),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  child: Builder(
+                    builder: (context) {
+                      final String displayRules =
+                          TeamService.resolveTournamentDisplayRules(data);
+                      final bool isRtl =
+                          TeamService.containsRtlScript(displayRules);
+                      return Directionality(
+                        textDirection: isRtl
+                            ? ui.TextDirection.rtl
+                            : ui.TextDirection.ltr,
+                        child: Text(
+                          displayRules,
+                          textAlign:
+                              isRtl ? TextAlign.right : TextAlign.left,
+                          style: TextStyle(
+                            color: isDark
+                                ? Colors.white
+                                : const Color(0xFF000000),
+                            fontSize: isRtl ? 11.5 : 11,
+                            fontWeight: FontWeight.w600,
+                            height: isRtl ? 1.5 : 1.35,
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -809,13 +828,20 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final weeklyEntryFeeController = TextEditingController(
       text: '$existingWeeklyFeePerPlayer',
     );
-    final slotsController = TextEditingController(text: existingData?['max_slots']?.toString() ?? '16');
+    String selectedFormat =
+        (existingData?['match_format'] ?? 'Squad 4v4').toString();
+    if (!['Solo', 'Duo', 'Squad 4v4', 'Single Match'].contains(selectedFormat)) {
+      selectedFormat = 'Squad 4v4';
+    }
+    final int initialSlotsVal = existingData != null
+        ? TeamService.resolveMaxSlotsForTournament(
+            existingData,
+            formatOverride: selectedFormat,
+          )
+        : TeamService.defaultMaxSlotsForFormat(selectedFormat);
+    final slotsController = TextEditingController(text: '$initialSlotsVal');
     final rulesController = TextEditingController(
-      text: TeamService.stripInternalTournamentMarkers(
-        (existingData?['rules'] ??
-                '$kLastTeamStandingRule Room ID & Password shared 10–15 minutes before start. Entry locks 2–3 minutes before custom room start or when slots are full. Win Proof unlocks automatically 20 minutes after match start. Minimum 2 squads required.')
-            .toString(),
-      ),
+      text: TeamService.resolveTournamentDisplayRules(existingData),
     );
     final roomIdController = TextEditingController(text: existingData?['room_id'] ?? '');
     final roomPassController = TextEditingController(text: existingData?['room_password'] ?? '');
@@ -829,11 +855,6 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
       selectedGame = _gameFilter;
     } else {
       selectedGame = _gameList[0];
-    }
-    String selectedFormat =
-        (existingData?['match_format'] ?? 'Squad 4v4').toString();
-    if (!['Solo', 'Duo', 'Squad 4v4', 'Single Match'].contains(selectedFormat)) {
-      selectedFormat = 'Squad 4v4';
     }
 
     String selectedMap = existingData?['map_name'] ?? (_gameMaps[selectedGame]?.first ?? 'Default');
@@ -870,7 +891,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
             selectedFormat = 'Squad 4v4';
           }
 
-          final int parsedMaxSlots = int.tryParse(slotsController.text.trim()) ?? 16;
+          final int parsedMaxSlots = int.tryParse(slotsController.text.trim()) ??
+              TeamService.defaultMaxSlotsForFormat(selectedFormat);
           final String dynamicSlotsHelper = _getMaxSlotsHelperText(selectedFormat, parsedMaxSlots);
           final String formatSlotRule = _getFormatSlotMeaning(selectedFormat);
           final int parsedRegularCoins =
@@ -914,7 +936,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                 ? 'upcoming'
                 : existingStatus;
             final int clampedMaxSlots =
-                (int.tryParse(slotsController.text.trim()) ?? 16).clamp(2, 100);
+                (int.tryParse(slotsController.text.trim()) ??
+                        TeamService.defaultMaxSlotsForFormat(selectedFormat))
+                    .clamp(2, 100);
             final int regularGCoinsVal = isWeeklyRewardMode
                 ? 0
                 : (int.tryParse(regularGCoinsController.text.trim()) ?? 0)
@@ -953,6 +977,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   : 0,
               'reward_g_coins': regularGCoinsVal,
               'max_slots': clampedMaxSlots,
+              'max_teams': clampedMaxSlots,
               'map_name': selectedMap,
               'room_id': roomIdController.text.trim(),
               'room_password': roomPassController.text.trim(),
@@ -1702,31 +1727,50 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                             : const Color(0xFF059669).withOpacity(0.45),
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '🏆 Last Team Standing & Entry Lock Rules',
-                          style: TextStyle(
-                            color: ThemeService.isDarkMode ? const Color(0xFF00FF88) : const Color(0xFF047857),
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '• $kLastTeamStandingRule\n'
-                          '• $formatSlotRule ($dynamicSlotsHelper).\n'
-                          '• New entries lock 15 minutes before match start or immediately when Slots Full.\n'
-                          '• At entry close: if ≥ 2 slots/teams joined, remaining slots lock and match proceeds; if < 2 joined, tournament cancels and entry fee coins auto-refund to G-Coins Wallet.',
-                          style: TextStyle(
-                            color: ThemeService.isDarkMode ? Colors.white : const Color(0xFF000000),
-                            fontSize: 11,
-                            height: 1.38,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
+                    child: Builder(
+                      builder: (context) {
+                        final String previewRules =
+                            TeamService.resolveTournamentDisplayRules(
+                          null,
+                          rawRulesOverride: rulesController.text.trim(),
+                        );
+                        final bool isRtl =
+                            TeamService.containsRtlScript(previewRules);
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '🏆 Tournament Rules Preview ($formatSlotRule • $dynamicSlotsHelper)',
+                              style: TextStyle(
+                                color: ThemeService.isDarkMode
+                                    ? const Color(0xFF00FF88)
+                                    : const Color(0xFF047857),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Directionality(
+                              textDirection: isRtl
+                                  ? ui.TextDirection.rtl
+                                  : ui.TextDirection.ltr,
+                              child: Text(
+                                previewRules,
+                                textAlign:
+                                    isRtl ? TextAlign.right : TextAlign.left,
+                                style: TextStyle(
+                                  color: ThemeService.isDarkMode
+                                      ? Colors.white
+                                      : const Color(0xFF000000),
+                                  fontSize: isRtl ? 11.5 : 11,
+                                  height: isRtl ? 1.55 : 1.38,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                   if (inlineSaveError != null) ...[

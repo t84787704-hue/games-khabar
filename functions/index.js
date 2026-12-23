@@ -268,7 +268,7 @@ async function createBotRoomForGame(db, gameName) {
     map: config.map,
     platform: "Cross-Platform",
     serverRegion: "Asia / India",
-    rules: "Official Auto Room. Entry is FREE (Watch 1 Ad to Join). 500 Coins Escrow Prize Pool from Admin Wallet.",
+    rules: "میچ کے وقت جتنے کھلاڑی آئیں گے، فارمیٹ اسی حساب سے خود بخود تبدیل ہو جائے گا: 8 کھلاڑی = 4v4، 6 کھلاڑی = 3v3، 4 کھلاڑی = 2v2 (ڈوئو)۔ ٹورنامنٹ منسوخ نہیں ہوگا؛ کم کھلاڑی ہونے پر موجودہ کھلاڑیوں کے ساتھ میچ شروع کر دیا جائے گا (یا کوئی نہ آئے تو اگلے ٹائم سلاٹ میں منتقل ہو جائے گا)۔",
     entryFee: "FREE (Watch 1 Ad to Join)",
     entryFeeCoins: 0,
     prize: "💰 500 Coins Prize",

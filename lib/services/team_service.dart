@@ -763,6 +763,84 @@ class TeamService {
         .trim();
   }
 
+  static const String defaultTournamentRules =
+      'میچ کے وقت جتنے کھلاڑی آئیں گے، فارمیٹ اسی حساب سے خود بخود تبدیل ہو جائے گا: 8 کھلاڑی = 4v4، 6 کھلاڑی = 3v3، 4 کھلاڑی = 2v2 (ڈوئو)۔ ٹورنامنٹ منسوخ نہیں ہوگا؛ کم کھلاڑی ہونے پر موجودہ کھلاڑیوں کے ساتھ میچ شروع کر دیا جائے گا (یا کوئی نہ آئے تو اگلے ٹائم سلاٹ میں منتقل ہو جائے گا)۔';
+
+  static final RegExp _rtlScriptRegex =
+      RegExp(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]');
+
+  static bool containsRtlScript(String text) {
+    return _rtlScriptRegex.hasMatch(text);
+  }
+
+  static bool isLegacyHardcodedTournamentRules(String rawRules) {
+    final cleaned = stripInternalTournamentMarkers(rawRules).toLowerCase();
+    if (cleaned.isEmpty) return true;
+    return cleaned.contains('all joined teams play together in one room') ||
+        cleaned.contains('minimum 2 squads/teams rule') ||
+        cleaned.contains('minimum 2 squads required') ||
+        cleaned.contains('minimum 2 squads/slots required') ||
+        cleaned.contains('room id & entry lock:') ||
+        cleaned.contains('room id & password shared 10') ||
+        cleaned.contains('win proof upload:') ||
+        cleaned.contains('format (squad (4v4))') ||
+        cleaned.contains('fair play only. no emulators or hacks allowed.') ||
+        cleaned.contains('official auto room. entry is free') ||
+        cleaned == 'tournament_default_rules';
+  }
+
+  /// Resolves the rules text to display for a tournament:
+  /// uses `tournament['rules']` from Supabase if non-empty and not legacy boilerplate,
+  /// otherwise falls back permanently to [defaultTournamentRules].
+  static String resolveTournamentDisplayRules(
+    Map<String, dynamic>? tournament, {
+    String? rawRulesOverride,
+  }) {
+    final raw = (rawRulesOverride ?? tournament?['rules'] ?? '').toString();
+    final cleaned = stripInternalTournamentMarkers(raw);
+    if (cleaned.isEmpty || isLegacyHardcodedTournamentRules(cleaned)) {
+      return defaultTournamentRules;
+    }
+    return cleaned;
+  }
+
+  /// Returns sensible default slot/team limits by format (2 teams = up to 8 players for 4v4).
+  static int defaultMaxSlotsForFormat(String? format) {
+    final lower = (format ?? '').trim().toLowerCase();
+    if (lower.contains('4v4') ||
+        lower.contains('3v3') ||
+        lower.contains('2v2') ||
+        lower.contains('1v1')) {
+      return 2;
+    }
+    if (lower.contains('solo')) {
+      return 16;
+    }
+    return 8;
+  }
+
+  /// Resolves explicit `max_slots` / `max_teams` from Supabase if configured,
+  /// falling back to [defaultMaxSlotsForFormat] instead of hardcoded 16/25.
+  static int resolveMaxSlotsForTournament(
+    Map<String, dynamic>? tournament, {
+    String? formatOverride,
+  }) {
+    final rawSlots = tournament?['max_slots'] ??
+        tournament?['max_teams'] ??
+        tournament?['total_teams'];
+    final parsed = int.tryParse(rawSlots?.toString() ?? '');
+    if (parsed != null && parsed > 0) {
+      return parsed;
+    }
+    final format = formatOverride ??
+        (tournament?['match_format'] ??
+                tournament?['game_mode'] ??
+                tournament?['format'] ??
+                'Squad 4v4')
+            .toString();
+    return defaultMaxSlotsForFormat(format);
+  }
+
   /// Appends clean internal mode markers so tournament mode survives even if optional
   /// Supabase schema columns (`tournament_type`, `is_weekly_reward`, `reward_g_coins`)
   /// have not yet been migrated on `public.tournaments`.
@@ -772,13 +850,16 @@ class TeamService {
     int regularGCoinsReward = 0,
   }) {
     final cleaned = stripInternalTournamentMarkers(rawRules);
+    final effectiveRules =
+        (cleaned.isEmpty || isLegacyHardcodedTournamentRules(cleaned))
+            ? defaultTournamentRules
+            : cleaned;
     final marker = isWeeklyReward
         ? weeklyRewardRulesMarker
         : (regularGCoinsReward > 0
             ? '$regularModeRulesMarker [GCOINS_REWARD:$regularGCoinsReward]'
             : regularModeRulesMarker);
-    if (cleaned.isEmpty) return marker;
-    return '$cleaned\n$marker';
+    return '$effectiveRules\n$marker';
   }
 
   /// Authoritative check: returns true ONLY when [tournament] is a Weekly Reward Tournament
@@ -1367,6 +1448,13 @@ class TeamService {
       'entry_fee_per_team',
       'reward_g_coins',
     ];
+    const List<String> mirrorCols = [
+      'max_teams',
+      'max_slots',
+      'game',
+      'game_mode',
+      'match_format',
+    ];
 
     Future<Map<String, dynamic>?> runWrite(Map<String, dynamic> data) async {
       if (existingId != null && existingId.trim().isNotEmpty) {
@@ -1387,22 +1475,39 @@ class TeamService {
       }
     }
 
-    try {
-      return await runWrite(payload);
-    } catch (e) {
-      final errLower = e.toString().toLowerCase();
-      if (errLower.contains('42703') ||
-          errLower.contains('pgrst204') ||
-          errLower.contains('column') ||
-          errLower.contains('schema cache')) {
-        final fallback = Map<String, dynamic>.from(payload);
-        for (final col in optionalCols) {
-          fallback.remove(col);
+    final workingPayload = Map<String, dynamic>.from(payload);
+    for (int attempt = 0; attempt < 4; attempt++) {
+      try {
+        return await runWrite(workingPayload);
+      } catch (e) {
+        final errLower = e.toString().toLowerCase();
+        final bool isMissingColumn = errLower.contains('42703') ||
+            errLower.contains('pgrst204') ||
+            errLower.contains('column') ||
+            errLower.contains('schema cache');
+        if (!isMissingColumn || attempt == 3) {
+          rethrow;
         }
-        return await runWrite(fallback);
+        bool removedAny = false;
+        for (final col in [...optionalCols, ...mirrorCols]) {
+          if (workingPayload.containsKey(col) && errLower.contains(col)) {
+            workingPayload.remove(col);
+            removedAny = true;
+          }
+        }
+        if (!removedAny) {
+          for (final col in optionalCols) {
+            if (workingPayload.remove(col) != null) {
+              removedAny = true;
+            }
+          }
+        }
+        if (!removedAny) {
+          rethrow;
+        }
       }
-      rethrow;
     }
+    return await runWrite(workingPayload);
   }
 
   /// Resolves all active unique member IDs for [teamId] (leader first, then teammates).

@@ -5,6 +5,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -28,9 +29,6 @@ class TournamentsScreen extends StatefulWidget {
 
 class _TournamentsScreenState extends State<TournamentsScreen> {
   final SupabaseClient _supabase = Supabase.instance.client;
-
-  static const String kLastTeamStandingRule =
-      'All joined teams play together in one room; the last team standing wins the prize pool.';
 
   // Pagination & Short TTL Cache to minimize mobile data usage
   static const int _pageSize = 20;
@@ -308,7 +306,11 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           _cachedRegisteredIds = Set<String>.from(_registeredTournamentIds);
         }
       }
-      final raw = prefs.getString('cached_tournaments_v1_$_cacheKey');
+      final legacyCacheKey = 'cached_tournaments_v1_$_cacheKey';
+      if (prefs.containsKey(legacyCacheKey)) {
+        await prefs.remove(legacyCacheKey);
+      }
+      final raw = prefs.getString('cached_tournaments_v2_$_cacheKey');
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is List && decoded.isNotEmpty) {
@@ -330,7 +332,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   Future<void> _saveCachedTournamentsToDisk(List<Map<String, dynamic>> list) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('cached_tournaments_v1_$_cacheKey', jsonEncode(list));
+      await prefs.setString('cached_tournaments_v2_$_cacheKey', jsonEncode(list));
       final uid = _supabase.auth.currentUser?.id ?? '';
       if (uid.isNotEmpty) {
         if (_myTeamId != null && _myTeamId!.isNotEmpty) {
@@ -711,10 +713,10 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         .toLowerCase();
     final isSoloMatch = format.contains('solo') || format.contains('single');
 
-    final maxTeams = int.tryParse(tournament['max_teams']?.toString() ??
-            tournament['max_slots']?.toString() ??
-            '16') ??
-        16;
+    final maxTeams = TeamService.resolveMaxSlotsForTournament(
+      tournament,
+      formatOverride: format,
+    );
     final currentTeams = int.tryParse(tournament['current_teams']?.toString() ??
             tournament['joined_teams_count']?.toString() ??
             '0') ??
@@ -1146,22 +1148,22 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                               _tournaments[tournamentIndex]);
                           final tId = item['id'].toString();
 
-                          final maxTeams = int.tryParse(
-                                  item['max_teams']?.toString() ??
-                                      item['max_slots']?.toString() ??
-                                      '16') ??
-                              16;
+                          final format = (item['game_mode'] ??
+                                  item['match_format'] ??
+                                  item['format'] ??
+                                  'Squad 4v4')
+                              .toString();
+                          final maxTeams =
+                              TeamService.resolveMaxSlotsForTournament(
+                            item,
+                            formatOverride: format,
+                          );
                           final currentTeams = int.tryParse(
                                   item['current_teams']?.toString() ??
                                       item['joined_teams_count']?.toString() ??
                                       '0') ??
                               0;
                           final isFull = currentTeams >= maxTeams;
-                          final format = (item['game_mode'] ??
-                                  item['match_format'] ??
-                                  item['format'] ??
-                                  'Squad 4v4')
-                              .toString();
                           final slotMeaning = _getFormatSlotMeaning(format);
                           final maxSlotsHelper =
                               _getMaxSlotsHelperText(format, maxTeams);
@@ -1399,16 +1401,35 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                         ),
                                         const SizedBox(width: 6),
                                         Expanded(
-                                          child: Text(
-                                            isWeeklyReward
-                                                ? '$kLastTeamStandingRule 4-player squad required (8,000 G-Coins total from Team Wallet). Min 2 squads • Max $maxTeams slots.'
-                                                : 'Regular / Daily Match (Free Entry): Last team standing wins +25 Leaderboard Points${TeamService.parseRegularTournamentGCoinsReward(item) > 0 ? " + ${TeamService.parseRegularTournamentGCoinsReward(item)} G-Coins" : ""} (No PKR/UC/Diamonds reward). Min 2 squads • Max $maxTeams slots.',
-                                            style: TextStyle(
-                                              color: ThemeService.textPrimary,
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w600,
-                                              height: 1.3,
-                                            ),
+                                          child: Builder(
+                                            builder: (context) {
+                                              final String displayRules =
+                                                  TeamService
+                                                      .resolveTournamentDisplayRules(
+                                                          item);
+                                              final bool isRtl = TeamService
+                                                  .containsRtlScript(
+                                                      displayRules);
+                                              return Directionality(
+                                                textDirection: isRtl
+                                                    ? ui.TextDirection.rtl
+                                                    : ui.TextDirection.ltr,
+                                                child: Text(
+                                                  displayRules,
+                                                  textAlign: isRtl
+                                                      ? TextAlign.right
+                                                      : TextAlign.left,
+                                                  style: TextStyle(
+                                                    color: ThemeService
+                                                        .textPrimary,
+                                                    fontSize:
+                                                        isRtl ? 12 : 11.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    height: isRtl ? 1.55 : 1.35,
+                                                  ),
+                                                ),
+                                              );
+                                            },
                                           ),
                                         ),
                                       ],

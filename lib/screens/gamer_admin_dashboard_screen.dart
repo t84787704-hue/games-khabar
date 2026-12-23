@@ -2855,7 +2855,10 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
               'game': r['game_type']?.toString() ?? r['game']?.toString() ?? 'Free Fire',
               'entry_fee': (r['entry_fee_coins'] as num?)?.toInt() ?? 0,
               'prize_pool': (r['prize_pool_coins'] as num?)?.toInt() ?? 500,
-              'max_teams': (r['max_slots'] as num?)?.toInt() ?? 25,
+              'max_teams': TeamService.resolveMaxSlotsForTournament(
+                Map<String, dynamic>.from(r),
+                formatOverride: r['game_mode']?.toString() ?? 'Squad 4v4',
+              ),
               'current_teams': (r['current_slots'] as num?)?.toInt() ?? 0,
               'match_time': r['start_time']?.toString() ?? DateTime.now().toIso8601String(),
               'room_id': r['room_id']?.toString() ?? '',
@@ -3195,7 +3198,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
     final regularCoinsController = TextEditingController(text: '0');
     final roomController = TextEditingController();
     final passController = TextEditingController();
-    int maxTeams = 25;
+    int maxTeams = 2;
     String mode = 'Squad 4v4';
     String selectedGame = 'Free Fire';
 
@@ -3364,7 +3367,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                       labelStyle: TextStyle(color: Colors.white60),
                     ),
                     items: const [
-                      DropdownMenuItem(value: 2, child: Text('2 Teams (1v1 Final)')),
+                      DropdownMenuItem(value: 2, child: Text('2 Teams (4v4 / 2-Team Match)')),
                       DropdownMenuItem(value: 4, child: Text('4 Teams (Fast Tournament)')),
                       DropdownMenuItem(value: 8, child: Text('8 Teams')),
                       DropdownMenuItem(value: 16, child: Text('16 Teams (Classic Squad)')),
@@ -3423,7 +3426,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                           .clamp(0, 1000000);
                   final String encodedRules =
                       TeamService.encodeRulesWithTournamentMode(
-                    rawRules: '',
+                    rawRules: TeamService.defaultTournamentRules,
                     isWeeklyReward: isWeeklyRewardMode,
                     regularGCoinsReward: regularGCoinsVal,
                   );
@@ -3457,6 +3460,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                         'reward_g_coins': regularGCoinsVal,
                         'rules': encodedRules,
                         'max_teams': maxTeams,
+                        'max_slots': maxTeams,
                         'current_teams': 0,
                         'match_time': DateTime.now().add(const Duration(hours: 24)).toIso8601String(),
                         'room_id': roomController.text.trim(),
@@ -3869,7 +3873,10 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                           final game = (item['game'] ?? title).toString();
                           final mode = (item['game_mode'] ?? 'Squad 4v4').toString();
                           final currentTeams = item['current_teams'] ?? 0;
-                          final maxTeams = item['max_teams'] ?? 25;
+                          final maxTeams = TeamService.resolveMaxSlotsForTournament(
+                            item,
+                            formatOverride: mode,
+                          );
                           final prize = item['prize_pool'] ?? 1000;
                           final fee = item['entry_fee'] ?? 0;
                           final feeText = fee == 0 ? 'Free' : '$fee Coins';

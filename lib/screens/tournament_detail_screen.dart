@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -41,9 +42,6 @@ class TournamentDetailScreen extends StatefulWidget {
 }
 
 class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
-  static const String kLastTeamStandingRule =
-      'All joined teams play together in one room; the last team standing wins the prize pool.';
-
   // Timeline windows (minutes)
   static const int kRoomShareLeadMinutes = 15; // 10–15 minutes before match start
   static const int kEntryLockLeadMinutes = 3; // 2–3 minutes before custom room start
@@ -833,10 +831,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     final isSoloMatch = format.toLowerCase().contains('solo') ||
         format.toLowerCase().contains('single');
 
-    final maxTeams = int.tryParse(
-            (_tournament?['max_teams'] ?? _tournament?['max_slots'] ?? 16)
-                .toString()) ??
-        16;
+    final maxTeams = TeamService.resolveMaxSlotsForTournament(
+      _tournament,
+      formatOverride: format,
+    );
     final currentTeams = _registrations.isNotEmpty
         ? _registrations.length
         : (int.tryParse((_tournament?['current_teams'] ??
@@ -2451,10 +2449,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             ? DateFormat('dd MMM, hh:mm a').format(matchTime)
             : 'Scheduled';
 
-        final maxTeams = int.tryParse(
-                (_tournament?['max_teams'] ?? _tournament?['max_slots'] ?? 16)
-                    .toString()) ??
-            16;
+        final maxTeams = TeamService.resolveMaxSlotsForTournament(
+          _tournament,
+          formatOverride: mode,
+        );
         final dbCurrentTeams = int.tryParse((_tournament?['current_teams'] ??
                     _tournament?['joined_teams_count'] ??
                     0)
@@ -3049,63 +3047,46 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                 ),
                               ),
 
-                              // Last Team Standing Mode & Min vs Max Squad Rules Banner (hidden once completed)
+                              // Dynamic Tournament Rules Banner (hidden once completed)
                               if (!isTournamentCompleted) ...[
                                 const SizedBox(height: 12),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: accentGreen.withOpacity(0.08),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: accentGreen.withOpacity(0.35),
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Padding(
-                                            padding:
-                                                const EdgeInsets.only(top: 1),
-                                            child: Icon(
-                                              Icons.emoji_events_rounded,
-                                              size: 16,
-                                              color: accentGreen,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Text(
-                                              kLastTeamStandingRule,
-                                              style: TextStyle(
-                                                color: textPri,
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w800,
-                                                height: 1.3,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        '• Format ($mode): $slotMeaning ($maxSlotsHelperText).\n'
-                                        '• Room ID & Entry Lock: Room ID & Password are shared 10–15 minutes before match start. Registration caps at $maxTeams slots and locks 2–3 minutes before custom room start (or when full).\n'
-                                        '• Win Proof Upload: Teams can upload and submit their winning match screenshot at any time.\n'
-                                        '${entryFeeCoins > 0 ? "• Minimum 2 Squads/Teams Rule: At least 2 squads/teams must join before entry lock for the match to proceed. If fewer than 2 join, the tournament cancels and the entry fee auto-refunds to your G-Coins Wallet." : "• Minimum 2 Squads/Teams Rule: At least 2 squads/teams must join before entry lock for the match to proceed."}',
-                                        style: TextStyle(
-                                          color: textSec,
-                                          fontSize: 11.5,
-                                          height: 1.38,
+                                Builder(
+                                  builder: (context) {
+                                    final String displayRules =
+                                        TeamService.resolveTournamentDisplayRules(
+                                            _tournament);
+                                    final bool isRtl =
+                                        TeamService.containsRtlScript(
+                                            displayRules);
+                                    return Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(14),
+                                      decoration: BoxDecoration(
+                                        color: accentGreen.withOpacity(0.08),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: accentGreen.withOpacity(0.35),
                                         ),
                                       ),
-                                    ],
-                                  ),
+                                      child: Directionality(
+                                        textDirection: isRtl
+                                            ? ui.TextDirection.rtl
+                                            : ui.TextDirection.ltr,
+                                        child: Text(
+                                          displayRules,
+                                          textAlign: isRtl
+                                              ? TextAlign.right
+                                              : TextAlign.left,
+                                          style: TextStyle(
+                                            color: textPri,
+                                            fontSize: isRtl ? 13 : 12,
+                                            fontWeight: FontWeight.w600,
+                                            height: isRtl ? 1.65 : 1.45,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                               ],
 
