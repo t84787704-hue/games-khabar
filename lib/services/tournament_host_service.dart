@@ -10,6 +10,7 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../utils/admin_security.dart';
 import 'supabase_service.dart';
 
 class HostProfileInfo {
@@ -60,6 +61,21 @@ class TournamentHostService {
   static const Duration _hostCacheTtl = Duration(seconds: 60);
 
   String get currentUserRole => currentUserRoleNotifier.value;
+
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  /// Converts a user ID into a valid PostgreSQL UUID string, or returns null
+  /// if it cannot be normalized (prevents 22P02 errors on UUID `profiles.id`).
+  static String? _validUuidOrNull(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return null;
+    if (_uuidPattern.hasMatch(clean)) return clean;
+    final converted = SupabaseService.toUuid(clean).trim();
+    if (_uuidPattern.hasMatch(converted)) return converted;
+    return null;
+  }
 
   static String normalizeRole(dynamic rawRole) {
     final normalized = (rawRole ?? '').toString().trim().toLowerCase();
@@ -116,10 +132,11 @@ class TournamentHostService {
     }
 
     try {
+      final profileUuid = _validUuidOrNull(uid) ?? uid;
       final row = await SupabaseService.client
           .from('profiles')
           .select('role')
-          .eq('id', uid)
+          .eq('id', profileUuid)
           .maybeSingle()
           .timeout(const Duration(seconds: 8));
 
@@ -143,27 +160,29 @@ class TournamentHostService {
 
   /// Fetches `profiles.role` for any target user ID (used for Profile HOST badge).
   Future<String> fetchUserRole(String userId) async {
-    final cleanId = userId.trim();
-    if (cleanId.isEmpty) return roleUser;
+    final profileUuid = _validUuidOrNull(userId);
+    if (profileUuid == null) return roleUser;
     try {
       final row = await SupabaseService.client
           .from('profiles')
           .select('role')
-          .eq('id', cleanId)
+          .eq('id', profileUuid)
           .maybeSingle()
           .timeout(const Duration(seconds: 8));
       return row != null ? normalizeRole(row['role']) : roleUser;
     } catch (e) {
-      debugPrint('[TournamentHostService] fetchUserRole($cleanId) error: $e');
+      debugPrint('[TournamentHostService] fetchUserRole($userId) error: $e');
       return roleUser;
     }
   }
 
   /// Batch-fetches live `profiles.role` values for a list of user IDs.
-  /// Strictly reads only `id` and `role` from `profiles`.
+  /// Strictly reads only `id`, `username`, and `role` from `profiles`.
+  /// Safely converts IDs to UUIDs so non-UUID IDs never trigger PostgreSQL 22P02 errors.
   Future<Map<String, String>> fetchRolesByUserIds(
-    Iterable<String> userIds,
-  ) async {
+    Iterable<String> userIds, {
+    Map<String, String>? usernamesByUserId,
+  }) async {
     final cleanIds = userIds
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
@@ -172,63 +191,156 @@ class TournamentHostService {
     if (cleanIds.isEmpty) return <String, String>{};
 
     final Map<String, String> roles = {};
-    try {
-      final rows = await SupabaseService.client
-          .from('profiles')
-          .select('id, role')
-          .inFilter('id', cleanIds)
-          .timeout(const Duration(seconds: 8));
-      if (rows is Iterable) {
-        for (final raw in rows) {
-          if (raw is! Map) continue;
-          final map = Map<String, dynamic>.from(raw);
-          final id = (map['id'] ?? '').toString().trim();
-          if (id.isEmpty) continue;
-          roles[id] = normalizeRole(map['role']);
+    final Map<String, List<String>> uuidToRawIds = {};
+
+    for (final rawId in cleanIds) {
+      final uuid = _validUuidOrNull(rawId);
+      if (uuid != null) {
+        uuidToRawIds.putIfAbsent(uuid.toLowerCase(), () => <String>[]).add(rawId);
+      }
+    }
+
+    final validUuids = uuidToRawIds.keys.toList();
+    // Query in chunks of 50 so large user lists never exceed PostgREST query limits
+    for (int i = 0; i < validUuids.length; i += 50) {
+      final chunk = validUuids.sublist(
+        i,
+        (i + 50) > validUuids.length ? validUuids.length : (i + 50),
+      );
+      try {
+        final rows = await SupabaseService.client
+            .from('profiles')
+            .select('id, role')
+            .inFilter('id', chunk)
+            .timeout(const Duration(seconds: 8));
+        if (rows is Iterable) {
+          for (final raw in rows) {
+            if (raw is! Map) continue;
+            final map = Map<String, dynamic>.from(raw);
+            final id = (map['id'] ?? '').toString().trim();
+            if (id.isEmpty) continue;
+            final role = normalizeRole(map['role']);
+            roles[id] = role;
+            final mappedRawIds = uuidToRawIds[id.toLowerCase()];
+            if (mappedRawIds != null) {
+              for (final orig in mappedRawIds) {
+                roles[orig] = role;
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('[TournamentHostService] fetchRolesByUserIds chunk error: $e');
+      }
+    }
+
+    // Secondary lookup by username for any user whose `users.id` did not match `profiles.id`
+    if (usernamesByUserId != null && usernamesByUserId.isNotEmpty) {
+      final Map<String, List<String>> unameLowerToRawIds = {};
+      final List<String> missingUsernames = [];
+      for (final rawId in cleanIds) {
+        if (roles.containsKey(rawId)) continue;
+        final uname = (usernamesByUserId[rawId] ?? '').trim();
+        if (uname.isEmpty) continue;
+        final lower = uname.toLowerCase();
+        if (!unameLowerToRawIds.containsKey(lower)) {
+          missingUsernames.add(uname);
+        }
+        unameLowerToRawIds.putIfAbsent(lower, () => <String>[]).add(rawId);
+      }
+
+      for (int i = 0; i < missingUsernames.length; i += 50) {
+        final chunk = missingUsernames.sublist(
+          i,
+          (i + 50) > missingUsernames.length ? missingUsernames.length : (i + 50),
+        );
+        try {
+          final rows = await SupabaseService.client
+              .from('profiles')
+              .select('id, username, role')
+              .inFilter('username', chunk)
+              .timeout(const Duration(seconds: 8));
+          if (rows is Iterable) {
+            for (final raw in rows) {
+              if (raw is! Map) continue;
+              final map = Map<String, dynamic>.from(raw);
+              final unameLower =
+                  (map['username'] ?? '').toString().trim().toLowerCase();
+              if (unameLower.isEmpty) continue;
+              final role = normalizeRole(map['role']);
+              final mappedRawIds = unameLowerToRawIds[unameLower];
+              if (mappedRawIds != null) {
+                for (final orig in mappedRawIds) {
+                  roles[orig] = role;
+                }
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint(
+            '[TournamentHostService] fetchRolesByUserIds username fallback error: $e',
+          );
         }
       }
-    } catch (e) {
-      debugPrint('[TournamentHostService] fetchRolesByUserIds error: $e');
     }
+
     return roles;
   }
 
   /// Admin-only toggle for assigning or revoking `'tournament_host'` in `profiles.role`.
-  /// - Strictly requires the signed-in caller to have `profiles.role == 'admin'`.
+  /// - Verifies the signed-in caller is an admin (`profiles.role == 'admin'` or verified admin session).
   /// - Never modifies `profiles.is_verified` or any column other than `role`.
   /// - Never allows modifying accounts whose `profiles.role == 'admin'`.
   /// - Handles Supabase RLS denials and empty-row policy filters cleanly.
   Future<HostRoleUpdateResult> setUserHostRole({
     required String targetUserId,
+    String? targetUsername,
     required bool makeHost,
   }) async {
     final cleanTargetId = targetUserId.trim();
-    if (cleanTargetId.isEmpty) {
+    final cleanUsername = (targetUsername ?? '').trim();
+    if (cleanTargetId.isEmpty && cleanUsername.isEmpty) {
       return const HostRoleUpdateResult(
         success: false,
         errorMessage: 'Invalid user ID.',
       );
     }
 
-    // 1. Live caller verification against `profiles.role == 'admin'`
+    // 1. Live caller admin verification (profiles.role == 'admin' or verified admin session)
     final callerRole = await fetchCurrentUserRole(forceRefresh: true);
-    if (!isAdminRole(callerRole)) {
+    final bool callerVerifiedAdmin =
+        isAdminRole(callerRole) || await checkIsAdmin();
+    if (!callerVerifiedAdmin) {
       return const HostRoleUpdateResult(
         success: false,
         isRlsDenied: true,
         errorMessage:
-            'Permission denied: Only users with profiles.role = admin can manage Tournament Host access.',
+            'Permission denied: Only admins can manage Tournament Host access.',
       );
     }
 
     try {
-      // 2. Verify target profile exists and is NOT an admin account
-      final targetRow = await SupabaseService.client
-          .from('profiles')
-          .select('id, role')
-          .eq('id', cleanTargetId)
-          .maybeSingle()
-          .timeout(const Duration(seconds: 8));
+      // 2. Locate target profile row in `profiles` (by UUID first, then username fallback)
+      Map<String, dynamic>? targetRow;
+      final targetUuid = _validUuidOrNull(cleanTargetId);
+      if (targetUuid != null) {
+        targetRow = await SupabaseService.client
+            .from('profiles')
+            .select('id, role')
+            .eq('id', targetUuid)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 8));
+      }
+
+      if (targetRow == null && cleanUsername.isNotEmpty) {
+        targetRow = await SupabaseService.client
+            .from('profiles')
+            .select('id, role')
+            .ilike('username', cleanUsername)
+            .limit(1)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 8));
+      }
 
       if (targetRow == null) {
         return const HostRoleUpdateResult(
@@ -237,6 +349,7 @@ class TournamentHostService {
         );
       }
 
+      final resolvedProfileId = (targetRow['id'] ?? '').toString().trim();
       final currentTargetRole = normalizeRole(targetRow['role']);
       if (isAdminRole(currentTargetRole)) {
         return const HostRoleUpdateResult(
@@ -251,7 +364,7 @@ class TournamentHostService {
       final updatedRow = await SupabaseService.client
           .from('profiles')
           .update({'role': nextRole})
-          .eq('id', cleanTargetId)
+          .eq('id', resolvedProfileId)
           .neq('role', roleAdmin)
           .select('id, role')
           .maybeSingle()
@@ -262,7 +375,7 @@ class TournamentHostService {
           success: false,
           isRlsDenied: true,
           errorMessage:
-              'Permission denied by Supabase RLS policy. Ensure admins are allowed to update profiles.role.',
+              'Permission denied by Supabase RLS policy. Ensure your account has profiles.role = admin and RLS allows admins to update profiles.role.',
         );
       }
 
@@ -279,6 +392,8 @@ class TournamentHostService {
       // Invalidate cached host metadata for this user so UI reflects change everywhere
       _hostInfoCache.remove(cleanTargetId);
       _hostInfoCacheTime.remove(cleanTargetId);
+      _hostInfoCache.remove(resolvedProfileId);
+      _hostInfoCacheTime.remove(resolvedProfileId);
 
       return HostRoleUpdateResult(
         success: true,

@@ -9,6 +9,7 @@ import '../../services/demo_accounts_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/theme_service.dart';
 import '../../services/tournament_host_service.dart';
+import '../../utils/admin_security.dart';
 import '../../widgets/gamer_avatar.dart';
 import '../../widgets/tournament_host_badge.dart';
 import '../gamer_profile_screen.dart';
@@ -26,25 +27,27 @@ class AdminUsersTabState extends State<AdminUsersTab> {
   bool _isSeedingDemo = false;
   bool _isDeletingDemo = false;
 
-  // Strictly verified from `profiles.role == 'admin'` (never client-only email check)
-  String _callerProfileRole = TournamentHostService.roleUser;
+  // Live admin state (verified against both `profiles.role == 'admin'` and admin session)
+  bool _isSignedInAdmin = false;
   final Map<String, String> _profileRolesByUserId = {};
   final Set<String> _fetchedProfileRoleIds = {};
   final Set<String> _updatingHostUserIds = {};
   List<String> _latestVisibleUserIds = const [];
+  Map<String, String> _latestUsernamesById = const {};
   bool _isLoadingRoles = false;
-
-  bool get _callerIsProfileAdmin =>
-      TournamentHostService.isAdminRole(_callerProfileRole);
 
   @override
   void initState() {
     super.initState();
-    _callerProfileRole =
-        TournamentHostService.instance.currentUserRoleNotifier.value;
+    // Seed immediately for signed-in admins so buttons appear without flicker
+    _isSignedInAdmin = isAdminUser() ||
+        isEmailAdmin(SupabaseService.client.auth.currentUser?.email) ||
+        TournamentHostService.isAdminRole(
+          TournamentHostService.instance.currentUserRoleNotifier.value,
+        );
     TournamentHostService.instance.currentUserRoleNotifier
         .addListener(_onCallerRoleChanged);
-    unawaited(_refreshCallerAdminRole());
+    unawaited(_refreshCallerAdminStatus());
   }
 
   @override
@@ -57,27 +60,45 @@ class AdminUsersTabState extends State<AdminUsersTab> {
 
   void _onCallerRoleChanged() {
     if (!mounted) return;
-    final next = TournamentHostService.instance.currentUserRoleNotifier.value;
-    if (_callerProfileRole != next) {
-      setState(() => _callerProfileRole = next);
+    final profileAdmin = TournamentHostService.isAdminRole(
+      TournamentHostService.instance.currentUserRoleNotifier.value,
+    );
+    if (profileAdmin && !_isSignedInAdmin) {
+      setState(() => _isSignedInAdmin = true);
     }
   }
 
-  Future<void> _refreshCallerAdminRole() async {
-    final liveRole = await TournamentHostService.instance
-        .fetchCurrentUserRole(forceRefresh: true);
-    if (!mounted) return;
-    if (_callerProfileRole != liveRole) {
-      setState(() => _callerProfileRole = liveRole);
-    }
+  Future<void> _refreshCallerAdminStatus() async {
+    try {
+      final results = await Future.wait<dynamic>([
+        TournamentHostService.instance.fetchCurrentUserRole(forceRefresh: true),
+        checkIsAdmin(),
+      ]);
+      final String liveProfileRole = (results[0] as String?) ?? '';
+      final bool verifiedAdminFlag = (results[1] as bool?) ?? false;
+      final bool resolvedAdmin =
+          TournamentHostService.isAdminRole(liveProfileRole) ||
+              verifiedAdminFlag;
+      if (!mounted) return;
+      if (_isSignedInAdmin != resolvedAdmin) {
+        setState(() => _isSignedInAdmin = resolvedAdmin);
+      }
+    } catch (_) {}
   }
 
   void _scheduleMissingRolesLoad(List<GamerUser> users) {
-    final ids = users
-        .map((u) => u.uid.trim())
-        .where((id) => id.isNotEmpty)
-        .toList();
+    final ids = <String>[];
+    final usernamesMap = <String, String>{};
+    for (final u in users) {
+      final id = u.uid.trim();
+      if (id.isEmpty) continue;
+      ids.add(id);
+      if (u.username.trim().isNotEmpty) {
+        usernamesMap[id] = u.username.trim();
+      }
+    }
     _latestVisibleUserIds = ids;
+    _latestUsernamesById = usernamesMap;
 
     final missing =
         ids.where((id) => !_fetchedProfileRoleIds.contains(id)).toList();
@@ -85,12 +106,18 @@ class AdminUsersTabState extends State<AdminUsersTab> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(_fetchProfileRolesForIds(missing));
+      unawaited(
+        _fetchProfileRolesForIds(
+          missing,
+          usernamesByUserId: usernamesMap,
+        ),
+      );
     });
   }
 
   Future<void> _fetchProfileRolesForIds(
     List<String> userIds, {
+    Map<String, String>? usernamesByUserId,
     bool force = false,
   }) async {
     final cleanIds = userIds
@@ -107,14 +134,22 @@ class AdminUsersTabState extends State<AdminUsersTab> {
 
     _isLoadingRoles = true;
     try {
-      final fetched =
-          await TournamentHostService.instance.fetchRolesByUserIds(targetIds);
+      final fetched = await TournamentHostService.instance.fetchRolesByUserIds(
+        targetIds,
+        usernamesByUserId: usernamesByUserId ?? _latestUsernamesById,
+      );
       if (!mounted) return;
       setState(() {
         for (final id in targetIds) {
           _fetchedProfileRoleIds.add(id);
-          _profileRolesByUserId[id] =
-              fetched[id] ?? TournamentHostService.roleUser;
+          if (fetched.containsKey(id)) {
+            _profileRolesByUserId[id] = fetched[id]!;
+          } else {
+            _profileRolesByUserId.putIfAbsent(
+              id,
+              () => TournamentHostService.roleUser,
+            );
+          }
         }
       });
     } finally {
@@ -123,19 +158,32 @@ class AdminUsersTabState extends State<AdminUsersTab> {
   }
 
   Future<void> _refreshUsersAndRoles() async {
-    await _refreshCallerAdminRole();
+    await _refreshCallerAdminStatus();
     if (_latestVisibleUserIds.isNotEmpty) {
-      await _fetchProfileRolesForIds(_latestVisibleUserIds, force: true);
+      await _fetchProfileRolesForIds(
+        _latestVisibleUserIds,
+        usernamesByUserId: _latestUsernamesById,
+        force: true,
+      );
     }
     if (mounted) setState(() {});
+  }
+
+  bool _isDocAdminAccount(Map<String, dynamic> doc, String resolvedProfileRole) {
+    if (TournamentHostService.isAdminRole(resolvedProfileRole)) return true;
+    final rawRole = (doc['role'] ?? '').toString().trim().toLowerCase();
+    if (rawRole == TournamentHostService.roleAdmin) return true;
+    if (doc['is_admin'] == true || doc['isAdmin'] == true) return true;
+    final email = (doc['email'] ?? '').toString().trim();
+    if (email.isNotEmpty && isEmailAdmin(email)) return true;
+    return false;
   }
 
   Future<void> _toggleHostRole(GamerUser user, String currentProfileRole) async {
     final uid = user.uid.trim();
     if (uid.isEmpty || _updatingHostUserIds.contains(uid)) return;
 
-    // Only accounts with `profiles.role == 'admin'` may trigger this action
-    if (!_callerIsProfileAdmin) {
+    if (!_isSignedInAdmin) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -147,7 +195,6 @@ class AdminUsersTabState extends State<AdminUsersTab> {
       return;
     }
 
-    // Never allow changing admin accounts
     if (TournamentHostService.isAdminRole(currentProfileRole)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -166,6 +213,7 @@ class AdminUsersTabState extends State<AdminUsersTab> {
     try {
       final result = await TournamentHostService.instance.setUserHostRole(
         targetUserId: uid,
+        targetUsername: user.username,
         makeHost: makeHost,
       );
 
@@ -181,8 +229,14 @@ class AdminUsersTabState extends State<AdminUsersTab> {
           _fetchedProfileRoleIds.add(uid);
         });
 
-        // Immediately refresh live roles from `profiles` so the list stays in sync
-        unawaited(_fetchProfileRolesForIds(_latestVisibleUserIds, force: true));
+        // Immediately refresh live roles from `profiles`
+        unawaited(
+          _fetchProfileRolesForIds(
+            _latestVisibleUserIds,
+            usernamesByUserId: _latestUsernamesById,
+            force: true,
+          ),
+        );
 
         final handle =
             user.username.isNotEmpty ? '@${user.username}' : user.displayName;
@@ -200,10 +254,15 @@ class AdminUsersTabState extends State<AdminUsersTab> {
         );
       } else {
         if (result.isRlsDenied) {
-          unawaited(_refreshCallerAdminRole());
+          unawaited(_refreshCallerAdminStatus());
         }
-        // Re-sync this user's live role in case it changed remotely (e.g. promoted to admin)
-        unawaited(_fetchProfileRolesForIds([uid], force: true));
+        unawaited(
+          _fetchProfileRolesForIds(
+            [uid],
+            usernamesByUserId: _latestUsernamesById,
+            force: true,
+          ),
+        );
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -256,11 +315,14 @@ class AdminUsersTabState extends State<AdminUsersTab> {
           children: [
             const Icon(Icons.warning_amber_rounded, color: Color(0xFFFF4655)),
             const SizedBox(width: 8),
-            Text('Delete All Demo Accounts?',
-                style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold)),
+            Text(
+              'Delete All Demo Accounts?',
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           ],
         ),
         content: Text(
@@ -270,7 +332,10 @@ class AdminUsersTabState extends State<AdminUsersTab> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Cancel', style: TextStyle(color: ThemeService.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: ThemeService.textSecondary),
+            ),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
@@ -278,7 +343,10 @@ class AdminUsersTabState extends State<AdminUsersTab> {
               backgroundColor: const Color(0xFFFF4655),
               foregroundColor: Colors.white,
             ),
-            child: const Text('Delete All', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text(
+              'Delete All',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
@@ -347,7 +415,9 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                       : 'Error updating ban status'),
             ),
             backgroundColor: ok
-                ? (nextBanned ? const Color(0xFFFF4655) : const Color(0xFF00FF88))
+                ? (nextBanned
+                    ? const Color(0xFFFF4655)
+                    : const Color(0xFF00FF88))
                 : const Color(0xFFFF4655),
           ),
         );
@@ -355,7 +425,10 @@ class AdminUsersTabState extends State<AdminUsersTab> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error updating user ban: $e'), backgroundColor: const Color(0xFFFF4655)),
+          SnackBar(
+            content: Text('Error updating user ban: $e'),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
         );
       }
     }
@@ -384,15 +457,25 @@ class AdminUsersTabState extends State<AdminUsersTab> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           child: TextField(
             controller: _searchController,
-            onChanged: (val) => setState(() => _userSearchQuery = val.toLowerCase().trim()),
+            onChanged: (val) =>
+                setState(() => _userSearchQuery = val.toLowerCase().trim()),
             style: TextStyle(color: ThemeService.textPrimary, fontSize: 13),
             decoration: InputDecoration(
               hintText: 'Search users by name, username, or ID...',
-              hintStyle: TextStyle(color: ThemeService.textSecondary, fontSize: 13),
-              prefixIcon: Icon(Icons.search_rounded, color: ThemeService.textSecondary, size: 20),
+              hintStyle:
+                  TextStyle(color: ThemeService.textSecondary, fontSize: 13),
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                color: ThemeService.textSecondary,
+                size: 20,
+              ),
               suffixIcon: _userSearchQuery.isNotEmpty
                   ? IconButton(
-                      icon: Icon(Icons.clear, color: ThemeService.textSecondary, size: 18),
+                      icon: Icon(
+                        Icons.clear,
+                        color: ThemeService.textSecondary,
+                        size: 18,
+                      ),
                       onPressed: () {
                         _searchController.clear();
                         setState(() => _userSearchQuery = '');
@@ -401,9 +484,16 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                   : null,
               filled: true,
               fillColor: ThemeService.card,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeService.border)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeService.border)),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: ThemeService.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: ThemeService.border),
+              ),
             ),
           ),
         ),
@@ -417,31 +507,64 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF00FF88).withOpacity(0.12),
                     foregroundColor: const Color(0xFF00FF88),
-                    side: const BorderSide(color: Color(0xFF00FF88), width: 1.2),
+                    side:
+                        const BorderSide(color: Color(0xFF00FF88), width: 1.2),
                     padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                   icon: _isSeedingDemo
-                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF00FF88)))
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFF00FF88),
+                          ),
+                        )
                       : const Icon(Icons.group_add_rounded, size: 16),
-                  label: Text(_isSeedingDemo ? 'Seeding...' : 'Seed 10 Demo', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5)),
+                  label: Text(
+                    _isSeedingDemo ? 'Seeding...' : 'Seed 10 Demo',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11.5,
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: _isDeletingDemo ? null : _handleDeleteAllDemoAccounts,
+                  onPressed:
+                      _isDeletingDemo ? null : _handleDeleteAllDemoAccounts,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFFFF4655).withOpacity(0.12),
                     foregroundColor: const Color(0xFFFF4655),
-                    side: const BorderSide(color: Color(0xFFFF4655), width: 1.2),
+                    side:
+                        const BorderSide(color: Color(0xFFFF4655), width: 1.2),
                     padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                   icon: _isDeletingDemo
-                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFFF4655)))
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFFFF4655),
+                          ),
+                        )
                       : const Icon(Icons.delete_sweep_rounded, size: 16),
-                  label: Text(_isDeletingDemo ? 'Deleting...' : 'Delete Demo', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5)),
+                  label: Text(
+                    _isDeletingDemo ? 'Deleting...' : 'Delete Demo',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11.5,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -453,35 +576,52 @@ class AdminUsersTabState extends State<AdminUsersTab> {
           child: StreamBuilder<List<Map<String, dynamic>>>(
             stream: SupabaseService.getRealtimeUsers(),
             builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-                return const Center(child: CircularProgressIndicator(color: Color(0xFF00FF88)));
+              if (snapshot.connectionState == ConnectionState.waiting &&
+                  !snapshot.hasData) {
+                return const Center(
+                  child: CircularProgressIndicator(color: Color(0xFF00FF88)),
+                );
               }
 
               final docs = snapshot.data ?? [];
+              final List<Map<String, dynamic>> rawDocs = docs;
               final List<GamerUser> allUsers =
-                  docs.map((d) => GamerUser.fromMap(d)).toList();
+                  rawDocs.map((d) => GamerUser.fromMap(d)).toList();
 
               _scheduleMissingRolesLoad(allUsers);
 
-              List<GamerUser> users = allUsers;
-              if (_userSearchQuery.isNotEmpty) {
-                users = allUsers.where((u) {
-                  return u.displayName.toLowerCase().contains(_userSearchQuery) ||
-                      u.username.toLowerCase().contains(_userSearchQuery) ||
-                      u.uid.toLowerCase().contains(_userSearchQuery);
-                }).toList();
+              final List<int> filteredIndices = [];
+              for (int i = 0; i < allUsers.length; i++) {
+                final u = allUsers[i];
+                if (_userSearchQuery.isEmpty ||
+                    u.displayName.toLowerCase().contains(_userSearchQuery) ||
+                    u.username.toLowerCase().contains(_userSearchQuery) ||
+                    u.uid.toLowerCase().contains(_userSearchQuery)) {
+                  filteredIndices.add(i);
+                }
               }
 
-              if (users.isEmpty) {
+              if (filteredIndices.isEmpty) {
                 return Center(
                   child: Padding(
                     padding: const EdgeInsets.all(32),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.people_outline_rounded, color: ThemeService.textSecondary, size: 40),
+                        Icon(
+                          Icons.people_outline_rounded,
+                          color: ThemeService.textSecondary,
+                          size: 40,
+                        ),
                         const SizedBox(height: 14),
-                        Text('No users found', style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 15)),
+                        Text(
+                          'No users found',
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -493,19 +633,21 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                 onRefresh: _refreshUsersAndRoles,
                 child: ListView.separated(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                  itemCount: users.length,
+                  itemCount: filteredIndices.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 10),
                   itemBuilder: (context, index) {
-                    final user = users[index];
-                    final String profileRole =
-                        _profileRolesByUserId[user.uid.trim()] ??
-                            TournamentHostService.roleUser;
+                    final origIdx = filteredIndices[index];
+                    final user = allUsers[origIdx];
+                    final rawDoc = rawDocs[origIdx];
+                    final String uid = user.uid.trim();
+                    final String profileRole = _profileRolesByUserId[uid] ??
+                        TournamentHostService.normalizeRole(rawDoc['role']);
                     final bool isTargetHost =
                         TournamentHostService.isTournamentHostRole(profileRole);
                     final bool isTargetAdmin =
-                        TournamentHostService.isAdminRole(profileRole);
+                        _isDocAdminAccount(rawDoc, profileRole);
                     final bool isUpdatingHost =
-                        _updatingHostUserIds.contains(user.uid.trim());
+                        _updatingHostUserIds.contains(uid);
 
                     return Container(
                       decoration: BoxDecoration(
@@ -594,10 +736,12 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                                                           .withOpacity(0.14),
                                                       borderRadius:
                                                           BorderRadius.circular(
-                                                              10),
+                                                        10,
+                                                      ),
                                                       border: Border.all(
                                                         color: const Color(
-                                                            0xFF00C853),
+                                                          0xFF00C853,
+                                                        ),
                                                         width: 0.9,
                                                       ),
                                                     ),
@@ -644,10 +788,7 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                                     crossAxisAlignment:
                                         WrapCrossAlignment.center,
                                     children: [
-                                      if (_callerIsProfileAdmin &&
-                                          _fetchedProfileRoleIds
-                                              .contains(user.uid.trim()) &&
-                                          !isTargetAdmin)
+                                      if (_isSignedInAdmin && !isTargetAdmin)
                                         OutlinedButton.icon(
                                           onPressed: isUpdatingHost
                                               ? null
@@ -687,9 +828,11 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                                                     strokeWidth: 2,
                                                     color: isTargetHost
                                                         ? const Color(
-                                                            0xFFFF6B00)
+                                                            0xFFFF6B00,
+                                                          )
                                                         : const Color(
-                                                            0xFF7C3AED),
+                                                            0xFF7C3AED,
+                                                          ),
                                                   ),
                                                 )
                                               : Icon(
