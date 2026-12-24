@@ -20,7 +20,9 @@ import '../models/team_model.dart';
 import 'coin_wallet_screen.dart';
 import 'team_profile_screen.dart';
 import '../services/app_share_service.dart';
+import '../services/tournament_host_service.dart';
 import '../utils/local_time_utils.dart';
+import '../widgets/tournament_host_badge.dart';
 
 class TournamentDetailScreen extends StatefulWidget {
   final String? tournamentId;
@@ -66,6 +68,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   Timer? _clockTickTimer;
   String? _copiedCredentialKey;
   Timer? _copyFeedbackTimer;
+  HostProfileInfo? _hostProfileInfo;
 
   bool _isFullTournamentRecord(Map<String, dynamic>? data) {
     if (data == null) return false;
@@ -261,6 +264,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       final initData = widget.tournament ?? widget.initialData;
       setState(() {
         _copiedCredentialKey = null;
+        _hostProfileInfo = null;
         _isUserRegistered = widget.isRegistered;
         _registrations = [];
         _winnerTeamId = null;
@@ -605,6 +609,20 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           });
         }
         return;
+      }
+
+      // Resolve tournament creator profile & role for "Hosted by: <name> · HOST"
+      final String createdByUid =
+          (_tournament?['created_by'] ?? '').toString().trim();
+      if (createdByUid.isNotEmpty) {
+        try {
+          _hostProfileInfo = await TournamentHostService.instance
+              .fetchHostInfoForUser(createdByUid, forceRefresh: true);
+        } catch (_) {
+          _hostProfileInfo = null;
+        }
+      } else {
+        _hostProfileInfo = null;
       }
 
       // Load registrations with team info (bounded to max 50 slots)
@@ -3036,6 +3054,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       height: 1.35,
                                     ),
                                   ),
+                                  if (_hostProfileInfo != null &&
+                                      _hostProfileInfo!.isTournamentHost) ...[
+                                    const SizedBox(height: 8),
+                                    TournamentHostedByLabel(
+                                      hostName: _hostProfileInfo!.displayName,
+                                      onGradientBanner: true,
+                                    ),
+                                  ],
                                 ],
                               ),
                             ],

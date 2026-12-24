@@ -17,6 +17,7 @@ import 'supabase_service.dart';
 import 'notification_service.dart';
 import 'coin_wallet_service.dart';
 import 'network_resilience_service.dart';
+import 'tournament_host_service.dart';
 
 class GamerAuthService {
   static final GamerAuthService _instance = GamerAuthService._internal();
@@ -1313,6 +1314,7 @@ class GamerAuthService {
     currentGamerNotifier.value = null;
     profileLoadErrorNotifier.value = false;
     isLoadingNotifier.value = false;
+    TournamentHostService.instance.resetCurrentUserRole();
   }
 
   Future<void> signOut() => logout();

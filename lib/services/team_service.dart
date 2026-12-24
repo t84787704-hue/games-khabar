@@ -2,6 +2,7 @@ import "dart:io";
 import "dart:async";
 import "package:flutter/foundation.dart";
 import "package:shared_preferences/shared_preferences.dart";
+import "package:supabase_flutter/supabase_flutter.dart";
 import "../models/team_model.dart";
 import "../models/coin_wallet_model.dart";
 import "supabase_service.dart";
@@ -1207,7 +1208,37 @@ class TeamService {
       }
     }();
 
-    await Future.wait<void>([checkClaims, checkRegistrations]);
+    // 3. Check `proof_history` for any non-rejected row with a real non-empty proof URL
+    final Future<void> checkProofHistory = () async {
+      try {
+        final res = await SupabaseService.client
+            .from('proof_history')
+            .select('tournament_id, status, proof_url')
+            .inFilter('tournament_id', cleanIds)
+            .timeout(const Duration(seconds: 6));
+        if (res is Iterable) {
+          for (final raw in res) {
+            if (raw is! Map) continue;
+            final row = Map<String, dynamic>.from(raw);
+            final tid = (row['tournament_id'] ?? '').toString().trim();
+            if (tid.isEmpty) continue;
+            final st = (row['status'] ?? '').toString().trim().toLowerCase();
+            if (st == 'rejected' || st == 'declined' || st == 'deleted') {
+              continue;
+            }
+            final url = SupabaseService.extractProofImageUrlFromRow(row);
+            if (url.isNotEmpty) {
+              final matched = lowerToOriginal[tid.toLowerCase()] ?? tid;
+              proofUrlById[matched] = url;
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('[TeamService] Batch proof_history check skipped: $e');
+      }
+    }();
+
+    await Future.wait<void>([checkClaims, checkRegistrations, checkProofHistory]);
     return proofUrlById;
   }
 
@@ -1578,6 +1609,7 @@ class TeamService {
   static Future<Map<String, dynamic>?> insertOrUpdateTournamentSafely({
     required Map<String, dynamic> payload,
     String? existingId,
+    String? enforceCreatedByUserId,
   }) async {
     const List<String> optionalCols = [
       'tournament_type',
@@ -1596,12 +1628,21 @@ class TeamService {
 
     Future<Map<String, dynamic>?> runWrite(Map<String, dynamic> data) async {
       if (existingId != null && existingId.trim().isNotEmpty) {
-        final res = await SupabaseService.client
+        var query = SupabaseService.client
             .from('tournaments')
             .update(data)
-            .eq('id', existingId.trim())
-            .select()
-            .maybeSingle();
+            .eq('id', existingId.trim());
+        final ownerId = enforceCreatedByUserId?.trim() ?? '';
+        if (ownerId.isNotEmpty) {
+          query = query.eq('created_by', ownerId);
+        }
+        final res = await query.select().maybeSingle();
+        if (ownerId.isNotEmpty && res == null) {
+          throw const PostgrestException(
+            message: 'Permission denied: You can only edit tournaments you created.',
+            code: '42501',
+          );
+        }
         return res != null ? Map<String, dynamic>.from(res) : data;
       } else {
         final res = await SupabaseService.client
@@ -1619,6 +1660,12 @@ class TeamService {
         return await runWrite(workingPayload);
       } catch (e) {
         final errLower = e.toString().toLowerCase();
+        // Never misclassify RLS / permission denied errors as missing columns
+        if (errLower.contains('42501') ||
+            errLower.contains('row-level security') ||
+            errLower.contains('permission denied')) {
+          rethrow;
+        }
         final bool isMissingColumn = errLower.contains('42703') ||
             errLower.contains('pgrst204') ||
             errLower.contains('column') ||

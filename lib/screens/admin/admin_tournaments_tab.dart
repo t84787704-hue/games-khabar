@@ -989,6 +989,11 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
 
             try {
               if (!isEdit) {
+                final creatorUid =
+                    SupabaseService.client.auth.currentUser?.id.trim() ?? '';
+                if (creatorUid.isNotEmpty) {
+                  payload['created_by'] = creatorUid;
+                }
                 payload['created_at'] = DateTime.now().toUtc().toIso8601String();
                 payload['joined_teams_count'] = 0;
               }

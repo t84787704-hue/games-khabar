@@ -37,6 +37,9 @@ import 'gamer_profile_screen.dart';
 import '../services/gamer_social_service.dart';
 import '../services/notification_service.dart';
 import '../widgets/gamer_avatar.dart';
+import '../services/tournament_host_service.dart';
+import '../widgets/tournament_host_badge.dart';
+import 'my_hosted_tournaments_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -47,6 +50,7 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   bool _gamingNewsAlerts = true;
+  String _currentUserRole = TournamentHostService.roleUser;
 
   Color get neonGreen => ThemeService.primaryGreen;
   Color get bgDark => ThemeService.bg;
@@ -70,11 +74,41 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
+    _currentUserRole =
+        TournamentHostService.instance.currentUserRoleNotifier.value;
+    TournamentHostService.instance.currentUserRoleNotifier
+        .addListener(_onHostRoleChanged);
+    _refreshHostRole();
     _loadSettings();
     WalletRepository.instance.refreshForCurrentUser();
     final uid = GamerAuthService().currentUid ?? '';
     if (uid.isNotEmpty) {
       CoinWalletService().getOrCreateWallet(uid);
+    }
+  }
+
+  @override
+  void dispose() {
+    TournamentHostService.instance.currentUserRoleNotifier
+        .removeListener(_onHostRoleChanged);
+    super.dispose();
+  }
+
+  void _onHostRoleChanged() {
+    if (!mounted) return;
+    final nextRole =
+        TournamentHostService.instance.currentUserRoleNotifier.value;
+    if (_currentUserRole != nextRole) {
+      setState(() => _currentUserRole = nextRole);
+    }
+  }
+
+  Future<void> _refreshHostRole() async {
+    final role = await TournamentHostService.instance
+        .fetchCurrentUserRole(forceRefresh: true);
+    if (!mounted) return;
+    if (_currentUserRole != role) {
+      setState(() => _currentUserRole = role);
     }
   }
 
@@ -144,6 +178,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             onPressed: () async {
               Navigator.pop(ctx);
               AdminSession.logout();
+              TournamentHostService.instance.resetCurrentUserRole();
               await GamerAuthService().signOut();
               if (mounted) {
                 Navigator.of(context).pushAndRemoveUntil(
@@ -1409,6 +1444,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           fontWeight: isCurrentAdmin ? FontWeight.bold : FontWeight.normal,
                         ),
                       ),
+                      if (TournamentHostService.isTournamentHostRole(
+                          _currentUserRole)) ...[
+                        const SizedBox(height: 6),
+                        const TournamentHostBadge(),
+                      ],
                       if (isCurrentAdmin) ...[
                         const SizedBox(height: 6),
                         Container(
@@ -1557,6 +1597,83 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   },
                 ),
                 const SizedBox(height: 8),
+
+                if (TournamentHostService.isHostOrAdminRole(
+                    _currentUserRole)) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 20),
+                    decoration: BoxDecoration(
+                      color: cardDark,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: const Color(0xFF7C3AED),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
+                      leading: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF7C3AED), Color(0xFFFF6B00)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.emoji_events_rounded,
+                          color: Colors.white,
+                          size: 24,
+                        ),
+                      ),
+                      title: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'My Hosted Tournaments',
+                              style: TextStyle(
+                                color: textWhite,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 15,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (TournamentHostService.isTournamentHostRole(
+                              _currentUserRole)) ...[
+                            const SizedBox(width: 6),
+                            const TournamentHostBadge(compact: true),
+                          ],
+                        ],
+                      ),
+                      subtitle: Text(
+                        'Create tournaments, set Room ID/Pass & manage squads',
+                        style: TextStyle(color: textGray, fontSize: 12),
+                      ),
+                      trailing: const Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        color: Color(0xFF7C3AED),
+                        size: 16,
+                      ),
+                      onTap: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const MyHostedTournamentsScreen(),
+                          ),
+                        );
+                        if (mounted) {
+                          _refreshHostRole();
+                        }
+                      },
+                    ),
+                  ),
+                ],
 
                 if (isCurrentAdmin) ...[
                   Container(

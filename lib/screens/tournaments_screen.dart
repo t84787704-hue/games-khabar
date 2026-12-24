@@ -14,8 +14,11 @@ import '../services/coin_wallet_service.dart';
 import '../services/network_resilience_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
+import '../services/tournament_host_service.dart';
 import '../utils/local_time_utils.dart';
 import '../widgets/native_ad_widget.dart';
+import '../widgets/tournament_create_edit_sheet.dart';
+import '../widgets/tournament_host_badge.dart';
 import 'tournament_detail_screen.dart';
 
 class TournamentsScreen extends StatefulWidget {
@@ -51,6 +54,8 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
   final Set<String> _registeredTournamentIds = {};
   final Set<String> _proofSubmittedTournamentIds = {};
+  final Map<String, HostProfileInfo> _hostInfoByUserId = {};
+  String _currentUserRole = TournamentHostService.roleUser;
   String? _myTeamId;
   Timer? _countdownRefreshTimer;
 
@@ -259,6 +264,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     super.initState();
     _scrollController.addListener(_onScroll);
     NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
+    TournamentHostService.instance.currentUserRoleNotifier
+        .addListener(_onHostRoleChanged);
+    _refreshCurrentUserRole();
     _initLoad();
     _countdownRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted && _tournaments.isNotEmpty) {
@@ -268,12 +276,29 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     });
   }
 
+  void _onHostRoleChanged() {
+    final nextRole = TournamentHostService.instance.currentUserRole;
+    if (mounted && nextRole != _currentUserRole) {
+      setState(() => _currentUserRole = nextRole);
+    }
+  }
+
+  Future<void> _refreshCurrentUserRole() async {
+    final role = await TournamentHostService.instance
+        .fetchCurrentUserRole(forceRefresh: true);
+    if (mounted && role != _currentUserRole) {
+      setState(() => _currentUserRole = role);
+    }
+  }
+
   void _onGlobalRetry() {
     if (mounted) _fetchTournaments(forceRefresh: true);
   }
 
   @override
   void dispose() {
+    TournamentHostService.instance.currentUserRoleNotifier
+        .removeListener(_onHostRoleChanged);
     NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     _countdownRefreshTimer?.cancel();
     _scrollController.removeListener(_onScroll);
@@ -397,6 +422,10 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       });
     }
     final user = _supabase.auth.currentUser;
+    unawaited(_refreshCurrentUserRole());
+    if (forceRefresh) {
+      TournamentHostService.instance.clearHostInfoCache();
+    }
 
     try {
       if (user == null) {
@@ -585,6 +614,16 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         }
       }
 
+      final hostIds = resolvedTournaments
+          .map((t) => (t['created_by'] ?? '').toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final fetchedHosts =
+          await TournamentHostService.instance.fetchHostInfoByUserIds(
+        hostIds,
+        forceRefresh: forceRefresh,
+      );
+
       _cachedTournamentsByKey[_cacheKey] =
           List<Map<String, dynamic>>.from(resolvedTournaments);
       _lastFetchByKey[_cacheKey] = DateTime.now();
@@ -592,6 +631,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
       if (mounted) {
         setState(() {
+          _hostInfoByUserId
+            ..clear()
+            ..addAll(fetchedHosts);
           _tournaments = resolvedTournaments;
           _isLoading = false;
         });
@@ -647,8 +689,18 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         }
       }
 
+      final nextHostIds = nextBatch
+          .map((t) => (t['created_by'] ?? '').toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final fetchedNextHosts =
+          await TournamentHostService.instance.fetchHostInfoByUserIds(
+        nextHostIds,
+      );
+
       if (mounted) {
         setState(() {
+          _hostInfoByUserId.addAll(fetchedNextHosts);
           final existingIds =
               _tournaments.map((t) => t['id']?.toString() ?? '').toSet();
           for (final item in nextBatch) {
@@ -1103,8 +1155,39 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.themeModeNotifier,
       builder: (context, _, __) {
+        final bool canCreateTournament =
+            TournamentHostService.isHostOrAdminRole(_currentUserRole);
         return Scaffold(
           backgroundColor: ThemeService.bg,
+          floatingActionButton: canCreateTournament
+              ? FloatingActionButton.extended(
+                  onPressed: () async {
+                    final saved = await TournamentCreateEditSheet.show(
+                      context,
+                      initialGame: widget.gameName,
+                      enforceOwnership: true,
+                    );
+                    if (saved && mounted) {
+                      await _fetchTournaments(forceRefresh: true);
+                    }
+                  },
+                  backgroundColor: const Color(0xFF00FF88),
+                  foregroundColor: const Color(0xFF0B0F14),
+                  icon: const Icon(
+                    Icons.emoji_events_rounded,
+                    size: 19,
+                    color: Color(0xFF0B0F14),
+                  ),
+                  label: const Text(
+                    '+ Create Tournament',
+                    style: TextStyle(
+                      color: Color(0xFF0B0F14),
+                      fontWeight: FontWeight.w900,
+                      fontSize: 13,
+                    ),
+                  ),
+                )
+              : null,
           appBar: AppBar(
             backgroundColor: ThemeService.appBarBg,
             elevation: 0,
@@ -1200,7 +1283,12 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                     : ListView.builder(
                         controller: _scrollController,
                         cacheExtent: 700,
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          12,
+                          16,
+                          canCreateTournament ? 92 : 24,
+                        ),
                         itemCount:
                             _tournaments.length + 1 + (_isLoadingMore ? 1 : 0),
                         itemBuilder: (context, index) {
@@ -1463,7 +1551,28 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                           ),
                                         ),
                                       ),
-                                    ],
+                                      ],
+                                    ),
+                                  Builder(
+                                    builder: (_) {
+                                      final createdBy =
+                                          (item['created_by'] ?? '')
+                                              .toString()
+                                              .trim();
+                                      final hostInfo = createdBy.isNotEmpty
+                                          ? _hostInfoByUserId[createdBy]
+                                          : null;
+                                      if (hostInfo == null ||
+                                          !hostInfo.isTournamentHost) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Padding(
+                                        padding: const EdgeInsets.only(top: 8),
+                                        child: TournamentHostedByLabel(
+                                          hostName: hostInfo.displayName,
+                                        ),
+                                      );
+                                    },
                                   ),
                                   const SizedBox(height: 10),
                                   Wrap(
