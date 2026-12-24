@@ -215,13 +215,24 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     return '';
   }
 
+  Map<String, dynamic> _sanitizeInitialTournamentMap(Map<String, dynamic> raw) {
+    final copy = Map<String, dynamic>.from(raw);
+    final url = _extractProofImageUrl(copy);
+    if (url.isEmpty) {
+      copy['is_proof_submitted'] = false;
+      copy.remove('proof_team_name');
+      copy.remove('proof_team_id');
+    }
+    return copy;
+  }
+
   @override
   void initState() {
     super.initState();
     _isUserRegistered = widget.isRegistered;
     final initData = widget.tournament ?? widget.initialData;
     if (_isFullTournamentRecord(initData)) {
-      _tournament = Map<String, dynamic>.from(initData!);
+      _tournament = _sanitizeInitialTournamentMap(initData!);
       _isLoading = false;
     } else {
       _tournament = null;
@@ -233,6 +244,42 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         setState(() {});
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant TournamentDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldId = (oldWidget.tournamentId ??
+            oldWidget.tournament?['id'] ??
+            oldWidget.initialData?['id'] ??
+            '')
+        .toString()
+        .trim();
+    final newId = effectiveTournamentId.trim();
+    if (oldId != newId) {
+      _copyFeedbackTimer?.cancel();
+      final initData = widget.tournament ?? widget.initialData;
+      setState(() {
+        _copiedCredentialKey = null;
+        _isUserRegistered = widget.isRegistered;
+        _registrations = [];
+        _winnerTeamId = null;
+        _winnerTeamName = null;
+        _winnerTeamTag = null;
+        _winnerLeaderId = null;
+        _winnerMemberIds = [];
+        _hasAutoShownResultDialog = false;
+        _isTournamentUnavailable = false;
+        if (_isFullTournamentRecord(initData)) {
+          _tournament = _sanitizeInitialTournamentMap(initData!);
+          _isLoading = false;
+        } else {
+          _tournament = null;
+          _isLoading = true;
+        }
+      });
+      _loadTournamentData();
+    }
   }
 
   @override
@@ -629,11 +676,12 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             }
           }
 
-          // Sync existing proof from tournament_registrations only if tournament row has no winner/proof yet
+          // Sync existing proof from tournament_registrations ONLY when a real non-empty proof_url exists
           final regProofUrl = _extractProofImageUrl(r);
           final regProofStatus =
               (r['proof_status'] ?? '').toString().trim().toLowerCase();
           if (_tournament != null &&
+              regProofUrl.isNotEmpty &&
               _isActiveProofStatus(regProofStatus, regProofUrl)) {
             final curTStatus = (_tournament!['status'] ?? '')
                 .toString()
@@ -660,10 +708,12 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               if (rTeam.isNotEmpty) {
                 _tournament!['proof_team_id'] = rTeam;
               }
-              final regTeamName = (r['teams'] as Map?)?['name']?.toString() ??
-                  r['team_name']?.toString() ??
-                  (isMyReg ? _myTeamName : null);
-              if (regTeamName != null && regTeamName.isNotEmpty) {
+              final regTeamName = ((r['teams'] as Map?)?['name'] ??
+                      r['team_name'] ??
+                      '')
+                  .toString()
+                  .trim();
+              if (regTeamName.isNotEmpty) {
                 _tournament!['proof_team_name'] = regTeamName;
               }
             }
@@ -682,23 +732,28 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             curTProofStatus != 'rejected' &&
             curTProofStatus != 'declined') {
           final proofFromClaims = await _fetchWinProofFromRewardClaims(tId);
-          if (proofFromClaims != null) {
+          if (proofFromClaims != null &&
+              _extractProofImageUrl(proofFromClaims).isNotEmpty) {
             _tournament!.addAll(proofFromClaims);
             _tournament!['is_proof_submitted'] = true;
           }
         }
-        final bool detectedProof =
-            TeamService.hasTournamentWinProofUploaded(_tournament) ||
-                _registrations.any((r) {
-                  final rStatus = (r['proof_status'] ?? '')
-                      .toString()
-                      .trim()
-                      .toLowerCase();
-                  final rUrl = _extractProofImageUrl(r);
-                  return _isActiveProofStatus(rStatus, rUrl);
-                });
-        if (detectedProof) {
-          _tournament!['is_proof_submitted'] = true;
+        final String resolvedProofUrl = _extractProofImageUrl(_tournament);
+        final bool detectedProof = (resolvedProofUrl.isNotEmpty &&
+                curTProofStatus != 'rejected' &&
+                curTProofStatus != 'declined') ||
+            _registrations.any((r) {
+              final rStatus = (r['proof_status'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+              final rUrl = _extractProofImageUrl(r);
+              return rUrl.isNotEmpty && _isActiveProofStatus(rStatus, rUrl);
+            });
+        _tournament!['is_proof_submitted'] = detectedProof;
+        if (!detectedProof && resolvedProofUrl.isEmpty) {
+          _tournament!.remove('proof_team_name');
+          _tournament!.remove('proof_team_id');
         }
       }
 
@@ -1704,16 +1759,6 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     final s = status.trim().toLowerCase();
     final u = url.trim();
     if (s == 'rejected' || s == 'declined') return false;
-    if (s == 'pending_review' ||
-        s == 'under_review' ||
-        s == 'pending' ||
-        s == 'submitted' ||
-        s == 'approved' ||
-        s == 'accepted' ||
-        s == 'completed' ||
-        s == 'delivered') {
-      return true;
-    }
     return u.isNotEmpty;
   }
 
@@ -1908,15 +1953,16 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         if (regProofStatus == 'rejected' || regProofStatus == 'declined') {
           continue;
         }
-        if (_isActiveProofStatus(regProofStatus, regProofUrl)) {
-          final regTid = (regRow['team_id'] ?? teamId).toString().trim();
+        if (regProofUrl.isNotEmpty &&
+            _isActiveProofStatus(regProofStatus, regProofUrl)) {
+          final regTid = (regRow['team_id'] ?? '').toString().trim();
+          final regTeamName = (regRow['team_name'] ?? '').toString().trim();
           return {
             'proof_url': regProofUrl,
             'proof_status':
                 regProofStatus.isEmpty ? 'under_review' : regProofStatus,
             if (regTid.isNotEmpty) 'proof_team_id': regTid,
-            'proof_team_name':
-                (regRow['team_name'] ?? _myTeamName ?? 'Your Team').toString(),
+            if (regTeamName.isNotEmpty) 'proof_team_name': regTeamName,
           };
         }
       }
@@ -1965,10 +2011,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         return null;
       }
       final imgUrl = _extractProofImageUrl(r);
+      if (imgUrl.isEmpty) continue;
       final bool isApproved =
           st == 'delivered' || st == 'approved' || st == 'accepted' || st == 'completed';
       return {
-        if (imgUrl.isNotEmpty) 'proof_url': imgUrl,
+        'proof_url': imgUrl,
         'proof_status': isApproved ? 'approved' : 'under_review',
         'is_proof_submitted': true,
         if ((r['team_id'] ?? '').toString().trim().isNotEmpty)
@@ -2626,35 +2673,36 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         final rawProofStatus =
             (_tournament?['proof_status'] ?? '').toString().toLowerCase();
         final proofUrl = _extractProofImageUrl(_tournament);
-        final bool isProofRejected = rawProofStatus == 'rejected';
+        final bool isProofRejected =
+            rawProofStatus == 'rejected' || rawProofStatus == 'declined';
         final String proofRejectionReason = (_tournament?['rejection_reason'] ??
                 _tournament?['proof_reject_reason'] ??
                 '')
             .toString()
             .trim();
-        final bool hasProofUploaded =
-            !isProofRejected && _isActiveProofStatus(rawProofStatus, proofUrl);
-        final bool isProofFromMyTeam = _doesProofBelongToMyTeam(_tournament);
-        final String proofSubmittingTeamName =
-            (_tournament?['proof_team_name'] ??
-                    _winnerTeamName ??
-                    _myTeamName ??
-                    'Winning Team')
+        final bool hasProofUploaded = !isProofRejected &&
+            proofUrl.isNotEmpty &&
+            _isActiveProofStatus(rawProofStatus, proofUrl);
+        final bool isProofFromMyTeam =
+            hasProofUploaded && _doesProofBelongToMyTeam(_tournament);
+        final String proofSubmittingTeamName = hasProofUploaded
+            ? ((_tournament?['proof_team_name'] ?? _winnerTeamName ?? '')
                 .toString()
-                .trim();
+                .trim())
+            : '';
 
-        final bool isProofApproved =
-            rawProofStatus == 'approved' || rawProofStatus == 'accepted';
+        final bool isProofApproved = (rawProofStatus == 'approved' ||
+                rawProofStatus == 'accepted') &&
+            (proofUrl.isNotEmpty || rawStatus == 'completed');
         final bool isCompletedWithWinner = rawStatus == 'completed';
         final bool isTournamentCompleted =
             isProofApproved || isCompletedWithWinner;
         final bool isProofSubmitted = hasProofUploaded ||
-            TeamService.hasTournamentWinProofUploaded(_tournament) ||
             _registrations.any((r) {
               final rStatus =
                   (r['proof_status'] ?? '').toString().trim().toLowerCase();
               final rUrl = _extractProofImageUrl(r);
-              return _isActiveProofStatus(rStatus, rUrl);
+              return rUrl.isNotEmpty && _isActiveProofStatus(rStatus, rUrl);
             });
         final bool isCompletedByProof =
             isTournamentCompleted || isProofSubmitted;
@@ -4430,7 +4478,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                             ),
                           ),
                           const SizedBox(height: 14),
-                        ] else if (hasProofUploaded) ...[
+                        ] else if (hasProofUploaded && proofUrl.isNotEmpty) ...[
                           // Case 2: Proof Submitted by Team & Under Admin Review (No duplicate uploads allowed)
                           Container(
                             width: double.infinity,
@@ -4531,8 +4579,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                   CrossAxisAlignment.start,
                                               children: [
                                                 Text(
-                                                  isProofFromMyTeam
-                                                      ? 'Proof Submitted by Team • Pending Review'
+                                                  isProofFromMyTeam ||
+                                                          proofSubmittingTeamName
+                                                              .isEmpty
+                                                      ? 'Proof Submitted • Pending Review'
                                                       : 'Proof Submitted by Team ($proofSubmittingTeamName)',
                                                   style: const TextStyle(
                                                     color: Color(0xFFFF8A00),
@@ -4540,15 +4590,19 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                     fontSize: 13.5,
                                                   ),
                                                 ),
-                                                const SizedBox(height: 3),
-                                                Text(
-                                                  'Submitted by Team: $proofSubmittingTeamName',
-                                                  style: TextStyle(
-                                                    color: textPri,
-                                                    fontWeight: FontWeight.w700,
-                                                    fontSize: 12,
+                                                if (proofSubmittingTeamName
+                                                    .isNotEmpty) ...[
+                                                  const SizedBox(height: 3),
+                                                  Text(
+                                                    'Submitted by Team: $proofSubmittingTeamName',
+                                                    style: TextStyle(
+                                                      color: textPri,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      fontSize: 12,
+                                                    ),
                                                   ),
-                                                ),
+                                                ],
                                                 const SizedBox(height: 3),
                                                 Text(
                                                   'Only one proof submission is needed per winning team. Admin is reviewing this screenshot — other team members do not need to submit duplicate proofs.',

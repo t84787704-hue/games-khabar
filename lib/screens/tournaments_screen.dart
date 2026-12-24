@@ -307,11 +307,15 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           _cachedRegisteredIds = Set<String>.from(_registeredTournamentIds);
         }
       }
-      final legacyCacheKey = 'cached_tournaments_v1_$_cacheKey';
-      if (prefs.containsKey(legacyCacheKey)) {
-        await prefs.remove(legacyCacheKey);
+      for (final legacyKey in [
+        'cached_tournaments_v1_$_cacheKey',
+        'cached_tournaments_v2_$_cacheKey',
+      ]) {
+        if (prefs.containsKey(legacyKey)) {
+          await prefs.remove(legacyKey);
+        }
       }
-      final raw = prefs.getString('cached_tournaments_v2_$_cacheKey');
+      final raw = prefs.getString('cached_tournaments_v3_$_cacheKey');
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is List && decoded.isNotEmpty) {
@@ -333,7 +337,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   Future<void> _saveCachedTournamentsToDisk(List<Map<String, dynamic>> list) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('cached_tournaments_v2_$_cacheKey', jsonEncode(list));
+      await prefs.setString('cached_tournaments_v3_$_cacheKey', jsonEncode(list));
       final uid = _supabase.auth.currentUser?.id ?? '';
       if (uid.isNotEmpty) {
         if (_myTeamId != null && _myTeamId!.isNotEmpty) {
@@ -563,15 +567,22 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           .map((t) => (t['id'] ?? '').toString().trim())
           .where((id) => id.isNotEmpty)
           .toList();
-      final proofIds = await TeamService.fetchProofSubmittedTournamentIds(pageIds);
-      _proofSubmittedTournamentIds
-        ..clear()
-        ..addAll(proofIds);
+      final proofUrlById =
+          await TeamService.fetchProofUrlsByTournamentIds(pageIds);
+      _proofSubmittedTournamentIds.clear();
       for (final item in resolvedTournaments) {
         final id = (item['id'] ?? '').toString().trim();
-        final bool hasProof = proofIds.contains(id) ||
+        final fetchedUrl = (proofUrlById[id] ?? '').trim();
+        if (fetchedUrl.isNotEmpty &&
+            (item['proof_url'] ?? '').toString().trim().isEmpty) {
+          item['proof_url'] = fetchedUrl;
+        }
+        final bool hasProof = fetchedUrl.isNotEmpty ||
             TeamService.hasTournamentWinProofUploaded(item);
         item['is_proof_submitted'] = hasProof;
+        if (hasProof && id.isNotEmpty) {
+          _proofSubmittedTournamentIds.add(id);
+        }
       }
 
       _cachedTournamentsByKey[_cacheKey] =
@@ -619,14 +630,21 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           .map((t) => (t['id'] ?? '').toString().trim())
           .where((id) => id.isNotEmpty)
           .toList();
-      final nextProofIds =
-          await TeamService.fetchProofSubmittedTournamentIds(nextIds);
-      _proofSubmittedTournamentIds.addAll(nextProofIds);
+      final nextProofUrlById =
+          await TeamService.fetchProofUrlsByTournamentIds(nextIds);
       for (final item in nextBatch) {
         final id = (item['id'] ?? '').toString().trim();
-        final bool hasProof = nextProofIds.contains(id) ||
+        final fetchedUrl = (nextProofUrlById[id] ?? '').trim();
+        if (fetchedUrl.isNotEmpty &&
+            (item['proof_url'] ?? '').toString().trim().isEmpty) {
+          item['proof_url'] = fetchedUrl;
+        }
+        final bool hasProof = fetchedUrl.isNotEmpty ||
             TeamService.hasTournamentWinProofUploaded(item);
         item['is_proof_submitted'] = hasProof;
+        if (hasProof && id.isNotEmpty) {
+          _proofSubmittedTournamentIds.add(id);
+        }
       }
 
       if (mounted) {

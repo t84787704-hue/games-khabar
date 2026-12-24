@@ -1065,20 +1065,9 @@ class TeamService {
     return false;
   }
 
-  static const Set<String> _activeProofStatuses = <String>{
-    'pending_review',
-    'under_review',
-    'pending',
-    'submitted',
-    'approved',
-    'accepted',
-    'completed',
-    'delivered',
-  };
-
-  /// Returns `true` when [tournament] has an active (non-rejected) Win Proof uploaded,
-  /// either on the tournament row (`proof_url` / `proof_status` / `is_proof_submitted`)
-  /// or via a matching `tourn_proof_<id>` row in [allClaims] / `SupabaseService.cachedRewardClaims`.
+  /// Returns `true` ONLY when [tournament] has a real (non-rejected) Win Proof
+  /// with a non-empty `proof_url`, either on the tournament row or via a matching
+  /// `tourn_proof_<id>` row with a non-empty `proof_image_url`.
   static bool hasTournamentWinProofUploaded(
     Map<String, dynamic>? tournament, {
     String? tournamentId,
@@ -1088,12 +1077,6 @@ class TeamService {
         (tournament?['proof_status'] ?? '').toString().trim().toLowerCase();
     if (proofStatus == 'rejected' || proofStatus == 'declined') return false;
 
-    if (tournament?['is_proof_submitted'] == true ||
-        tournament?['has_submitted_proof'] == true ||
-        tournament?['is_completed_by_proof'] == true) {
-      return true;
-    }
-
     final String proofUrl = (tournament?['proof_url'] ??
             tournament?['win_proof_url'] ??
             tournament?['proof_image_url'] ??
@@ -1101,10 +1084,6 @@ class TeamService {
         .toString()
         .trim();
     if (proofUrl.isNotEmpty) return true;
-
-    if (_activeProofStatuses.contains(proofStatus)) {
-      return true;
-    }
 
     final String cleanTid = (tournamentId ?? tournament?['id'] ?? '')
         .toString()
@@ -1124,11 +1103,8 @@ class TeamService {
             SupabaseService.isRewardClaimDeletedInSession(c)) {
           continue;
         }
-        final String img = (c['proof_image_url'] ?? '').toString().trim();
-        final String note = (c['admin_note'] ?? '').toString().trim();
-        if (img.isNotEmpty ||
-            note.toUpperCase().startsWith('WIN_PROOF|') ||
-            _activeProofStatuses.contains(st)) {
+        final String img = SupabaseService.extractProofImageUrlFromRow(c);
+        if (img.isNotEmpty) {
           return true;
         }
       }
@@ -1136,11 +1112,11 @@ class TeamService {
     return false;
   }
 
-  /// Batch-fetches tournament IDs from Supabase where ANY proof submission row exists
-  /// (across `reward_claims` `tourn_proof_<id>`, `tournament_registrations`, and optional
-  /// `tournament_proofs`), regardless of whether status is `pending_review`, `under_review`,
-  /// `approved`, or `completed`.
-  static Future<Set<String>> fetchProofSubmittedTournamentIds(
+  /// Batch-fetches tournament IDs -> verified non-empty `proof_url` from Supabase
+  /// where a real proof record exists for `tournament_id` (across `reward_claims`
+  /// `tourn_proof_<id>` and `tournament_registrations`). Rows with null/empty
+  /// `proof_url` (e.g. default `proof_status = 'pending'`) are strictly ignored.
+  static Future<Map<String, String>> fetchProofUrlsByTournamentIds(
     Iterable<String> tournamentIds,
   ) async {
     final List<String> cleanIds = tournamentIds
@@ -1148,14 +1124,14 @@ class TeamService {
         .where((e) => e.isNotEmpty)
         .toSet()
         .toList();
-    if (cleanIds.isEmpty) return <String>{};
+    if (cleanIds.isEmpty) return <String, String>{};
 
     final Map<String, String> lowerToOriginal = <String, String>{
       for (final id in cleanIds) id.toLowerCase(): id,
     };
-    final Set<String> submitted = <String>{};
+    final Map<String, String> proofUrlById = <String, String>{};
 
-    // 1. Check `reward_claims` for `tourn_proof_<tournamentId>` rows
+    // 1. Check `reward_claims` for `tourn_proof_<tournamentId>` rows with non-empty image URL
     final Future<void> checkClaims = () async {
       try {
         final List<String> weekKeys =
@@ -1175,13 +1151,15 @@ class TeamService {
               SupabaseService.isRewardClaimDeletedInSession(row)) {
             continue;
           }
+          final url = SupabaseService.extractProofImageUrlFromRow(row);
+          if (url.isEmpty) continue;
           final wk = (row['week_key'] ?? '').toString().trim();
           final lowerWk = wk.toLowerCase();
           if (!lowerWk.startsWith('tourn_proof_')) continue;
           final rawTid = lowerWk.substring('tourn_proof_'.length).trim();
           final matched = lowerToOriginal[rawTid];
           if (matched != null) {
-            submitted.add(matched);
+            proofUrlById[matched] = url;
           }
         }
       } catch (e) {
@@ -1189,7 +1167,7 @@ class TeamService {
       }
     }();
 
-    // 2. Check `tournament_registrations` for any proof row per tournament_id
+    // 2. Check `tournament_registrations` for any row with a real non-empty proof URL
     final Future<void> checkRegistrations = () async {
       try {
         dynamic res;
@@ -1218,9 +1196,9 @@ class TeamService {
                 (row['proof_status'] ?? '').toString().trim().toLowerCase();
             if (st == 'rejected' || st == 'declined') continue;
             final url = SupabaseService.extractProofImageUrlFromRow(row);
-            if (url.isNotEmpty || _activeProofStatuses.contains(st)) {
+            if (url.isNotEmpty) {
               final matched = lowerToOriginal[tid.toLowerCase()] ?? tid;
-              submitted.add(matched);
+              proofUrlById[matched] = url;
             }
           }
         }
@@ -1230,12 +1208,19 @@ class TeamService {
     }();
 
     await Future.wait<void>([checkClaims, checkRegistrations]);
-    return submitted;
+    return proofUrlById;
+  }
+
+  static Future<Set<String>> fetchProofSubmittedTournamentIds(
+    Iterable<String> tournamentIds,
+  ) async {
+    final map = await fetchProofUrlsByTournamentIds(tournamentIds);
+    return map.keys.toSet();
   }
 
   /// Live single-tournament check used right before calling squad registration
-  /// mutations/RPCs to guarantee registration is strictly blocked if ANY proof
-  /// has been submitted or if the tournament status is `completed`.
+  /// mutations/RPCs to guarantee registration is blocked ONLY when a real proof
+  /// record with a non-empty `proof_url` exists or tournament status is `completed`.
   static Future<bool> hasAnyProofSubmittedForTournament(
     String tournamentId, {
     Map<String, dynamic>? tournament,
@@ -1268,8 +1253,8 @@ class TeamService {
       }
     } catch (_) {}
 
-    final submittedSet = await fetchProofSubmittedTournamentIds([cleanTid]);
-    return submittedSet.isNotEmpty;
+    final proofUrlMap = await fetchProofUrlsByTournamentIds([cleanTid]);
+    return proofUrlMap.isNotEmpty;
   }
 
   /// Synchronous cache check for whether Win Proof has been uploaded for [rawTournamentIdOrWeekKey].
