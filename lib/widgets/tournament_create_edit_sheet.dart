@@ -10,6 +10,7 @@
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
@@ -299,7 +300,7 @@ class TournamentCreateEditSheet {
               final uid =
                   SupabaseService.client.auth.currentUser?.id.trim() ?? '';
               if (uid.isEmpty) {
-                throw const PostgrestException(
+                throw PostgrestException(
                   message: 'Not signed in',
                   code: '42501',
                 );

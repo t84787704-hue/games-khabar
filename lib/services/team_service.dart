@@ -1638,7 +1638,7 @@ class TeamService {
         }
         final res = await query.select().maybeSingle();
         if (ownerId.isNotEmpty && res == null) {
-          throw const PostgrestException(
+          throw PostgrestException(
             message: 'Permission denied: You can only edit tournaments you created.',
             code: '42501',
           );
