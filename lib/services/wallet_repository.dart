@@ -151,6 +151,133 @@ class WalletRepository extends ChangeNotifier {
     }
   }
 
+  /// Read-only authoritative balance refresh from `public.coin_wallets` first,
+  /// falling back to `public.profiles` (and then `public.users`) if `coin_wallets`
+  /// has no row. Never sums `coins` + `g_coins` and never writes back to Supabase.
+  Future<int?> refreshBalanceFromServer({String? userId}) async {
+    final uid = resolveActiveUserId(userId);
+    if (uid.isEmpty) return null;
+    final cleanUid = uid.trim();
+    final uuidUid = SupabaseService.toUuid(cleanUid);
+
+    int? parseNullableInt(dynamic raw) {
+      if (raw == null) return null;
+      if (raw is num) return raw.toInt();
+      if (raw is String) return int.tryParse(raw.trim());
+      return null;
+    }
+
+    int? extractSingleBalance(Map<String, dynamic> row, {required bool preferGCoins}) {
+      final int? gVal = parseNullableInt(row['g_coins']) ?? parseNullableInt(row['gCoins']);
+      final int? cVal = parseNullableInt(row['coins']);
+      // Single canonical value only — NEVER add `coins + g_coins` together.
+      final int? picked = preferGCoins ? (gVal ?? cVal) : (cVal ?? gVal);
+      return picked?.clamp(0, 999999999);
+    }
+
+    int? resolvedBalance;
+    CoinWallet? resolvedWallet;
+    String source = 'none';
+
+    // 1. Primary source: `public.coin_wallets` (`g_coins` preferred, fallback `coins`)
+    Map<String, dynamic>? walletRow;
+    try {
+      walletRow = await SupabaseService.client
+          .from('coin_wallets')
+          .select()
+          .eq('user_id', cleanUid)
+          .limit(1)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 6));
+    } catch (e) {
+      debugPrint('[WalletRepository] refreshBalanceFromServer coin_wallets(cleanUid) error: $e');
+    }
+
+    if (walletRow == null && uuidUid != cleanUid) {
+      try {
+        walletRow = await SupabaseService.client
+            .from('coin_wallets')
+            .select()
+            .eq('user_id', uuidUid)
+            .limit(1)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 6));
+      } catch (e) {
+        debugPrint('[WalletRepository] refreshBalanceFromServer coin_wallets(uuidUid) error: $e');
+      }
+    }
+
+    if (walletRow != null) {
+      resolvedBalance = extractSingleBalance(walletRow, preferGCoins: true);
+      if (resolvedBalance != null) {
+        final parsed = CoinWallet.fromMap(walletRow, cleanUid);
+        resolvedWallet = parsed.copyWith(coins: resolvedBalance);
+        source = 'coin_wallets';
+      }
+    }
+
+    // 2. Fallback source: `public.profiles` (if `coin_wallets` had no row/balance)
+    if (resolvedBalance == null) {
+      try {
+        final profileRow = await SupabaseService.client
+            .from('profiles')
+            .select()
+            .eq('id', uuidUid)
+            .limit(1)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 6));
+        if (profileRow != null) {
+          resolvedBalance = extractSingleBalance(profileRow, preferGCoins: true);
+          if (resolvedBalance != null) {
+            source = 'profiles';
+          }
+        }
+      } catch (e) {
+        debugPrint('[WalletRepository] refreshBalanceFromServer profiles error: $e');
+      }
+    }
+
+    // 3. Final fallback: `public.users` (single column, never summed)
+    if (resolvedBalance == null) {
+      try {
+        final userRow = await SupabaseService.client
+            .from('users')
+            .select()
+            .eq('id', uuidUid)
+            .limit(1)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 6));
+        if (userRow != null) {
+          resolvedBalance = extractSingleBalance(userRow, preferGCoins: false);
+          if (resolvedBalance != null) {
+            source = 'users';
+          }
+        }
+      } catch (e) {
+        debugPrint('[WalletRepository] refreshBalanceFromServer users error: $e');
+      }
+    }
+
+    if (resolvedBalance != null) {
+      _activeUserId = cleanUid;
+      _lastRemoteFetchAt = DateTime.now();
+      publishLiveBalance(
+        resolvedBalance,
+        userId: cleanUid,
+        wallet: resolvedWallet,
+      );
+      debugPrint(
+        '[WalletRepository] refreshBalanceFromServer uid=$cleanUid source=$source balance=$resolvedBalance',
+      );
+    } else {
+      debugPrint(
+        '[WalletRepository] refreshBalanceFromServer uid=$cleanUid returned no balance row.',
+      );
+    }
+
+    return resolvedBalance;
+  }
+
   /// Reads `public.coin_wallets` by `user_id` (`g_coins` as primary source of truth),
   /// verifies against `coin_transactions` ledger so stale rows (e.g. 125 vs 13,965)
   /// are healed automatically, and keeps `coin_wallets.g_coins`, `coin_wallets.coins`,

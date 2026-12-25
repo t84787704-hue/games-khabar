@@ -23,21 +23,41 @@ import 'tournament_host_service.dart';
 import 'wallet_repository.dart';
 
 class ReferralClaimResult {
-  final bool success;
+  final bool ok;
   final String status;
   final int coinsAwarded;
+  final int? balanceAfter;
   final String message;
+  final String? errorDetails;
+  final Map<String, dynamic>? rawResponse;
 
   const ReferralClaimResult({
-    required this.success,
+    required this.ok,
     required this.status,
     required this.coinsAwarded,
+    this.balanceAfter,
     required this.message,
+    this.errorDetails,
+    this.rawResponse,
   });
+
+  /// Backward-compatible alias for [ok].
+  bool get success => ok;
 
   bool get isBlockedDuplicateDevice =>
       status == 'already_claimed_on_device' ||
       status == 'blocked_duplicate_device';
+
+  String formatSummary() {
+    final String balText = balanceAfter != null ? '$balanceAfter' : 'N/A';
+    final String base =
+        '${message.isNotEmpty ? message : 'Referral response received.'}\n'
+        'ok: $ok | status: $status | coins_awarded: $coinsAwarded | balance_after: $balText';
+    if (errorDetails != null && errorDetails!.trim().isNotEmpty) {
+      return '$base\nerror: ${errorDetails!.trim()}';
+    }
+    return base;
+  }
 }
 
 class CoinWalletService extends ChangeNotifier {
@@ -1455,21 +1475,8 @@ class CoinWalletService extends ChangeNotifier {
         'tournaments_played': currentPlayed,
         'updated_at': DateTime.now().toIso8601String(),
       }).or('id.eq.$userId,uid.eq.$userId');
-
-      final referrerUid = prefs.getString('user_referrer_uid_$userId');
-      final alreadyRewarded =
-          prefs.getBool('user_referral_rewarded_$userId') ?? false;
-
-      if (currentPlayed >= 5 &&
-          referrerUid != null &&
-          referrerUid.isNotEmpty &&
-          !alreadyRewarded) {
-        await prefs.setBool('user_referral_rewarded_$userId', true);
-        await rewardReferralCoins(referrerUid,
-            inviteeName: 'wallet_friend_milestone'.tr());
-        await rewardReferralCoins(userId,
-            inviteeName: 'wallet_referral_welcome_milestone'.tr());
-      }
+      // Referral bonus crediting is strictly handled server-side by
+      // `public.claim_referral_bonus` — never credit referral coins client-side.
     } catch (e) {
       debugPrint('recordTournamentJoinedAndCheckReferral error: $e');
     }
@@ -1701,8 +1708,40 @@ class CoinWalletService extends ChangeNotifier {
   static const String duplicateDeviceBlockedMessage =
       'Is device par pehle hi referral/account claim ho chuka hai.';
 
+  /// Ensures an active authenticated Supabase session (non-empty JWT access
+  /// token) before invoking `authenticated`-only RPCs like `claim_referral_bonus`.
+  Future<Session?> _ensureAuthenticatedSession() async {
+    final auth = SupabaseService.client.auth;
+    Session? session = auth.currentSession;
+
+    if (session == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final savedRefresh =
+            (prefs.getString('supabase_refresh_token') ?? '').trim();
+        if (savedRefresh.isNotEmpty) {
+          final restored = await auth.setSession(savedRefresh);
+          session = restored.session ?? auth.currentSession;
+        }
+      } catch (e) {
+        debugPrint('[ReferralClaim] Session restore attempt failed: $e');
+      }
+    }
+
+    if (session != null && session.isExpired) {
+      try {
+        final refreshed = await auth.refreshSession();
+        session = refreshed.session ?? auth.currentSession;
+      } catch (e) {
+        debugPrint('[ReferralClaim] Expired session refresh failed: $e');
+      }
+    }
+
+    return session;
+  }
+
   /// Calls the server-side `SECURITY DEFINER` RPC `public.claim_referral_bonus`
-  /// with the user's entered referral code and SHA-256 `device_hash`.
+  /// with `{ p_referrer_code, p_device_hash }` using an authenticated session.
   ///
   /// Never mutates coin balances on the client: all validation, duplicate-device
   /// enforcement (`public.referral_device_claims`), G-Coin crediting, and
@@ -1712,15 +1751,28 @@ class CoinWalletService extends ChangeNotifier {
     String? explicitCode,
     String? newUserName,
     bool allowClearPendingOnFailure = false,
+    bool requireCompletedProfile = false,
   }) async {
-    final cleanUid = userId.trim();
-    final authUid = SupabaseService.client.auth.currentUser?.id.trim() ?? '';
-    if (cleanUid.isEmpty || authUid.isEmpty) {
+    final Session? session = await _ensureAuthenticatedSession();
+    final String authUid =
+        (session?.user.id ?? SupabaseService.client.auth.currentUser?.id ?? '')
+            .trim();
+    final String accessToken = (session?.accessToken ?? '').trim();
+    final String cleanUid =
+        userId.trim().isNotEmpty ? userId.trim() : authUid;
+
+    if (authUid.isEmpty || accessToken.isEmpty) {
+      debugPrint(
+        '[ReferralClaim] Blocked: missing authenticated Supabase session '
+        '(userId=$cleanUid, authUid=$authUid, hasSession=${session != null}, '
+        'hasAccessToken=${accessToken.isNotEmpty})',
+      );
       return const ReferralClaimResult(
-        success: false,
+        ok: false,
         status: 'unauthenticated',
         coinsAwarded: 0,
-        message: 'Please sign in first to claim a referral bonus.',
+        balanceAfter: null,
+        message: 'Authentication required. Please sign in again and retry.',
       );
     }
 
@@ -1730,99 +1782,169 @@ class CoinWalletService extends ChangeNotifier {
         : pendingSaved;
     if (rawCode.isEmpty) {
       return const ReferralClaimResult(
-        success: false,
+        ok: false,
         status: 'invalid_referral_code',
         coinsAwarded: 0,
-        message: 'Please enter a referral code.',
+        balanceAfter: null,
+        message: 'Please enter a valid referral code.',
       );
     }
 
-    if (!_inFlightReferralUsers.add(cleanUid.toLowerCase())) {
+    final lockKey = authUid.toLowerCase();
+    if (!_inFlightReferralUsers.add(lockKey)) {
       return const ReferralClaimResult(
-        success: false,
+        ok: false,
         status: 'in_progress',
         coinsAwarded: 0,
+        balanceAfter: null,
         message: 'Referral request is already being processed.',
       );
     }
 
     try {
-      // Ensure brand-new users keep their pending code until profile creation finishes
-      Map<String, dynamic>? userRow;
-      if (_isValidUuid(cleanUid)) {
+      // Only defer auto-claim during background auth sync if the user hasn't
+      // finished creating a profile yet. Explicit UI submissions always hit
+      // `claim_referral_bonus` directly without being blocked by a users/profiles pre-query.
+      if (requireCompletedProfile) {
+        bool hasProfileRow = false;
         try {
-          userRow = await SupabaseService.client
-              .from('users')
-              .select('id, uid, referred_by')
-              .eq('id', cleanUid)
+          final pRow = await SupabaseService.client
+              .from('profiles')
+              .select('id')
+              .eq('id', authUid)
               .maybeSingle()
               .timeout(const Duration(seconds: 5));
-        } catch (_) {}
-      }
-      if (userRow == null) {
-        try {
-          userRow = await SupabaseService.client
-              .from('users')
-              .select('id, uid, referred_by')
-              .eq('uid', cleanUid)
-              .maybeSingle()
-              .timeout(const Duration(seconds: 5));
-        } catch (_) {}
+          if (pRow != null) hasProfileRow = true;
+        } catch (e) {
+          debugPrint('[ReferralClaim] profiles pre-check notice: $e');
+        }
+        if (!hasProfileRow) {
+          try {
+            final uRow = await SupabaseService.client
+                .from('users')
+                .select('id')
+                .eq('id', authUid)
+                .maybeSingle()
+                .timeout(const Duration(seconds: 5));
+            if (uRow != null) hasProfileRow = true;
+          } catch (e) {
+            debugPrint('[ReferralClaim] users pre-check notice: $e');
+          }
+        }
+        if (!hasProfileRow) {
+          if (explicitCode != null && explicitCode.trim().isNotEmpty) {
+            await savePendingReferralCode(explicitCode.trim());
+          }
+          return const ReferralClaimResult(
+            ok: false,
+            status: 'profile_pending',
+            coinsAwarded: 0,
+            balanceAfter: null,
+            message: 'Complete your Gamer ID setup to apply this referral code.',
+          );
+        }
       }
 
-      if (userRow == null) {
-        if (explicitCode != null && explicitCode.trim().isNotEmpty) {
-          await savePendingReferralCode(explicitCode.trim());
-        }
+      // Compute & strictly validate normalized SHA-256 hex digest (>= 16 chars, ^[a-f0-9_-]+$)
+      final String rawDeviceHash =
+          await DeviceReferralTokenService.instance.getDeviceHash();
+      final String deviceHash =
+          DeviceReferralTokenService.ensureSha256Hex(rawDeviceHash);
+      if (!DeviceReferralTokenService.isValidRpcDeviceHash(deviceHash)) {
+        debugPrint(
+          '[ReferralClaim] Invalid p_device_hash generated (len=${deviceHash.length})',
+        );
         return const ReferralClaimResult(
-          success: false,
-          status: 'profile_pending',
+          ok: false,
+          status: 'invalid_device_hash',
           coinsAwarded: 0,
-          message: 'Complete your Gamer ID setup to apply this referral code.',
+          balanceAfter: null,
+          message: 'Device hash generation failed. Please restart the app and retry.',
         );
       }
 
-      final String deviceHash =
-          await DeviceReferralTokenService.instance.getDeviceHash();
+      final Map<String, dynamic> rpcParams = <String, dynamic>{
+        'p_referrer_code': rawCode,
+        'p_device_hash': deviceHash,
+      };
+      debugPrint(
+        '[ReferralClaim] Calling RPC public.claim_referral_bonus '
+        '(authUid=$authUid, p_referrer_code=$rawCode, '
+        'p_device_hash=${deviceHash.substring(0, 12)}... len=${deviceHash.length})',
+      );
 
       final dynamic rpcRes = await SupabaseService.client
           .rpc(
             'claim_referral_bonus',
-            params: <String, dynamic>{
-              'p_referrer_code': rawCode,
-              'p_device_hash': deviceHash,
-            },
+            params: rpcParams,
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 12));
+
+      debugPrint('[ReferralClaim] Raw RPC response: $rpcRes');
 
       Map<String, dynamic> payload = <String, dynamic>{};
       if (rpcRes is Map) {
         payload = Map<String, dynamic>.from(rpcRes);
+      } else if (rpcRes is String && rpcRes.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rpcRes);
+          if (decoded is Map) {
+            payload = Map<String, dynamic>.from(decoded);
+          }
+        } catch (decodeErr) {
+          debugPrint('[ReferralClaim] Failed to JSON-decode RPC string: $decodeErr');
+        }
       } else if (rpcRes is List && rpcRes.isNotEmpty && rpcRes.first is Map) {
         payload = Map<String, dynamic>.from(rpcRes.first as Map);
+      }
+
+      if (payload.isEmpty) {
+        debugPrint('[ReferralClaim] Empty/unexpected RPC payload: $rpcRes');
+        return ReferralClaimResult(
+          ok: false,
+          status: 'unexpected_response',
+          coinsAwarded: 0,
+          balanceAfter: null,
+          message: 'Unexpected empty response from claim_referral_bonus RPC.',
+          errorDetails: 'raw=$rpcRes',
+        );
       }
 
       final String status =
           (payload['status'] ?? '').toString().trim().toLowerCase();
       final String blockedStatus =
           (payload['blocked_status'] ?? '').toString().trim().toLowerCase();
-      final bool ok = payload['ok'] == true ||
-          status == 'credited' ||
-          status == 'pending' ||
-          status == 'completed';
+      final bool ok = payload.containsKey('ok')
+          ? payload['ok'] == true
+          : (status == 'credited' ||
+              status == 'pending' ||
+              status == 'completed');
       final int coinsAwarded = (payload['coins_awarded'] is num)
           ? (payload['coins_awarded'] as num).toInt()
           : int.tryParse(payload['coins_awarded']?.toString() ?? '0') ?? 0;
+      final int? rpcBalanceAfter = (payload['balance_after'] is num)
+          ? (payload['balance_after'] as num).toInt()
+          : int.tryParse(payload['balance_after']?.toString() ?? '');
+      final String serverMsg = (payload['message'] ?? '').toString().trim();
+
+      debugPrint(
+        '[ReferralClaim] Parsed RPC response -> ok=$ok, status=$status, '
+        'coins_awarded=$coinsAwarded, balance_after=$rpcBalanceAfter, message=$serverMsg',
+      );
 
       if (status == 'already_claimed_on_device' ||
           status == 'blocked_duplicate_device' ||
           blockedStatus == 'blocked_duplicate_device') {
         await clearPendingReferralCode();
-        return const ReferralClaimResult(
-          success: false,
-          status: 'already_claimed_on_device',
-          coinsAwarded: 0,
-          message: duplicateDeviceBlockedMessage,
+        return ReferralClaimResult(
+          ok: false,
+          status: status.isNotEmpty ? status : 'already_claimed_on_device',
+          coinsAwarded: coinsAwarded,
+          balanceAfter: rpcBalanceAfter,
+          message: serverMsg.isNotEmpty
+              ? serverMsg
+              : duplicateDeviceBlockedMessage,
+          rawResponse: payload,
         );
       }
 
@@ -1838,33 +1960,62 @@ class CoinWalletService extends ChangeNotifier {
         await prefs.setBool('user_referral_rewarded_$authUid', true);
         await clearPendingReferralCode();
 
-        // Pull authoritative server balance instead of mutating coins locally
+        // Refresh wallet balance read-only from `coin_wallets` / `profiles`
+        // (single canonical column — never double-counting `coins` + `g_coins`).
+        int? refreshedServerBalance;
         try {
-          await WalletRepository.instance.refreshForCurrentUser(
+          refreshedServerBalance =
+              await WalletRepository.instance.refreshBalanceFromServer(
             userId: authUid,
-            force: true,
           );
-          final int? balanceAfter = (payload['balance_after'] is num)
-              ? (payload['balance_after'] as num).toInt()
-              : int.tryParse(payload['balance_after']?.toString() ?? '');
-          if (balanceAfter != null && balanceAfter > 0) {
-            WalletRepository.instance.publishLiveBalance(
-              balanceAfter,
-              userId: authUid,
-            );
+          final int? finalDisplayBalance = refreshedServerBalance ??
+              ((rpcBalanceAfter != null && rpcBalanceAfter >= 0)
+                  ? rpcBalanceAfter
+                  : null);
+          if (finalDisplayBalance != null) {
+            if (refreshedServerBalance == null) {
+              WalletRepository.instance.publishLiveBalance(
+                finalDisplayBalance,
+                userId: authUid,
+              );
+            }
+            if (_currentWallet != null) {
+              _currentWallet = _currentWallet!.copyWith(
+                coins: finalDisplayBalance,
+                updatedAt: DateTime.now(),
+              );
+            } else {
+              _currentWallet = WalletRepository.instance.walletNotifier.value ??
+                  CoinWallet(userId: authUid, coins: finalDisplayBalance);
+            }
+            _saveToLocal(_currentWallet!);
+            try {
+              CoinRewardService().coinsNotifier.value = finalDisplayBalance;
+            } catch (_) {}
+            notifyListeners();
           }
-        } catch (_) {}
+        } catch (refreshErr, refreshSt) {
+          debugPrint(
+            '[ReferralClaim] Post-claim wallet refresh error: $refreshErr\n$refreshSt',
+          );
+        }
 
-        final String successMsg = (payload['message'] ?? '').toString().trim();
+        final int? resolvedBalanceAfter =
+            (rpcBalanceAfter != null && rpcBalanceAfter > 0)
+                ? rpcBalanceAfter
+                : refreshedServerBalance;
+
         return ReferralClaimResult(
-          success: true,
+          ok: true,
           status: status.isNotEmpty ? status : 'credited',
           coinsAwarded: coinsAwarded,
-          message: successMsg.isNotEmpty
-              ? successMsg
+          balanceAfter: resolvedBalanceAfter,
+          message: serverMsg.isNotEmpty
+              ? serverMsg
               : (coinsAwarded > 0
                   ? 'Referral linked! +$coinsAwarded G-Coins credited.'
                   : 'Referral code linked successfully!'),
+          rawResponse: payload,
         );
       }
 
@@ -1875,51 +2026,72 @@ class CoinWalletService extends ChangeNotifier {
         await clearPendingReferralCode();
       }
 
-      final String serverMsg = (payload['message'] ?? '').toString().trim();
       return ReferralClaimResult(
-        success: false,
+        ok: false,
         status: status.isNotEmpty ? status : 'error',
-        coinsAwarded: 0,
+        coinsAwarded: coinsAwarded,
+        balanceAfter: rpcBalanceAfter,
         message: serverMsg.isNotEmpty
             ? serverMsg
-            : 'Referral code is invalid or already used.',
+            : 'Referral claim was rejected by server ($status).',
+        rawResponse: payload,
       );
-    } on PostgrestException catch (e) {
-      debugPrint('claimReferralBonusWithResult PostgrestException: $e');
+    } on PostgrestException catch (e, st) {
+      final String fullErr =
+          'PostgrestException(code=${e.code}, message=${e.message}, details=${e.details}, hint=${e.hint})';
+      debugPrint('[ReferralClaim] $fullErr\n$st');
       final lower = '${e.message} ${e.details ?? ''}'.toLowerCase();
       if (lower.contains('already_claimed_on_device') ||
           lower.contains('blocked_duplicate_device') ||
           lower.contains('referral_device_claims_device_hash')) {
         await clearPendingReferralCode();
-        return const ReferralClaimResult(
-          success: false,
+        return ReferralClaimResult(
+          ok: false,
           status: 'already_claimed_on_device',
           coinsAwarded: 0,
+          balanceAfter: null,
           message: duplicateDeviceBlockedMessage,
+          errorDetails: fullErr,
         );
       }
+      final String formattedMsg = e.message.trim().isNotEmpty
+          ? e.message.trim()
+          : TournamentHostService.formatRlsOrActionError(
+              e,
+              fallbackAction: 'claim referral bonus',
+            );
       return ReferralClaimResult(
-        success: false,
-        status: 'error',
+        ok: false,
+        status: (e.code != null && e.code!.trim().isNotEmpty)
+            ? 'postgrest_${e.code!.trim()}'
+            : 'rpc_error',
         coinsAwarded: 0,
-        message: TournamentHostService.formatRlsOrActionError(
-          e,
-          fallbackAction: 'claim referral bonus',
-        ),
+        balanceAfter: null,
+        message: formattedMsg,
+        errorDetails: fullErr,
       );
-    } catch (e) {
-      debugPrint('claimReferralBonusWithResult error: $e');
+    } on TimeoutException catch (e, st) {
+      debugPrint('[ReferralClaim] TimeoutException calling claim_referral_bonus: $e\n$st');
       return ReferralClaimResult(
-        success: false,
-        status: 'error',
+        ok: false,
+        status: 'timeout',
         coinsAwarded: 0,
-        message: TournamentHostService.formatRlsOrActionError(
-          e,
-          fallbackAction: 'claim referral bonus',
-        ),
+        balanceAfter: null,
+        message: 'Referral claim request timed out. Please check your connection and try again.',
+        errorDetails: e.toString(),
+      );
+    } catch (e, st) {
+      debugPrint('[ReferralClaim] Unexpected error calling claim_referral_bonus: $e\n$st');
+      return ReferralClaimResult(
+        ok: false,
+        status: 'rpc_error',
+        coinsAwarded: 0,
+        balanceAfter: null,
+        message: e.toString().replaceFirst('Exception:', '').trim(),
+        errorDetails: e.toString(),
       );
     } finally {
-      _inFlightReferralUsers.remove(cleanUid.toLowerCase());
+      _inFlightReferralUsers.remove(lockKey);
     }
   }
 
@@ -1930,14 +2102,16 @@ class CoinWalletService extends ChangeNotifier {
     String? explicitCode,
     String? newUserName,
     bool allowClearPendingOnFailure = false,
+    bool requireCompletedProfile = false,
   }) async {
     final result = await claimReferralBonusWithResult(
       userId: userId,
       explicitCode: explicitCode,
       newUserName: newUserName,
       allowClearPendingOnFailure: allowClearPendingOnFailure,
+      requireCompletedProfile: requireCompletedProfile,
     );
-    return result.success;
+    return result.ok;
   }
 
   Future<bool> registerReferralCode(String userId, String referrerCode) async {
@@ -1947,8 +2121,9 @@ class CoinWalletService extends ChangeNotifier {
       userId: userId,
       explicitCode: trimmed,
       allowClearPendingOnFailure: false,
+      requireCompletedProfile: false,
     );
-    return result.success;
+    return result.ok;
   }
 
   String getReferralCode(String userId) {

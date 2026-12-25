@@ -333,14 +333,18 @@ class GamerAuthService {
       final resolvedName = gamer.displayName.trim().isNotEmpty
           ? gamer.displayName.trim()
           : gamer.username.trim();
-      await CoinWalletService().applyReferralCodeForUser(
+      final result = await CoinWalletService().claimReferralBonusWithResult(
         userId: userId,
         explicitCode: pending,
         newUserName: resolvedName,
         allowClearPendingOnFailure: true,
+        requireCompletedProfile: true,
       );
-    } catch (e) {
-      debugPrint('[GamerAuthService] _applyPendingLoginReferralIfPresent note: $e');
+      debugPrint(
+        '[GamerAuthService] Pending referral RPC result -> ${result.formatSummary()}',
+      );
+    } catch (e, st) {
+      debugPrint('[GamerAuthService] _applyPendingLoginReferralIfPresent error: $e\n$st');
     }
   }
 

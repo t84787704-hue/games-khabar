@@ -30,6 +30,34 @@ class DeviceReferralTokenService {
   String? _cachedDeviceHash;
   Future<String>? _inFlightHashFuture;
 
+  static final RegExp _sha256HexRegex = RegExp(r'^[a-f0-9]{64}$');
+  static final RegExp _rpcAllowedHashRegex = RegExp(r'^[a-f0-9_-]+$');
+
+  /// Returns true when [value] matches the SQL RPC requirement
+  /// (`length >= 16` and `^[a-f0-9_-]+$`).
+  static bool isValidRpcDeviceHash(String value) {
+    final normalized = value.trim().toLowerCase();
+    return normalized.length >= 16 && _rpcAllowedHashRegex.hasMatch(normalized);
+  }
+
+  /// Returns true when [value] is a normalized 64-char lowercase SHA-256 hex digest.
+  static bool isNormalizedSha256Hex(String value) {
+    return _sha256HexRegex.hasMatch(value);
+  }
+
+  /// Ensures any candidate string is returned as a normalized 64-character
+  /// lowercase SHA-256 hex digest matching `^[a-f0-9]{64}$`.
+  static String ensureSha256Hex(String value) {
+    final normalized = value.trim().toLowerCase();
+    if (_sha256HexRegex.hasMatch(normalized)) {
+      return normalized;
+    }
+    return sha256
+        .convert(utf8.encode('$_hashDomainSalt$normalized'))
+        .toString()
+        .toLowerCase();
+  }
+
   /// Generates and persists the secure install/device token on first launch
   /// and caches its SHA-256 `device_hash` in memory.
   Future<String> ensureInitialized() => getDeviceHash();
@@ -38,7 +66,7 @@ class DeviceReferralTokenService {
   /// this device/install, safe to send to `public.claim_referral_bonus`.
   Future<String> getDeviceHash() async {
     final existing = _cachedDeviceHash;
-    if (existing != null && existing.length == 64) {
+    if (existing != null && isNormalizedSha256Hex(existing)) {
       return existing;
     }
     if (_inFlightHashFuture != null) {
@@ -87,7 +115,7 @@ class DeviceReferralTokenService {
     }
 
     final digest = sha256.convert(utf8.encode('$_hashDomainSalt$rawSeed'));
-    final hexHash = digest.toString().toLowerCase();
+    final hexHash = ensureSha256Hex(digest.toString());
     _cachedDeviceHash = hexHash;
     return hexHash;
   }

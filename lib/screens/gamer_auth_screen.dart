@@ -152,39 +152,61 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
       }
 
       if (loadedGamer != null && loadedGamer.username.trim().isNotEmpty) {
-        // Existing user signing in with a pending referral code: apply & credit now.
-        // (For brand-new users without a `users` row yet, keep the pending code saved
+        // Existing user signing in with a typed/pending referral code: apply & credit now.
+        // (For brand-new users without a profile yet, keep the pending code saved
         // so CreateGamerIdScreen pre-fills and applies it right after profile creation.)
-        try {
-          final refResult = await CoinWalletService()
-              .claimReferralBonusWithResult(
-                userId: authUser.id,
-                explicitCode: typedRefCode,
-                newUserName: loadedGamer.displayName.trim().isNotEmpty
-                    ? loadedGamer.displayName.trim()
-                    : loadedGamer.username.trim(),
-                allowClearPendingOnFailure: true,
-              )
-              .timeout(
-                const Duration(seconds: 6),
-                onTimeout: () => const ReferralClaimResult(
-                  success: false,
-                  status: 'timeout',
-                  coinsAwarded: 0,
-                  message: '',
-                ),
-              );
-          if (refResult.isBlockedDuplicateDevice && mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(CoinWalletService.duplicateDeviceBlockedMessage),
-                backgroundColor: Colors.redAccent,
-                duration: Duration(seconds: 4),
-              ),
+        final String codeToClaim = typedRefCode.isNotEmpty
+            ? typedRefCode
+            : await CoinWalletService.getPendingReferralCode();
+        if (codeToClaim.isNotEmpty) {
+          try {
+            final refResult = await CoinWalletService()
+                .claimReferralBonusWithResult(
+                  userId: authUser.id,
+                  explicitCode: codeToClaim,
+                  newUserName: loadedGamer.displayName.trim().isNotEmpty
+                      ? loadedGamer.displayName.trim()
+                      : loadedGamer.username.trim(),
+                  allowClearPendingOnFailure: true,
+                  requireCompletedProfile: false,
+                )
+                .timeout(
+                  const Duration(seconds: 10),
+                  onTimeout: () => const ReferralClaimResult(
+                    ok: false,
+                    status: 'timeout',
+                    coinsAwarded: 0,
+                    balanceAfter: null,
+                    message: 'Referral claim timed out. Please retry from Earn Coins.',
+                  ),
+                );
+            debugPrint(
+              '[GamerAuthScreen] Referral RPC result -> ${refResult.formatSummary()}',
             );
+            if (mounted) {
+              final Color snackBg = refResult.ok
+                  ? const Color(0xFF00C853)
+                  : (refResult.isBlockedDuplicateDevice ||
+                          refResult.errorDetails != null
+                      ? Colors.redAccent
+                      : Colors.orangeAccent);
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  SnackBar(
+                    content: Text(refResult.formatSummary()),
+                    backgroundColor: snackBg,
+                    behavior: SnackBarBehavior.floating,
+                    duration: const Duration(seconds: 6),
+                  ),
+                );
+            }
+          } catch (refError, st) {
+            debugPrint('[GamerAuthScreen] Referral Link Error: $refError\n$st');
+            if (mounted) {
+              _showErrorSnackBar('Referral claim failed: $refError');
+            }
           }
-        } catch (refError) {
-          debugPrint('[Referral Link Error]: $refError');
         }
         if (!mounted) return;
         Navigator.of(context).pushAndRemoveUntil(

@@ -412,24 +412,12 @@ class _EarnCoinsScreenState extends State<EarnCoinsScreen>
   }
 
   Future<void> _applyReferralCode() async {
-    final code = _referralInputController.text.trim().toUpperCase();
+    final code = _referralInputController.text.trim();
     if (code.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('msg_enter_referral_code'.tr()),
           backgroundColor: GamerTheme.accentOrange,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
-    final myCode = _walletService.getReferralCode(_userId);
-    if (code == myCode) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('err_cannot_use_own_referral'.tr()),
-          backgroundColor: GamerTheme.redAccent,
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -442,58 +430,203 @@ class _EarnCoinsScreenState extends State<EarnCoinsScreen>
         userId: _userId,
         explicitCode: code,
         allowClearPendingOnFailure: false,
+        requireCompletedProfile: false,
       );
-      if (mounted) {
-        setState(() {});
-        if (result.success) {
-          _referralInputController.clear();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                result.message.isNotEmpty
-                    ? result.message
-                    : 'msg_referral_linked_success'.tr(),
-              ),
-              backgroundColor: GamerTheme.neonGreen,
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-        } else if (result.isBlockedDuplicateDevice) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(CoinWalletService.duplicateDeviceBlockedMessage),
-              backgroundColor: GamerTheme.redAccent,
-              behavior: SnackBarBehavior.floating,
-              duration: Duration(seconds: 4),
-            ),
-          );
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                result.message.isNotEmpty
-                    ? result.message
-                    : 'err_referral_already_linked_or_invalid'.tr(),
-              ),
-              backgroundColor: GamerTheme.accentOrange,
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-        }
+      if (!mounted) return;
+
+      if (result.ok) {
+        _referralInputController.clear();
+        _walletPulseKey.currentState?.pulse();
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+      setState(() {});
+
+      final Color bannerColor = result.ok
+          ? GamerTheme.neonGreen
+          : (result.isBlockedDuplicateDevice || result.status.contains('error')
+              ? GamerTheme.redAccent
+              : GamerTheme.accentOrange);
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
           SnackBar(
-            content: Text('err_failed_with_msg'.tr(args: [e.toString()])),
-            backgroundColor: GamerTheme.redAccent,
+            content: Text(
+              result.formatSummary(),
+              style: TextStyle(
+                color: result.ok ? Colors.black : Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 12.5,
+              ),
+            ),
+            backgroundColor: bannerColor,
             behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 6),
           ),
         );
+
+      await _showReferralResultDialog(result);
+    } catch (e, st) {
+      debugPrint('[EarnCoinsScreen] _applyReferralCode uncaught error: $e\n$st');
+      if (mounted) {
+        final fallbackResult = ReferralClaimResult(
+          ok: false,
+          status: 'client_error',
+          coinsAwarded: 0,
+          balanceAfter: WalletRepository.instance.currentGCoins,
+          message: e.toString().replaceFirst('Exception:', '').trim(),
+          errorDetails: e.toString(),
+        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(fallbackResult.formatSummary()),
+              backgroundColor: GamerTheme.redAccent,
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 6),
+            ),
+          );
+        await _showReferralResultDialog(fallbackResult);
       }
     } finally {
       if (mounted) setState(() => _isRegisteringReferral = false);
     }
+  }
+
+  Future<void> _showReferralResultDialog(ReferralClaimResult result) async {
+    if (!mounted) return;
+    final int liveBalance = WalletRepository.instance.currentGCoins;
+    final String balanceLabel = result.balanceAfter != null
+        ? NumberFormat('#,###').format(result.balanceAfter)
+        : '${NumberFormat('#,###').format(liveBalance)} (wallet)';
+
+    final Color accentColor = result.ok
+        ? GamerTheme.neonGreen
+        : (result.isBlockedDuplicateDevice || result.errorDetails != null
+            ? GamerTheme.redAccent
+            : GamerTheme.accentOrange);
+
+    Widget buildRow(String label, String value) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 112,
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: ThemeService.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Expanded(
+              child: SelectableText(
+                value,
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ThemeService.cardElevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: accentColor.withOpacity(0.55)),
+        ),
+        title: Row(
+          children: [
+            Icon(
+              result.ok
+                  ? Icons.check_circle_rounded
+                  : Icons.info_outline_rounded,
+              color: accentColor,
+              size: 24,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                result.ok ? 'Referral Bonus Claimed' : 'Referral Claim Result',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                result.message.isNotEmpty
+                    ? result.message
+                    : 'No message returned by server.',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: ThemeService.cardSecondary,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: ThemeService.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    buildRow('ok', '${result.ok}'),
+                    buildRow('status', result.status),
+                    buildRow('coins_awarded', '${result.coinsAwarded}'),
+                    buildRow('balance_after', balanceLabel),
+                    if (result.errorDetails != null &&
+                        result.errorDetails!.trim().isNotEmpty)
+                      buildRow('error', result.errorDetails!.trim()),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: accentColor,
+              foregroundColor: result.ok ? Colors.black : Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text(
+              'OK',
+              style: TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override

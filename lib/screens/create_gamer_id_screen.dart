@@ -499,13 +499,13 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
     } catch (_) {}
   }
 
-  Future<bool> _processReferralBonus(
+  Future<ReferralClaimResult?> _processReferralBonus(
     String newUid,
     String inputCode, {
     String? newUserName,
   }) async {
     final cleanCode = inputCode.trim();
-    if (cleanCode.isEmpty) return false;
+    if (cleanCode.isEmpty) return null;
 
     try {
       final result = await CoinWalletService().claimReferralBonusWithResult(
@@ -513,20 +513,22 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
         explicitCode: cleanCode,
         newUserName: newUserName,
         allowClearPendingOnFailure: true,
+        requireCompletedProfile: false,
       );
-      if (result.isBlockedDuplicateDevice && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(CoinWalletService.duplicateDeviceBlockedMessage),
-            backgroundColor: Colors.redAccent,
-            duration: Duration(seconds: 4),
-          ),
-        );
-      }
-      return result.success;
-    } catch (e) {
-      debugPrint('Referral bonus processing note: $e');
-      return false;
+      debugPrint(
+        '[CreateGamerIdScreen] Referral RPC result -> ${result.formatSummary()}',
+      );
+      return result;
+    } catch (e, st) {
+      debugPrint('[CreateGamerIdScreen] Referral bonus error: $e\n$st');
+      return ReferralClaimResult(
+        ok: false,
+        status: 'client_error',
+        coinsAwarded: 0,
+        balanceAfter: null,
+        message: e.toString().replaceFirst('Exception:', '').trim(),
+        errorDetails: e.toString(),
+      );
     }
   }
 
@@ -704,13 +706,14 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
       }
 
       // Apply referral bonus if entered on login screen OR during initial account setup
+      ReferralClaimResult? referralResult;
       if (!widget.isEditing) {
         final typedRef = _referralCodeController.text.trim();
         final pendingRef = typedRef.isNotEmpty
             ? typedRef
             : await CoinWalletService.getPendingReferralCode();
         if (pendingRef.isNotEmpty) {
-          await _processReferralBonus(
+          referralResult = await _processReferralBonus(
             uid,
             pendingRef,
             newUserName: gamerUser.displayName.trim().isNotEmpty
@@ -721,12 +724,33 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Profile updated successfully!'),
-            backgroundColor: Color(0xFF00C853),
-          ),
-        );
+        if (referralResult != null) {
+          final Color refBg = referralResult.ok
+              ? const Color(0xFF00C853)
+              : (referralResult.isBlockedDuplicateDevice ||
+                      referralResult.errorDetails != null
+                  ? Colors.redAccent
+                  : Colors.orangeAccent);
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Profile saved!\n${referralResult.formatSummary()}',
+                ),
+                backgroundColor: refBg,
+                behavior: SnackBarBehavior.floating,
+                duration: const Duration(seconds: 6),
+              ),
+            );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Profile updated successfully!'),
+              backgroundColor: Color(0xFF00C853),
+            ),
+          );
+        }
         if (widget.isEditing && Navigator.of(context).canPop()) {
           Navigator.of(context).pop(true);
         } else {
