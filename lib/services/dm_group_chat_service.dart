@@ -581,6 +581,7 @@ class DmGroupChatService {
   static final Set<String> _ensuredGroupVirtualUsers = {};
   static bool? _canUpsertVirtualGroupUsers;
   static final Set<String> _deletedGroupIds = {};
+  static final Set<String> _deletedForEveryoneMessageKeys = {};
   static final Map<String, DateTime> _groupLastReadUtc = {};
   static final Map<String, Set<String>> _readGroupMessageKeys = {};
   static bool _groupReadStateLoaded = false;
@@ -591,6 +592,102 @@ class DmGroupChatService {
 
   void _notifyGroupChanged() {
     groupRevisionNotifier.value = groupRevisionNotifier.value + 1;
+  }
+
+  void _markMessageDeletedForEveryoneLocally(ChatMessage msg) {
+    final idLow = msg.id.trim().toLowerCase();
+    if (idLow.isNotEmpty) _deletedForEveryoneMessageKeys.add(idLow);
+    final grpMsgLow = (msg.groupMessageId ?? '').trim().toLowerCase();
+    if (grpMsgLow.isNotEmpty) _deletedForEveryoneMessageKeys.add(grpMsgLow);
+    final dedupeLow = _groupMsgDedupeKey(msg).trim().toLowerCase();
+    if (dedupeLow.isNotEmpty) _deletedForEveryoneMessageKeys.add(dedupeLow);
+  }
+
+  bool _isKnownDeletedForEveryone(ChatMessage msg) {
+    if (msg.isDeletedForEveryone) return true;
+    final idLow = msg.id.trim().toLowerCase();
+    if (idLow.isNotEmpty && _deletedForEveryoneMessageKeys.contains(idLow)) {
+      return true;
+    }
+    final grpMsgLow = (msg.groupMessageId ?? '').trim().toLowerCase();
+    if (grpMsgLow.isNotEmpty &&
+        _deletedForEveryoneMessageKeys.contains(grpMsgLow)) {
+      return true;
+    }
+    final dedupeLow = _groupMsgDedupeKey(msg).trim().toLowerCase();
+    if (dedupeLow.isNotEmpty &&
+        _deletedForEveryoneMessageKeys.contains(dedupeLow)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Processes a Supabase realtime `direct_messages` INSERT/UPDATE/DELETE event
+  /// on the Messages/Groups list screen so deleted messages immediately clear or
+  /// update cached group previews without waiting for a manual pull-to-refresh.
+  bool applyRealtimeMessageChange(PostgresChangePayload payload) {
+    _lastFetchAllGroupsUtc = null;
+    final eventType = payload.eventType;
+
+    if (eventType == PostgresChangeEvent.delete) {
+      final delId =
+          (payload.oldRecord['id'] ?? '').toString().trim().toLowerCase();
+      if (delId.isEmpty) return false;
+      bool updatedAny = false;
+      for (final entry in _groupMessagesCache.entries.toList()) {
+        final gId = entry.key;
+        final current = entry.value;
+        final next = current
+            .where((m) => m.id.trim().toLowerCase() != delId)
+            .toList();
+        if (next.length != current.length) {
+          _groupMessagesCache[gId] = List<ChatMessage>.unmodifiable(next);
+          unawaited(_saveCachedGroupMessagesToPrefs(gId, next));
+          _emitToActiveGroupControllers(gId, next);
+          _recalculateGroupLastMessage(gId, next);
+          updatedAny = true;
+        }
+      }
+      return updatedAny;
+    }
+
+    final newRec = payload.newRecord;
+    if (newRec.isEmpty) return false;
+
+    final rawMap = Map<String, dynamic>.from(newRec);
+    final msg = ChatMessage.fromMap(rawMap);
+    if (msg.isSilentGroupSync) return false;
+
+    String gId = (msg.groupId ?? '').trim();
+    if (gId.isEmpty) {
+      final recLow = msg.receiverId.trim().toLowerCase();
+      for (final grp in _groupsCache.values) {
+        if (grp.groupUuid.toLowerCase() == recLow) {
+          gId = grp.id;
+          break;
+        }
+      }
+    }
+    if (gId.isEmpty || gId.startsWith('team_') || _deletedGroupIds.contains(gId)) {
+      return false;
+    }
+
+    final normalizedMsg = (msg.groupId ?? '').trim().isEmpty
+        ? msg.copyWith(groupId: gId)
+        : msg;
+    if (normalizedMsg.isDeletedForEveryone) {
+      _markMessageDeletedForEveryoneLocally(normalizedMsg);
+    }
+
+    final updatedList = _upsertGroupMessageInCache(
+      gId,
+      normalizedMsg,
+      emitToStream: true,
+      persistToPrefs: true,
+      preferIncomingReactions: true,
+    );
+    _recalculateGroupLastMessage(gId, updatedList);
+    return true;
   }
 
   static bool isKnownGroupUuid(String rawId) {
@@ -699,7 +796,7 @@ class DmGroupChatService {
   static String buildVisibleMessagePreview(ChatMessage msg) {
     if (msg.isSilentGroupSync) return '';
     if (msg.isDeletedForEveryone) {
-      return '🚫 ${ChatMessage.deletedForEveryoneLabel}';
+      return '🚫 ${ChatMessage.deletedForEveryonePreviewLabel}';
     }
     if (msg.hasAudio || msg.messageType == 'audio') {
       return '🎤 Voice message';
@@ -719,8 +816,8 @@ class DmGroupChatService {
   }
 
   /// Recalculates a group's `lastMessage`, `lastMessageType`, `lastMessageSenderName`,
-  /// and `lastMessageTime` strictly from its remaining visible messages, skipping
-  /// deleted/filtered/empty entries so ghost links never remain in previews.
+  /// and `lastMessageTime` strictly from its latest visible message. If the newest
+  /// message was deleted for everyone, shows the clean "Message deleted" placeholder.
   void _recalculateGroupLastMessage(
     String groupId,
     List<ChatMessage> visibleMessages, {
@@ -732,25 +829,25 @@ class DmGroupChatService {
     final existingGrp = _groupsCache[cleanId];
     if (existingGrp == null) return;
 
-    ChatMessage? chosen;
-    ChatMessage? latestDeleted;
+    ChatMessage? target;
     for (int i = visibleMessages.length - 1; i >= 0; i--) {
       final candidate = visibleMessages[i];
       if (candidate.isSilentGroupSync) continue;
       if (_isGroupMessageHiddenForCurrentUser(candidate, groupId: cleanId)) {
         continue;
       }
-      if (candidate.isDeletedForEveryone) {
-        latestDeleted ??= candidate;
-        continue;
+      if (_isKnownDeletedForEveryone(candidate)) {
+        target = candidate.isDeletedForEveryone
+            ? candidate
+            : candidate.copyWith(isDeletedForEveryone: true);
+        break;
       }
       if (buildVisibleMessagePreview(candidate).trim().isNotEmpty) {
-        chosen = candidate;
+        target = candidate;
         break;
       }
     }
 
-    final target = chosen ?? latestDeleted;
     if (target != null) {
       final preview = buildVisibleMessagePreview(target);
       String senderLabel = '';
@@ -1775,8 +1872,7 @@ class DmGroupChatService {
     // 2. Inspect recent `direct_messages` rows for custom group sync payloads and latest group messages
     final Map<String, Set<String>> unreadMessageKeysByGroup = {};
     final Map<String, DateTime> latestMySentUtcByGroup = {};
-    final Map<String, ChatMessage> latestVisibleMsgByGroup = {};
-    final Map<String, ChatMessage> latestDeletedMsgByGroup = {};
+    final Map<String, Map<String, ChatMessage>> dedupedMsgsByGroup = {};
     final Set<String> groupsSeenOnServer = {};
     final List<Map<String, dynamic>> fetchedGroupRows = [];
     try {
@@ -1800,7 +1896,7 @@ class DmGroupChatService {
             .select()
             .or(filterParts.join(','))
             .order('created_at', ascending: false)
-            .limit(120);
+            .limit(240);
 
         for (final r in (rows as List).reversed) {
           if (r is! Map) continue;
@@ -1866,19 +1962,32 @@ class DmGroupChatService {
               }
 
               if (msg.isDeletedForEveryone) {
-                final prevDel = latestDeletedMsgByGroup[gId];
-                if (prevDel == null || msg.createdAt.isAfter(prevDel.createdAt)) {
-                  latestDeletedMsgByGroup[gId] = msg;
-                }
+                _markMessageDeletedForEveryoneLocally(msg);
+              }
+
+              final dedupeKey = _groupMsgDedupeKey(msg);
+              final groupMap = dedupedMsgsByGroup.putIfAbsent(
+                gId,
+                () => <String, ChatMessage>{},
+              );
+              final prev = groupMap[dedupeKey];
+              final isDel = _isKnownDeletedForEveryone(msg) ||
+                  (prev != null && _isKnownDeletedForEveryone(prev));
+              if (prev == null) {
+                groupMap[dedupeKey] = isDel && !msg.isDeletedForEveryone
+                    ? msg.copyWith(isDeletedForEveryone: true)
+                    : msg;
               } else {
-                final previewCandidate = buildVisibleMessagePreview(msg);
-                if (previewCandidate.isNotEmpty) {
-                  final prevLatest = latestVisibleMsgByGroup[gId];
-                  if (prevLatest == null ||
-                      msg.createdAt.isAfter(prevLatest.createdAt)) {
-                    latestVisibleMsgByGroup[gId] = msg;
-                  }
-                }
+                groupMap[dedupeKey] = prev.copyWith(
+                  isDeletedForEveryone: isDel,
+                  deletedBy: prev.deletedBy ?? msg.deletedBy,
+                  senderName: (prev.senderName ?? '').isNotEmpty
+                      ? prev.senderName
+                      : msg.senderName,
+                  createdAt: msg.createdAt.isAfter(prev.createdAt)
+                      ? msg.createdAt
+                      : prev.createdAt,
+                );
               }
             }
           }
@@ -1892,6 +2001,7 @@ class DmGroupChatService {
       final msg = ChatMessage.fromMap(rowMap);
       final gId = (msg.groupId ?? '').trim();
       if (gId.isEmpty) continue;
+      if (_isKnownDeletedForEveryone(msg)) continue;
       if (_isGroupMessageHiddenForCurrentUser(
         msg,
         groupId: gId,
@@ -1917,11 +2027,31 @@ class DmGroupChatService {
       final gId = entry.key;
       var grp = entry.value;
 
+      final groupMsgsMap = dedupedMsgsByGroup[gId];
+      ChatMessage? latestForPreview;
+      if (groupMsgsMap != null && groupMsgsMap.isNotEmpty) {
+        final sortedServerMsgs = groupMsgsMap.values.toList()
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        for (int i = sortedServerMsgs.length - 1; i >= 0; i--) {
+          final candidate = sortedServerMsgs[i];
+          if (candidate.isSilentGroupSync) continue;
+          if (_isKnownDeletedForEveryone(candidate)) {
+            latestForPreview = candidate.isDeletedForEveryone
+                ? candidate
+                : candidate.copyWith(isDeletedForEveryone: true);
+            break;
+          }
+          if (buildVisibleMessagePreview(candidate).trim().isNotEmpty) {
+            latestForPreview = candidate;
+            break;
+          }
+        }
+      }
+
       // Also check locally cached visible messages ONLY when this group had zero
-      // message rows in the global 120-row fetch window (never resurrect deleted/hidden
+      // message rows in the global fetch window (never resurrect deleted/hidden
       // ghost messages when server rows for this group were already inspected).
-      if (!latestVisibleMsgByGroup.containsKey(gId) &&
-          !groupsSeenOnServer.contains(gId)) {
+      if (latestForPreview == null && !groupsSeenOnServer.contains(gId)) {
         var cachedMsgs = getCachedGroupMessages(gId);
         if (cachedMsgs.isEmpty) {
           cachedMsgs = await _loadCachedGroupMessagesFromPrefs(gId);
@@ -1929,7 +2059,10 @@ class DmGroupChatService {
             _groupMessagesCache[gId] = List<ChatMessage>.unmodifiable(cachedMsgs);
           }
         }
-        for (final cm in cachedMsgs) {
+        final sortedCached = List<ChatMessage>.from(cachedMsgs)
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        for (int i = sortedCached.length - 1; i >= 0; i--) {
+          final cm = sortedCached[i];
           if (cm.isSilentGroupSync) continue;
           if (_isGroupMessageHiddenForCurrentUser(
             cm,
@@ -1938,43 +2071,39 @@ class DmGroupChatService {
           )) {
             continue;
           }
-          if (cm.isDeletedForEveryone) {
-            final prevDel = latestDeletedMsgByGroup[gId];
-            if (prevDel == null || cm.createdAt.isAfter(prevDel.createdAt)) {
-              latestDeletedMsgByGroup[gId] = cm;
-            }
-            continue;
+          if (_isKnownDeletedForEveryone(cm)) {
+            latestForPreview = cm.isDeletedForEveryone
+                ? cm
+                : cm.copyWith(isDeletedForEveryone: true);
+            break;
           }
-          final p = buildVisibleMessagePreview(cm);
-          if (p.isEmpty) continue;
-          final prev = latestVisibleMsgByGroup[gId];
-          if (prev == null || cm.createdAt.isAfter(prev.createdAt)) {
-            latestVisibleMsgByGroup[gId] = cm;
+          if (buildVisibleMessagePreview(cm).trim().isNotEmpty) {
+            latestForPreview = cm;
+            break;
           }
         }
       }
 
-      // Compute this user's group preview & timestamp strictly from visible messages
-      // (falling back to the group's real creation time only when no visible messages exist).
-      final latestVisible =
-          latestVisibleMsgByGroup[gId] ?? latestDeletedMsgByGroup[gId];
-      if (latestVisible != null) {
-        final preview = buildVisibleMessagePreview(latestVisible);
+      // Compute this user's group preview & timestamp strictly from the latest
+      // visible message (showing "Message deleted" if the newest message was
+      // deleted for everyone, or falling back to creation time if empty).
+      if (latestForPreview != null) {
+        final preview = buildVisibleMessagePreview(latestForPreview);
         String senderLabel = '';
-        if (!latestVisible.isSystemMessage &&
-            !latestVisible.isDeletedForEveryone) {
-          final memberMatch = grp.findMember(latestVisible.senderId);
-          senderLabel = (latestVisible.senderName ?? '').trim().isNotEmpty
-              ? latestVisible.senderName!.trim()
+        if (!latestForPreview.isSystemMessage &&
+            !latestForPreview.isDeletedForEveryone) {
+          final memberMatch = grp.findMember(latestForPreview.senderId);
+          senderLabel = (latestForPreview.senderName ?? '').trim().isNotEmpty
+              ? latestForPreview.senderName!.trim()
               : (memberMatch?.displayName.trim() ?? '');
         }
         grp = grp.copyWith(
           lastMessage: preview,
-          lastMessageType: latestVisible.isDeletedForEveryone
+          lastMessageType: latestForPreview.isDeletedForEveryone
               ? 'deleted'
-              : latestVisible.messageType,
+              : latestForPreview.messageType,
           lastMessageSenderName: senderLabel,
-          lastMessageTime: latestVisible.createdAt,
+          lastMessageTime: latestForPreview.createdAt,
         );
       } else {
         // No visible messages exist for this user -> never show synthetic or stale text;
@@ -3095,6 +3224,11 @@ class DmGroupChatService {
       isDeletedForEveryone: true,
       deletedBy: effectiveUid,
     );
+    _markMessageDeletedForEveryoneLocally(deletedMsg);
+    _lastFetchAllGroupsUtc = null;
+    if (!_groupsCache.containsKey(cleanGroupId)) {
+      _groupsCache[cleanGroupId] = latestGroup;
+    }
     final updatedList = _upsertGroupMessageInCache(
       cleanGroupId,
       deletedMsg,
@@ -3103,6 +3237,7 @@ class DmGroupChatService {
       preferIncomingReactions: true,
     );
     _recalculateGroupLastMessage(cleanGroupId, updatedList);
+    DirectMessageService.requestConversationsRefresh();
     return true;
   }
 

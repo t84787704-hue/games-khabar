@@ -10,6 +10,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:intl/intl.dart';
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/chat_model.dart';
 import '../models/gamer_user_model.dart';
 import '../services/direct_message_service.dart';
@@ -66,6 +67,8 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   String _searchQuery = '';
   Timer? _searchDebounce;
   Timer? _presenceTimer;
+  Timer? _realtimeRefreshDebounce;
+  RealtimeChannel? _messagesRealtimeChannel;
 
   static const Color neonBlue = Color(0xFF1877F2);
   static const Color neonCyan = Color(0xFF00E5FF);
@@ -116,14 +119,87 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
     }
     NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     _dmService.updateUserPresence();
-    final isFresh = !accountChanged &&
-        _lastConversationsLoadTime != null &&
-        DateTime.now().difference(_lastConversationsLoadTime!).inSeconds < 45;
-    if (!isFresh) {
-      _loadConversations(forceRefresh: accountChanged);
-    }
+    // Always refresh from server on screen enter so deleted/updated message previews
+    // never linger from stale cache (cached list still renders immediately on frame 0).
+    unawaited(_loadConversations(forceRefresh: true));
+    _subscribeToRealtimeMessages();
     _presenceTimer = Timer.periodic(const Duration(seconds: 90), (_) {
       _dmService.updateUserPresence();
+    });
+  }
+
+  void _subscribeToRealtimeMessages() {
+    try {
+      final prevChannel = _messagesRealtimeChannel;
+      if (prevChannel != null) {
+        unawaited(SupabaseService.client.removeChannel(prevChannel));
+        _messagesRealtimeChannel = null;
+      }
+      final channelName =
+          'messages_list_rt_${DateTime.now().microsecondsSinceEpoch}';
+      _messagesRealtimeChannel = SupabaseService.client
+          .channel(channelName)
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'direct_messages',
+            callback: _handleRealtimeDirectMessageEvent,
+          )
+          .subscribe();
+    } catch (e) {
+      debugPrint('[GamerMessagesScreen] realtime subscription note: $e');
+    }
+  }
+
+  void _handleRealtimeDirectMessageEvent(PostgresChangePayload payload) {
+    if (!mounted) return;
+    // Immediately update any affected cached group message & last-message preview
+    final updatedLocalGroup = _groupService.applyRealtimeMessageChange(payload);
+
+    bool shouldRefresh =
+        updatedLocalGroup || payload.eventType == PostgresChangeEvent.delete;
+
+    if (!shouldRefresh && payload.newRecord.isNotEmpty) {
+      final rec = payload.newRecord;
+      final senderLow = (rec['sender_id'] ?? '').toString().trim().toLowerCase();
+      final receiverLow =
+          (rec['receiver_id'] ?? '').toString().trim().toLowerCase();
+      final msgTypeLow =
+          (rec['message_type'] ?? '').toString().trim().toLowerCase();
+      final myUidLow = _effectiveMyId.trim().toLowerCase();
+      final myUuidLow = myUidLow.isNotEmpty
+          ? SupabaseService.toUuid(myUidLow).toLowerCase()
+          : '';
+
+      final myAliasSet = <String>{
+        if (myUidLow.isNotEmpty) myUidLow,
+        if (myUuidLow.isNotEmpty) myUuidLow,
+        ..._myAliases.map((a) => a.trim().toLowerCase()),
+      };
+      final groupUuids =
+          _allGroups.map((g) => g.groupUuid.trim().toLowerCase()).toSet();
+
+      if (myAliasSet.contains(senderLow) ||
+          myAliasSet.contains(receiverLow) ||
+          groupUuids.contains(receiverLow) ||
+          groupUuids.contains(senderLow) ||
+          msgTypeLow == 'deleted' ||
+          payload.eventType == PostgresChangeEvent.update) {
+        shouldRefresh = true;
+      }
+    }
+
+    if (shouldRefresh) {
+      _scheduleRealtimeRefresh();
+    }
+  }
+
+  void _scheduleRealtimeRefresh() {
+    _realtimeRefreshDebounce?.cancel();
+    _realtimeRefreshDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) {
+        unawaited(_loadConversations(forceRefresh: true));
+      }
     });
   }
 
@@ -336,6 +412,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
         .removeListener(_onGroupRegistryUpdated);
     _searchDebounce?.cancel();
     _presenceTimer?.cancel();
+    _realtimeRefreshDebounce?.cancel();
+    final rtChannel = _messagesRealtimeChannel;
+    _messagesRealtimeChannel = null;
+    if (rtChannel != null) {
+      unawaited(SupabaseService.client.removeChannel(rtChannel));
+    }
     _searchController.dispose();
     super.dispose();
   }
@@ -558,7 +640,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
         ),
       ),
     );
-    _loadConversations();
+    if (!mounted) return;
+    _onGroupRegistryUpdated();
+    unawaited(_loadConversations(forceRefresh: true));
   }
 
   Future<void> _openGroupInfoSheet(DmGroupChat group) async {
@@ -1454,8 +1538,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   String _sanitizePreviewText(String raw) {
     final cleaned = DmGroupChatService.stripMetadataMarkers(raw).trim();
     if (cleaned.isEmpty) return '';
-    if (cleaned == ChatMessage.deletedForEveryoneSentinel) {
-      return '🚫 ${ChatMessage.deletedForEveryoneLabel}';
+    if (cleaned == ChatMessage.deletedForEveryoneSentinel ||
+        cleaned == ChatMessage.deletedForEveryoneLabel ||
+        cleaned == '🚫 ${ChatMessage.deletedForEveryoneLabel}' ||
+        cleaned == ChatMessage.deletedForEveryonePreviewLabel ||
+        cleaned == '🚫 ${ChatMessage.deletedForEveryonePreviewLabel}') {
+      return '🚫 ${ChatMessage.deletedForEveryonePreviewLabel}';
     }
     if (ChatMessage.looksLikeStandaloneImageUrl(cleaned)) {
       return '📷 Photo';
@@ -1469,21 +1557,27 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
   Widget _buildGroupConversationCard(DmGroupChat g) {
     final isDark = ThemeService.isDarkMode;
     final cleanLastMsg = _sanitizePreviewText(g.lastMessage);
-    final isSynthetic = cleanLastMsg.isEmpty ||
-        DmGroupChatService.isSyntheticPreviewText(cleanLastMsg);
+    final isDeletedPreview = g.lastMessageType == 'deleted' ||
+        cleanLastMsg.startsWith('🚫');
+    final isSynthetic = !isDeletedPreview &&
+        (cleanLastMsg.isEmpty ||
+            DmGroupChatService.isSyntheticPreviewText(cleanLastMsg));
     final senderName = g.lastMessageSenderName.trim();
     final alreadyStartsWithSender = senderName.isNotEmpty &&
         cleanLastMsg.toLowerCase().startsWith(senderName.toLowerCase());
-    final isDeletedPreview = cleanLastMsg.startsWith('🚫');
     final previewPrefix = (senderName.isNotEmpty &&
             !alreadyStartsWithSender &&
             !isSynthetic &&
             !isDeletedPreview)
         ? '$senderName: '
         : '';
-    final previewText = !isSynthetic
-        ? '$previewPrefix$cleanLastMsg'
-        : 'Tap to open group chat';
+    final previewText = isDeletedPreview
+        ? (cleanLastMsg.isNotEmpty
+            ? cleanLastMsg
+            : '🚫 ${ChatMessage.deletedForEveryonePreviewLabel}')
+        : (!isSynthetic
+            ? '$previewPrefix$cleanLastMsg'
+            : 'Tap to open group chat');
 
     return Dismissible(
       key: ValueKey('dm_group_card_${g.id}'),
@@ -1617,11 +1711,16 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: g.unreadCount > 0
-                                ? ThemeService.textPrimary
-                                : ThemeService.textSecondary,
+                            color: isDeletedPreview
+                                ? ThemeService.textSecondary
+                                : (g.unreadCount > 0
+                                    ? ThemeService.textPrimary
+                                    : ThemeService.textSecondary),
                             fontSize: 13,
-                            fontWeight: g.unreadCount > 0
+                            fontStyle: isDeletedPreview
+                                ? FontStyle.italic
+                                : FontStyle.normal,
+                            fontWeight: (!isDeletedPreview && g.unreadCount > 0)
                                 ? FontWeight.w700
                                 : FontWeight.normal,
                           ),
@@ -1995,7 +2094,9 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                   ),
                 ),
               );
-              _loadConversations();
+              if (mounted) {
+                unawaited(_loadConversations(forceRefresh: true));
+              }
             },
             onLongPress: () => _deleteConversation(c),
             child: Padding(
@@ -2121,6 +2222,10 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           () {
                             final cleanDmPreview =
                                 _sanitizePreviewText(c.lastMessage);
+                            if (c.lastMessageType == 'deleted' &&
+                                cleanDmPreview.isEmpty) {
+                              return '🚫 ${ChatMessage.deletedForEveryonePreviewLabel}';
+                            }
                             return cleanDmPreview.isNotEmpty
                                 ? cleanDmPreview
                                 : 'Tap to chat';
@@ -2128,11 +2233,20 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: c.unreadCount > 0
-                                ? ThemeService.textPrimary
-                                : ThemeService.textSecondary,
+                            color: (c.lastMessageType == 'deleted' ||
+                                    c.lastMessage.startsWith('🚫'))
+                                ? ThemeService.textSecondary
+                                : (c.unreadCount > 0
+                                    ? ThemeService.textPrimary
+                                    : ThemeService.textSecondary),
                             fontSize: 13,
-                            fontWeight: c.unreadCount > 0
+                            fontStyle: (c.lastMessageType == 'deleted' ||
+                                    c.lastMessage.startsWith('🚫'))
+                                ? FontStyle.italic
+                                : FontStyle.normal,
+                            fontWeight: (c.lastMessageType != 'deleted' &&
+                                    !c.lastMessage.startsWith('🚫') &&
+                                    c.unreadCount > 0)
                                 ? FontWeight.w700
                                 : FontWeight.normal,
                           ),

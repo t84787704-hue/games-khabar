@@ -4639,27 +4639,31 @@ class DirectMessageService {
             }
           }
 
-          // Recalculate lastMessage from the newest remaining non-deleted message
-          // with valid preview content so deleted/filtered/ghost links never linger.
+          // Pick the chronologically latest visible message (including a
+          // deleted-for-everyone tombstone) so deleting the newest message shows
+          // a clean "Message deleted" placeholder instead of stale old text.
           ChatMessage? chosenPreviewMsg;
           for (int i = parsedVisibleList.length - 1; i >= 0; i--) {
             final candidate = parsedVisibleList[i];
-            if (candidate.isSilentGroupSync || candidate.isDeletedForEveryone) {
+            if (candidate.isSilentGroupSync) {
               continue;
+            }
+            if (candidate.isDeletedForEveryone) {
+              chosenPreviewMsg = candidate;
+              break;
             }
             if (candidate.toPreviewText().trim().isNotEmpty) {
               chosenPreviewMsg = candidate;
               break;
             }
           }
-          // If every remaining visible message was deleted for everyone, show the
-          // clean deleted placeholder instead of any stale ghost text/link.
           chosenPreviewMsg ??= parsedVisibleList.last;
 
           final String resolvedPreviewText;
           final String resolvedPreviewType;
           if (chosenPreviewMsg.isDeletedForEveryone) {
-            resolvedPreviewText = '🚫 ${ChatMessage.deletedForEveryoneLabel}';
+            resolvedPreviewText =
+                '🚫 ${ChatMessage.deletedForEveryonePreviewLabel}';
             resolvedPreviewType = 'deleted';
           } else if (chosenPreviewMsg.hasAudio) {
             resolvedPreviewText = (chosenPreviewMsg.audioDurationSec ?? 0) > 0
@@ -5796,7 +5800,7 @@ class DirectMessageService {
                 .from('direct_messages')
                 .select('id')
                 .ilike('message', '%"grp_msg_id":"$cleanGroupMsgId"%')
-                .limit(40);
+                .limit(100);
             for (final r in (siblingRows as List)) {
               if (r is Map) {
                 final rid = (r['id'] ?? '').toString().trim();
@@ -5888,6 +5892,13 @@ class DirectMessageService {
       }
 
       final deletedVersion = message.copyWith(
+        message: '',
+        messageType: 'deleted',
+        imageUrl: null,
+        mediaUrl: null,
+        audioUrl: null,
+        audioDurationSec: null,
+        reactions: const {},
         isDeletedForEveryone: true,
         deletedBy: actorUid,
       );

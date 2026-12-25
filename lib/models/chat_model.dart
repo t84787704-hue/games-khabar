@@ -11,6 +11,7 @@ class ChatMessage {
   static const String _metaSuffixEnd = ']]\u2063\u200B';
   static const String deletedForEveryoneSentinel = '[[DELETED_FOR_EVERYONE]]';
   static const String deletedForEveryoneLabel = 'This message was deleted';
+  static const String deletedForEveryonePreviewLabel = 'Message deleted';
 
   final String id;
   final String senderId;
@@ -174,7 +175,7 @@ class ChatMessage {
   /// Canonical conversation/group preview string that never leaks raw storage URLs or deleted links.
   String toPreviewText() {
     if (isSilentGroupSync) return '';
-    if (isDeletedForEveryone) return '🚫 $deletedForEveryoneLabel';
+    if (isDeletedForEveryone) return '🚫 $deletedForEveryonePreviewLabel';
     if (hasAudio) return '🎤 Voice message';
     if (hasImage || messageType.toLowerCase() == 'image') {
       final caption = cleanDisplayCaption;

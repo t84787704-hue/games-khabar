@@ -5110,50 +5110,58 @@ class _GamerChatScreenState extends State<GamerChatScreen>
             _buildLiveRecordingBar()
           else
             Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: ThemeService.card,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: ThemeService.border),
-                  ),
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    tooltip: 'Send Images (Up to 10)',
-                    icon: const Icon(
-                      Icons.add_photo_alternate_outlined,
-                      color: neonCyan,
-                      size: 20,
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: ThemeService.card,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: ThemeService.border),
                     ),
-                    onPressed: _pickAndSendImage,
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Send Images (Up to 10)',
+                      icon: const Icon(
+                        Icons.add_photo_alternate_outlined,
+                        color: neonCyan,
+                        size: 20,
+                      ),
+                      onPressed: _pickAndSendImage,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 6),
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: ThemeService.card,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: ThemeService.border),
-                  ),
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    tooltip: 'Record Voice Message',
-                    icon: const Icon(
-                      Icons.mic_none_rounded,
-                      color: neonCyan,
-                      size: 21,
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: ThemeService.card,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: ThemeService.border),
                     ),
-                    onPressed: _startVoiceRecording,
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Record Voice Message',
+                      icon: const Icon(
+                        Icons.mic_none_rounded,
+                        color: neonCyan,
+                        size: 21,
+                      ),
+                      onPressed: _startVoiceRecording,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Container(
-                    height: 44,
+                    constraints: const BoxConstraints(minHeight: 44),
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: ThemeService.card,
                       borderRadius: BorderRadius.circular(22),
@@ -5162,24 +5170,37 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                     child: TextField(
                       controller: _messageController,
                       focusNode: _inputFocusNode,
+                      keyboardType: TextInputType.multiline,
+                      textInputAction: TextInputAction.newline,
+                      minLines: 1,
+                      maxLines: 5,
+                      scrollPhysics: const BouncingScrollPhysics(),
+                      textAlignVertical: TextAlignVertical.center,
                       style: TextStyle(
                         color: ThemeService.textPrimary,
-                        fontSize: 13.5,
+                        fontSize: 14,
+                        height: 1.35,
                       ),
                       textCapitalization: TextCapitalization.sentences,
-                      onSubmitted: (_) => _sendMessage(),
                       decoration: InputDecoration(
                         hintText: _replyingToMessage != null
                             ? 'Type a reply...'
                             : 'Type message...',
                         hintStyle: TextStyle(
                           color: ThemeService.textSecondary.withOpacity(0.6),
-                          fontSize: 13,
+                          fontSize: 13.5,
                         ),
+                        filled: false,
+                        isDense: true,
                         border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        errorBorder: InputBorder.none,
+                        focusedErrorBorder: InputBorder.none,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 16,
-                          vertical: 12,
+                          vertical: 11,
                         ),
                       ),
                     ),
