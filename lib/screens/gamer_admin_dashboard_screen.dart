@@ -25,6 +25,8 @@ import '../services/supabase_service.dart';
 import '../services/tournament_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
+import '../services/tournament_host_service.dart';
+import '../widgets/win_proof_standards.dart';
 import '../models/team_model.dart';
 import 'admin/admin_team_matches_screen.dart';
 import 'admin/admin_proofs_tabs.dart';
@@ -2938,6 +2940,26 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
         orElse: () => <String, dynamic>{},
       );
 
+      final auth = await TournamentHostService.instance
+          .verifyCanReviewTournamentProof(
+        tournamentId: tournamentId,
+        tournamentCreatedBy: tournament['created_by']?.toString(),
+      );
+      if (!auth.allowed) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                auth.errorMessage ??
+                    'Permission denied: Only an Admin or the assigned Tournament Host can approve proofs.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+
       final winningTeamId = tournament['winner_team_id'] ?? tournament['submitted_team_id'] ?? tournament['proof_team_id'];
       final prizePool = (tournament['prize_pool'] is num)
           ? (tournament['prize_pool'] as num).toInt()
@@ -2952,7 +2974,12 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
         updatePayload['winner_team_id'] = winningTeamId.toString();
       }
 
-      await _supabase.from('tournaments').update(updatePayload).eq('id', tournamentId);
+      var updateQuery =
+          _supabase.from('tournaments').update(updatePayload).eq('id', tournamentId);
+      if (auth.enforceCreatedByUid != null) {
+        updateQuery = updateQuery.eq('created_by', auth.enforceCreatedByUid!);
+      }
+      await updateQuery;
 
       // Award Tournament Winner: +1 win, +25 points to team & leaderboard, and 1,500-scale UC/Diamonds reward
       if (winningTeamId != null && winningTeamId.toString().isNotEmpty) {
@@ -2971,7 +2998,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
           username: uName.toString(),
           proofType: 'Tournament: ${tournament['title'] ?? tournament['game_mode'] ?? 'Tournament'}',
           status: 'approved',
-          adminName: 'Admin',
+          adminName: auth.reviewerLabel,
           proofUrl: tournament['proof_url']?.toString(),
           tournamentId: tournamentId,
         );
@@ -2989,24 +3016,73 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error approving proof: $e'), backgroundColor: const Color(0xFFFF4655)),
+          SnackBar(
+            content: Text(
+              TournamentHostService.formatRlsOrActionError(
+                e,
+                fallbackAction: 'approve this win proof',
+              ),
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
         );
       }
     }
   }
 
   Future<void> _rejectProof(String tournamentId, String reason) async {
+    final cleanReason = reason.trim();
+    if (!WinProofStandards.isValidPresetReason(cleanReason)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select a rejection reason before rejecting.'),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+      return;
+    }
+
     try {
       final tournament = _tournaments.firstWhere(
         (t) => t['id']?.toString() == tournamentId,
         orElse: () => <String, dynamic>{},
       );
 
-      await _supabase.from('tournaments').update({
+      final auth = await TournamentHostService.instance
+          .verifyCanReviewTournamentProof(
+        tournamentId: tournamentId,
+        tournamentCreatedBy: tournament['created_by']?.toString(),
+      );
+      if (!auth.allowed) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                auth.errorMessage ??
+                    'Permission denied: Only an Admin or the assigned Tournament Host can reject proofs.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+
+      var rejectQuery = _supabase.from('tournaments').update({
         'proof_status': 'rejected',
-        'proof_reject_reason': reason,
+        'rejection_reason': cleanReason,
+        'proof_reject_reason': cleanReason,
         'proof_url': null,
       }).eq('id', tournamentId);
+      if (auth.enforceCreatedByUid != null) {
+        rejectQuery = rejectQuery.eq('created_by', auth.enforceCreatedByUid!);
+      }
+      await rejectQuery;
+
+      await TeamService()
+          .revokeUnclaimedTournamentRewardsForRejectedProof(tournamentId);
 
       // Log to proof_history table
       try {
@@ -3015,17 +3091,18 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
           username: uName.toString(),
           proofType: 'Tournament: ${tournament['title'] ?? tournament['game_mode'] ?? 'Tournament'}',
           status: 'rejected',
-          adminName: 'Admin',
+          adminName: auth.reviewerLabel,
           proofUrl: tournament['proof_url']?.toString(),
           tournamentId: tournamentId,
+          rejectionReason: cleanReason,
         );
       } catch (_) {}
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Proof rejected and reason saved. User can re-upload.'),
-            backgroundColor: Color(0xFFFF8A00),
+          SnackBar(
+            content: Text('Proof rejected ($cleanReason). User can re-upload.'),
+            backgroundColor: const Color(0xFFFF8A00),
           ),
         );
       }
@@ -3033,7 +3110,15 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error rejecting proof: $e'), backgroundColor: const Color(0xFFFF4655)),
+          SnackBar(
+            content: Text(
+              TournamentHostService.formatRlsOrActionError(
+                e,
+                fallbackAction: 'reject this win proof',
+              ),
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
         );
       }
     }
@@ -3043,150 +3128,145 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
     final tournamentId = tournament['id'].toString();
     final proofUrl = (tournament['proof_url'] ?? '').toString();
     final proofStatus = (tournament['proof_status'] ?? 'pending').toString().toUpperCase();
-    final reasonController = TextEditingController();
+    String? selectedReason;
+    String? validationError;
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161A22),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(Icons.verified_rounded, color: Color(0xFFFF8A00), size: 20),
-            const SizedBox(width: 8),
-            const Text('Review Victory Proof',
-                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFF8A00).withOpacity(0.15),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                proofStatus,
-                style: const TextStyle(color: Color(0xFFFF8A00), fontSize: 10, fontWeight: FontWeight.bold),
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) {
+          final bool hasSelectedReason =
+              WinProofStandards.isValidPresetReason(selectedReason);
+          return AlertDialog(
+            backgroundColor: const Color(0xFF161A22),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.verified_rounded, color: Color(0xFFFF8A00), size: 20),
+                const SizedBox(width: 8),
+                const Text('Review Victory Proof',
+                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF8A00).withOpacity(0.15),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    proofStatus,
+                    style: const TextStyle(color: Color(0xFFFF8A00), fontSize: 10, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (proofUrl.isNotEmpty)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: InteractiveViewer(
+                        maxScale: 3.5,
+                        child: CachedNetworkImage(
+                          imageUrl: proofUrl,
+                          height: 220,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          placeholder: (_, __) => Container(
+                            height: 220,
+                            color: Colors.black26,
+                            child: const Center(
+                              child: CircularProgressIndicator(color: Color(0xFF00FF88)),
+                            ),
+                          ),
+                          errorWidget: (_, __, ___) => Container(
+                            height: 220,
+                            color: Colors.black26,
+                            child: const Center(
+                              child: Icon(Icons.broken_image_rounded, color: Colors.white38, size: 40),
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    Container(
+                      height: 100,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: Colors.black26,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text('No screenshot uploaded yet', style: TextStyle(color: Colors.white54)),
+                    ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Rejection Reason (required if rejecting):',
+                    style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  WinProofReasonDropdown(
+                    selectedReason: selectedReason,
+                    darkSurface: true,
+                    errorText: validationError,
+                    onChanged: (val) {
+                      setDialogState(() {
+                        selectedReason = val;
+                        validationError = null;
+                      });
+                    },
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (proofUrl.isNotEmpty)
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: InteractiveViewer(
-                    maxScale: 3.5,
-                    child: CachedNetworkImage(
-                      imageUrl: proofUrl,
-                      height: 220,
-                      width: double.infinity,
-                      fit: BoxFit.cover,
-                      placeholder: (_, __) => Container(
-                        height: 220,
-                        color: Colors.black26,
-                        child: const Center(
-                          child: CircularProgressIndicator(color: Color(0xFF00FF88)),
-                        ),
-                      ),
-                      errorWidget: (_, __, ___) => Container(
-                        height: 220,
-                        color: Colors.black26,
-                        child: const Center(
-                          child: Icon(Icons.broken_image_rounded, color: Colors.white38, size: 40),
-                        ),
-                      ),
-                    ),
-                  ),
-                )
-              else
-                Container(
-                  height: 100,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: Colors.black26,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Text('No screenshot uploaded yet', style: TextStyle(color: Colors.white54)),
+            actions: [
+              TextButton.icon(
+                onPressed: () {
+                  if (!hasSelectedReason) {
+                    setDialogState(() {
+                      validationError =
+                          'Please select a rejection reason before rejecting.';
+                    });
+                    return;
+                  }
+                  Navigator.pop(dialogCtx);
+                  _rejectProof(tournamentId, selectedReason!.trim());
+                },
+                icon: Icon(
+                  Icons.close_rounded,
+                  color: hasSelectedReason
+                      ? const Color(0xFFFF4655)
+                      : Colors.white38,
+                  size: 16,
                 ),
-              const SizedBox(height: 16),
-              const Text('Rejection Reason (if rejecting):',
-                  style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              TextField(
-                controller: reasonController,
-                style: const TextStyle(color: Colors.white, fontSize: 12),
-                decoration: InputDecoration(
-                  hintText: 'e.g. Screenshot blurry, match time mismatch, not winner...',
-                  hintStyle: const TextStyle(color: Colors.white30, fontSize: 11),
-                  filled: true,
-                  fillColor: const Color(0xFF0A0E17),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: const BorderSide(color: Colors.white12),
+                label: Text(
+                  'Reject Proof',
+                  style: TextStyle(
+                    color: hasSelectedReason
+                        ? const Color(0xFFFF4655)
+                        : Colors.white38,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  'Screenshot unclear/blurry',
-                  'Game ID mismatch',
-                  'Not winner screenshot',
-                  'Already distributed',
-                ].map((reason) {
-                  return InkWell(
-                    onTap: () {
-                      reasonController.text = reason;
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.08),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        reason,
-                        style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 10),
-                      ),
-                    ),
-                  );
-                }).toList(),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF00FF88),
+                  foregroundColor: Colors.black,
+                ),
+                onPressed: () {
+                  Navigator.pop(dialogCtx);
+                  _approveProof(tournamentId);
+                },
+                icon: const Icon(Icons.check_rounded, size: 16),
+                label: const Text('Approve Proof', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton.icon(
-            onPressed: () {
-              Navigator.pop(ctx);
-              final reason = reasonController.text.trim().isNotEmpty
-                  ? reasonController.text.trim()
-                  : 'Screenshot was not accepted. Please upload a clear end-game score screenshot.';
-              _rejectProof(tournamentId, reason);
-            },
-            icon: const Icon(Icons.close_rounded, color: Color(0xFFFF4655), size: 16),
-            label: const Text('Reject Proof', style: TextStyle(color: Color(0xFFFF4655), fontWeight: FontWeight.bold)),
-          ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF00FF88),
-              foregroundColor: Colors.black,
-            ),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _approveProof(tournamentId);
-            },
-            icon: const Icon(Icons.check_rounded, size: 16),
-            label: const Text('Approve Proof', style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -3227,14 +3307,23 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
           if (!availableGames.contains(selectedGame)) {
             selectedGame = availableGames.first;
           }
-          const List<String> allowedFormats = [
-            'Solo',
-            'Duo',
-            'Squad 4v4',
-            'Single Match',
-          ];
-          if (!allowedFormats.contains(mode)) {
+          if (TeamService.isDuel1v1Format(mode)) {
+            mode = TeamService.formatDuel1v1;
+          } else if (!TeamService.tournamentFormatOptions.contains(mode)) {
             mode = 'Squad 4v4';
+          }
+          final bool isDuel1v1Mode = TeamService.isDuel1v1Format(mode);
+          final bool isSoloMode = mode.trim().toLowerCase() == 'solo';
+          if (isDuel1v1Mode) {
+            maxTeams = 2;
+          }
+          final List<int> allowedSlotOptions = isDuel1v1Mode
+              ? const [2]
+              : (isSoloMode
+                  ? const [48, 50, 25, 16, 8, 4, 2]
+                  : const [2, 4, 8, 16, 25]);
+          if (!allowedSlotOptions.contains(maxTeams)) {
+            maxTeams = allowedSlotOptions.first;
           }
 
           return AlertDialog(
@@ -3315,12 +3404,26 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                     ),
                     items: const [
                       DropdownMenuItem(value: 'Solo', child: Text('Solo (1 Player/Slot)')),
+                      DropdownMenuItem(value: '1vs1 Duel', child: Text('1vs1 Duel (1v1 / 2 Slots)')),
                       DropdownMenuItem(value: 'Duo', child: Text('Duo (2 Players/Slot)')),
                       DropdownMenuItem(value: 'Squad 4v4', child: Text('Squad 4v4 (4 Players/Slot)')),
                       DropdownMenuItem(value: 'Single Match', child: Text('Single Match (1 Team/Slot)')),
                     ],
                     onChanged: (val) {
-                      if (val != null) setDState(() => mode = val);
+                      if (val != null) {
+                        setDState(() {
+                          mode = val;
+                          if (TeamService.isDuel1v1Format(val)) {
+                            maxTeams = 2;
+                          } else if (val.trim().toLowerCase() == 'solo') {
+                            maxTeams = 48;
+                          } else if (val == 'Squad 4v4') {
+                            maxTeams = 2;
+                          } else {
+                            maxTeams = 8;
+                          }
+                        });
+                      }
                     },
                   ),
                   const SizedBox(height: 10),
@@ -3342,9 +3445,11 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(color: const Color(0xFFFFB800).withOpacity(0.5)),
                       ),
-                      child: const Text(
-                        'Weekly Reward Pool: 1,500 PKR • Entry: 8,000 G-Coins/Squad (2,000/player)',
-                        style: TextStyle(color: Color(0xFFFFB800), fontSize: 11.5, fontWeight: FontWeight.bold),
+                      child: Text(
+                        TeamService.isSinglePlayerSlotFormat(mode)
+                            ? 'Weekly Reward Pool: 1,500 PKR • Entry: ${TeamService.weeklyRewardEntryFeePerPlayer} G-Coins/Player'
+                            : 'Weekly Reward Pool: 1,500 PKR • Entry: 8,000 G-Coins/Squad (2,000/player)',
+                        style: const TextStyle(color: Color(0xFFFFB800), fontSize: 11.5, fontWeight: FontWeight.bold),
                       ),
                     )
                   else
@@ -3359,23 +3464,71 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                     ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<int>(
+                    key: ValueKey('gdash_slots_${mode}_$maxTeams'),
                     value: maxTeams,
                     dropdownColor: const Color(0xFF161A22),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'Max Slots / Teams',
-                      labelStyle: TextStyle(color: Colors.white60),
+                    decoration: InputDecoration(
+                      labelText: isDuel1v1Mode
+                          ? 'Max Slots (Locked: 2 Competitors)'
+                          : 'Max Slots / Teams',
+                      labelStyle: const TextStyle(color: Colors.white60),
+                      suffixIcon: isDuel1v1Mode
+                          ? const Icon(Icons.lock_outline_rounded, size: 16, color: Color(0xFF00FF88))
+                          : null,
                     ),
-                    items: const [
-                      DropdownMenuItem(value: 2, child: Text('2 Teams (4v4 / 2-Team Match)')),
-                      DropdownMenuItem(value: 4, child: Text('4 Teams (Fast Tournament)')),
-                      DropdownMenuItem(value: 8, child: Text('8 Teams')),
-                      DropdownMenuItem(value: 16, child: Text('16 Teams (Classic Squad)')),
-                      DropdownMenuItem(value: 25, child: Text('25 Teams (Full Lobby)')),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) setDState(() => maxTeams = val);
-                    },
+                    items: isDuel1v1Mode
+                        ? const [
+                            DropdownMenuItem(
+                              value: 2,
+                              child: Text('2 Players (1v1 Duel • Locked)'),
+                            ),
+                          ]
+                        : (isSoloMode
+                            ? const [
+                                DropdownMenuItem(value: 48, child: Text('48 Players (Solo Preset)')),
+                                DropdownMenuItem(value: 50, child: Text('50 Players (Solo Preset)')),
+                                DropdownMenuItem(value: 25, child: Text('25 Players')),
+                                DropdownMenuItem(value: 16, child: Text('16 Players (Test)')),
+                                DropdownMenuItem(value: 8, child: Text('8 Players (Test)')),
+                                DropdownMenuItem(value: 4, child: Text('4 Players (Test)')),
+                                DropdownMenuItem(value: 2, child: Text('2 Players (Test)')),
+                              ]
+                            : const [
+                                DropdownMenuItem(value: 2, child: Text('2 Teams (4v4 / 2-Team Match)')),
+                                DropdownMenuItem(value: 4, child: Text('4 Teams (Fast Tournament)')),
+                                DropdownMenuItem(value: 8, child: Text('8 Teams')),
+                                DropdownMenuItem(value: 16, child: Text('16 Teams (Classic Squad)')),
+                                DropdownMenuItem(value: 25, child: Text('25 Teams (Full Lobby)')),
+                              ]),
+                    onChanged: isDuel1v1Mode
+                        ? null
+                        : (val) {
+                            if (val != null) setDState(() => maxTeams = val);
+                          },
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF00FF88).withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFF00FF88).withOpacity(0.3),
+                      ),
+                    ),
+                    child: Text(
+                      TeamService.resolveTournamentDisplayRules(
+                        null,
+                        formatOverride: mode,
+                      ),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -3424,14 +3577,25 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                       ? 0
                       : (int.tryParse(regularCoinsController.text.trim()) ?? 0)
                           .clamp(0, 1000000);
+                  final int effectiveMaxSlots =
+                      TeamService.isDuel1v1Format(mode) ? 2 : maxTeams;
+                  final int weeklyFeeTotal =
+                      TeamService.isSinglePlayerSlotFormat(mode)
+                          ? TeamService.weeklyRewardEntryFeePerPlayer
+                          : TeamService.weeklyRewardEntryFeePerSquad;
                   final String encodedRules =
                       TeamService.encodeRulesWithTournamentMode(
-                    rawRules: TeamService.defaultTournamentRules,
+                    rawRules: TeamService.isDuel1v1Format(mode)
+                        ? TeamService.defaultDuel1v1Rules
+                        : TeamService.defaultTournamentRules,
                     isWeeklyReward: isWeeklyRewardMode,
                     regularGCoinsReward: regularGCoinsVal,
+                    matchFormat: mode,
                   );
 
                   try {
+                    final creatorUid =
+                        SupabaseService.client.auth.currentUser?.id.trim() ?? '';
                     await TeamService.insertOrUpdateTournamentSafely(
                       payload: {
                         'title': title,
@@ -3445,27 +3609,25 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                         'map_name': mapController.text.trim().isEmpty
                             ? 'Erangel'
                             : mapController.text.trim(),
-                        'entry_fee': isWeeklyRewardMode
-                            ? TeamService.weeklyRewardEntryFeePerSquad
-                            : 0,
+                        'entry_fee': isWeeklyRewardMode ? weeklyFeeTotal : 0,
                         'entry_fee_per_player': isWeeklyRewardMode
                             ? TeamService.weeklyRewardEntryFeePerPlayer
                             : 0,
-                        'entry_fee_per_team': isWeeklyRewardMode
-                            ? TeamService.weeklyRewardEntryFeePerSquad
-                            : 0,
+                        'entry_fee_per_team':
+                            isWeeklyRewardMode ? weeklyFeeTotal : 0,
                         'prize_pool': isWeeklyRewardMode
                             ? TeamService.weeklyRewardPoolPkr
                             : 0,
                         'reward_g_coins': regularGCoinsVal,
                         'rules': encodedRules,
-                        'max_teams': maxTeams,
-                        'max_slots': maxTeams,
+                        'max_teams': effectiveMaxSlots,
+                        'max_slots': effectiveMaxSlots,
                         'current_teams': 0,
                         'match_time': DateTime.now().add(const Duration(hours: 24)).toIso8601String(),
                         'room_id': roomController.text.trim(),
                         'room_password': passController.text.trim(),
                         'status': 'upcoming',
+                        if (creatorUid.isNotEmpty) 'created_by': creatorUid,
                       },
                     );
 

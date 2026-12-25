@@ -39,6 +39,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   static final Map<String, List<Map<String, dynamic>>> _cachedTournamentsByKey = {};
   static final Map<String, DateTime> _lastFetchByKey = {};
   static Set<String> _cachedRegisteredIds = {};
+  static Set<String> _cachedLeaderRegisteredIds = {};
   static String? _cachedMyTeamId;
   static String? _cachedRegUserId;
 
@@ -53,6 +54,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   List<Map<String, dynamic>> _tournaments = [];
 
   final Set<String> _registeredTournamentIds = {};
+  final Set<String> _leaderRegisteredTournamentIds = {};
   final Set<String> _proofSubmittedTournamentIds = {};
   final Map<String, HostProfileInfo> _hostInfoByUserId = {};
   String _currentUserRole = TournamentHostService.roleUser;
@@ -65,6 +67,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           : '__all_games__';
 
   String _getFormatSlotMeaning(String format) {
+    if (TeamService.isDuel1v1Format(format)) {
+      return '1 Slot = 1 Player (1v1 Duel)';
+    }
     final lower = format.trim().toLowerCase();
     if (lower.contains('solo')) {
       return '1 Slot = 1 Player';
@@ -79,6 +84,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
   }
 
   String _getMaxSlotsHelperText(String format, int maxSlots) {
+    if (TeamService.isDuel1v1Format(format)) {
+      return '2 Competitors • 1v1 (1 Player/Slot)';
+    }
     final slots = maxSlots > 0 ? maxSlots : 0;
     final lower = format.trim().toLowerCase();
     if (lower.contains('solo')) {
@@ -331,6 +339,15 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           _registeredTournamentIds.addAll(savedRegs);
           _cachedRegisteredIds = Set<String>.from(_registeredTournamentIds);
         }
+        final savedLeaderRegs =
+            prefs.getStringList('cached_leader_reg_tournaments_v1_$uid');
+        if (savedLeaderRegs != null &&
+            savedLeaderRegs.isNotEmpty &&
+            _leaderRegisteredTournamentIds.isEmpty) {
+          _leaderRegisteredTournamentIds.addAll(savedLeaderRegs);
+          _cachedLeaderRegisteredIds =
+              Set<String>.from(_leaderRegisteredTournamentIds);
+        }
       }
       for (final legacyKey in [
         'cached_tournaments_v1_$_cacheKey',
@@ -372,6 +389,10 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           'cached_reg_tournaments_v1_$uid',
           _registeredTournamentIds.toList(),
         );
+        await prefs.setStringList(
+          'cached_leader_reg_tournaments_v1_$uid',
+          _leaderRegisteredTournamentIds.toList(),
+        );
       }
     } catch (_) {}
   }
@@ -386,8 +407,10 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
     if (accountChanged) {
       _cachedRegUserId = currentUid;
       _cachedRegisteredIds = {};
+      _cachedLeaderRegisteredIds = {};
       _cachedMyTeamId = null;
       _registeredTournamentIds.clear();
+      _leaderRegisteredTournamentIds.clear();
       _myTeamId = null;
     }
     if (cached != null && cached.isNotEmpty) {
@@ -395,6 +418,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       _registeredTournamentIds
         ..clear()
         ..addAll(_cachedRegisteredIds);
+      _leaderRegisteredTournamentIds
+        ..clear()
+        ..addAll(_cachedLeaderRegisteredIds);
       setState(() {
         _tournaments = List<Map<String, dynamic>>.from(cached);
         _isLoading = false;
@@ -522,7 +548,8 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
           // Build into a temporary set first so a network error never wipes known registrations
           try {
-            final List regRes = [];
+            final nextLeaderRegistered = <String>{};
+            final nextRegistered = <String>{};
 
             final leaderRegs = await NetworkResilienceService.instance.runWithRetry(
               () => _supabase
@@ -534,7 +561,15 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
               updateBannerState: false,
             );
             if (leaderRegs is Iterable) {
-              regRes.addAll(leaderRegs);
+              for (final r in leaderRegs) {
+                if (r is Map) {
+                  final tId = r['tournament_id']?.toString();
+                  if (tId != null && tId.isNotEmpty) {
+                    nextLeaderRegistered.add(tId);
+                    nextRegistered.add(tId);
+                  }
+                }
+              }
             }
 
             if (myTeamIds.isNotEmpty) {
@@ -548,19 +583,22 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                 updateBannerState: false,
               );
               if (teamRegs is Iterable) {
-                regRes.addAll(teamRegs);
-              }
-            }
-
-            final nextRegistered = <String>{};
-            for (var r in regRes) {
-              if (r is Map) {
-                final tId = r['tournament_id']?.toString();
-                if (tId != null && tId.isNotEmpty) {
-                  nextRegistered.add(tId);
+                for (final r in teamRegs) {
+                  if (r is Map) {
+                    final tId = r['tournament_id']?.toString();
+                    if (tId != null && tId.isNotEmpty) {
+                      nextRegistered.add(tId);
+                    }
+                  }
                 }
               }
             }
+
+            _leaderRegisteredTournamentIds
+              ..clear()
+              ..addAll(nextLeaderRegistered);
+            _cachedLeaderRegisteredIds =
+                Set<String>.from(_leaderRegisteredTournamentIds);
             _registeredTournamentIds
               ..clear()
               ..addAll(nextRegistered);
@@ -811,7 +849,10 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
             '')
         .toString()
         .toLowerCase();
-    final isSoloMatch = format.contains('solo') || format.contains('single');
+    final bool isDuel1v1 = TeamService.isDuel1v1Format(format);
+    final bool isSinglePlayerSlot =
+        TeamService.isSinglePlayerSlotFormat(format);
+    final isSoloMatch = isSinglePlayerSlot || format.contains('single');
 
     final maxTeams = TeamService.resolveMaxSlotsForTournament(
       tournament,
@@ -855,7 +896,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
     final isWeeklyReward = TeamService.isWeeklyRewardTournament(tournament);
     final entryFeeCoins = TeamService.parseTournamentEntryFeeTotal(tournament);
-    final bool isSoloOnlyFormat = format.toLowerCase().contains('solo');
+    final bool isSoloOnlyFormat = isSinglePlayerSlot;
     final effectiveSoloMatch = isWeeklyReward ? isSoloOnlyFormat : isSoloMatch;
 
     if (isEntryLocked || rawStatus == 'cancelled') {
@@ -865,8 +906,8 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           content: Text(
             currentTeams < 2
                 ? (entryFeeCoins > 0
-                    ? 'Tournament cancelled (< 2 teams joined 3m before start). Entry fees auto-refunded.'
-                    : 'Tournament cancelled (< 2 teams joined 3m before start).')
+                    ? 'Tournament cancelled (< 2 ${isSinglePlayerSlot ? 'players' : 'teams'} joined 3m before start). Entry fees auto-refunded.'
+                    : 'Tournament cancelled (< 2 ${isSinglePlayerSlot ? 'players' : 'teams'} joined 3m before start).')
                 : 'Entry Locked! Registrations close 2–3 minutes before custom room start.',
           ),
           backgroundColor: const Color(0xFFFF4655),
@@ -883,6 +924,18 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
         const SnackBar(
           content: Text('Please log in first to register!'),
           backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    if (effectiveSoloMatch &&
+        _leaderRegisteredTournamentIds.contains(tournamentId)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You are already registered for this match!'),
+          backgroundColor: Color(0xFFFF8A00),
         ),
       );
       return;
@@ -963,7 +1016,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
       final deductRes =
           await TeamService().validateAndDeductTournamentEntryFees(
         tournament: tournament,
-        teamId: selectedTeamId ?? '',
+        teamId: effectiveSoloMatch ? '' : (selectedTeamId ?? ''),
         actingUserId: user.id,
       );
       if (deductRes['ok'] != true) {
@@ -1107,16 +1160,22 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
 
       _registeredTournamentIds.add(tournamentId);
       _cachedRegisteredIds.add(tournamentId);
+      _leaderRegisteredTournamentIds.add(tournamentId);
+      _cachedLeaderRegisteredIds.add(tournamentId);
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             isWeeklyReward
-                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet. 🎉'
-                : (effectiveSoloMatch
-                    ? 'Registered Successfully! (Free Entry) 🎉'
-                    : 'Squad Registered Successfully! (Free Entry) 🎉'),
+                ? (effectiveSoloMatch
+                    ? 'Registered for Weekly Reward ${isDuel1v1 ? '1vs1 Duel' : 'Match'}! Entry fee deducted from Personal Wallet. 🎉'
+                    : 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet. 🎉')
+                : (isDuel1v1
+                    ? 'Registered for 1vs1 Duel! (Free Entry) 🎉'
+                    : (effectiveSoloMatch
+                        ? 'Registered Successfully! (Free Entry) 🎉'
+                        : 'Squad Registered Successfully! (Free Entry) 🎉')),
           ),
           backgroundColor: const Color(0xFF00FF88),
         ),
@@ -1130,7 +1189,7 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
           tournament: tournament,
           memberIds: deductedMemberIds,
           deductedAmounts: deductedAmounts,
-          teamId: selectedTeamId ?? _myTeamId,
+          teamId: effectiveSoloMatch ? null : (selectedTeamId ?? _myTeamId),
           reason: 'Auto-refund: registration failed',
         );
       }
@@ -1382,8 +1441,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                               !isCancelled &&
                               (isFull || isEntryWindowClosed);
 
-                          final isRegistered =
-                              _registeredTournamentIds.contains(tId);
+                          final bool isDuel1v1 =
+                              TeamService.isDuel1v1Format(format);
+                          final bool isSinglePlayerSlot =
+                              TeamService.isSinglePlayerSlotFormat(format);
+                          // For 1vs1 Duel & Solo, check only individual registration so 4-player teammates are never auto-locked.
+                          final isRegistered = isSinglePlayerSlot
+                              ? _leaderRegisteredTournamentIds.contains(tId)
+                              : _registeredTournamentIds.contains(tId);
                           final isCurrentRegistering =
                               _registeringTournamentId == tId;
 
@@ -1628,7 +1693,9 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                               final String displayRules =
                                                   TeamService
                                                       .resolveTournamentDisplayRules(
-                                                          item);
+                                                item,
+                                                formatOverride: format,
+                                              );
                                               final bool isRtl = TeamService
                                                   .containsRtlScript(
                                                       displayRules);
@@ -1867,8 +1934,8 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                       ? 'Registration Closed · View Details'
                                                       : isCancelled
                                                           ? (entryFeeCoins > 0
-                                                              ? 'Cancelled (< 2 Teams • Entry Fee Refunded)'
-                                                              : 'Cancelled (< 2 Teams)')
+                                                              ? 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'} • Entry Fee Refunded)'
+                                                              : 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'})')
                                                           : isRegistered
                                                               ? '✓ Registered • View Details'
                                                               : isFull
@@ -1876,8 +1943,14 @@ class _TournamentsScreenState extends State<TournamentsScreen> {
                                                                   : isEntryWindowClosed
                                                                       ? 'Entry Locked (2–3m Before Start • Match Proceeding)'
                                                                       : (isWeeklyReward
-                                                                          ? 'Join Weekly Reward (8,000 G-Coins • Team Wallet)'
-                                                                          : 'Register / Join Squad (Free Entry)'),
+                                                                          ? (isSinglePlayerSlot
+                                                                              ? 'Join Weekly Reward (${TeamService.parseTournamentEntryFeePerPlayer(item)} G-Coins • Personal Wallet)'
+                                                                              : 'Join Weekly Reward (8,000 G-Coins • Team Wallet)')
+                                                                          : (isDuel1v1
+                                                                              ? 'Join 1vs1 Duel (Free Entry)'
+                                                                              : (isSinglePlayerSlot
+                                                                                  ? 'Register / Join Solo (Free Entry)'
+                                                                                  : 'Register / Join Squad (Free Entry)'))),
                                               textAlign: TextAlign.center,
                                               softWrap: true,
                                               maxLines: 3,

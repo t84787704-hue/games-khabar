@@ -68,6 +68,9 @@ class TournamentCreateEditSheet {
   };
 
   static String _getFormatSlotMeaning(String format) {
+    if (TeamService.isDuel1v1Format(format)) {
+      return '1 Slot = 1 Player (1v1 Duel)';
+    }
     final lower = format.trim().toLowerCase();
     if (lower == 'solo') {
       return '1 Slot = 1 Player';
@@ -81,6 +84,9 @@ class TournamentCreateEditSheet {
   }
 
   static String _getMaxSlotsHelperText(String format, int maxSlots) {
+    if (TeamService.isDuel1v1Format(format)) {
+      return 'Locked: 2 Competitors • 1v1 (1 Player/Slot)';
+    }
     final safeSlots = maxSlots > 0 ? maxSlots : 1;
     final lower = format.trim().toLowerCase();
     if (lower == 'solo') {
@@ -189,8 +195,11 @@ class TournamentCreateEditSheet {
     );
     String selectedFormat =
         (existingData?['match_format'] ?? existingData?['format'] ?? 'Squad 4v4')
-            .toString();
-    if (!['Solo', 'Duo', 'Squad 4v4', 'Single Match'].contains(selectedFormat)) {
+            .toString()
+            .trim();
+    if (TeamService.isDuel1v1Format(selectedFormat)) {
+      selectedFormat = TeamService.formatDuel1v1;
+    } else if (!TeamService.tournamentFormatOptions.contains(selectedFormat)) {
       selectedFormat = 'Squad 4v4';
     }
     final int initialSlotsVal = existingData != null
@@ -201,7 +210,10 @@ class TournamentCreateEditSheet {
         : TeamService.defaultMaxSlotsForFormat(selectedFormat);
     final slotsController = TextEditingController(text: '$initialSlotsVal');
     final rulesController = TextEditingController(
-      text: TeamService.resolveTournamentDisplayRules(existingData),
+      text: TeamService.resolveTournamentDisplayRules(
+        existingData,
+        formatOverride: selectedFormat,
+      ),
     );
     final roomIdController =
         TextEditingController(text: (existingData?['room_id'] ?? '').toString());
@@ -240,8 +252,14 @@ class TournamentCreateEditSheet {
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (modalContext, setModalState) {
-          final int parsedMaxSlots = int.tryParse(slotsController.text.trim()) ??
-              TeamService.defaultMaxSlotsForFormat(selectedFormat);
+          final bool isDuel1v1Selected =
+              TeamService.isDuel1v1Format(selectedFormat);
+          final bool isSoloSelected =
+              selectedFormat.trim().toLowerCase() == 'solo';
+          final int parsedMaxSlots = isDuel1v1Selected
+              ? 2
+              : (int.tryParse(slotsController.text.trim()) ??
+                  TeamService.defaultMaxSlotsForFormat(selectedFormat));
           final String dynamicSlotsHelper =
               _getMaxSlotsHelperText(selectedFormat, parsedMaxSlots);
           final String formatSlotRule = _getFormatSlotMeaning(selectedFormat);
@@ -252,7 +270,12 @@ class TournamentCreateEditSheet {
               (int.tryParse(weeklyEntryFeeController.text.trim()) ??
                       TeamService.weeklyRewardEntryFeePerPlayer)
                   .clamp(0, 100000);
-          final int parsedWeeklyFeePerTeam = parsedWeeklyFeePerPlayer * 4;
+          final int weeklyFeeSlotMultiplier =
+              TeamService.isSinglePlayerSlotFormat(selectedFormat)
+                  ? 1
+                  : (selectedFormat.trim().toLowerCase() == 'duo' ? 2 : 4);
+          final int parsedWeeklyFeePerTeam =
+              parsedWeeklyFeePerPlayer * weeklyFeeSlotMultiplier;
 
           final bool isDarkModal = ThemeService.isDarkMode;
           final Color regularAccent =
@@ -321,9 +344,13 @@ class TournamentCreateEditSheet {
                   ? 'upcoming'
                   : existingStatus;
               final int clampedMaxSlots =
-                  (int.tryParse(slotsController.text.trim()) ??
-                          TeamService.defaultMaxSlotsForFormat(selectedFormat))
-                      .clamp(2, 100);
+                  TeamService.isDuel1v1Format(selectedFormat)
+                      ? 2
+                      : (int.tryParse(slotsController.text.trim()) ??
+                              TeamService.defaultMaxSlotsForFormat(
+                                selectedFormat,
+                              ))
+                          .clamp(2, 100);
               final int regularGCoinsVal = isWeeklyRewardMode
                   ? 0
                   : (int.tryParse(regularGCoinsController.text.trim()) ?? 0)
@@ -333,12 +360,14 @@ class TournamentCreateEditSheet {
                 rawRules: rulesController.text.trim(),
                 isWeeklyReward: isWeeklyRewardMode,
                 regularGCoinsReward: regularGCoinsVal,
+                matchFormat: selectedFormat,
               );
               final int effectiveWeeklyPerPlayer =
                   (int.tryParse(weeklyEntryFeeController.text.trim()) ??
                           TeamService.weeklyRewardEntryFeePerPlayer)
                       .clamp(0, 100000);
-              final int effectiveWeeklyPerTeam = effectiveWeeklyPerPlayer * 4;
+              final int effectiveWeeklyPerTeam =
+                  effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
 
               final payload = <String, dynamic>{
                 'title': title,
@@ -693,13 +722,7 @@ class TournamentCreateEditSheet {
                             ),
                           ),
                           selectedItemBuilder: (ctx) {
-                            const formatOptions = [
-                              'Solo',
-                              'Duo',
-                              'Squad 4v4',
-                              'Single Match',
-                            ];
-                            return formatOptions.map((f) {
+                            return TeamService.tournamentFormatOptions.map((f) {
                               return Align(
                                 alignment: Alignment.centerLeft,
                                 child: Text(
@@ -720,6 +743,14 @@ class TournamentCreateEditSheet {
                               value: 'Solo',
                               child: Text(
                                 'Solo (1 Player/Slot)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: '1vs1 Duel',
+                              child: Text(
+                                '1vs1 Duel (1v1 / 2 Slots)',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -752,10 +783,30 @@ class TournamentCreateEditSheet {
                           onChanged: (val) {
                             if (val == null) return;
                             setModalState(() {
+                              final bool wasDuel1v1 =
+                                  TeamService.isDuel1v1Format(selectedFormat);
                               selectedFormat = val;
-                              if (!isEdit) {
-                                slotsController.text =
-                                    '${TeamService.defaultMaxSlotsForFormat(val)}';
+                              if (TeamService.isDuel1v1Format(val)) {
+                                slotsController.text = '2';
+                                final currentRules =
+                                    rulesController.text.trim();
+                                if (currentRules.isEmpty ||
+                                    TeamService.isAutoFormatConversionRules(
+                                      currentRules,
+                                    )) {
+                                  rulesController.text =
+                                      TeamService.defaultDuel1v1Rules;
+                                }
+                              } else {
+                                if (!isEdit || wasDuel1v1) {
+                                  slotsController.text =
+                                      '${TeamService.defaultMaxSlotsForFormat(val)}';
+                                }
+                                if (rulesController.text.trim() ==
+                                    TeamService.defaultDuel1v1Rules) {
+                                  rulesController.text =
+                                      TeamService.defaultTournamentRules;
+                                }
                               }
                             });
                           },
@@ -916,20 +967,40 @@ class TournamentCreateEditSheet {
                       Expanded(
                         child: TextField(
                           controller: slotsController,
+                          readOnly: isDuel1v1Selected,
                           keyboardType: TextInputType.number,
-                          onChanged: (_) => setModalState(() {}),
+                          onChanged: (_) {
+                            if (isDuel1v1Selected) return;
+                            setModalState(() {});
+                          },
                           style: TextStyle(
-                            color: ThemeService.textPrimary,
+                            color: isDuel1v1Selected
+                                ? ThemeService.textSecondary
+                                : ThemeService.textPrimary,
                             fontSize: 13,
+                            fontWeight: isDuel1v1Selected
+                                ? FontWeight.w800
+                                : FontWeight.w500,
                           ),
                           decoration: InputDecoration(
-                            labelText: 'Max Slots',
+                            labelText: isDuel1v1Selected
+                                ? 'Max Slots (Locked)'
+                                : 'Max Slots',
+                            suffixIcon: isDuel1v1Selected
+                                ? Icon(
+                                    Icons.lock_outline_rounded,
+                                    size: 16,
+                                    color: regularAccent,
+                                  )
+                                : null,
                             helperText: dynamicSlotsHelper,
                             helperMaxLines: 2,
                             helperStyle: TextStyle(
-                              color: isDarkModal
-                                  ? const Color(0xFFFFD700)
-                                  : const Color(0xFFB45309),
+                              color: isDuel1v1Selected
+                                  ? regularAccent
+                                  : (isDarkModal
+                                      ? const Color(0xFFFFD700)
+                                      : const Color(0xFFB45309)),
                               fontSize: 11,
                               fontWeight: FontWeight.w800,
                             ),
@@ -978,6 +1049,60 @@ class TournamentCreateEditSheet {
                       ),
                     ],
                   ),
+                  if (isSoloSelected) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Solo Slots:',
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        for (final preset in const [48, 50, 16, 8, 4, 2])
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => setModalState(() {
+                              slotsController.text = '$preset';
+                            }),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: parsedMaxSlots == preset
+                                    ? regularAccent.withOpacity(0.18)
+                                    : ThemeService.cardSecondary,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: parsedMaxSlots == preset
+                                      ? regularAccent
+                                      : ThemeService.border,
+                                ),
+                              ),
+                              child: Text(
+                                preset == 48 || preset == 50
+                                    ? '$preset'
+                                    : '$preset (Test)',
+                                style: TextStyle(
+                                  color: parsedMaxSlots == preset
+                                      ? regularAccent
+                                      : ThemeService.textPrimary,
+                                  fontSize: 10.8,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Row(
                     children: [
@@ -1091,6 +1216,7 @@ class TournamentCreateEditSheet {
                             TeamService.resolveTournamentDisplayRules(
                           null,
                           rawRulesOverride: rulesController.text.trim(),
+                          formatOverride: selectedFormat,
                         );
                         final bool isRtl =
                             TeamService.containsRtlScript(previewRules);

@@ -7,6 +7,7 @@ import '../constants/gamer_theme.dart';
 import '../services/ad_free_service.dart';
 import '../services/win_proof_validator.dart';
 import '../services/supabase_service.dart';
+import '../widgets/win_proof_standards.dart';
 
 class CustomMatchDetailScreen extends StatefulWidget {
   final String roomId;
@@ -1001,6 +1002,12 @@ class _CustomMatchDetailScreenState extends State<CustomMatchDetailScreen> {
                     ],
                   ],
                 ] else ...[
+                  WinProofGuidelinesCard(
+                    matchFormat:
+                        (data['mode'] ?? data['match_format'] ?? '').toString(),
+                    compact: true,
+                  ),
+                  const SizedBox(height: 10),
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: _neonGreen,

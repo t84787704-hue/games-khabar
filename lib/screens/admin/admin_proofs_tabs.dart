@@ -14,6 +14,8 @@ import '../../services/team_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/coin_wallet_service.dart';
 import '../../services/theme_service.dart';
+import '../../services/tournament_host_service.dart';
+import '../../widgets/win_proof_standards.dart';
 
 // ============================================================
 // TAB 1: UNDER REVIEW
@@ -846,17 +848,41 @@ class _AdminProofCardState extends State<AdminProofCard> {
 
     try {
       final tournamentId = widget.match['id']?.toString() ?? '';
+      final auth = await TournamentHostService.instance
+          .verifyCanReviewTournamentProof(
+        tournamentId: tournamentId,
+        tournamentCreatedBy: widget.match['created_by']?.toString(),
+      );
+      if (!auth.allowed) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                auth.errorMessage ??
+                    'Permission denied: Only an Admin or the assigned Tournament Host can approve proofs.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+
       final teamId = widget.match['submitted_team_id'] ?? widget.match['proof_team_id'];
       final prize = (widget.match['prize_pool'] is num)
           ? (widget.match['prize_pool'] as num).toInt()
           : int.tryParse(widget.match['prize_pool']?.toString() ?? '0') ?? 0;
 
       // 1. Mark Tournament as completed and set winner team
-      await SupabaseService.client.from('tournaments').update({
+      var updateQuery = SupabaseService.client.from('tournaments').update({
         'status': 'completed',
         'proof_status': 'accepted',
         'winner_team_id': teamId,
       }).eq('id', tournamentId);
+      if (auth.enforceCreatedByUid != null) {
+        updateQuery = updateQuery.eq('created_by', auth.enforceCreatedByUid!);
+      }
+      await updateQuery;
 
       final bool isWeeklyReward =
           TeamService.isWeeklyRewardTournament(widget.match);
@@ -891,7 +917,7 @@ class _AdminProofCardState extends State<AdminProofCard> {
           username: winnerUser.toString(),
           proofType: 'Tournament: ${widget.match['title'] ?? widget.match['game'] ?? 'Tournament'}',
           status: 'approved',
-          adminName: 'Admin',
+          adminName: auth.reviewerLabel,
           proofUrl: (widget.match['proof_url'] ?? widget.match['win_proof_url'])?.toString(),
           tournamentId: tournamentId,
         );
@@ -899,7 +925,15 @@ class _AdminProofCardState extends State<AdminProofCard> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: const Color(0xFFFF4655)),
+          SnackBar(
+            content: Text(
+              TournamentHostService.formatRlsOrActionError(
+                e,
+                fallbackAction: 'approve this tournament proof',
+              ),
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
         );
       }
     } finally {
@@ -909,19 +943,48 @@ class _AdminProofCardState extends State<AdminProofCard> {
 
   Future<void> _handleRejectTournament() async {
     if (_isProcessing) return;
+    final selectedReason = await WinProofRejectDialog.show(
+      context,
+      title: 'Reject Tournament Proof',
+    );
+    if (selectedReason == null || selectedReason.trim().isEmpty) return;
+
     setState(() => _isProcessing = true);
 
     try {
       final tournamentId = widget.match['id']?.toString() ?? '';
-      final reason = _reasonController.text.trim();
-      final finalReason = reason.isNotEmpty ? reason : 'Tournament proof was unclear or invalid';
+      final auth = await TournamentHostService.instance
+          .verifyCanReviewTournamentProof(
+        tournamentId: tournamentId,
+        tournamentCreatedBy: widget.match['created_by']?.toString(),
+      );
+      if (!auth.allowed) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                auth.errorMessage ??
+                    'Permission denied: Only an Admin or the assigned Tournament Host can reject proofs.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
 
-      await SupabaseService.client.from('tournaments').update({
+      final finalReason = selectedReason.trim();
+
+      var rejectQuery = SupabaseService.client.from('tournaments').update({
         'proof_status': 'rejected',
         'rejection_reason': finalReason,
         'proof_reject_reason': finalReason,
         'proof_url': null,
       }).eq('id', tournamentId);
+      if (auth.enforceCreatedByUid != null) {
+        rejectQuery = rejectQuery.eq('created_by', auth.enforceCreatedByUid!);
+      }
+      await rejectQuery;
 
       // Revoke any unclaimed reward rows unlocked on upload so Redeem button returns to blurred/disabled
       await TeamService()
@@ -934,24 +997,33 @@ class _AdminProofCardState extends State<AdminProofCard> {
           username: uName.toString(),
           proofType: 'Tournament: ${widget.match['title'] ?? widget.match['game'] ?? 'Tournament'}',
           status: 'rejected',
-          adminName: 'Admin',
+          adminName: auth.reviewerLabel,
           proofUrl: (widget.match['proof_url'] ?? widget.match['win_proof_url'])?.toString(),
           tournamentId: tournamentId,
+          rejectionReason: finalReason,
         );
       } catch (_) {}
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Tournament proof rejected successfully.'),
-            backgroundColor: Color(0xFFFF4655),
+          SnackBar(
+            content: Text('Tournament proof rejected: $finalReason'),
+            backgroundColor: const Color(0xFFFF4655),
           ),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: const Color(0xFFFF4655)),
+          SnackBar(
+            content: Text(
+              TournamentHostService.formatRlsOrActionError(
+                e,
+                fallbackAction: 'reject this tournament proof',
+              ),
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
         );
       }
     } finally {
@@ -1150,13 +1222,18 @@ class _AdminProofCardState extends State<AdminProofCard> {
     }
 
     if (_isProcessing) return;
+    final selectedReason = await WinProofRejectDialog.show(
+      context,
+      title: 'Reject Win Proof',
+    );
+    if (selectedReason == null || selectedReason.trim().isEmpty) return;
+
     setState(() => _isProcessing = true);
 
     try {
       final matchId = widget.match['id'];
       final isRoom = widget.match['is_room'] == true;
-      final reason = _reasonController.text.trim();
-      final finalReason = reason.isNotEmpty ? reason : 'Proof invalid or blurred';
+      final finalReason = selectedReason.trim();
 
       if (isRoom) {
         await SupabaseService.client.from('rooms').update({
@@ -1168,9 +1245,9 @@ class _AdminProofCardState extends State<AdminProofCard> {
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Room match proof rejected.'),
-              backgroundColor: Color(0xFFFF4655),
+            SnackBar(
+              content: Text('Room match proof rejected: $finalReason'),
+              backgroundColor: const Color(0xFFFF4655),
             ),
           );
         }
@@ -1198,12 +1275,21 @@ class _AdminProofCardState extends State<AdminProofCard> {
           status: 'rejected',
           adminName: 'Admin',
           proofUrl: (widget.match['win_proof_url'] ?? widget.match['proof_url'])?.toString(),
+          rejectionReason: finalReason,
         );
       } catch (_) {}
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: const Color(0xFFFF4655)),
+          SnackBar(
+            content: Text(
+              TournamentHostService.formatRlsOrActionError(
+                e,
+                fallbackAction: 'reject this win proof',
+              ),
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
         );
       }
     } finally {
@@ -1383,19 +1469,6 @@ class _AdminProofCardState extends State<AdminProofCard> {
               ],
             ),
           if (widget.showActions) ...[
-            const SizedBox(height: 10),
-            TextField(
-              controller: _reasonController,
-              style: TextStyle(color: ThemeService.textPrimary, fontSize: 12.5),
-              decoration: InputDecoration(
-                hintText: 'Rejection reason (if rejecting)...',
-                hintStyle: TextStyle(color: ThemeService.textSecondary.withOpacity(0.6), fontSize: 12),
-                filled: true,
-                fillColor: ThemeService.cardSecondary,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: ThemeService.border)),
-              ),
-            ),
             const SizedBox(height: 10),
             if (_isProcessing)
               const Center(child: CircularProgressIndicator(color: Color(0xFF00FF88)))

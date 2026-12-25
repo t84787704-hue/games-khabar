@@ -764,14 +764,53 @@ class TeamService {
         .trim();
   }
 
+  static const String formatDuel1v1 = '1vs1 Duel';
+
+  static const List<String> tournamentFormatOptions = [
+    'Solo',
+    '1vs1 Duel',
+    'Duo',
+    'Squad 4v4',
+    'Single Match',
+  ];
+
+  static bool isDuel1v1Format(String? format) {
+    final lower = (format ?? '').trim().toLowerCase();
+    return lower == '1vs1 duel' ||
+        lower.contains('1vs1') ||
+        lower.contains('1v1') ||
+        lower.contains('duel');
+  }
+
+  /// True for formats where each slot is a single competing player (never locks a 4-player team).
+  static bool isSinglePlayerSlotFormat(String? format) {
+    final lower = (format ?? '').trim().toLowerCase();
+    return lower.contains('solo') || isDuel1v1Format(lower);
+  }
+
   static const String defaultTournamentRules =
       'میچ کے وقت جتنے کھلاڑی آئیں گے، فارمیٹ اسی حساب سے خود بخود تبدیل ہو جائے گا: 8 کھلاڑی = 4v4، 6 کھلاڑی = 3v3، 4 کھلاڑی = 2v2 (ڈوئو)۔ ٹورنامنٹ منسوخ نہیں ہوگا؛ کم کھلاڑی ہونے پر موجودہ کھلاڑیوں کے ساتھ میچ شروع کر دیا جائے گا (یا کوئی نہ آئے تو اگلے ٹائم سلاٹ میں منتقل ہو جائے گا)۔';
+
+  static const String defaultDuel1v1Rules =
+      '1vs1 Duel Custom Room Rules (1 Player vs 1 Player • 2 Slots):\n'
+      '• Strictly 1v1: Only the 2 registered competitors play (1 slot per player; no teaming or outside assistance allowed).\n'
+      '• Final Score & Winner Proof: Upload a clear final score / victory screenshot as Win Proof immediately after the duel.\n'
+      '• Fair Play: No hacks, unauthorized tools, or sharing the Room ID/Password with non-participants.';
 
   static final RegExp _rtlScriptRegex =
       RegExp(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]');
 
   static bool containsRtlScript(String text) {
     return _rtlScriptRegex.hasMatch(text);
+  }
+
+  static bool isAutoFormatConversionRules(String rawRules) {
+    final cleaned = stripInternalTournamentMarkers(rawRules).trim();
+    if (cleaned.isEmpty) return false;
+    return cleaned == defaultTournamentRules ||
+        (cleaned.contains('8 کھلاڑی = 4v4') &&
+            cleaned.contains('6 کھلاڑی = 3v3')) ||
+        (cleaned.contains('8 = 4v4') && cleaned.contains('6 = 3v3'));
   }
 
   static bool isLegacyHardcodedTournamentRules(String rawRules) {
@@ -791,41 +830,76 @@ class TeamService {
   }
 
   /// Resolves the rules text to display for a tournament:
-  /// uses `tournament['rules']` from Supabase if non-empty and not legacy boilerplate,
-  /// otherwise falls back permanently to [defaultTournamentRules].
+  /// - When format is `1vs1 Duel`, hides any squad auto-format conversion note
+  ///   (`8 = 4v4, 6 = 3v3, 4 = 2v2`) and displays 1v1 custom room rules.
+  /// - Otherwise uses `tournament['rules']` from Supabase if non-empty and not legacy boilerplate,
+  ///   falling back permanently to [defaultTournamentRules].
   static String resolveTournamentDisplayRules(
     Map<String, dynamic>? tournament, {
     String? rawRulesOverride,
+    String? formatOverride,
   }) {
+    final resolvedFormat = (formatOverride ??
+            tournament?['match_format'] ??
+            tournament?['game_mode'] ??
+            tournament?['format'] ??
+            '')
+        .toString();
+    final bool isDuel = isDuel1v1Format(resolvedFormat);
     final raw = (rawRulesOverride ?? tournament?['rules'] ?? '').toString();
     final cleaned = stripInternalTournamentMarkers(raw);
-    if (cleaned.isEmpty || isLegacyHardcodedTournamentRules(cleaned)) {
+    if (isDuel) {
+      if (cleaned.isEmpty ||
+          isLegacyHardcodedTournamentRules(cleaned) ||
+          isAutoFormatConversionRules(cleaned)) {
+        return defaultDuel1v1Rules;
+      }
+      return cleaned;
+    }
+    if (cleaned.isEmpty ||
+        isLegacyHardcodedTournamentRules(cleaned) ||
+        cleaned == defaultDuel1v1Rules) {
       return defaultTournamentRules;
     }
     return cleaned;
   }
 
-  /// Returns sensible default slot/team limits by format (2 teams = up to 8 players for 4v4).
+  /// Returns sensible default slot/team limits by format.
+  /// - `1vs1 Duel`: strictly 2 slots (1 slot per competitor).
+  /// - `Solo`: 48 slots default (supports 48/50 presets + small custom test slots).
+  /// - `Squad 4v4`: 2 teams (up to 8 players).
+  /// - `Duo` / `Single Match`: 8 slots.
   static int defaultMaxSlotsForFormat(String? format) {
     final lower = (format ?? '').trim().toLowerCase();
+    if (isDuel1v1Format(lower)) {
+      return 2;
+    }
     if (lower.contains('4v4') ||
         lower.contains('3v3') ||
-        lower.contains('2v2') ||
-        lower.contains('1v1')) {
+        lower.contains('2v2')) {
       return 2;
     }
     if (lower.contains('solo')) {
-      return 16;
+      return 48;
     }
     return 8;
   }
 
   /// Resolves explicit `max_slots` / `max_teams` from Supabase if configured,
-  /// falling back to [defaultMaxSlotsForFormat] instead of hardcoded 16/25.
+  /// locking `1vs1 Duel` strictly to 2 slots and falling back to [defaultMaxSlotsForFormat].
   static int resolveMaxSlotsForTournament(
     Map<String, dynamic>? tournament, {
     String? formatOverride,
   }) {
+    final format = formatOverride ??
+        (tournament?['match_format'] ??
+                tournament?['game_mode'] ??
+                tournament?['format'] ??
+                'Squad 4v4')
+            .toString();
+    if (isDuel1v1Format(format)) {
+      return 2;
+    }
     final rawSlots = tournament?['max_slots'] ??
         tournament?['max_teams'] ??
         tournament?['total_teams'];
@@ -833,12 +907,6 @@ class TeamService {
     if (parsed != null && parsed > 0) {
       return parsed;
     }
-    final format = formatOverride ??
-        (tournament?['match_format'] ??
-                tournament?['game_mode'] ??
-                tournament?['format'] ??
-                'Squad 4v4')
-            .toString();
     return defaultMaxSlotsForFormat(format);
   }
 
@@ -849,12 +917,24 @@ class TeamService {
     required String rawRules,
     required bool isWeeklyReward,
     int regularGCoinsReward = 0,
+    String? matchFormat,
   }) {
+    final bool isDuel = isDuel1v1Format(matchFormat);
     final cleaned = stripInternalTournamentMarkers(rawRules);
-    final effectiveRules =
-        (cleaned.isEmpty || isLegacyHardcodedTournamentRules(cleaned))
-            ? defaultTournamentRules
-            : cleaned;
+    final String effectiveRules;
+    if (isDuel) {
+      effectiveRules = (cleaned.isEmpty ||
+              isLegacyHardcodedTournamentRules(cleaned) ||
+              isAutoFormatConversionRules(cleaned))
+          ? defaultDuel1v1Rules
+          : cleaned;
+    } else {
+      effectiveRules = (cleaned.isEmpty ||
+              isLegacyHardcodedTournamentRules(cleaned) ||
+              cleaned == defaultDuel1v1Rules)
+          ? defaultTournamentRules
+          : cleaned;
+    }
     final marker = isWeeklyReward
         ? weeklyRewardRulesMarker
         : (regularGCoinsReward > 0
@@ -2109,7 +2189,8 @@ class TeamService {
         .toString()
         .trim();
     final String formatLower = rawFormat.toLowerCase();
-    final bool isSoloFormat = formatLower.contains('solo');
+    final bool isDuel1v1 = isDuel1v1Format(formatLower);
+    final bool isSoloFormat = formatLower.contains('solo') || isDuel1v1;
     final bool isDuoFormat = formatLower.contains('duo');
     final bool isSingleMatchFormat = formatLower.contains('single');
     final int requiredSquadSize = isSoloFormat || isSingleMatchFormat
@@ -2117,9 +2198,11 @@ class TeamService {
         : (isDuoFormat ? 2 : maxTeamMembers);
     final int feePerPlayer = parseTournamentEntryFeePerPlayer(tournament);
     final int parsedTotalFee = parseTournamentEntryFeeTotal(tournament);
-    final int totalRequiredFee = parsedTotalFee > 0
-        ? parsedTotalFee
-        : (feePerPlayer * requiredSquadSize);
+    final int totalRequiredFee = isDuel1v1
+        ? (feePerPlayer > 0 ? feePerPlayer : parsedTotalFee)
+        : (parsedTotalFee > 0
+            ? parsedTotalFee
+            : (feePerPlayer * requiredSquadSize));
     final String tournId = (tournament['id'] ?? '').toString().trim();
     final String tournTitle =
         (tournament['title'] ?? 'Weekly Reward Tournament').toString().trim();
@@ -2128,15 +2211,17 @@ class TeamService {
             .toString()
             .trim();
 
-    // Solo Weekly Reward Tournament when player has no team selected: deduct from Personal Wallet
-    if (isSoloFormat && teamId.trim().isEmpty) {
+    // 1vs1 Duel ALWAYS uses Personal Wallet (never touches a 4-player team wallet);
+    // Solo uses Personal Wallet when no team is selected.
+    if (isDuel1v1 || (isSoloFormat && teamId.trim().isEmpty)) {
       final int soloFee = feePerPlayer > 0 ? feePerPlayer : totalRequiredFee;
+      final String modeLabel = isDuel1v1 ? '1vs1 Duel' : 'Solo';
       final int personalBalance =
           await CoinWalletService.recalculateCoins(actingUserId);
       if (personalBalance < soloFee) {
         final int shortBy = soloFee - personalBalance;
         final String msg =
-            'Insufficient Personal Wallet G-Coins for Solo Weekly Reward entry.\n\n'
+            'Insufficient Personal Wallet G-Coins for $modeLabel Weekly Reward entry.\n\n'
             'Required Entry Fee: $soloFee G-Coins\n'
             'Your Wallet: $personalBalance G-Coins\n'
             'Short by: $shortBy G-Coins';
@@ -2153,13 +2238,13 @@ class TeamService {
           type: 'tournament_entry',
           title: 'Weekly Tournament Entry: $tournTitle',
           description:
-              'Solo Weekly Reward Tournament entry fee (-$soloFee G-Coins): $tournTitle',
+              '$modeLabel Weekly Reward Tournament entry fee (-$soloFee G-Coins): $tournTitle',
           roomId: tournId,
           gameName: tournGameRaw,
         );
       } catch (e) {
         final String msg =
-            'Failed to deduct Solo entry fee ($e). Please try again.';
+            'Failed to deduct $modeLabel entry fee ($e). Please try again.';
         return {
           'ok': false,
           'message': msg,

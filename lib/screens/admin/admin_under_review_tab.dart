@@ -21,6 +21,8 @@ import '../../services/notification_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
+import '../../services/tournament_host_service.dart';
+import '../../widgets/win_proof_standards.dart';
 
 class AdminUnderReviewTab extends StatefulWidget {
   const AdminUnderReviewTab({super.key});
@@ -850,6 +852,23 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     String? rejectReason,
   }) async {
     if (_processingIds.contains('tourn_$tournamentId')) return;
+
+    final String cleanRejectReason = (rejectReason ?? '').trim();
+    if (status == 'rejected' &&
+        !WinProofStandards.isValidPresetReason(cleanRejectReason)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Please select a valid rejection reason before confirming.',
+            ),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+      return;
+    }
+
     setState(() => _processingIds.add('tourn_$tournamentId'));
     try {
       Map<String, dynamic>? tournData;
@@ -862,6 +881,27 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         if (res != null) tournData = Map<String, dynamic>.from(res);
       } catch (e) {
         debugPrint('Error fetching tournament $tournamentId: $e');
+      }
+
+      // Live role + ownership verification: only Admin or owning Tournament Host
+      final auth = await TournamentHostService.instance
+          .verifyCanReviewTournamentProof(
+        tournamentId: tournamentId,
+        tournamentCreatedBy: tournData?['created_by']?.toString(),
+      );
+      if (!auth.allowed) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                auth.errorMessage ??
+                    'Permission denied: Only an Admin or the assigned Tournament Host can review proofs.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
       }
 
       // Also look up any win proof submission record in reward_claims (week_key == 'tourn_proof_$tournamentId')
@@ -936,41 +976,45 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           'winner_team_id': winningTeamId,
         if (status == 'approved' && resolvedProofUrl.isNotEmpty)
           'proof_url': resolvedProofUrl,
-        if (status == 'rejected')
-          'rejection_reason':
-              rejectReason ?? 'Invalid screenshot submitted.',
+        if (status == 'rejected') 'rejection_reason': cleanRejectReason,
+        if (status == 'rejected') 'proof_reject_reason': cleanRejectReason,
         if (status == 'rejected') 'proof_url': null,
       };
 
-      try {
-        await SupabaseService.client
+      Future<void> runTournamentUpdate(Map<String, dynamic> payload) async {
+        var q = SupabaseService.client
             .from('tournaments')
-            .update({
-              ...updateData,
-              'updated_at': DateTime.now().toUtc().toIso8601String(),
-            })
+            .update(payload)
             .eq('id', tournamentId);
-      } catch (_) {
+        if (auth.enforceCreatedByUid != null) {
+          q = q.eq('created_by', auth.enforceCreatedByUid!);
+        }
+        await q;
+      }
+
+      try {
+        await runTournamentUpdate({
+          ...updateData,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        });
+      } catch (e) {
+        if (TournamentHostService.isPermissionOrRlsError(e)) rethrow;
         try {
-          await SupabaseService.client
-              .from('tournaments')
-              .update(updateData)
-              .eq('id', tournamentId);
-        } catch (_) {
-          await SupabaseService.client
-              .from('tournaments')
-              .update({
-                'proof_status': status,
-                'status': status == 'approved' ? 'completed' : 'upcoming',
-                if (status == 'approved' &&
-                    winningTeamId != null &&
-                    winningTeamId.isNotEmpty)
-                  'winner_team_id': winningTeamId,
-                if (status == 'approved' && resolvedProofUrl.isNotEmpty)
-                  'proof_url': resolvedProofUrl,
-                if (status == 'rejected') 'proof_url': null,
-              })
-              .eq('id', tournamentId);
+          await runTournamentUpdate(updateData);
+        } catch (e2) {
+          if (TournamentHostService.isPermissionOrRlsError(e2)) rethrow;
+          await runTournamentUpdate({
+            'proof_status': status,
+            'status': status == 'approved' ? 'completed' : 'upcoming',
+            if (status == 'approved' &&
+                winningTeamId != null &&
+                winningTeamId.isNotEmpty)
+              'winner_team_id': winningTeamId,
+            if (status == 'approved' && resolvedProofUrl.isNotEmpty)
+              'proof_url': resolvedProofUrl,
+            if (status == 'rejected') 'rejection_reason': cleanRejectReason,
+            if (status == 'rejected') 'proof_url': null,
+          });
         }
       }
 
@@ -1051,6 +1095,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             ..._fetchedTournaments[i],
             'proof_status': status,
             'status': status == 'approved' ? 'completed' : 'upcoming',
+            if (status == 'rejected') 'rejection_reason': cleanRejectReason,
+            if (status == 'rejected') 'proof_reject_reason': cleanRejectReason,
             if (status == 'rejected') 'proof_url': null,
             if (status == 'rejected') 'win_proof_url': null,
             if (status == 'rejected') 'proof_image_url': null,
@@ -1067,6 +1113,8 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             ...SupabaseService.cachedTournaments[i],
             'proof_status': status,
             'status': status == 'approved' ? 'completed' : 'upcoming',
+            if (status == 'rejected') 'rejection_reason': cleanRejectReason,
+            if (status == 'rejected') 'proof_reject_reason': cleanRejectReason,
             if (status == 'rejected') 'proof_url': null,
             if (status == 'rejected') 'win_proof_url': null,
             if (status == 'rejected') 'proof_image_url': null,
@@ -1107,21 +1155,21 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                 .maybeSingle();
 
         if (tData != null || claimProofRow != null) {
-          await SupabaseService.client.from('proof_history').insert({
-            'username': (tData?['proof_team_name'] ??
+          await SupabaseService.logProofHistory(
+            username: (tData?['proof_team_name'] ??
                         (proofTeamName.isNotEmpty
                             ? proofTeamName
                             : 'Winning Team'))
                 .toString(),
-            'proof_type': tData?['title'] ?? tournamentTitle,
-            'status': status,
-            'admin_name': 'Admin',
-            'tournament_id': tournamentId,
-            'proof_url': resolvedProofUrl.isNotEmpty
+            proofType: (tData?['title'] ?? tournamentTitle).toString(),
+            status: status,
+            adminName: auth.reviewerLabel,
+            tournamentId: tournamentId,
+            proofUrl: resolvedProofUrl.isNotEmpty
                 ? resolvedProofUrl
-                : tData?['proof_url'],
-            'created_at': DateTime.now().toUtc().toIso8601String(),
-          });
+                : tData?['proof_url']?.toString(),
+            rejectionReason: status == 'rejected' ? cleanRejectReason : null,
+          );
         }
       } catch (historyError) {
         debugPrint('Error saving to proof_history: $historyError');
@@ -1137,7 +1185,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                   ? (isWeeklyRewardMatch
                       ? '✅ Weekly Reward Proof Approved! +25 Points & 1,500 PKR Reward Claim Unlocked!'
                       : '✅ Regular Tournament Proof Approved! +25 Leaderboard Points Awarded!')
-                  : 'Proof Rejected.',
+                  : 'Proof Rejected: $cleanRejectReason',
             ),
             backgroundColor: status == 'approved'
                 ? const Color(0xFF00FF88)
@@ -1149,7 +1197,14 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error updating status: $e'),
+            content: Text(
+              TournamentHostService.formatRlsOrActionError(
+                e,
+                fallbackAction: status == 'approved'
+                    ? 'approve this win proof'
+                    : 'reject this win proof',
+              ),
+            ),
             backgroundColor: const Color(0xFFFF4655),
           ),
         );
@@ -1161,65 +1216,16 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     }
   }
 
-  void _showRejectTournamentProofDialog(String tournamentId) {
-    final reasonController = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ThemeService.card,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: ThemeService.border),
-        ),
-        title: Text(
-          'Reject Win Proof',
-          style: TextStyle(
-            color: ThemeService.textPrimary,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        content: TextField(
-          controller: reasonController,
-          style: TextStyle(color: ThemeService.textPrimary),
-          decoration: InputDecoration(
-            hintText: 'Enter rejection reason (e.g. Fake or edited screenshot)',
-            hintStyle: TextStyle(color: ThemeService.textSecondary),
-            filled: true,
-            fillColor: ThemeService.cardSecondary,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide(color: ThemeService.border),
-            ),
-          ),
-          maxLines: 2,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              'Cancel',
-              style: TextStyle(color: ThemeService.textSecondary),
-            ),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFF4655),
-            ),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _updateTournamentProofStatus(
-                tournamentId,
-                'rejected',
-                rejectReason: reasonController.text.trim(),
-              );
-            },
-            child: const Text(
-              'Reject Proof',
-              style: TextStyle(color: Colors.white),
-            ),
-          ),
-        ],
-      ),
+  Future<void> _showRejectTournamentProofDialog(String tournamentId) async {
+    final selectedReason = await WinProofRejectDialog.show(
+      context,
+      title: 'Reject Win Proof',
+    );
+    if (selectedReason == null || selectedReason.trim().isEmpty) return;
+    await _updateTournamentProofStatus(
+      tournamentId,
+      'rejected',
+      rejectReason: selectedReason,
     );
   }
 

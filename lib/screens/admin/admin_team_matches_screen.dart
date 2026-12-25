@@ -12,6 +12,7 @@ import '../../models/team_match_model.dart';
 import '../../services/team_match_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/theme_service.dart';
+import '../../widgets/win_proof_standards.dart';
 import '../team_match_room_screen.dart';
 
 class _AdminMatchUnifiedData {
@@ -295,81 +296,30 @@ class _AdminTeamMatchesScreenState extends State<AdminTeamMatchesScreen> {
     );
   }
 
-  void _showRejectDialog(BuildContext context, TeamMatch match) {
-    final reasonController = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161F2E),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.cancel_outlined, color: Color(0xFFFF4655), size: 22),
-            SizedBox(width: 8),
-            Text('Reject Match Proof', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              match.proofAttempts >= 1
-                  ? 'Proof rejected on attempt ${match.proofAttempts + 1}.'
-                  : 'Reject submitted proof and request team to re-upload clear screenshot.',
-              style: const TextStyle(color: Color(0xFF8B949E), fontSize: 12.5),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: reasonController,
-              maxLines: 2,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              decoration: const InputDecoration(
-                labelText: 'Rejection Reason',
-                hintText: 'e.g. Screenshot blurry, scores mismatch...',
-                hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
-                labelStyle: TextStyle(color: Color(0xFF8B949E), fontSize: 12),
-                filled: true,
-                fillColor: Color(0xFF10141D),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFF4655),
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () async {
-              final reason = reasonController.text.trim().isEmpty
-                  ? 'Screenshot proof is invalid or unclear. Please re-upload.'
-                  : reasonController.text.trim();
-              Navigator.pop(ctx);
-              await _matchService.adminRejectMatch(
-                match.matchId,
-                'Admin',
-                reason: reason,
-              );
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Match proof rejected. Teams notified to re-upload.'),
-                    backgroundColor: Color(0xFFFF4655),
-                  ),
-                );
-              }
-            },
-            child: const Text('Reject Proof', style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
+  Future<void> _showRejectDialog(BuildContext context, TeamMatch match) async {
+    final selectedReason = await WinProofRejectDialog.show(
+      context,
+      title: 'Reject Match Proof',
+      subtitle: match.proofAttempts >= 1
+          ? 'Proof rejected on attempt ${match.proofAttempts + 1}. Select a reason below.'
+          : 'Reject submitted proof and tell the team why they need to re-upload.',
     );
+    if (selectedReason == null || selectedReason.trim().isEmpty) return;
+    await _matchService.adminRejectMatch(
+      match.matchId,
+      'Admin',
+      reason: selectedReason.trim(),
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Match proof rejected ($selectedReason). Teams notified to re-upload.',
+          ),
+          backgroundColor: const Color(0xFFFF4655),
+        ),
+      );
+    }
   }
 
   void _showRequestNewProofDialog(BuildContext context, TeamMatch match) {

@@ -2550,6 +2550,7 @@ class SupabaseService {
     String adminName = 'Admin',
     String? proofUrl,
     String? tournamentId,
+    String? rejectionReason,
   }) async {
     try {
       await _ensureDeletedProofHistoryKeysLoaded();
@@ -2566,11 +2567,28 @@ class SupabaseService {
       if (tournamentId != null && tournamentId.isNotEmpty) {
         payload['tournament_id'] = tournamentId;
       }
-      final insertResult = await client.from('proof_history').insert(payload).select();
+      final String cleanReason = (rejectionReason ?? '').trim();
+      final payloadWithReason = <String, dynamic>{
+        ...payload,
+        if (cleanReason.isNotEmpty) 'rejection_reason': cleanReason,
+      };
+      dynamic insertResult;
+      try {
+        insertResult = await client
+            .from('proof_history')
+            .insert(payloadWithReason)
+            .select();
+      } catch (_) {
+        // Fallback if `proof_history` does not have a `rejection_reason` column
+        insertResult = await client
+            .from('proof_history')
+            .insert(payload)
+            .select();
+      }
       if (insertResult is List && insertResult.isNotEmpty) {
         _cachedProofHistory.insert(0, Map<String, dynamic>.from(insertResult.first));
       } else {
-        _cachedProofHistory.insert(0, payload);
+        _cachedProofHistory.insert(0, payloadWithReason);
       }
       if (!_proofHistoryUpdateController.isClosed) {
         _proofHistoryUpdateController.add(

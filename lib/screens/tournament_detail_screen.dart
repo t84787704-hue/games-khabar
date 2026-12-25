@@ -23,6 +23,7 @@ import '../services/app_share_service.dart';
 import '../services/tournament_host_service.dart';
 import '../utils/local_time_utils.dart';
 import '../widgets/tournament_host_badge.dart';
+import '../widgets/win_proof_standards.dart';
 
 class TournamentDetailScreen extends StatefulWidget {
   final String? tournamentId;
@@ -97,6 +98,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       '';
 
   String _getFormatSlotMeaning(String format) {
+    if (TeamService.isDuel1v1Format(format)) {
+      return '1 Slot = 1 Player (1v1 Duel)';
+    }
     final lower = format.trim().toLowerCase();
     if (lower.contains('solo')) {
       return '1 Slot = 1 Player';
@@ -111,6 +115,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   }
 
   String _getMaxSlotsHelperText(String format, int maxSlots) {
+    if (TeamService.isDuel1v1Format(format)) {
+      return '2 Competitors • 1v1 (1 Player/Slot)';
+    }
     final slots = maxSlots > 0 ? maxSlots : 0;
     final lower = format.trim().toLowerCase();
     if (lower.contains('solo')) {
@@ -645,11 +652,21 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           }
         }
 
+        final String loadedFormat = (_tournament?['game_mode'] ??
+                _tournament?['match_format'] ??
+                _tournament?['format'] ??
+                'Squad 4v4')
+            .toString();
+        final bool isSinglePlayerSlotFormat =
+            TeamService.isSinglePlayerSlotFormat(loadedFormat);
+
         if (regRes is List) {
           final List<Map<String, dynamic>> enriched = [];
           for (final r in regRes) {
             final regMap = Map<String, dynamic>.from(r);
-            if (regMap['teams'] == null && regMap['team_id'] != null) {
+            if (!isSinglePlayerSlotFormat &&
+                regMap['teams'] == null &&
+                regMap['team_id'] != null) {
               final tid = regMap['team_id'].toString();
               try {
                 final tUuid = SupabaseService.toUuid(tid);
@@ -662,6 +679,30 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                   regMap['teams'] = tRow;
                 }
               } catch (_) {}
+            } else if (isSinglePlayerSlotFormat ||
+                (regMap['team_id'] ?? '').toString().trim().isEmpty) {
+              final pUid =
+                  (regMap['leader_id'] ?? regMap['user_id'] ?? '').toString().trim();
+              if (pUid.isNotEmpty) {
+                try {
+                  final pRow = await SupabaseService.client
+                      .from('profiles')
+                      .select('name, username, full_name')
+                      .eq('id', pUid)
+                      .maybeSingle();
+                  if (pRow != null) {
+                    final pName = (pRow['name'] ??
+                            pRow['full_name'] ??
+                            pRow['username'] ??
+                            '')
+                        .toString()
+                        .trim();
+                    if (pName.isNotEmpty) {
+                      regMap['player_name'] = pName;
+                    }
+                  }
+                } catch (_) {}
+              }
             }
             enriched.add(regMap);
           }
@@ -673,24 +714,39 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
       // Check if current user or user's team is registered, and sync any team-level proof submission
       final uid = currentUid;
+      final String activeFormat = (_tournament?['game_mode'] ??
+              _tournament?['match_format'] ??
+              _tournament?['format'] ??
+              'Squad 4v4')
+          .toString();
+      final bool isSinglePlayerRegMode =
+          TeamService.isSinglePlayerSlotFormat(activeFormat);
+      if (isSinglePlayerRegMode) {
+        _isUserRegistered = false;
+      }
       if (_registrations.isNotEmpty) {
         for (final r in _registrations) {
           final rLeader = (r['leader_id'] ?? r['user_id'] ?? '').toString();
           final rTeam = (r['team_id'] ?? '').toString();
-          final bool isMyReg = (uid.isNotEmpty && _idsMatch(rLeader, uid)) ||
-              (_myTeamId != null &&
-                  _myTeamId!.isNotEmpty &&
-                  _idsMatch(rTeam, _myTeamId));
+          // For 1vs1 Duel and Solo, NEVER match by team_id so 4-player squad teammates are never auto-locked.
+          final bool isMyReg = isSinglePlayerRegMode
+              ? (uid.isNotEmpty && _idsMatch(rLeader, uid))
+              : ((uid.isNotEmpty && _idsMatch(rLeader, uid)) ||
+                  (_myTeamId != null &&
+                      _myTeamId!.isNotEmpty &&
+                      _idsMatch(rTeam, _myTeamId)));
           if (isMyReg) {
             _isUserRegistered = true;
-            if ((_myTeamId == null || _myTeamId!.isEmpty) && rTeam.isNotEmpty) {
-              _myTeamId = rTeam;
-            }
-            final tMap = r['teams'] as Map?;
-            final regTeamName =
-                (tMap?['name'] ?? r['team_name'] ?? '').toString().trim();
-            if (regTeamName.isNotEmpty) {
-              _myTeamName = regTeamName;
+            if (!isSinglePlayerRegMode) {
+              if ((_myTeamId == null || _myTeamId!.isEmpty) && rTeam.isNotEmpty) {
+                _myTeamId = rTeam;
+              }
+              final tMap = r['teams'] as Map?;
+              final regTeamName =
+                  (tMap?['name'] ?? r['team_name'] ?? '').toString().trim();
+              if (regTeamName.isNotEmpty) {
+                _myTeamName = regTeamName;
+              }
             }
           }
 
@@ -1081,7 +1137,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             _tournament?['format'] ??
             'Squad 4v4')
         .toString();
-    final isSoloMatch = format.toLowerCase().contains('solo') ||
+    final bool isDuel1v1 = TeamService.isDuel1v1Format(format);
+    final bool isSinglePlayerSlot =
+        TeamService.isSinglePlayerSlotFormat(format);
+    final isSoloMatch = isSinglePlayerSlot ||
         format.toLowerCase().contains('single');
 
     final maxTeams = TeamService.resolveMaxSlotsForTournament(
@@ -1136,7 +1195,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
     final isWeeklyReward = TeamService.isWeeklyRewardTournament(_tournament);
     final entryFeeCoins = TeamService.parseTournamentEntryFeeTotal(_tournament);
-    final bool isSoloOnlyFormat = format.toLowerCase().contains('solo');
+    final bool isSoloOnlyFormat = isSinglePlayerSlot;
     final effectiveSoloMatch = isWeeklyReward ? isSoloOnlyFormat : isSoloMatch;
 
     if (_isWithinEntryLock(matchTime) || rawStatus == 'cancelled') {
@@ -1145,8 +1204,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           content: Text(
             currentTeams < 2
                 ? (entryFeeCoins > 0
-                    ? 'Tournament cancelled (< 2 teams joined 2–3m before start). Entry fees auto-refunded.'
-                    : 'Tournament cancelled (< 2 teams joined 2–3m before start).')
+                    ? 'Tournament cancelled (< 2 ${isSinglePlayerSlot ? 'players' : 'teams'} joined 2–3m before start). Entry fees auto-refunded.'
+                    : 'Tournament cancelled (< 2 ${isSinglePlayerSlot ? 'players' : 'teams'} joined 2–3m before start).')
                 : 'Entry Locked! Registrations close 2–3 minutes before custom room start.',
           ),
           backgroundColor: const Color(0xFFFF4655),
@@ -1162,6 +1221,20 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         const SnackBar(
           content: Text('Please log in first to register!'),
           backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    if (effectiveSoloMatch &&
+        _registrations.any((r) => _idsMatch(
+              (r['leader_id'] ?? r['user_id'] ?? '').toString(),
+              uid,
+            ))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You are already registered for this match!'),
+          backgroundColor: Color(0xFFFF8A00),
         ),
       );
       return;
@@ -1243,7 +1316,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         final deductRes =
             await TeamService().validateAndDeductTournamentEntryFees(
           tournament: _tournament!,
-          teamId: _myTeamId ?? '',
+          teamId: effectiveSoloMatch ? '' : (_myTeamId ?? ''),
           actingUserId: uid,
         );
         if (deductRes['ok'] != true) {
@@ -1393,10 +1466,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         SnackBar(
           content: Text(
             isWeeklyReward
-                ? 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet. 🎉'
-                : (effectiveSoloMatch
-                    ? 'Registered Successfully! (Free Entry) 🎉'
-                    : 'Squad Registered Successfully! (Free Entry) 🎉'),
+                ? (effectiveSoloMatch
+                    ? 'Registered for Weekly Reward ${isDuel1v1 ? '1vs1 Duel' : 'Match'}! Entry fee deducted from Personal Wallet. 🎉'
+                    : 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet. 🎉')
+                : (isDuel1v1
+                    ? 'Registered for 1vs1 Duel! (Free Entry) 🎉'
+                    : (effectiveSoloMatch
+                        ? 'Registered Successfully! (Free Entry) 🎉'
+                        : 'Squad Registered Successfully! (Free Entry) 🎉')),
           ),
           backgroundColor: const Color(0xFF00FF88),
         ),
@@ -1411,7 +1488,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           tournament: _tournament!,
           memberIds: deductedMemberIds,
           deductedAmounts: deductedAmounts,
-          teamId: _myTeamId,
+          teamId: effectiveSoloMatch ? null : _myTeamId,
           reason: 'Auto-refund: registration failed',
         );
       }
@@ -1421,7 +1498,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         SnackBar(
           content: Text(
             (deductedAmounts.isNotEmpty || deductedMemberIds.isNotEmpty)
-                ? 'Registration failed and 8,000 G-Coins were auto-refunded to Team Wallet: $e'
+                ? (effectiveSoloMatch
+                    ? 'Registration failed and entry fee was auto-refunded to Personal Wallet: $e'
+                    : 'Registration failed and 8,000 G-Coins were auto-refunded to Team Wallet: $e')
                 : 'Registration Error: $e',
           ),
           backgroundColor: const Color(0xFFFF4655),
@@ -2648,8 +2727,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                 _tournament?['match_format'] ??
                 'Squad 4v4')
             .toString();
-        final isSoloMatch = mode.toLowerCase().contains('solo') ||
-            mode.toLowerCase().contains('single');
+        final bool isDuel1v1 = TeamService.isDuel1v1Format(mode);
+        final bool isSinglePlayerSlot =
+            TeamService.isSinglePlayerSlotFormat(mode);
+        final isSoloMatch =
+            isSinglePlayerSlot || mode.toLowerCase().contains('single');
         final slotMeaning = _getFormatSlotMeaning(mode);
         final mapName =
             (_tournament?['map_name'] ?? _tournament?['map'] ?? 'Bermuda')
@@ -3342,7 +3424,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         label: 'Entry Fee',
                                         value: entryFeeText,
                                         subValue: isWeeklyReward
-                                            ? '$entryFeePerPlayer G-Coins / player (4-player squad)'
+                                            ? (isSinglePlayerSlot
+                                                ? '$entryFeePerPlayer G-Coins / player (Personal Wallet)'
+                                                : '$entryFeePerPlayer G-Coins / player (4-player squad)')
                                             : 'Free Entry • No G-Coins deducted',
                                         isDark: isDark,
                                       ),
@@ -3368,7 +3452,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                   builder: (context) {
                                     final String displayRules =
                                         TeamService.resolveTournamentDisplayRules(
-                                            _tournament);
+                                      _tournament,
+                                      formatOverride: mode,
+                                    );
                                     final bool isRtl =
                                         TeamService.containsRtlScript(
                                             displayRules);
@@ -3546,24 +3632,32 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                           ),
                                     label: Text(
                                       _isRegistering
-                                          ? 'Registering Squad...'
+                                          ? (isSoloMatch
+                                              ? 'Registering...'
+                                              : 'Registering Squad...')
                                           : _isUserRegistered
-                                              ? (isSoloMatch
-                                                  ? '✓ You Are Registered for This Match'
-                                                  : '✓ Squad Registered for This Tournament')
+                                              ? (isDuel1v1
+                                                  ? '✓ You Are Registered for This 1vs1 Duel'
+                                                  : (isSoloMatch
+                                                      ? '✓ You Are Registered for This Match'
+                                                      : '✓ Squad Registered for This Tournament'))
                                               : isCancelledUnder2
                                                   ? (entryFeeCoins > 0
-                                                      ? 'Cancelled (< 2 Teams • Entry Fee Refunded)'
-                                                      : 'Cancelled (< 2 Teams)')
+                                                      ? 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'} • Entry Fee Refunded)'
+                                                      : 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'})')
                                                   : isSlotsFull
                                                       ? 'Slots Full ($currentTeams / $maxTeams)'
                                                       : isEntryWindowClosed
                                                           ? 'Entry Locked (2–3m Before Start)'
                                                           : (isWeeklyReward
-                                                              ? 'Join Weekly Reward (8,000 G-Coins • Team Wallet)'
-                                                              : (isSoloMatch
-                                                                  ? 'Register / Join Match (Free Entry)'
-                                                                  : 'Register / Join Squad (Free Entry)')),
+                                                              ? (isSinglePlayerSlot
+                                                                  ? 'Join Weekly Reward ($entryFeePerPlayer G-Coins • Personal Wallet)'
+                                                                  : 'Join Weekly Reward (8,000 G-Coins • Team Wallet)')
+                                                              : (isDuel1v1
+                                                                  ? 'Join 1vs1 Duel (Free Entry)'
+                                                                  : (isSoloMatch
+                                                                      ? 'Register / Join Match (Free Entry)'
+                                                                      : 'Register / Join Squad (Free Entry)'))),
                                       textAlign: TextAlign.center,
                                       softWrap: true,
                                       maxLines: 3,
@@ -4822,7 +4916,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         const Icon(
                                           Icons.error_outline_rounded,
                                           color: Color(0xFFFF4655),
-                                          size: 19,
+                                          size: 20,
                                         ),
                                         const SizedBox(width: 8),
                                         Expanded(
@@ -4831,18 +4925,54 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               const Text(
-                                                'Previous Team Proof Rejected by Admin',
+                                                'Previous Win Proof Rejected',
                                                 style: TextStyle(
                                                   color: Color(0xFFFF4655),
                                                   fontWeight: FontWeight.w800,
                                                   fontSize: 12.5,
                                                 ),
                                               ),
-                                              const SizedBox(height: 3),
+                                              if (proofRejectionReason
+                                                  .isNotEmpty) ...[
+                                                const SizedBox(height: 5),
+                                                Container(
+                                                  width: double.infinity,
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 9,
+                                                    vertical: 6,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color:
+                                                        const Color(0xFFFF4655)
+                                                            .withOpacity(0.16),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      7,
+                                                    ),
+                                                    border: Border.all(
+                                                      color: const Color(
+                                                              0xFFFF4655)
+                                                          .withOpacity(0.35),
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    'Reason: $proofRejectionReason',
+                                                    style: const TextStyle(
+                                                      color: Color(0xFFFF4655),
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      fontSize: 12,
+                                                      height: 1.3,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                              const SizedBox(height: 5),
                                               Text(
-                                                proofRejectionReason.isNotEmpty
-                                                    ? 'Reason: $proofRejectionReason\nYour team may now submit a new winning screenshot.'
-                                                    : 'Your team may now upload a new winning screenshot for admin review.',
+                                                isSinglePlayerSlot
+                                                    ? 'Please follow the checklist below and upload a clear winning screenshot.'
+                                                    : 'Your team may now follow the checklist below and submit a new winning screenshot.',
                                                 style: TextStyle(
                                                   color: textSec,
                                                   fontSize: 11.5,
@@ -4880,7 +5010,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       const SizedBox(height: 8),
                                       Text(
                                         isProofRejected
-                                            ? 'Re-Submit Team Winning Screenshot'
+                                            ? 'Re-Submit Winning Match Screenshot'
                                             : 'Submit Winning Match Screenshot',
                                         style: TextStyle(
                                           color: textPri,
@@ -4890,13 +5020,19 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        'Only one proof submission is needed per winning team. Once any member of your team uploads the winning screenshot, all teammates will see the submitted status.',
+                                        isSinglePlayerSlot
+                                            ? 'Upload your clear final match result screenshot to verify your win and claim rewards.'
+                                            : 'Only one proof submission is needed per winning team. Once any member of your team uploads the winning screenshot, all teammates will see the submitted status.',
                                         textAlign: TextAlign.center,
                                         style: TextStyle(
                                           color: textSec,
                                           fontSize: 11.5,
                                           height: 1.35,
                                         ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      WinProofGuidelinesCard(
+                                        matchFormat: mode,
                                       ),
                                       const SizedBox(height: 12),
                                       SizedBox(
@@ -4934,7 +5070,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                             _isUploadingProof
                                                 ? 'Uploading Proof...'
                                                 : (isProofRejected
-                                                    ? 'Re-Upload Team Win Proof 📸'
+                                                    ? 'Re-Upload Win Proof 📸'
                                                     : 'Upload Win Proof 📸'),
                                             style: const TextStyle(
                                               fontWeight: FontWeight.bold,
@@ -5134,7 +5270,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'Registered Squads',
+                                          isDuel1v1
+                                              ? 'Registered Competitors (1v1)'
+                                              : (isSinglePlayerSlot
+                                                  ? 'Registered Players'
+                                                  : 'Registered Squads'),
                                           style: TextStyle(
                                             color: textPri,
                                             fontWeight: FontWeight.w900,
@@ -5205,13 +5345,17 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                     child: Column(
                                       children: [
                                         Icon(
-                                          Icons.groups_outlined,
+                                          isSinglePlayerSlot
+                                              ? Icons.person_outline_rounded
+                                              : Icons.groups_outlined,
                                           color: textSec,
                                           size: 32,
                                         ),
                                         const SizedBox(height: 6),
                                         Text(
-                                          'No registered squads yet (0 / $maxTeams)',
+                                          isSinglePlayerSlot
+                                              ? 'No registered players yet (0 / $maxTeams)'
+                                              : 'No registered squads yet (0 / $maxTeams)',
                                           style: TextStyle(
                                             color: textPri,
                                             fontWeight: FontWeight.bold,
@@ -5222,7 +5366,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         const SizedBox(height: 4),
                                         Text(
                                           isRegistrationOpen
-                                              ? 'Be the first squad to claim Slot #1! At least 2 squads are needed before the 2–3 minute entry lock.'
+                                              ? (isSinglePlayerSlot
+                                                  ? 'Be the first competitor to claim Slot #1! At least 2 players are needed before the 2–3 minute entry lock.'
+                                                  : 'Be the first squad to claim Slot #1! At least 2 squads are needed before the 2–3 minute entry lock.')
                                               : 'Registration is closed for this tournament.',
                                           style: TextStyle(
                                             color: textSec,
@@ -5240,10 +5386,18 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                   final reg = entry.value;
                                   final teamObj =
                                       reg['teams'] as Map<String, dynamic>?;
-                                  final teamName =
-                                      teamObj?['name']?.toString() ??
+                                  final teamName = isSinglePlayerSlot
+                                      ? ((reg['player_name'] ?? '')
+                                              .toString()
+                                              .trim()
+                                              .isNotEmpty
+                                          ? reg['player_name'].toString().trim()
+                                          : (teamObj?['name']?.toString() ??
+                                              reg['team_name']?.toString() ??
+                                              'Player #$idx'))
+                                      : (teamObj?['name']?.toString() ??
                                           reg['team_name']?.toString() ??
-                                          'Squad #$idx';
+                                          'Squad #$idx');
                                   final slotNum = reg['slot_number'] ?? idx;
                                   final teamId =
                                       reg['team_id']?.toString() ?? '';
@@ -5269,11 +5423,15 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                           .toString()
                                           .trim();
                                   final bool isMyRegisteredSquad =
-                                      (currentUid.isNotEmpty &&
-                                              _idsMatch(
-                                                  regLeader, currentUid)) ||
-                                          ((_myTeamId ?? '').isNotEmpty &&
-                                              _idsMatch(teamId, _myTeamId));
+                                      isSinglePlayerSlot
+                                          ? (currentUid.isNotEmpty &&
+                                              _idsMatch(regLeader, currentUid))
+                                          : ((currentUid.isNotEmpty &&
+                                                  _idsMatch(
+                                                      regLeader, currentUid)) ||
+                                              ((_myTeamId ?? '').isNotEmpty &&
+                                                  _idsMatch(
+                                                      teamId, _myTeamId)));
                                   final isLostSquad = isTournamentCompleted &&
                                       hasValidWinner &&
                                       !isWinner &&

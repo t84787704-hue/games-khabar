@@ -594,4 +594,120 @@ class TournamentHostService {
     }
     return 'Could not $fallbackAction. Please try again.';
   }
+
+  /// Verifies live Supabase `profiles.role` and tournament `created_by`
+  /// ownership before allowing proof approval or rejection.
+  ///
+  /// Only `'admin'` OR the assigned `'tournament_host'` whose user ID matches
+  /// `tournaments.created_by` may approve or reject proofs.
+  Future<ProofReviewAuthResult> verifyCanReviewTournamentProof({
+    required String tournamentId,
+    String? tournamentCreatedBy,
+  }) async {
+    final String cleanTournamentId = tournamentId.trim();
+    if (cleanTournamentId.isEmpty) {
+      return const ProofReviewAuthResult(
+        allowed: false,
+        isAdmin: false,
+        reviewerLabel: 'User',
+        errorMessage: 'Invalid tournament ID.',
+      );
+    }
+
+    final String uid = currentUserId;
+    if (uid.isEmpty) {
+      return const ProofReviewAuthResult(
+        allowed: false,
+        isAdmin: false,
+        reviewerLabel: 'User',
+        errorMessage: 'Please sign in before reviewing tournament proofs.',
+      );
+    }
+
+    final String liveRole = await fetchCurrentUserRole(forceRefresh: true);
+    if (isAdminRole(liveRole)) {
+      return const ProofReviewAuthResult(
+        allowed: true,
+        isAdmin: true,
+        reviewerLabel: 'Admin',
+        enforceCreatedByUid: null,
+      );
+    }
+
+    if (!isTournamentHostRole(liveRole)) {
+      return const ProofReviewAuthResult(
+        allowed: false,
+        isAdmin: false,
+        reviewerLabel: 'User',
+        errorMessage:
+            'Permission denied: Only an Admin or the assigned Tournament Host can approve or reject win proofs.',
+      );
+    }
+
+    // Verify ownership directly against the `tournaments` table in Supabase
+    // rather than trusting client-side cached maps alone.
+    String dbCreatedBy = '';
+    try {
+      final row = await SupabaseService.client
+          .from('tournaments')
+          .select('created_by')
+          .eq('id', cleanTournamentId)
+          .maybeSingle();
+      if (row != null) {
+        dbCreatedBy = (row['created_by'] ?? '').toString().trim();
+      }
+    } catch (e) {
+      debugPrint(
+        '[TournamentHostService] verifyCanReviewTournamentProof lookup error: $e',
+      );
+      if (isPermissionOrRlsError(e)) {
+        return ProofReviewAuthResult(
+          allowed: false,
+          isAdmin: false,
+          reviewerLabel: 'Host',
+          errorMessage: formatRlsOrActionError(
+            e,
+            fallbackAction: 'review this win proof',
+          ),
+        );
+      }
+    }
+
+    if (dbCreatedBy.isEmpty) {
+      dbCreatedBy = (tournamentCreatedBy ?? '').trim();
+    }
+
+    if (dbCreatedBy.isEmpty || dbCreatedBy != uid) {
+      return const ProofReviewAuthResult(
+        allowed: false,
+        isAdmin: false,
+        reviewerLabel: 'Host',
+        errorMessage:
+            'Permission denied: You can only approve or reject win proofs for tournaments you created.',
+      );
+    }
+
+    return ProofReviewAuthResult(
+      allowed: true,
+      isAdmin: false,
+      reviewerLabel: 'Tournament Host',
+      enforceCreatedByUid: uid,
+    );
+  }
+}
+
+class ProofReviewAuthResult {
+  final bool allowed;
+  final bool isAdmin;
+  final String reviewerLabel;
+  final String? enforceCreatedByUid;
+  final String? errorMessage;
+
+  const ProofReviewAuthResult({
+    required this.allowed,
+    required this.isAdmin,
+    required this.reviewerLabel,
+    this.enforceCreatedByUid,
+    this.errorMessage,
+  });
 }

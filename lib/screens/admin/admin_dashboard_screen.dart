@@ -3057,14 +3057,23 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
           if (!availableGames.contains(selectedGame)) {
             selectedGame = availableGames.first;
           }
-          const List<String> allowedFormats = [
-            'Solo',
-            'Duo',
-            'Squad 4v4',
-            'Single Match',
-          ];
-          if (!allowedFormats.contains(mode)) {
+          if (TeamService.isDuel1v1Format(mode)) {
+            mode = TeamService.formatDuel1v1;
+          } else if (!TeamService.tournamentFormatOptions.contains(mode)) {
             mode = 'Squad 4v4';
+          }
+          final bool isDuel1v1Mode = TeamService.isDuel1v1Format(mode);
+          final bool isSoloMode = mode.trim().toLowerCase() == 'solo';
+          if (isDuel1v1Mode) {
+            maxTeams = 2;
+          }
+          final List<int> allowedSlotOptions = isDuel1v1Mode
+              ? const [2]
+              : (isSoloMode
+                  ? const [48, 50, 25, 16, 8, 4, 2]
+                  : const [2, 4, 8, 16, 25]);
+          if (!allowedSlotOptions.contains(maxTeams)) {
+            maxTeams = allowedSlotOptions.first;
           }
 
           return AlertDialog(
@@ -3145,12 +3154,26 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                     ),
                     items: const [
                       DropdownMenuItem(value: 'Solo', child: Text('Solo (1 Player/Slot)')),
+                      DropdownMenuItem(value: '1vs1 Duel', child: Text('1vs1 Duel (1v1 / 2 Slots)')),
                       DropdownMenuItem(value: 'Duo', child: Text('Duo (2 Players/Slot)')),
                       DropdownMenuItem(value: 'Squad 4v4', child: Text('Squad 4v4 (4 Players/Slot)')),
                       DropdownMenuItem(value: 'Single Match', child: Text('Single Match (1 Team/Slot)')),
                     ],
                     onChanged: (val) {
-                      if (val != null) setDState(() => mode = val);
+                      if (val != null) {
+                        setDState(() {
+                          mode = val;
+                          if (TeamService.isDuel1v1Format(val)) {
+                            maxTeams = 2;
+                          } else if (val.trim().toLowerCase() == 'solo') {
+                            maxTeams = 48;
+                          } else if (val == 'Squad 4v4') {
+                            maxTeams = 2;
+                          } else {
+                            maxTeams = 8;
+                          }
+                        });
+                      }
                     },
                   ),
                   const SizedBox(height: 10),
@@ -3172,9 +3195,11 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(color: const Color(0xFFFFB800).withOpacity(0.5)),
                       ),
-                      child: const Text(
-                        'Weekly Reward Pool: 1,500 PKR • Entry: 8,000 G-Coins/Squad (2,000/player)',
-                        style: TextStyle(color: Color(0xFFFFB800), fontSize: 11.5, fontWeight: FontWeight.bold),
+                      child: Text(
+                        TeamService.isSinglePlayerSlotFormat(mode)
+                            ? 'Weekly Reward Pool: 1,500 PKR • Entry: ${TeamService.weeklyRewardEntryFeePerPlayer} G-Coins/Player'
+                            : 'Weekly Reward Pool: 1,500 PKR • Entry: 8,000 G-Coins/Squad (2,000/player)',
+                        style: const TextStyle(color: Color(0xFFFFB800), fontSize: 11.5, fontWeight: FontWeight.bold),
                       ),
                     )
                   else
@@ -3189,23 +3214,71 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                     ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<int>(
+                    key: ValueKey('dash_slots_${mode}_$maxTeams'),
                     value: maxTeams,
                     dropdownColor: const Color(0xFF161A22),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'Max Slots / Teams',
-                      labelStyle: TextStyle(color: Colors.white60),
+                    decoration: InputDecoration(
+                      labelText: isDuel1v1Mode
+                          ? 'Max Slots (Locked: 2 Competitors)'
+                          : 'Max Slots / Teams',
+                      labelStyle: const TextStyle(color: Colors.white60),
+                      suffixIcon: isDuel1v1Mode
+                          ? const Icon(Icons.lock_outline_rounded, size: 16, color: Color(0xFF00FF88))
+                          : null,
                     ),
-                    items: const [
-                      DropdownMenuItem(value: 2, child: Text('2 Teams (4v4 / 2-Team Match)')),
-                      DropdownMenuItem(value: 4, child: Text('4 Teams (Fast Tournament)')),
-                      DropdownMenuItem(value: 8, child: Text('8 Teams')),
-                      DropdownMenuItem(value: 16, child: Text('16 Teams (Classic Squad)')),
-                      DropdownMenuItem(value: 25, child: Text('25 Teams (Full Lobby)')),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) setDState(() => maxTeams = val);
-                    },
+                    items: isDuel1v1Mode
+                        ? const [
+                            DropdownMenuItem(
+                              value: 2,
+                              child: Text('2 Players (1v1 Duel • Locked)'),
+                            ),
+                          ]
+                        : (isSoloMode
+                            ? const [
+                                DropdownMenuItem(value: 48, child: Text('48 Players (Solo Preset)')),
+                                DropdownMenuItem(value: 50, child: Text('50 Players (Solo Preset)')),
+                                DropdownMenuItem(value: 25, child: Text('25 Players')),
+                                DropdownMenuItem(value: 16, child: Text('16 Players (Test)')),
+                                DropdownMenuItem(value: 8, child: Text('8 Players (Test)')),
+                                DropdownMenuItem(value: 4, child: Text('4 Players (Test)')),
+                                DropdownMenuItem(value: 2, child: Text('2 Players (Test)')),
+                              ]
+                            : const [
+                                DropdownMenuItem(value: 2, child: Text('2 Teams (4v4 / 2-Team Match)')),
+                                DropdownMenuItem(value: 4, child: Text('4 Teams (Fast Tournament)')),
+                                DropdownMenuItem(value: 8, child: Text('8 Teams')),
+                                DropdownMenuItem(value: 16, child: Text('16 Teams (Classic Squad)')),
+                                DropdownMenuItem(value: 25, child: Text('25 Teams (Full Lobby)')),
+                              ]),
+                    onChanged: isDuel1v1Mode
+                        ? null
+                        : (val) {
+                            if (val != null) setDState(() => maxTeams = val);
+                          },
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF00FF88).withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFF00FF88).withOpacity(0.3),
+                      ),
+                    ),
+                    child: Text(
+                      TeamService.resolveTournamentDisplayRules(
+                        null,
+                        formatOverride: mode,
+                      ),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -3254,14 +3327,25 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                       ? 0
                       : (int.tryParse(regularCoinsController.text.trim()) ?? 0)
                           .clamp(0, 1000000);
+                  final int effectiveMaxSlots =
+                      TeamService.isDuel1v1Format(mode) ? 2 : maxTeams;
+                  final int weeklyFeeTotal =
+                      TeamService.isSinglePlayerSlotFormat(mode)
+                          ? TeamService.weeklyRewardEntryFeePerPlayer
+                          : TeamService.weeklyRewardEntryFeePerSquad;
                   final String encodedRules =
                       TeamService.encodeRulesWithTournamentMode(
-                    rawRules: TeamService.defaultTournamentRules,
+                    rawRules: TeamService.isDuel1v1Format(mode)
+                        ? TeamService.defaultDuel1v1Rules
+                        : TeamService.defaultTournamentRules,
                     isWeeklyReward: isWeeklyRewardMode,
                     regularGCoinsReward: regularGCoinsVal,
+                    matchFormat: mode,
                   );
 
                   try {
+                    final creatorUid =
+                        SupabaseService.client.auth.currentUser?.id.trim() ?? '';
                     await TeamService.insertOrUpdateTournamentSafely(
                       payload: {
                         'title': title,
@@ -3275,27 +3359,25 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                         'map_name': mapController.text.trim().isEmpty
                             ? 'Erangel'
                             : mapController.text.trim(),
-                        'entry_fee': isWeeklyRewardMode
-                            ? TeamService.weeklyRewardEntryFeePerSquad
-                            : 0,
+                        'entry_fee': isWeeklyRewardMode ? weeklyFeeTotal : 0,
                         'entry_fee_per_player': isWeeklyRewardMode
                             ? TeamService.weeklyRewardEntryFeePerPlayer
                             : 0,
-                        'entry_fee_per_team': isWeeklyRewardMode
-                            ? TeamService.weeklyRewardEntryFeePerSquad
-                            : 0,
+                        'entry_fee_per_team':
+                            isWeeklyRewardMode ? weeklyFeeTotal : 0,
                         'prize_pool': isWeeklyRewardMode
                             ? TeamService.weeklyRewardPoolPkr
                             : 0,
                         'reward_g_coins': regularGCoinsVal,
                         'rules': encodedRules,
-                        'max_teams': maxTeams,
-                        'max_slots': maxTeams,
+                        'max_teams': effectiveMaxSlots,
+                        'max_slots': effectiveMaxSlots,
                         'current_teams': 0,
                         'match_time': DateTime.now().add(const Duration(hours: 24)).toIso8601String(),
                         'room_id': roomController.text.trim(),
                         'room_password': passController.text.trim(),
                         'status': 'upcoming',
+                        if (creatorUid.isNotEmpty) 'created_by': creatorUid,
                       },
                     );
 

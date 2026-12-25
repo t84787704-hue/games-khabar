@@ -59,6 +59,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
   };
 
   String _getFormatSlotMeaning(String format) {
+    if (TeamService.isDuel1v1Format(format)) {
+      return '1 Slot = 1 Player (1v1 Duel)';
+    }
     final lower = format.trim().toLowerCase();
     if (lower.contains('solo')) {
       return '1 Slot = 1 Player';
@@ -73,6 +76,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
   }
 
   String _getMaxSlotsHelperText(String format, int maxSlots) {
+    if (TeamService.isDuel1v1Format(format)) {
+      return 'Locked: 2 Competitors • 1v1 (1 Player/Slot)';
+    }
     final slots = maxSlots > 0 ? maxSlots : 0;
     final lower = format.trim().toLowerCase();
     if (lower.contains('solo')) {
@@ -650,8 +656,12 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
       text: '$existingWeeklyFeePerPlayer',
     );
     String selectedFormat =
-        (existingData?['match_format'] ?? existingData?['format'] ?? 'Squad 4v4').toString();
-    if (!['Solo', 'Duo', 'Squad 4v4', 'Single Match'].contains(selectedFormat)) {
+        (existingData?['match_format'] ?? existingData?['format'] ?? 'Squad 4v4')
+            .toString()
+            .trim();
+    if (TeamService.isDuel1v1Format(selectedFormat)) {
+      selectedFormat = TeamService.formatDuel1v1;
+    } else if (!TeamService.tournamentFormatOptions.contains(selectedFormat)) {
       selectedFormat = 'Squad 4v4';
     }
     final int initialSlotsVal = existingData != null
@@ -662,7 +672,10 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
         : TeamService.defaultMaxSlotsForFormat(selectedFormat);
     final slotsController = TextEditingController(text: '$initialSlotsVal');
     final rulesController = TextEditingController(
-      text: TeamService.resolveTournamentDisplayRules(existingData),
+      text: TeamService.resolveTournamentDisplayRules(
+        existingData,
+        formatOverride: selectedFormat,
+      ),
     );
     final roomIdController = TextEditingController(text: existingData?['room_id'] ?? '');
     final roomPassController = TextEditingController(text: existingData?['room_password'] ?? '');
@@ -705,20 +718,36 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
             selectedGame = availableGames.first;
             selectedMap = _gameMaps[selectedGame]?.first ?? 'Default';
           }
-          if (!['Solo', 'Duo', 'Squad 4v4', 'Single Match'].contains(selectedFormat)) {
+          if (TeamService.isDuel1v1Format(selectedFormat)) {
+            selectedFormat = TeamService.formatDuel1v1;
+          } else if (!TeamService.tournamentFormatOptions
+              .contains(selectedFormat)) {
             selectedFormat = 'Squad 4v4';
           }
 
-          final parsedSlots = int.tryParse(slotsController.text.trim()) ?? 0;
+          final bool isDuel1v1Selected =
+              TeamService.isDuel1v1Format(selectedFormat);
+          final bool isSoloSelected =
+              selectedFormat.trim().toLowerCase() == 'solo';
+          final parsedSlots = isDuel1v1Selected
+              ? 2
+              : (int.tryParse(slotsController.text.trim()) ?? 0);
           final slotMeaningText = _getFormatSlotMeaning(selectedFormat);
-          final maxSlotsHelperText = _getMaxSlotsHelperText(selectedFormat, parsedSlots);
+          final maxSlotsHelperText =
+              _getMaxSlotsHelperText(selectedFormat, parsedSlots);
           final int parsedRegularCoins =
-              (int.tryParse(regularGCoinsController.text.trim()) ?? 0).clamp(0, 1000000);
+              (int.tryParse(regularGCoinsController.text.trim()) ?? 0)
+                  .clamp(0, 1000000);
           final int parsedWeeklyFeePerPlayer =
               (int.tryParse(weeklyEntryFeeController.text.trim()) ??
                       TeamService.weeklyRewardEntryFeePerPlayer)
                   .clamp(0, 100000);
-          final int parsedWeeklyFeePerTeam = parsedWeeklyFeePerPlayer * 4;
+          final int weeklyFeeSlotMultiplier =
+              TeamService.isSinglePlayerSlotFormat(selectedFormat)
+                  ? 1
+                  : (selectedFormat.trim().toLowerCase() == 'duo' ? 2 : 4);
+          final int parsedWeeklyFeePerTeam =
+              parsedWeeklyFeePerPlayer * weeklyFeeSlotMultiplier;
 
           return Padding(
             padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 20),
@@ -830,13 +859,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                           ),
                           selectedItemBuilder: (ctx) {
-                            const formatOptions = [
-                              'Solo',
-                              'Duo',
-                              'Squad 4v4',
-                              'Single Match',
-                            ];
-                            return formatOptions.map((f) {
+                            return TeamService.tournamentFormatOptions.map((f) {
                               return Align(
                                 alignment: Alignment.centerLeft,
                                 child: Text(
@@ -857,6 +880,14 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                               value: 'Solo',
                               child: Text(
                                 'Solo (1 Player/Slot)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: '1vs1 Duel',
+                              child: Text(
+                                '1vs1 Duel (1v1 / 2 Slots)',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -889,7 +920,31 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           onChanged: (val) {
                             if (val == null) return;
                             setModalState(() {
+                              final bool wasDuel1v1 =
+                                  TeamService.isDuel1v1Format(selectedFormat);
                               selectedFormat = val;
+                              if (TeamService.isDuel1v1Format(val)) {
+                                slotsController.text = '2';
+                                final currentRules =
+                                    rulesController.text.trim();
+                                if (currentRules.isEmpty ||
+                                    TeamService.isAutoFormatConversionRules(
+                                      currentRules,
+                                    )) {
+                                  rulesController.text =
+                                      TeamService.defaultDuel1v1Rules;
+                                }
+                              } else {
+                                if (!isEdit || wasDuel1v1) {
+                                  slotsController.text =
+                                      '${TeamService.defaultMaxSlotsForFormat(val)}';
+                                }
+                                if (rulesController.text.trim() ==
+                                    TeamService.defaultDuel1v1Rules) {
+                                  rulesController.text =
+                                      TeamService.defaultTournamentRules;
+                                }
+                              }
                             });
                           },
                         ),
@@ -1003,15 +1058,38 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                       Expanded(
                         child: TextField(
                           controller: slotsController,
+                          readOnly: isDuel1v1Selected,
                           keyboardType: TextInputType.number,
-                          onChanged: (_) => setModalState(() {}),
-                          style: TextStyle(color: ThemeService.textPrimary, fontSize: 13),
+                          onChanged: (_) {
+                            if (isDuel1v1Selected) return;
+                            setModalState(() {});
+                          },
+                          style: TextStyle(
+                            color: isDuel1v1Selected
+                                ? ThemeService.textSecondary
+                                : ThemeService.textPrimary,
+                            fontSize: 13,
+                            fontWeight: isDuel1v1Selected
+                                ? FontWeight.w800
+                                : FontWeight.w500,
+                          ),
                           decoration: InputDecoration(
-                            labelText: 'Max Slots',
+                            labelText: isDuel1v1Selected
+                                ? 'Max Slots (Locked)'
+                                : 'Max Slots',
+                            suffixIcon: isDuel1v1Selected
+                                ? const Icon(
+                                    Icons.lock_outline_rounded,
+                                    size: 16,
+                                    color: Color(0xFF00FF88),
+                                  )
+                                : null,
                             helperText: maxSlotsHelperText,
                             helperMaxLines: 2,
-                            helperStyle: const TextStyle(
-                              color: Color(0xFF38BDF8),
+                            helperStyle: TextStyle(
+                              color: isDuel1v1Selected
+                                  ? const Color(0xFF00FF88)
+                                  : const Color(0xFF38BDF8),
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                             ),
@@ -1044,6 +1122,60 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                       ),
                     ],
                   ),
+                  if (isSoloSelected) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Solo Slots:',
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        for (final preset in const [48, 50, 16, 8, 4, 2])
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => setModalState(() {
+                              slotsController.text = '$preset';
+                            }),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: parsedSlots == preset
+                                    ? const Color(0xFF00FF88).withOpacity(0.18)
+                                    : ThemeService.cardSecondary,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: parsedSlots == preset
+                                      ? const Color(0xFF00FF88)
+                                      : ThemeService.border,
+                                ),
+                              ),
+                              child: Text(
+                                preset == 48 || preset == 50
+                                    ? '$preset'
+                                    : '$preset (Test)',
+                                style: TextStyle(
+                                  color: parsedSlots == preset
+                                      ? const Color(0xFF00FF88)
+                                      : ThemeService.textPrimary,
+                                  fontSize: 10.8,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Row(
                     children: [
@@ -1135,6 +1267,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                             TeamService.resolveTournamentDisplayRules(
                           null,
                           rawRulesOverride: rulesController.text.trim(),
+                          formatOverride: selectedFormat,
                         );
                         final bool isRtl =
                             TeamService.containsRtlScript(previewRules);
@@ -1192,9 +1325,14 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           return;
                         }
 
-                        final maxSlotsVal = (int.tryParse(slotsController.text.trim()) ??
-                                TeamService.defaultMaxSlotsForFormat(selectedFormat))
-                            .clamp(2, 100);
+                        final maxSlotsVal =
+                            TeamService.isDuel1v1Format(selectedFormat)
+                                ? 2
+                                : (int.tryParse(slotsController.text.trim()) ??
+                                        TeamService.defaultMaxSlotsForFormat(
+                                          selectedFormat,
+                                        ))
+                                    .clamp(2, 100);
                         final matchTimeUtc = selectedDateTime.toUtc();
                         final int regularGCoinsVal = isWeeklyRewardMode
                             ? 0
@@ -1206,12 +1344,14 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           rawRules: rulesController.text.trim(),
                           isWeeklyReward: isWeeklyRewardMode,
                           regularGCoinsReward: regularGCoinsVal,
+                          matchFormat: effectiveFormat,
                         );
                         final int effectiveWeeklyPerPlayer =
                             (int.tryParse(weeklyEntryFeeController.text.trim()) ??
                                     TeamService.weeklyRewardEntryFeePerPlayer)
                                 .clamp(0, 100000);
-                        final int effectiveWeeklyPerTeam = effectiveWeeklyPerPlayer * 4;
+                        final int effectiveWeeklyPerTeam =
+                            effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
                         // 🔒 SECURE PAYLOAD: Sending both 'game_name' and 'game' + tournament mode
                         final payload = <String, dynamic>{
                           'title': title,
@@ -1248,6 +1388,12 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
 
                         try {
                           if (!isEdit) {
+                            final creatorUid =
+                                SupabaseService.client.auth.currentUser?.id.trim() ??
+                                    '';
+                            if (creatorUid.isNotEmpty) {
+                              payload['created_by'] = creatorUid;
+                            }
                             payload['created_at'] = DateTime.now().toUtc().toIso8601String();
                             payload['joined_teams_count'] = 0;
                           }
