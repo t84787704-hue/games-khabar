@@ -186,3 +186,59 @@ class TournamentHostedByLabel extends StatelessWidget {
     );
   }
 }
+
+/// Clean "Official · Gamers ID" pill badge rendered on official/admin-created
+/// tournament cards in the Gamers ID Official tab.
+class TournamentOfficialBadge extends StatelessWidget {
+  final bool compact;
+
+  const TournamentOfficialBadge({
+    super.key,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDark = ThemeService.isDarkMode;
+    final Color accent =
+        isDark ? const Color(0xFF00FF88) : const Color(0xFF047857);
+    final Color chipBg = isDark
+        ? const Color(0xFF00FF88).withOpacity(0.12)
+        : const Color(0xFFECFDF5);
+    final Color chipBorder = isDark
+        ? const Color(0xFF00FF88).withOpacity(0.38)
+        : const Color(0xFF6EE7B7);
+
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 9.5,
+        vertical: compact ? 3 : 4,
+      ),
+      decoration: BoxDecoration(
+        color: chipBg,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: chipBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.verified_rounded,
+            size: compact ? 12 : 13.5,
+            color: accent,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            'Official · Gamers ID',
+            style: TextStyle(
+              color: accent,
+              fontSize: compact ? 10.5 : 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.2,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

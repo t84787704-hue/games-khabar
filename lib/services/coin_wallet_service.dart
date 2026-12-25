@@ -48,6 +48,51 @@ class ReferralClaimResult {
       status == 'already_claimed_on_device' ||
       status == 'blocked_duplicate_device';
 
+  bool get isRpcUnavailable {
+    final s = status.toLowerCase();
+    final m = message.toLowerCase();
+    final d = (errorDetails ?? '').toLowerCase();
+    return s == 'rpc_unavailable' ||
+        s.contains('pgrst202') ||
+        d.contains('pgrst202') ||
+        m.contains('pgrst202') ||
+        m.contains('schema cache') ||
+        d.contains('schema cache') ||
+        m.contains('could not find the function') ||
+        d.contains('could not find the function');
+  }
+
+  /// Short user-safe message with no raw PostgREST / PGRST202 / stack details.
+  String get friendlyMessage {
+    if (isRpcUnavailable) {
+      return 'Referral bonus is temporarily unavailable.';
+    }
+    if (ok) {
+      if (coinsAwarded > 0) {
+        return 'Referral bonus claimed! +$coinsAwarded G-Coins added.';
+      }
+      return message.trim().isNotEmpty
+          ? message.trim()
+          : 'Referral bonus applied!';
+    }
+    if (isBlockedDuplicateDevice) {
+      return CoinWalletService.duplicateDeviceBlockedMessage;
+    }
+    final cleaned = message.trim();
+    final lower = cleaned.toLowerCase();
+    if (cleaned.isEmpty ||
+        lower.contains('postgrestexception') ||
+        lower.contains('pgrst') ||
+        lower.contains('schema cache') ||
+        lower.contains('socketexception') ||
+        lower.contains('clientexception') ||
+        lower.contains('stacktrace')) {
+      return 'Referral bonus is temporarily unavailable.';
+    }
+    return cleaned;
+  }
+
+  /// Debug-only summary (for debugPrint logs, never for user-facing SnackBars).
   String formatSummary() {
     final String balText = balanceAfter != null ? '$balanceAfter' : 'N/A';
     final String base =
@@ -2040,7 +2085,22 @@ class CoinWalletService extends ChangeNotifier {
       final String fullErr =
           'PostgrestException(code=${e.code}, message=${e.message}, details=${e.details}, hint=${e.hint})';
       debugPrint('[ReferralClaim] $fullErr\n$st');
-      final lower = '${e.message} ${e.details ?? ''}'.toLowerCase();
+      final lower =
+          '${e.code ?? ''} ${e.message} ${e.details ?? ''} ${e.hint ?? ''}'
+              .toLowerCase();
+      if ((e.code ?? '').trim().toUpperCase() == 'PGRST202' ||
+          lower.contains('pgrst202') ||
+          lower.contains('schema cache') ||
+          lower.contains('could not find the function')) {
+        return ReferralClaimResult(
+          ok: false,
+          status: 'rpc_unavailable',
+          coinsAwarded: 0,
+          balanceAfter: null,
+          message: 'Referral bonus is temporarily unavailable.',
+          errorDetails: fullErr,
+        );
+      }
       if (lower.contains('already_claimed_on_device') ||
           lower.contains('blocked_duplicate_device') ||
           lower.contains('referral_device_claims_device_hash')) {
@@ -2054,12 +2114,6 @@ class CoinWalletService extends ChangeNotifier {
           errorDetails: fullErr,
         );
       }
-      final String formattedMsg = e.message.trim().isNotEmpty
-          ? e.message.trim()
-          : TournamentHostService.formatRlsOrActionError(
-              e,
-              fallbackAction: 'claim referral bonus',
-            );
       return ReferralClaimResult(
         ok: false,
         status: (e.code != null && e.code!.trim().isNotEmpty)
@@ -2067,7 +2121,7 @@ class CoinWalletService extends ChangeNotifier {
             : 'rpc_error',
         coinsAwarded: 0,
         balanceAfter: null,
-        message: formattedMsg,
+        message: 'Referral bonus is temporarily unavailable.',
         errorDetails: fullErr,
       );
     } on TimeoutException catch (e, st) {
@@ -2077,7 +2131,7 @@ class CoinWalletService extends ChangeNotifier {
         status: 'timeout',
         coinsAwarded: 0,
         balanceAfter: null,
-        message: 'Referral claim request timed out. Please check your connection and try again.',
+        message: 'Referral claim request timed out. Please try again later.',
         errorDetails: e.toString(),
       );
     } catch (e, st) {
@@ -2087,7 +2141,7 @@ class CoinWalletService extends ChangeNotifier {
         status: 'rpc_error',
         coinsAwarded: 0,
         balanceAfter: null,
-        message: e.toString().replaceFirst('Exception:', '').trim(),
+        message: 'Referral bonus is temporarily unavailable.',
         errorDetails: e.toString(),
       );
     } finally {

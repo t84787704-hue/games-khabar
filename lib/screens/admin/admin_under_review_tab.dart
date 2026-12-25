@@ -49,6 +49,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   final Set<String> _selectedClaimProofKeys = <String>{};
   bool _isBatchDeletingWinProofs = false;
   bool _isBatchDeletingClaimProofs = false;
+  bool _isAdminReviewer = TournamentHostService.instance.isCurrentUserAdminSync;
 
   @override
   void initState() {
@@ -56,7 +57,16 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
     _lastValidClaims =
         List<Map<String, dynamic>>.from(SupabaseService.cachedRewardClaims);
     _claimsStream = SupabaseService.getRealtimeRewardClaims();
+    _resolveAdminReviewerStatus();
     _refreshClaims();
+  }
+
+  Future<void> _resolveAdminReviewerStatus() async {
+    final bool isAdm = await TournamentHostService.instance
+        .isCurrentUserAdmin(forceRefresh: true);
+    if (mounted && _isAdminReviewer != isAdm) {
+      setState(() => _isAdminReviewer = isAdm);
+    }
   }
 
   Future<void> _refreshClaims() async {
@@ -883,7 +893,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
         debugPrint('Error fetching tournament $tournamentId: $e');
       }
 
-      // Live role + ownership verification: only Admin or owning Tournament Host
+      // Strictly Admin-only verification for win proof approval or rejection
       final auth = await TournamentHostService.instance
           .verifyCanReviewTournamentProof(
         tournamentId: tournamentId,
@@ -895,7 +905,7 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
             SnackBar(
               content: Text(
                 auth.errorMessage ??
-                    'Permission denied: Only an Admin or the assigned Tournament Host can review proofs.',
+                    'Permission denied: Only an Admin can approve or reject win proofs.',
               ),
               backgroundColor: const Color(0xFFFF4655),
             ),
@@ -2365,6 +2375,24 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   }) async {
     if (targetTournaments.isEmpty || _isBatchDeletingWinProofs) return;
 
+    final auth = await TournamentHostService.instance
+        .verifyAdminCanReviewAnyProof();
+    if (!auth.allowed) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              auth.errorMessage ??
+                  'Permission denied: Only an Admin can manage win proofs.',
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -2730,7 +2758,9 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
   Widget _buildTournamentWinProofBatchBar(
     List<Map<String, dynamic>> pendingTournaments,
   ) {
-    if (pendingTournaments.isEmpty) return const SizedBox.shrink();
+    if (pendingTournaments.isEmpty || !_isAdminReviewer) {
+      return const SizedBox.shrink();
+    }
 
     final Set<String> allIds = pendingTournaments
         .map((t) => (t['id'] ?? '').toString().trim())
@@ -3557,63 +3587,96 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
               ),
             ),
           ],
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed:
-                      isBusy ? null : () => _showRejectTournamentProofDialog(id),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFFF4655),
-                    side: const BorderSide(color: Color(0xFFFF4655)),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
+          if (_isAdminReviewer)
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        isBusy ? null : () => _showRejectTournamentProofDialog(id),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFFF4655),
+                      side: const BorderSide(color: Color(0xFFFF4655)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      minimumSize: const Size(0, 34),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 7),
-                    minimumSize: const Size(0, 34),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: const Icon(Icons.close_rounded, size: 15),
-                  label: const Text(
-                    'Reject Proof',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.2),
+                    icon: const Icon(Icons.close_rounded, size: 15),
+                    label: const Text(
+                      'Reject Proof',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.2),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: isBusy
-                      ? null
-                      : () => _updateTournamentProofStatus(id, 'approved'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF00FF88),
-                    foregroundColor: Colors.black,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: isBusy
+                        ? null
+                        : () => _updateTournamentProofStatus(id, 'approved'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF00FF88),
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      minimumSize: const Size(0, 34),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 7),
-                    minimumSize: const Size(0, 34),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: isBusy
-                      ? const SizedBox(
-                          width: 13,
-                          height: 13,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.black,
-                          ),
-                        )
-                      : const Icon(Icons.verified_rounded, size: 15),
-                  label: const Text(
-                    'Approve (+25 Pts)',
-                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.2),
+                    icon: isBusy
+                        ? const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.black,
+                            ),
+                          )
+                        : const Icon(Icons.verified_rounded, size: 15),
+                    label: const Text(
+                      'Approve (+25 Pts)',
+                      style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.2),
+                    ),
                   ),
                 ),
+              ],
+            )
+          else
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFF38BDF8).withOpacity(0.1),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: const Color(0xFF38BDF8).withOpacity(0.35),
+                ),
               ),
-            ],
-          ),
+              child: const Row(
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 14,
+                    color: Color(0xFF38BDF8),
+                  ),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Only Admin accounts can approve or reject win proofs.',
+                      style: TextStyle(
+                        color: Color(0xFF38BDF8),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );

@@ -2951,7 +2951,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
             SnackBar(
               content: Text(
                 auth.errorMessage ??
-                    'Permission denied: Only an Admin or the assigned Tournament Host can approve proofs.',
+                    'Permission denied: Only an Admin can approve or reject win proofs.',
               ),
               backgroundColor: const Color(0xFFFF4655),
             ),
@@ -3061,7 +3061,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
             SnackBar(
               content: Text(
                 auth.errorMessage ??
-                    'Permission denied: Only an Admin or the assigned Tournament Host can reject proofs.',
+                    'Permission denied: Only an Admin can approve or reject win proofs.',
               ),
               backgroundColor: const Color(0xFFFF4655),
             ),
@@ -3782,6 +3782,27 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                   final targetTeamId = selectedTeamId;
                   if (targetTeamId == null || targetTeamId.isEmpty) return;
                   try {
+                    final auth = await TournamentHostService.instance
+                        .verifyCanReviewTournamentProof(
+                      tournamentId: tournamentId,
+                      tournamentCreatedBy:
+                          matchedTournament['created_by']?.toString(),
+                    );
+                    if (!auth.allowed) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              auth.errorMessage ??
+                                  'Permission denied: Only an Admin can approve or reject win proofs.',
+                            ),
+                            backgroundColor: const Color(0xFFFF4655),
+                          ),
+                        );
+                      }
+                      return;
+                    }
+
                     // 🏆 Award Winner: +1 win, +25 points, equal coins split, and leaderboard sync
                     await TeamService().awardTournamentWinner(
                       tournamentId: tournamentId,

@@ -11,8 +11,6 @@
 //   proof approvals in `proof_history`, or global settings).
 // ===============================================================================
 
-import 'dart:async';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -22,7 +20,6 @@ import '../services/theme_service.dart';
 import '../services/tournament_host_service.dart';
 import '../widgets/tournament_create_edit_sheet.dart';
 import '../widgets/tournament_host_badge.dart';
-import '../widgets/win_proof_standards.dart';
 import 'tournament_detail_screen.dart';
 
 class MyHostedTournamentsScreen extends StatefulWidget {
@@ -76,10 +73,10 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
       return;
     }
 
-    // Always re-check live `profiles.role` from Supabase so revoked roles lock immediately
-    final liveRole = await TournamentHostService.instance
-        .fetchCurrentUserRole(forceRefresh: true);
-    final allowed = TournamentHostService.isHostOrAdminRole(liveRole);
+    // Always re-check live host/admin access from Supabase so revoked roles lock immediately
+    final allowed = await TournamentHostService.instance
+        .canCurrentUserHostTournaments(forceRefresh: true);
+    final liveRole = TournamentHostService.instance.currentUserRole;
 
     if (!allowed) {
       if (mounted) {
@@ -210,424 +207,6 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
     }
   }
 
-  Future<void> _openProofReviewModal(Map<String, dynamic> tournament) async {
-    final String tId = (tournament['id'] ?? '').toString().trim();
-    if (tId.isEmpty) return;
-
-    final String title =
-        (tournament['title'] ?? 'Hosted Tournament').toString();
-    final String proofUrl = (tournament['proof_url'] ??
-            tournament['win_proof_url'] ??
-            tournament['proof_image_url'] ??
-            '')
-        .toString()
-        .trim();
-    final String teamName = (tournament['proof_team_name'] ??
-            tournament['winner_team_name'] ??
-            tournament['submitted_by'] ??
-            'Participating Team / Player')
-        .toString()
-        .trim();
-
-    bool isSubmitting = false;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (dialogCtx, setDialogState) => AlertDialog(
-          backgroundColor: ThemeService.card,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: ThemeService.border),
-          ),
-          title: Row(
-            children: [
-              const Icon(
-                Icons.verified_user_rounded,
-                color: Color(0xFFFF8A00),
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Review Win Proof',
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 15.5,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 13.5,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Submitted by: $teamName',
-                  style: TextStyle(
-                    color: ThemeService.textSecondary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                if (proofUrl.isNotEmpty)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: InteractiveViewer(
-                      maxScale: 3.5,
-                      child: CachedNetworkImage(
-                        imageUrl: proofUrl,
-                        height: 220,
-                        width: double.infinity,
-                        fit: BoxFit.contain,
-                        placeholder: (_, __) => Container(
-                          height: 180,
-                          color: ThemeService.cardSecondary,
-                          child: const Center(
-                            child: CircularProgressIndicator(
-                              color: Color(0xFF00FF88),
-                            ),
-                          ),
-                        ),
-                        errorWidget: (_, __, ___) => Container(
-                          height: 140,
-                          color: ThemeService.cardSecondary,
-                          child: const Center(
-                            child: Icon(
-                              Icons.broken_image_rounded,
-                              color: Color(0xFFFF4655),
-                              size: 38,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: ThemeService.cardSecondary,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: ThemeService.border),
-                    ),
-                    child: Text(
-                      'Proof image URL is unavailable. You may still reject with a reason so the player can re-upload.',
-                      style: TextStyle(
-                        color: ThemeService.textSecondary,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ),
-                if (isSubmitting) ...[
-                  const SizedBox(height: 12),
-                  const Center(
-                    child: CircularProgressIndicator(
-                      color: Color(0xFF00FF88),
-                      strokeWidth: 2.5,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: isSubmitting ? null : () => Navigator.pop(dialogCtx),
-              child: Text(
-                'Close',
-                style: TextStyle(color: ThemeService.textSecondary),
-              ),
-            ),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFFFF4655),
-                side: const BorderSide(color: Color(0xFFFF4655)),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(9),
-                ),
-              ),
-              onPressed: isSubmitting
-                  ? null
-                  : () async {
-                      final selectedReason = await WinProofRejectDialog.show(
-                        dialogCtx,
-                        title: 'Reject Win Proof',
-                      );
-                      if (selectedReason == null ||
-                          selectedReason.trim().isEmpty) {
-                        return;
-                      }
-                      setDialogState(() => isSubmitting = true);
-                      final ok = await _submitHostProofReview(
-                        tournament: tournament,
-                        approve: false,
-                        rejectReason: selectedReason,
-                      );
-                      if (dialogCtx.mounted) {
-                        if (ok) {
-                          Navigator.pop(dialogCtx);
-                        } else {
-                          setDialogState(() => isSubmitting = false);
-                        }
-                      }
-                    },
-              icon: const Icon(Icons.close_rounded, size: 16),
-              label: const Text(
-                'Reject',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF00FF88),
-                foregroundColor: Colors.black,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(9),
-                ),
-              ),
-              onPressed: isSubmitting
-                  ? null
-                  : () async {
-                      setDialogState(() => isSubmitting = true);
-                      final ok = await _submitHostProofReview(
-                        tournament: tournament,
-                        approve: true,
-                      );
-                      if (dialogCtx.mounted) {
-                        if (ok) {
-                          Navigator.pop(dialogCtx);
-                        } else {
-                          setDialogState(() => isSubmitting = false);
-                        }
-                      }
-                    },
-              icon: const Icon(Icons.check_rounded, size: 16),
-              label: const Text(
-                'Approve',
-                style: TextStyle(fontWeight: FontWeight.w900),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<bool> _submitHostProofReview({
-    required Map<String, dynamic> tournament,
-    required bool approve,
-    String? rejectReason,
-  }) async {
-    final String tId = (tournament['id'] ?? '').toString().trim();
-    if (tId.isEmpty) return false;
-
-    final String cleanReason = (rejectReason ?? '').trim();
-    if (!approve && !WinProofStandards.isValidPresetReason(cleanReason)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please select a rejection reason before rejecting.'),
-            backgroundColor: Color(0xFFFF4655),
-          ),
-        );
-      }
-      return false;
-    }
-
-    // Strict live role + DB `created_by` ownership guard.
-    final auth = await TournamentHostService.instance
-        .verifyCanReviewTournamentProof(
-      tournamentId: tId,
-      tournamentCreatedBy: tournament['created_by']?.toString(),
-    );
-    if (!auth.allowed) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              auth.errorMessage ??
-                  'Permission denied: Only an Admin or the assigned Tournament Host can review proofs.',
-            ),
-            backgroundColor: const Color(0xFFFF4655),
-          ),
-        );
-      }
-      await _loadHostedTournaments();
-      return false;
-    }
-
-    try {
-      final String proofUrl = (tournament['proof_url'] ??
-              tournament['win_proof_url'] ??
-              tournament['proof_image_url'] ??
-              '')
-          .toString()
-          .trim();
-      String? winningTeamId = (tournament['winner_team_id'] ??
-              tournament['proof_team_id'] ??
-              tournament['submitted_team_id'])
-          ?.toString()
-          .trim();
-      final String teamName = (tournament['proof_team_name'] ??
-              tournament['winner_team_name'] ??
-              tournament['submitted_by'] ??
-              'Winning Team')
-          .toString()
-          .trim();
-      final String title = (tournament['title'] ?? 'Tournament').toString();
-
-      final Map<String, dynamic> payload = approve
-          ? <String, dynamic>{
-              'proof_status': 'approved',
-              'status': 'completed',
-              if (winningTeamId != null && winningTeamId.isNotEmpty)
-                'winner_team_id': winningTeamId,
-              if (proofUrl.isNotEmpty) 'proof_url': proofUrl,
-            }
-          : <String, dynamic>{
-              'proof_status': 'rejected',
-              'status': 'upcoming',
-              'rejection_reason': cleanReason,
-              'proof_reject_reason': cleanReason,
-              'proof_url': null,
-            };
-
-      Future<void> runUpdate(Map<String, dynamic> data) async {
-        var q = SupabaseService.client.from('tournaments').update(data).eq('id', tId);
-        if (auth.enforceCreatedByUid != null) {
-          q = q.eq('created_by', auth.enforceCreatedByUid!);
-        }
-        await q;
-      }
-
-      try {
-        await runUpdate({
-          ...payload,
-          'updated_at': DateTime.now().toUtc().toIso8601String(),
-        });
-      } catch (e) {
-        if (TournamentHostService.isPermissionOrRlsError(e)) rethrow;
-        try {
-          await runUpdate(payload);
-        } catch (e2) {
-          if (TournamentHostService.isPermissionOrRlsError(e2)) rethrow;
-          final fallbackPayload = <String, dynamic>{
-            'proof_status': approve ? 'approved' : 'rejected',
-            'status': approve ? 'completed' : 'upcoming',
-            if (!approve) 'rejection_reason': cleanReason,
-            if (!approve) 'proof_url': null,
-          };
-          await runUpdate(fallbackPayload);
-        }
-      }
-
-      // Sync tournament_registrations proof_status cleanly
-      try {
-        if (approve && winningTeamId != null && winningTeamId.isNotEmpty) {
-          final winUuid = SupabaseService.toUuid(winningTeamId);
-          await SupabaseService.client
-              .from('tournament_registrations')
-              .update({'proof_status': 'approved'})
-              .eq('tournament_id', tId)
-              .or('team_id.eq.$winningTeamId,team_id.eq.$winUuid');
-        } else if (!approve) {
-          await SupabaseService.client
-              .from('tournament_registrations')
-              .update({'proof_status': 'rejected', 'proof_url': null})
-              .eq('tournament_id', tId);
-        }
-      } catch (_) {}
-
-      if (approve && winningTeamId != null && winningTeamId.isNotEmpty) {
-        final bool isWeeklyReward =
-            TeamService.isWeeklyRewardTournament(tournament);
-        final int prizePool = (tournament['prize_pool'] is num)
-            ? (tournament['prize_pool'] as num).toInt()
-            : int.tryParse(tournament['prize_pool']?.toString() ?? '1500') ??
-                1500;
-        await TeamService().awardTournamentWinner(
-          tournamentId: tId,
-          teamId: winningTeamId,
-          prizePool: isWeeklyReward ? TeamService.weeklyRewardPoolPkr : prizePool,
-          tournamentTitle: title,
-        );
-      } else if (!approve) {
-        if (proofUrl.isNotEmpty) {
-          unawaited(
-            SupabaseService.deleteProofImageFromStorage(proofUrl)
-                .catchError((_) {}),
-          );
-        }
-        try {
-          await SupabaseService.client
-              .from('reward_claims')
-              .delete()
-              .eq('week_key', 'tourn_proof_$tId');
-        } catch (_) {}
-        await TeamService()
-            .revokeUnclaimedTournamentRewardsForRejectedProof(tId);
-      }
-
-      await SupabaseService.logProofHistory(
-        username: teamName.isNotEmpty ? teamName : 'Tournament Player',
-        proofType: 'Tournament: $title',
-        status: approve ? 'approved' : 'rejected',
-        adminName: auth.reviewerLabel,
-        proofUrl: proofUrl.isNotEmpty ? proofUrl : null,
-        tournamentId: tId,
-        rejectionReason: approve ? null : cleanReason,
-      );
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              approve
-                  ? 'Win proof approved! Match marked completed.'
-                  : 'Win proof rejected ($cleanReason). Player notified to re-upload.',
-            ),
-            backgroundColor:
-                approve ? const Color(0xFF00FF88) : const Color(0xFFFF4655),
-          ),
-        );
-      }
-
-      await _loadHostedTournaments();
-      return true;
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              TournamentHostService.formatRlsOrActionError(
-                e,
-                fallbackAction:
-                    approve ? 'approve this win proof' : 'reject this win proof',
-              ),
-            ),
-            backgroundColor: const Color(0xFFFF4655),
-          ),
-        );
-      }
-      return false;
-    }
-  }
-
   Future<void> _openRoomCredentialsModal(
     Map<String, dynamic> tournament,
   ) async {
@@ -718,9 +297,9 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
                         inlineError = null;
                       });
                       try {
-                        final liveRole = await TournamentHostService.instance
-                            .fetchCurrentUserRole(forceRefresh: true);
-                        if (!TournamentHostService.isHostOrAdminRole(liveRole)) {
+                        final canHost = await TournamentHostService.instance
+                            .canCurrentUserHostTournaments(forceRefresh: true);
+                        if (!canHost) {
                           setDialogState(() {
                             isSaving = false;
                             inlineError =
@@ -949,12 +528,12 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
                                 inlineError = null;
                               });
                               try {
-                                final liveRole = await TournamentHostService
+                                final canHost = await TournamentHostService
                                     .instance
-                                    .fetchCurrentUserRole(forceRefresh: true);
-                                if (!TournamentHostService.isHostOrAdminRole(
-                                  liveRole,
-                                )) {
+                                    .canCurrentUserHostTournaments(
+                                  forceRefresh: true,
+                                );
+                                if (!canHost) {
                                   setSheetState(() {
                                     isSaving = false;
                                     inlineError =
@@ -1418,12 +997,14 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
                                   physics:
                                       const AlwaysScrollableScrollPhysics(),
                                   padding: const EdgeInsets.fromLTRB(
-                                    20,
-                                    40,
-                                    20,
+                                    16,
+                                    14,
+                                    16,
                                     100,
                                   ),
                                   children: [
+                                    _buildAdminProofReviewInfoBanner(),
+                                    const SizedBox(height: 16),
                                     Container(
                                       padding: const EdgeInsets.all(24),
                                       decoration: BoxDecoration(
@@ -1473,17 +1054,76 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
                                     16,
                                     96,
                                   ),
-                                  itemCount: _hostedTournaments.length,
+                                  itemCount: _hostedTournaments.length + 1,
                                   separatorBuilder: (_, __) =>
                                       const SizedBox(height: 12),
-                                  itemBuilder: (_, idx) =>
-                                      _buildHostedTournamentCard(
-                                    _hostedTournaments[idx],
-                                  ),
+                                  itemBuilder: (_, idx) {
+                                    if (idx == 0) {
+                                      return _buildAdminProofReviewInfoBanner();
+                                    }
+                                    return _buildHostedTournamentCard(
+                                      _hostedTournaments[idx - 1],
+                                    );
+                                  },
                                 ),
                     ),
         );
       },
+    );
+  }
+
+  Widget _buildAdminProofReviewInfoBanner() {
+    final bool isDark = ThemeService.isDarkMode;
+    final Color accent =
+        isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF38BDF8).withOpacity(isDark ? 0.12 : 0.1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: const Color(0xFF38BDF8).withOpacity(0.4),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.info_outline_rounded,
+            size: 18,
+            color: accent,
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Win Proof Review by Admin Only',
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Uploaded win proofs are sent directly to Admin for review. Only Admin can accept or reject win proofs.',
+                  style: TextStyle(
+                    color: isDark
+                        ? const Color(0xFFE0F2FE)
+                        : const Color(0xFF0C4A6E),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1588,7 +1228,6 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
         proofStatus == 'rejected' || proofStatus == 'declined';
     final bool hasProofLock = _proofSubmittedIds.contains(id) ||
         TeamService.hasTournamentWinProofUploaded(item);
-    final bool canReviewSubmittedProof = hasProofLock && !isProofApproved;
 
     DateTime? matchTimeLocal;
     if (item['match_time'] != null) {
@@ -1753,8 +1392,8 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
                   Expanded(
                     child: Text(
                       isProofApproved
-                          ? 'Win proof approved — match completed and registrations are closed.'
-                          : 'Win proof submitted — registrations are locked. Tap Review Proof to approve or reject.',
+                          ? 'Win proof approved by Admin — match completed and registrations are closed.'
+                          : 'Win proof submitted — sent to Admin for review. Only Admin can accept or reject win proofs.',
                       style: TextStyle(
                         color: isProofApproved
                             ? const Color(0xFF00B865)
@@ -1885,26 +1524,6 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              if (canReviewSubmittedProof)
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(0, 42),
-                    backgroundColor: const Color(0xFFFF8A00),
-                    foregroundColor: Colors.black,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  icon: const Icon(Icons.fact_check_rounded, size: 16),
-                  label: const Text(
-                    'Review Proof',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 12,
-                    ),
-                  ),
-                  onPressed: () => _openProofReviewModal(item),
-                ),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(0, 42),

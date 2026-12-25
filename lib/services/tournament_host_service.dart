@@ -100,6 +100,49 @@ class TournamentHostService {
     return norm == roleTournamentHost || norm == roleAdmin;
   }
 
+  /// Fast synchronous check for initial UI rendering (combines cached
+  /// `profiles.role` and `AdminSecurity.isAdminUser()`).
+  bool get isCurrentUserAdminSync =>
+      isAdminRole(currentUserRole) || isAdminUser();
+
+  /// Live Admin verification combining `profiles.role == 'admin'` and
+  /// `AdminSecurity.checkIsAdmin()` (`users.is_admin` / owner admin emails).
+  Future<bool> isCurrentUserAdmin({bool forceRefresh = true}) async {
+    final String uid = currentUserId;
+    if (uid.isEmpty) return false;
+
+    final String liveRole = await fetchCurrentUserRole(
+      forceRefresh: forceRefresh,
+    );
+    if (isAdminRole(liveRole)) return true;
+
+    try {
+      final bool isAdm = await checkIsAdmin();
+      if (isAdm) return true;
+    } catch (e) {
+      debugPrint('[TournamentHostService] isCurrentUserAdmin check error: $e');
+    }
+    return false;
+  }
+
+  /// Checks whether the signed-in user may create/manage their own hosted
+  /// tournaments (`tournament_host` OR `admin`).
+  Future<bool> canCurrentUserHostTournaments({bool forceRefresh = true}) async {
+    final String uid = currentUserId;
+    if (uid.isEmpty) return false;
+
+    final String liveRole = await fetchCurrentUserRole(
+      forceRefresh: forceRefresh,
+    );
+    if (isHostOrAdminRole(liveRole)) return true;
+
+    try {
+      return await checkIsAdmin();
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Clears cached host profile metadata (call on pull-to-refresh or logout).
   void clearHostInfoCache() {
     _hostInfoCache.clear();
@@ -598,11 +641,48 @@ class TournamentHostService {
     return 'Could not $fallbackAction. Please try again.';
   }
 
-  /// Verifies live Supabase `profiles.role` and tournament `created_by`
-  /// ownership before allowing proof approval or rejection.
+  /// Verifies live Admin authorization before allowing ANY win proof
+  /// approval, rejection, or bulk proof review action.
   ///
-  /// Only `'admin'` OR the assigned `'tournament_host'` whose user ID matches
-  /// `tournaments.created_by` may approve or reject proofs.
+  /// Strictly Admin-only: Tournament Hosts and regular users are denied.
+  Future<ProofReviewAuthResult> verifyAdminCanReviewAnyProof() async {
+    final String uid = currentUserId;
+    if (uid.isEmpty) {
+      return const ProofReviewAuthResult(
+        allowed: false,
+        isAdmin: false,
+        reviewerLabel: 'User',
+        errorMessage: 'Please sign in before reviewing win proofs.',
+      );
+    }
+
+    final bool adminAllowed = await isCurrentUserAdmin(forceRefresh: true);
+    if (adminAllowed) {
+      return const ProofReviewAuthResult(
+        allowed: true,
+        isAdmin: true,
+        reviewerLabel: 'Admin',
+        enforceCreatedByUid: null,
+      );
+    }
+
+    final String roleLabel = isTournamentHostRole(currentUserRole)
+        ? 'Tournament Host'
+        : 'User';
+    return ProofReviewAuthResult(
+      allowed: false,
+      isAdmin: false,
+      reviewerLabel: roleLabel,
+      errorMessage:
+          'Permission denied: Only an Admin can approve or reject win proofs.',
+    );
+  }
+
+  /// Verifies live Admin authorization before allowing tournament win proof
+  /// approval or rejection.
+  ///
+  /// Strictly Admin-only: Tournament Hosts cannot approve or reject win proofs.
+  /// Uploaded win proofs are routed to the Admin review queue.
   Future<ProofReviewAuthResult> verifyCanReviewTournamentProof({
     required String tournamentId,
     String? tournamentCreatedBy,
@@ -617,85 +697,7 @@ class TournamentHostService {
       );
     }
 
-    final String uid = currentUserId;
-    if (uid.isEmpty) {
-      return const ProofReviewAuthResult(
-        allowed: false,
-        isAdmin: false,
-        reviewerLabel: 'User',
-        errorMessage: 'Please sign in before reviewing tournament proofs.',
-      );
-    }
-
-    final String liveRole = await fetchCurrentUserRole(forceRefresh: true);
-    if (isAdminRole(liveRole)) {
-      return const ProofReviewAuthResult(
-        allowed: true,
-        isAdmin: true,
-        reviewerLabel: 'Admin',
-        enforceCreatedByUid: null,
-      );
-    }
-
-    if (!isTournamentHostRole(liveRole)) {
-      return const ProofReviewAuthResult(
-        allowed: false,
-        isAdmin: false,
-        reviewerLabel: 'User',
-        errorMessage:
-            'Permission denied: Only an Admin or the assigned Tournament Host can approve or reject win proofs.',
-      );
-    }
-
-    // Verify ownership directly against the `tournaments` table in Supabase
-    // rather than trusting client-side cached maps alone.
-    String dbCreatedBy = '';
-    try {
-      final row = await SupabaseService.client
-          .from('tournaments')
-          .select('created_by')
-          .eq('id', cleanTournamentId)
-          .maybeSingle();
-      if (row != null) {
-        dbCreatedBy = (row['created_by'] ?? '').toString().trim();
-      }
-    } catch (e) {
-      debugPrint(
-        '[TournamentHostService] verifyCanReviewTournamentProof lookup error: $e',
-      );
-      if (isPermissionOrRlsError(e)) {
-        return ProofReviewAuthResult(
-          allowed: false,
-          isAdmin: false,
-          reviewerLabel: 'Host',
-          errorMessage: formatRlsOrActionError(
-            e,
-            fallbackAction: 'review this win proof',
-          ),
-        );
-      }
-    }
-
-    if (dbCreatedBy.isEmpty) {
-      dbCreatedBy = (tournamentCreatedBy ?? '').trim();
-    }
-
-    if (dbCreatedBy.isEmpty || dbCreatedBy != uid) {
-      return const ProofReviewAuthResult(
-        allowed: false,
-        isAdmin: false,
-        reviewerLabel: 'Host',
-        errorMessage:
-            'Permission denied: You can only approve or reject win proofs for tournaments you created.',
-      );
-    }
-
-    return ProofReviewAuthResult(
-      allowed: true,
-      isAdmin: false,
-      reviewerLabel: 'Tournament Host',
-      enforceCreatedByUid: uid,
-    );
+    return verifyAdminCanReviewAnyProof();
   }
 }
 

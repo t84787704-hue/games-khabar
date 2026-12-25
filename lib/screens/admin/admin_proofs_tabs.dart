@@ -78,7 +78,10 @@ class AdminUnderReviewTab extends StatelessWidget {
                   final proofStatus = (t['proof_status'] ?? '').toString().toLowerCase();
                   final status = (t['status'] ?? '').toString().toLowerCase();
                   
-                  bool isPendingStatus = proofStatus == 'pending' || proofStatus == 'submitted' || proofStatus.isEmpty;
+                  bool isPendingStatus = proofStatus == 'pending' ||
+                      proofStatus == 'submitted' ||
+                      proofStatus == 'under_review' ||
+                      proofStatus.isEmpty;
                   return proof.isNotEmpty && status != 'completed' && isPendingStatus;
                 }).map((t) => {
                       ...t,
@@ -671,11 +674,21 @@ class _AdminProofCardState extends State<AdminProofCard> {
   bool _isProcessing = false;
   List<Map<String, dynamic>> _fetchedProofs = [];
   bool _isLoadingProofs = false;
+  bool _isAdminReviewer = TournamentHostService.instance.isCurrentUserAdminSync;
 
   @override
   void initState() {
     super.initState();
+    _resolveAdminReviewerStatus();
     _loadAllProofs();
+  }
+
+  Future<void> _resolveAdminReviewerStatus() async {
+    final bool isAdm = await TournamentHostService.instance
+        .isCurrentUserAdmin(forceRefresh: true);
+    if (mounted && _isAdminReviewer != isAdm) {
+      setState(() => _isAdminReviewer = isAdm);
+    }
   }
 
   Future<void> _loadAllProofs() async {
@@ -859,7 +872,7 @@ class _AdminProofCardState extends State<AdminProofCard> {
             SnackBar(
               content: Text(
                 auth.errorMessage ??
-                    'Permission denied: Only an Admin or the assigned Tournament Host can approve proofs.',
+                    'Permission denied: Only an Admin can approve or reject win proofs.',
               ),
               backgroundColor: const Color(0xFFFF4655),
             ),
@@ -964,7 +977,7 @@ class _AdminProofCardState extends State<AdminProofCard> {
             SnackBar(
               content: Text(
                 auth.errorMessage ??
-                    'Permission denied: Only an Admin or the assigned Tournament Host can reject proofs.',
+                    'Permission denied: Only an Admin can approve or reject win proofs.',
               ),
               backgroundColor: const Color(0xFFFF4655),
             ),
@@ -1040,6 +1053,23 @@ class _AdminProofCardState extends State<AdminProofCard> {
     setState(() => _isProcessing = true);
 
     try {
+      final auth = await TournamentHostService.instance
+          .verifyAdminCanReviewAnyProof();
+      if (!auth.allowed) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                auth.errorMessage ??
+                    'Permission denied: Only an Admin can approve or reject win proofs.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+
       final roomId = widget.match['id']?.toString() ?? '';
       final prize = (widget.match['prize_pool'] is num)
           ? (widget.match['prize_pool'] as num).toInt()
@@ -1159,6 +1189,23 @@ class _AdminProofCardState extends State<AdminProofCard> {
     setState(() => _isProcessing = true);
 
     try {
+      final auth = await TournamentHostService.instance
+          .verifyAdminCanReviewAnyProof();
+      if (!auth.allowed) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                auth.errorMessage ??
+                    'Permission denied: Only an Admin can approve or reject win proofs.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+
       final matchId = widget.match['id'];
       final submittedByRaw = (widget.match['submitted_by_team_id'] ?? widget.match['winner_team_id'])?.toString();
       final winnerId = (submittedByRaw != null && submittedByRaw.isNotEmpty)
@@ -1231,6 +1278,23 @@ class _AdminProofCardState extends State<AdminProofCard> {
     setState(() => _isProcessing = true);
 
     try {
+      final auth = await TournamentHostService.instance
+          .verifyAdminCanReviewAnyProof();
+      if (!auth.allowed) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                auth.errorMessage ??
+                    'Permission denied: Only an Admin can approve or reject win proofs.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return;
+      }
+
       final matchId = widget.match['id'];
       final isRoom = widget.match['is_room'] == true;
       final finalReason = selectedReason.trim();
@@ -1468,7 +1532,7 @@ class _AdminProofCardState extends State<AdminProofCard> {
                   ),
               ],
             ),
-          if (widget.showActions) ...[
+          if (widget.showActions && _isAdminReviewer) ...[
             const SizedBox(height: 10),
             if (_isProcessing)
               const Center(child: CircularProgressIndicator(color: Color(0xFF00FF88)))

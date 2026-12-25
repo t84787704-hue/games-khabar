@@ -137,11 +137,10 @@ class TournamentCreateEditSheet {
       return false;
     }
 
-    // Live role check against `profiles.role` before opening the form
-    final liveRole = await TournamentHostService.instance.fetchCurrentUserRole(
-      forceRefresh: true,
-    );
-    if (!TournamentHostService.isHostOrAdminRole(liveRole)) {
+    // Live role check before opening the form (allows Tournament Hosts & Admins)
+    final bool canHost = await TournamentHostService.instance
+        .canCurrentUserHostTournaments(forceRefresh: true);
+    if (!canHost) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -154,6 +153,9 @@ class TournamentCreateEditSheet {
       }
       return false;
     }
+
+    final bool isAdminAccount = await TournamentHostService.instance
+        .isCurrentUserAdmin(forceRefresh: false);
 
     if (!context.mounted) return false;
 
@@ -306,10 +308,11 @@ class TournamentCreateEditSheet {
             });
 
             try {
-              // Re-verify live `profiles.role` right before mutating `tournaments`
-              final verifiedRole = await TournamentHostService.instance
-                  .fetchCurrentUserRole(forceRefresh: true);
-              if (!TournamentHostService.isHostOrAdminRole(verifiedRole)) {
+              // Re-verify live host/admin permission right before mutating `tournaments`
+              final bool stillAllowedToHost = await TournamentHostService
+                  .instance
+                  .canCurrentUserHostTournaments(forceRefresh: true);
+              if (!stillAllowedToHost) {
                 if (ctx.mounted) {
                   setModalState(() {
                     isSaving = false;
@@ -487,6 +490,51 @@ class TournamentCreateEditSheet {
                       ),
                     ],
                   ),
+                  if (!isAdminAccount) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF38BDF8).withOpacity(
+                          isDarkModal ? 0.12 : 0.1,
+                        ),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFF38BDF8).withOpacity(0.4),
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.info_outline_rounded,
+                            size: 16,
+                            color: isDarkModal
+                                ? const Color(0xFF38BDF8)
+                                : const Color(0xFF0284C7),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Uploaded win proofs are sent directly to Admin for review. Only Admin can accept or reject win proofs.',
+                              style: TextStyle(
+                                color: isDarkModal
+                                    ? const Color(0xFFE0F2FE)
+                                    : const Color(0xFF0C4A6E),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Text(
                     'Tournament Mode',

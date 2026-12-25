@@ -440,9 +440,36 @@ class _EarnCoinsScreenState extends State<EarnCoinsScreen>
       }
       setState(() {});
 
+      debugPrint(
+        '[EarnCoinsScreen] Manual referral RPC result -> ${result.formatSummary()}',
+      );
+
+      // If RPC is unavailable (e.g. PGRST202 schema cache / missing function),
+      // show only a short friendly message instead of a red debug dump.
+      if (result.isRpcUnavailable) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Referral bonus is temporarily unavailable.',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+              backgroundColor: GamerTheme.accentOrange,
+              behavior: SnackBarBehavior.floating,
+              duration: Duration(seconds: 4),
+            ),
+          );
+        return;
+      }
+
       final Color bannerColor = result.ok
           ? GamerTheme.neonGreen
-          : (result.isBlockedDuplicateDevice || result.status.contains('error')
+          : (result.isBlockedDuplicateDevice
               ? GamerTheme.redAccent
               : GamerTheme.accentOrange);
 
@@ -451,16 +478,16 @@ class _EarnCoinsScreenState extends State<EarnCoinsScreen>
         ..showSnackBar(
           SnackBar(
             content: Text(
-              result.formatSummary(),
+              result.friendlyMessage,
               style: TextStyle(
                 color: result.ok ? Colors.black : Colors.white,
                 fontWeight: FontWeight.w700,
-                fontSize: 12.5,
+                fontSize: 13,
               ),
             ),
             backgroundColor: bannerColor,
             behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 6),
+            duration: const Duration(seconds: 4),
           ),
         );
 
@@ -468,25 +495,23 @@ class _EarnCoinsScreenState extends State<EarnCoinsScreen>
     } catch (e, st) {
       debugPrint('[EarnCoinsScreen] _applyReferralCode uncaught error: $e\n$st');
       if (mounted) {
-        final fallbackResult = ReferralClaimResult(
-          ok: false,
-          status: 'client_error',
-          coinsAwarded: 0,
-          balanceAfter: WalletRepository.instance.currentGCoins,
-          message: e.toString().replaceFirst('Exception:', '').trim(),
-          errorDetails: e.toString(),
-        );
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
-            SnackBar(
-              content: Text(fallbackResult.formatSummary()),
-              backgroundColor: GamerTheme.redAccent,
+            const SnackBar(
+              content: Text(
+                'Referral bonus is temporarily unavailable.',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+              backgroundColor: GamerTheme.accentOrange,
               behavior: SnackBarBehavior.floating,
-              duration: const Duration(seconds: 6),
+              duration: Duration(seconds: 4),
             ),
           );
-        await _showReferralResultDialog(fallbackResult);
       }
     } finally {
       if (mounted) setState(() => _isRegisteringReferral = false);
@@ -574,9 +599,7 @@ class _EarnCoinsScreenState extends State<EarnCoinsScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                result.message.isNotEmpty
-                    ? result.message
-                    : 'No message returned by server.',
+                result.friendlyMessage,
                 style: TextStyle(
                   color: ThemeService.textPrimary,
                   fontSize: 13.5,
@@ -596,13 +619,9 @@ class _EarnCoinsScreenState extends State<EarnCoinsScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    buildRow('ok', '${result.ok}'),
-                    buildRow('status', result.status),
-                    buildRow('coins_awarded', '${result.coinsAwarded}'),
-                    buildRow('balance_after', balanceLabel),
-                    if (result.errorDetails != null &&
-                        result.errorDetails!.trim().isNotEmpty)
-                      buildRow('error', result.errorDetails!.trim()),
+                    buildRow('Status', result.status),
+                    buildRow('Coins Awarded', '+${result.coinsAwarded} G-Coins'),
+                    buildRow('Wallet Balance', balanceLabel),
                   ],
                 ),
               ),

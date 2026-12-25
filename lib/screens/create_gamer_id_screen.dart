@@ -521,14 +521,7 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
       return result;
     } catch (e, st) {
       debugPrint('[CreateGamerIdScreen] Referral bonus error: $e\n$st');
-      return ReferralClaimResult(
-        ok: false,
-        status: 'client_error',
-        coinsAwarded: 0,
-        balanceAfter: null,
-        message: e.toString().replaceFirst('Exception:', '').trim(),
-        errorDetails: e.toString(),
-      );
+      return null;
     }
   }
 
@@ -724,23 +717,17 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
       }
 
       if (mounted) {
-        if (referralResult != null) {
-          final Color refBg = referralResult.ok
-              ? const Color(0xFF00C853)
-              : (referralResult.isBlockedDuplicateDevice ||
-                      referralResult.errorDetails != null
-                  ? Colors.redAccent
-                  : Colors.orangeAccent);
+        if (referralResult != null && referralResult.ok) {
           ScaffoldMessenger.of(context)
             ..hideCurrentSnackBar()
             ..showSnackBar(
               SnackBar(
                 content: Text(
-                  'Profile saved!\n${referralResult.formatSummary()}',
+                  'Profile saved! ${referralResult.friendlyMessage}',
                 ),
-                backgroundColor: refBg,
+                backgroundColor: const Color(0xFF00C853),
                 behavior: SnackBarBehavior.floating,
-                duration: const Duration(seconds: 6),
+                duration: const Duration(seconds: 4),
               ),
             );
         } else {

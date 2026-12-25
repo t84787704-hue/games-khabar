@@ -183,29 +183,20 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
             debugPrint(
               '[GamerAuthScreen] Referral RPC result -> ${refResult.formatSummary()}',
             );
-            if (mounted) {
-              final Color snackBg = refResult.ok
-                  ? const Color(0xFF00C853)
-                  : (refResult.isBlockedDuplicateDevice ||
-                          refResult.errorDetails != null
-                      ? Colors.redAccent
-                      : Colors.orangeAccent);
+            if (mounted && refResult.ok) {
               ScaffoldMessenger.of(context)
                 ..hideCurrentSnackBar()
                 ..showSnackBar(
                   SnackBar(
-                    content: Text(refResult.formatSummary()),
-                    backgroundColor: snackBg,
+                    content: Text(refResult.friendlyMessage),
+                    backgroundColor: const Color(0xFF00C853),
                     behavior: SnackBarBehavior.floating,
-                    duration: const Duration(seconds: 6),
+                    duration: const Duration(seconds: 4),
                   ),
                 );
             }
           } catch (refError, st) {
             debugPrint('[GamerAuthScreen] Referral Link Error: $refError\n$st');
-            if (mounted) {
-              _showErrorSnackBar('Referral claim failed: $refError');
-            }
           }
         }
         if (!mounted) return;
