@@ -37,9 +37,11 @@ async function cleanOldShortNews() {
     const desc = item.description || (typeof item.descriptionMap === 'object' ? item.descriptionMap?.en : '') || '';
     const img = item.imageUrl || item.image_url || '';
     const game = (item.gameName || item.game || '').toLowerCase();
+    const category = String(item.category || '').trim().toLowerCase();
 
-    // 1. Check if description/content is shorter than 500 characters
-    if (desc.trim().length < 500) {
+    // 1. Check minimum description length (allow concise >= 80 char humor/comic posts for category === 'fun')
+    const minDescLength = category === 'fun' ? 80 : 500;
+    if (desc.trim().length < minDescLength) {
       await supabase.from('steam_news').delete().eq('id', id);
       deletedShort++;
       continue;
@@ -69,7 +71,7 @@ async function cleanOldShortNews() {
   }
 
   console.log(`Cleanup summary:`);
-  console.log(`- Deleted short news (< 500 chars): ${deletedShort}`);
+  console.log(`- Deleted short news (< 500 chars; < 80 chars for 'fun'): ${deletedShort}`);
   console.log(`- Deleted wrong Elden Ring image news: ${deletedWrongImage}`);
   console.log(`- Deleted invalid image news: ${deletedInvalid}`);
   console.log(`- Remaining high quality full news: ${rows.length - (deletedShort + deletedWrongImage + deletedInvalid)}`);

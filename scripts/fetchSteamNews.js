@@ -11,7 +11,7 @@ function stringToUuid(str) {
   return `${hash.substring(0, 8)}-${hash.substring(8, 12)}-${hash.substring(12, 16)}-${hash.substring(16, 20)}-${hash.substring(20, 32)}`;
 }
 
-const parser = new Parser({ customFields: { item: ['media:content', 'enclosure'] } });
+const parser = new Parser({ customFields: { item: ['media:content', 'media:thumbnail', 'media:group', 'enclosure'] } });
 
 const SUPABASE_URL = (process.env.SUPABASE_URL && process.env.SUPABASE_URL.trim() !== '')
   ? process.env.SUPABASE_URL.trim()
@@ -132,6 +132,24 @@ const TOP_50_SITES = [
   { name: 'Reddit GameDeals', url: 'https://www.reddit.com/r/gamedeals/.rss', category: 'deals' }
 ];
 
+// 2B. SAFE FAMILY-FRIENDLY GAMING HUMOR / FUN / INTERESTING SOURCES (Tagged category: 'fun')
+const FUN_GAMING_FEEDS = [
+  {
+    name: 'Awkward Zombie',
+    url: 'https://www.awkwardzombie.com/awkward-zombie/rss',
+    category: 'fun',
+    gameName: 'Gaming Humor',
+    maxItems: 4
+  },
+  {
+    name: 'Time Extension Features',
+    url: 'https://www.timeextension.com/feeds/features',
+    category: 'fun',
+    gameName: 'Gaming Fun & Trivia',
+    maxItems: 4
+  }
+];
+
 function cleanDescription(text) {
   if (!text) return null;
   let t = he.decode(text);
@@ -245,10 +263,14 @@ const FALLBACK_IMAGES = {
   bike: 'https://cdn.akamai.steamstatic.com/steam/apps/1551360/header.jpg',
   racing: 'https://cdn.akamai.steamstatic.com/steam/apps/1551360/header.jpg',
   truck: 'https://cdn.akamai.steamstatic.com/steam/apps/227300/header.jpg',
+  fun: 'https://cdn.akamai.steamstatic.com/steam/apps/1677740/header.jpg',
   general: 'https://cdn.akamai.steamstatic.com/steam/apps/578080/header.jpg'
 };
 
 function getCategoryFallback(title = '', category = '') {
+  if (String(category || '').trim().toLowerCase() === 'fun') {
+    return { key: 'fun', url: FALLBACK_IMAGES.fun };
+  }
   const text = `${title} ${category}`.toLowerCase();
   if (text.includes('free fire max')) return { key: 'freefiremax', url: FALLBACK_IMAGES.freefiremax };
   if (text.includes('free fire') || text.includes('garena')) return { key: 'freefire', url: FALLBACK_IMAGES.freefire };
@@ -576,13 +598,208 @@ function extractPublishedDate(item, articleUrl, cheerioDoc) {
   return new Date();
 }
 
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function normalizeUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    parsed.hash = '';
+    const dropParams = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid', 'ref', 'mc_cid', 'mc_eid'];
+    for (const p of dropParams) {
+      parsed.searchParams.delete(p);
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    const query = parsed.searchParams.toString();
+    return `${parsed.protocol}//${parsed.hostname.toLowerCase()}${cleanPath}${query ? `?${query}` : ''}`;
+  } catch (_) {
+    return trimmed.toLowerCase().replace(/\/+$/, '');
+  }
+}
+
+function normalizeTitle(rawTitle) {
+  if (!rawTitle || typeof rawTitle !== 'string') return '';
+  return he.decode(rawTitle)
+    .toLowerCase()
+    .replace(/['’"`]/g, '')
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const NSFW_SPAM_PATTERNS = [
+  /\b(nsfw|porn|porno|xxx|hentai|onlyfans|erotic|erotica|nudity|nude|boobs|breasts|nipple|fetish|bdsm|strip\s*club|sex\s*scene|sexual\s*content|explicit\s*content|adult\s*only|18\+|r34|rule\s*34|lewd)\b/i,
+  /\b(fuck|fucking|fucked|motherfucker|shithead|bullshit|bitch|bastard|cunt|dickhead|asshole|slut|whore)\b/i,
+  /\b(online\s*casino|sportsbook|real\s*money\s*betting|gambling\s*bonus|slot\s*machine\s*bonus|crypto\s*airdrop|bitcoin\s*giveaway|buy\s*cheap\s*coins|free\s*v-?bucks\s*generator|free\s*robux\s*generator|free\s*diamonds\s*hack|mod\s*apk\s*download|sponsored\s*casino|whatsapp\s*group\s*link|telegram\s*channel\s*join)\b/i
+];
+
+function isNsfwOrSpam(title = '', body = '', url = '', categories = []) {
+  const catText = Array.isArray(categories)
+    ? categories.map(c => (typeof c === 'string' ? c : (c?._ || c?.name || ''))).join(' ')
+    : String(categories || '');
+  const combined = `${title} ${body} ${url} ${catText}`;
+  return NSFW_SPAM_PATTERNS.some(pattern => pattern.test(combined));
+}
+
+const HOTLINK_OR_BAD_IMAGE_PATTERNS = [
+  '1x1',
+  'pixel',
+  'spacer',
+  'feedburner.com/~r/',
+  '1245620',
+  'google',
+  'gstatic',
+  'favicon',
+  'gravatar',
+  'unsplash.com',
+  'i.redd.it',
+  'preview.redd.it',
+  'external-preview.redd.it',
+  'fbcdn.net',
+  'pbs.twimg.com',
+  'cdn.discordapp.com',
+  'media.discordapp.net',
+  'i.pinimg.com',
+  'doubleclick.net',
+  'adservice'
+];
+
+function isHotlinkBlockedOrBadImage(imgUrl) {
+  if (!imgUrl || typeof imgUrl !== 'string') return true;
+  const trimmed = imgUrl.trim();
+  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) return true;
+  const lower = trimmed.toLowerCase();
+  if (lower.endsWith('.gif') || lower.endsWith('.svg') || lower.includes('.svg?') || lower.includes('.gif?')) {
+    return true;
+  }
+  if (/(?:^|\/)(?:logo|icon|avatar|badge|emoji)[-_.]/.test(lower)) {
+    return true;
+  }
+  return HOTLINK_OR_BAD_IMAGE_PATTERNS.some(token => lower.includes(token));
+}
+
+function extractFunCandidateImages(item, articleUrl, cheerioDoc = null) {
+  const candidates = [];
+  const pushCandidate = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    const abs = makeAbsoluteUrl(raw, articleUrl);
+    if (abs && !candidates.includes(abs)) {
+      candidates.push(abs);
+    }
+  };
+
+  if (cheerioDoc) {
+    pushCandidate(cheerioDoc('meta[property="og:image"]').attr('content'));
+    pushCandidate(cheerioDoc('meta[property="og:image:secure_url"]').attr('content'));
+    pushCandidate(cheerioDoc('meta[name="twitter:image"]').attr('content'));
+    pushCandidate(cheerioDoc('article img').first().attr('src'));
+  }
+
+  if (item) {
+    if (item.enclosure?.url) pushCandidate(item.enclosure.url);
+    const mediaContent = item['media:content'];
+    if (Array.isArray(mediaContent)) {
+      const sorted = [...mediaContent].sort((a, b) => (parseInt(b?.$?.width || 0, 10) - parseInt(a?.$?.width || 0, 10)));
+      for (const mc of sorted) {
+        pushCandidate(mc?.$?.url || mc?.url);
+      }
+    } else if (mediaContent) {
+      pushCandidate(mediaContent?.$?.url || mediaContent?.url);
+    }
+    pushCandidate(item['media:thumbnail']?.$?.url);
+    pushCandidate(item['media:group']?.['media:content']?.[0]?.$?.url);
+    pushCandidate(item.image?.url);
+
+    const htmlBlobs = [item['content:encoded'], item.content, item.description, item.summary].filter(Boolean);
+    for (const html of htmlBlobs) {
+      try {
+        const $rss = cheerio.load(String(html));
+        $rss('img').each((_, el) => {
+          pushCandidate($rss(el).attr('src') || $rss(el).attr('data-src'));
+        });
+      } catch (_) {}
+    }
+  }
+
+  return candidates;
+}
+
+async function validateFunImageUrl(candidates, fallbackUrl = FALLBACK_IMAGES.fun) {
+  for (const candidate of candidates) {
+    if (isHotlinkBlockedOrBadImage(candidate)) continue;
+    try {
+      const headRes = await axios.head(candidate, {
+        timeout: 4000,
+        maxRedirects: 4,
+        validateStatus: () => true,
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+        }
+      });
+      const ct = String(headRes.headers?.['content-type'] || '').toLowerCase();
+      if (headRes.status >= 200 && headRes.status < 300 && ct.startsWith('image/') && !ct.includes('svg') && !ct.includes('gif')) {
+        return candidate;
+      }
+      if (headRes.status === 405 || headRes.status === 501) {
+        const getRes = await axios.get(candidate, {
+          timeout: 4000,
+          maxRedirects: 4,
+          responseType: 'arraybuffer',
+          validateStatus: () => true,
+          headers: {
+            'User-Agent': USER_AGENT,
+            'Range': 'bytes=0-1023',
+            'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+          }
+        });
+        const getCt = String(getRes.headers?.['content-type'] || '').toLowerCase();
+        if (getRes.status >= 200 && getRes.status < 300 && getCt.startsWith('image/') && !getCt.includes('svg') && !getCt.includes('gif')) {
+          return candidate;
+        }
+      }
+    } catch (_) {
+      // Try next candidate or fallback cleanly
+    }
+  }
+  return fallbackUrl;
+}
+
+async function fetchFunFeedWithTimeout(feedUrl, timeoutMs = 8000) {
+  const res = await axios.get(feedUrl, {
+    timeout: timeoutMs,
+    maxRedirects: 5,
+    responseType: 'text',
+    headers: {
+      'User-Agent': USER_AGENT,
+      'Accept': 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9'
+    }
+  });
+  if (!res.data || typeof res.data !== 'string') {
+    throw new Error('Empty RSS response body');
+  }
+  const trimmed = res.data.trimStart();
+  if (!trimmed.startsWith('<') || trimmed.toLowerCase().startsWith('<!doctype html')) {
+    throw new Error('Feed returned HTML instead of RSS/Atom XML');
+  }
+  return parser.parseString(res.data);
+}
+
 async function run(){
   console.log('START FETCH - STEAM NEWS TO SUPABASE');
 
   const existingIds = new Set();
-  // STEP 0 - PURANI RUSSIAN DELETE KARO & LOAD EXISTING IDS FROM SUPABASE
+  const existingUrls = new Set();
+  const existingGuids = new Set();
+  const existingNormalizedTitles = new Set();
+  // STEP 0 - PURANI RUSSIAN DELETE KARO & LOAD EXISTING IDS/URLS/TITLES FROM SUPABASE
   try {
-    const { data: snap } = await supabase.from('steam_news').select('id, title, titleMap');
+    const { data: snap } = await supabase.from('steam_news').select('id, title, titleMap, url, sourceUrl');
     let del = 0;
     if (snap) {
       for (const row of snap) {
@@ -592,6 +809,17 @@ async function run(){
           await supabase.from('steam_news').delete().eq('id', row.id);
           existingIds.delete(String(row.id));
           del++;
+          continue;
+        }
+        const normUrl = normalizeUrl(row.url || '');
+        const normSrcUrl = normalizeUrl(row.sourceUrl || '');
+        if (normUrl) existingUrls.add(normUrl);
+        if (normSrcUrl) existingUrls.add(normSrcUrl);
+        const normTitle = normalizeTitle(title);
+        if (normTitle) existingNormalizedTitles.add(normTitle);
+        if (row.titleMap?.en) {
+          const normEnTitle = normalizeTitle(row.titleMap.en);
+          if (normEnTitle) existingNormalizedTitles.add(normEnTitle);
         }
       }
     }
@@ -941,7 +1169,132 @@ async function run(){
     }
   }
 
-  console.log('DONE - STEAM & ALL 14 APP GAMES NEWS FETCHED TO SUPABASE');
+  // SAFE FAMILY-FRIENDLY GAMING HUMOR / FUN / INTERESTING SOURCES (Isolated — never stops news fetching)
+  console.log('FETCHING FUN / GAMING HUMOR SOURCES...');
+  for (const funSrc of FUN_GAMING_FEEDS) {
+    try {
+      const feed = await fetchFunFeedWithTimeout(funSrc.url, 8000);
+      const maxItems = funSrc.maxItems || 4;
+      let insertedFun = 0;
+
+      for (const item of (feed.items || []).slice(0, maxItems)) {
+        try {
+          const rawLink = (item.link || '').trim();
+          const rawGuid = (item.guid || item.id || '').trim();
+          const articleUrl = rawLink.startsWith('http')
+            ? rawLink
+            : (rawGuid.startsWith('http') ? rawGuid : '');
+          if (!articleUrl) continue;
+
+          const rawTitle = he.decode(item.title || '').replace(/\s+/g, ' ').trim().substring(0, 200);
+          if (!rawTitle || isRussian(rawTitle)) continue;
+
+          const normUrl = normalizeUrl(articleUrl);
+          const normGuid = rawGuid ? normalizeUrl(rawGuid) || rawGuid.toLowerCase() : '';
+          const normTitle = normalizeTitle(rawTitle);
+          const uuidId = stringToUuid(`fun_${funSrc.name}_${normGuid || normUrl || normTitle}`);
+
+          // Deduplicate by id, url, guid, and normalized title
+          if (
+            existingIds.has(uuidId) ||
+            (normUrl && existingUrls.has(normUrl)) ||
+            (normGuid && existingGuids.has(normGuid)) ||
+            (normTitle && existingNormalizedTitles.has(normTitle))
+          ) {
+            continue;
+          }
+
+          let articleBody = null;
+          let cheerioDoc = null;
+          const rssRaw = item['content:encoded'] || item.content || item.contentSnippet || item.summary || item.description || '';
+          const rssCleaned = cleanDescription(rssRaw) || '';
+
+          const fullArticle = await fetchFullArticle(articleUrl);
+          if (fullArticle && fullArticle.fullText && fullArticle.fullText.length >= 160) {
+            articleBody = fullArticle.fullText;
+            cheerioDoc = fullArticle.$;
+          } else if (rssCleaned.length >= 80) {
+            articleBody = rssCleaned;
+          } else {
+            const caption = rssCleaned ? `${rssCleaned}\n\n` : '';
+            articleBody = `${rawTitle}\n\n${caption}Featured gaming humor and fun highlight curated from ${funSrc.name} for the Games Khabar community.`;
+          }
+
+          if (!articleBody || articleBody.length < 80 || isRussian(articleBody)) {
+            continue;
+          }
+
+          // Family-friendly safety filter (skip NSFW, profanity, gambling, crypto/giveaway spam)
+          if (isNsfwOrSpam(rawTitle, articleBody, articleUrl, item.categories)) {
+            console.log(`[Fun Filter] Skipped NSFW/spam item from ${funSrc.name}: "${rawTitle.substring(0, 60)}"`);
+            continue;
+          }
+
+          // Validate image & block hotlink-protected/broken URLs; keep valid fallback
+          const candidateImages = extractFunCandidateImages(item, articleUrl, cheerioDoc);
+          const img = await validateFunImageUrl(candidateImages, FALLBACK_IMAGES.fun);
+
+          const paras = articleBody.split('\n\n').filter(p => p.trim().length > 20);
+          const shortDesc = paras.slice(0, 2).join('\n\n') || articleBody.substring(0, 300);
+
+          const pubDate = extractPublishedDate(item, articleUrl, cheerioDoc);
+          const pubIso = pubDate.toISOString();
+          const pubTimestamp = Math.floor(pubDate.getTime() / 1000);
+
+          const urduTitle = await translateToUrdu(rawTitle);
+          const urduDesc = await translateToUrdu(shortDesc);
+
+          const newsPayload = {
+            id: uuidId,
+            title: (urduTitle && urduTitle.length > 5) ? urduTitle : rawTitle,
+            description: articleBody,
+            shortDescription: shortDesc,
+            titleMap: { en: rawTitle, ur: urduTitle || rawTitle, ro: rawTitle },
+            descriptionMap: { en: articleBody, ur: urduDesc || articleBody, ro: articleBody },
+            imageUrl: img,
+            image_url: img,
+            created_at: pubIso,
+            published_at: pubIso,
+            url: articleUrl,
+            sourceUrl: articleUrl,
+            gameName: extractGameName(rawTitle, funSrc.gameName) || funSrc.gameName,
+            category: 'fun',
+            timestamp: pubTimestamp,
+            timeAgo: pubIso,
+            views: 0,
+            isFeatured: false,
+            isAuto: true,
+            isFree: false,
+            source: funSrc.name,
+            appId: 0,
+            appid: 0
+          };
+
+          const { error: insErr } = await supabase.from('steam_news').upsert(newsPayload, { onConflict: 'id' });
+          if (insErr) {
+            console.warn(`[Fun Feed] steam_news upsert warning (${funSrc.name} / ${newsPayload.id}): ${insErr.message}`);
+          } else {
+            existingIds.add(uuidId);
+            if (normUrl) existingUrls.add(normUrl);
+            if (normGuid) existingGuids.add(normGuid);
+            if (normTitle) existingNormalizedTitles.add(normTitle);
+            insertedFun++;
+          }
+
+          await sleep(250);
+        } catch (itemErr) {
+          console.warn(`[Fun Feed] Error processing item from ${funSrc.name}: ${itemErr.message}`);
+        }
+      }
+
+      console.log(`[Fun Feed] ${funSrc.name}: inserted ${insertedFun} new fun item(s).`);
+      await sleep(500);
+    } catch (feedErr) {
+      console.warn(`[Fun Feed] Error fetching source ${funSrc.name}: ${feedErr.message}`);
+    }
+  }
+
+  console.log('DONE - STEAM, FUN & ALL 14 APP GAMES NEWS FETCHED TO SUPABASE');
   process.exit(0);
 }
 
