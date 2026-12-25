@@ -156,8 +156,8 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
         // (For brand-new users without a `users` row yet, keep the pending code saved
         // so CreateGamerIdScreen pre-fills and applies it right after profile creation.)
         try {
-          await CoinWalletService()
-              .applyReferralCodeForUser(
+          final refResult = await CoinWalletService()
+              .claimReferralBonusWithResult(
                 userId: authUser.id,
                 explicitCode: typedRefCode,
                 newUserName: loadedGamer.displayName.trim().isNotEmpty
@@ -165,7 +165,24 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
                     : loadedGamer.username.trim(),
                 allowClearPendingOnFailure: true,
               )
-              .timeout(const Duration(seconds: 6), onTimeout: () => false);
+              .timeout(
+                const Duration(seconds: 6),
+                onTimeout: () => const ReferralClaimResult(
+                  success: false,
+                  status: 'timeout',
+                  coinsAwarded: 0,
+                  message: '',
+                ),
+              );
+          if (refResult.isBlockedDuplicateDevice && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(CoinWalletService.duplicateDeviceBlockedMessage),
+                backgroundColor: Colors.redAccent,
+                duration: Duration(seconds: 4),
+              ),
+            );
+          }
         } catch (refError) {
           debugPrint('[Referral Link Error]: $refError');
         }

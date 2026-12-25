@@ -28,6 +28,7 @@ import 'config/admob_config.dart';
 import 'config/unity_ads_config.dart';
 import 'services/ad_free_service.dart';
 import 'services/unity_ads_service.dart';
+import 'services/device_referral_token_service.dart';
 import 'widgets/native_ad_widget.dart';
 
 @pragma('vm:entry-point')
@@ -166,6 +167,9 @@ void main() async {
   } catch (e) {
     debugPrint('ThemeService init error: $e');
   }
+
+  // ✅ Initialize secure install/device token on first launch for referral integrity
+  unawaited(DeviceReferralTokenService.instance.ensureInitialized());
 
   // ✅ Google Mobile Ads SDK init & AdFreeService init
   try {

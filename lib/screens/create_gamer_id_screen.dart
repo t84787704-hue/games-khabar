@@ -508,12 +508,22 @@ class _CreateGamerIdScreenState extends State<CreateGamerIdScreen> {
     if (cleanCode.isEmpty) return false;
 
     try {
-      return await CoinWalletService().applyReferralCodeForUser(
+      final result = await CoinWalletService().claimReferralBonusWithResult(
         userId: newUid,
         explicitCode: cleanCode,
         newUserName: newUserName,
         allowClearPendingOnFailure: true,
       );
+      if (result.isBlockedDuplicateDevice && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(CoinWalletService.duplicateDeviceBlockedMessage),
+            backgroundColor: Colors.redAccent,
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
+      return result.success;
     } catch (e) {
       debugPrint('Referral bonus processing note: $e');
       return false;

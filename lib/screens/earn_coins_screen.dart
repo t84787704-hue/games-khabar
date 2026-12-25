@@ -438,22 +438,43 @@ class _EarnCoinsScreenState extends State<EarnCoinsScreen>
 
     setState(() => _isRegisteringReferral = true);
     try {
-      final ok = await _walletService.registerReferralCode(_userId, code);
+      final result = await _walletService.claimReferralBonusWithResult(
+        userId: _userId,
+        explicitCode: code,
+        allowClearPendingOnFailure: false,
+      );
       if (mounted) {
         setState(() {});
-        if (ok) {
+        if (result.success) {
           _referralInputController.clear();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('msg_referral_linked_success'.tr()),
+              content: Text(
+                result.message.isNotEmpty
+                    ? result.message
+                    : 'msg_referral_linked_success'.tr(),
+              ),
               backgroundColor: GamerTheme.neonGreen,
               behavior: SnackBarBehavior.floating,
+            ),
+          );
+        } else if (result.isBlockedDuplicateDevice) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(CoinWalletService.duplicateDeviceBlockedMessage),
+              backgroundColor: GamerTheme.redAccent,
+              behavior: SnackBarBehavior.floating,
+              duration: Duration(seconds: 4),
             ),
           );
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('err_referral_already_linked_or_invalid'.tr()),
+              content: Text(
+                result.message.isNotEmpty
+                    ? result.message
+                    : 'err_referral_already_linked_or_invalid'.tr(),
+              ),
               backgroundColor: GamerTheme.accentOrange,
               behavior: SnackBarBehavior.floating,
             ),

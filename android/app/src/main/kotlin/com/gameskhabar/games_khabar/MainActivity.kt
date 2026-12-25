@@ -14,6 +14,10 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
+import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -30,6 +34,12 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.googlemobileads.GoogleMobileAdsPlugin
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.max
@@ -41,6 +51,10 @@ class MainActivity : FlutterActivity() {
         private const val VOICE_CHANNEL = "com.gameskhabar.games_khabar/voice_recorder"
         private const val IMAGE_COMPRESSOR_CHANNEL = "com.gameskhabar.games_khabar/image_compressor"
         private const val SOUND_EFFECTS_CHANNEL = "com.gameskhabar.games_khabar/sound_effects"
+        private const val SECURE_DEVICE_CHANNEL = "com.gameskhabar.games_khabar/secure_device"
+        private const val SECURE_DEVICE_PREFS = "gamers_id_secure_device_prefs"
+        private const val SECURE_DEVICE_KEY_ALIAS = "gamers_id_device_token_aes_v1"
+        private const val SECURE_DEVICE_TOKEN_ENTRY = "encrypted_install_token_v1"
         private const val REQ_RECORD_AUDIO = 4409
     }
 
@@ -204,6 +218,99 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECURE_DEVICE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getOrCreateDeviceToken" -> {
+                        try {
+                            val token = getOrCreateSecureDeviceToken()
+                            val androidId = getScopedAndroidId()
+                            result.success(
+                                mapOf(
+                                    "installToken" to token,
+                                    "androidId" to androidId
+                                )
+                            )
+                        } catch (e: Exception) {
+                            result.error("SECURE_TOKEN_ERROR", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun getScopedAndroidId(): String {
+        return try {
+            val raw = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+                ?.trim()
+                ?: ""
+            if (raw.length >= 8 && raw != "9774d56d682e549c") raw else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun getOrCreateKeyStoreAesKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getKey(SECURE_DEVICE_KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore"
+        )
+        val spec = KeyGenParameterSpec.Builder(
+            SECURE_DEVICE_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun getOrCreateSecureDeviceToken(): String {
+        val prefs = getSharedPreferences(SECURE_DEVICE_PREFS, Context.MODE_PRIVATE)
+        val stored = prefs.getString(SECURE_DEVICE_TOKEN_ENTRY, null)
+        if (!stored.isNullOrBlank()) {
+            try {
+                val parts = stored.split(":")
+                if (parts.size == 2) {
+                    val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+                    val cipherText = Base64.decode(parts[1], Base64.NO_WRAP)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(
+                        Cipher.DECRYPT_MODE,
+                        getOrCreateKeyStoreAesKey(),
+                        GCMParameterSpec(128, iv)
+                    )
+                    val plain = String(cipher.doFinal(cipherText), Charsets.UTF_8).trim()
+                    if (plain.length >= 32) {
+                        return plain
+                    }
+                }
+            } catch (_: Exception) {
+                // Regenerate securely if keystore entry was invalidated
+            }
+        }
+
+        val randomBytes = ByteArray(32)
+        SecureRandom().nextBytes(randomBytes)
+        val newToken = randomBytes.joinToString("") { "%02x".format(it) }
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeyStoreAesKey())
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val encryptedB64 = Base64.encodeToString(
+            cipher.doFinal(newToken.toByteArray(Charsets.UTF_8)),
+            Base64.NO_WRAP
+        )
+        prefs.edit().putString(SECURE_DEVICE_TOKEN_ENTRY, "$ivB64:$encryptedB64").apply()
+        return newToken
     }
 
     private fun isAudioMutedOrUnavailable(): Boolean {

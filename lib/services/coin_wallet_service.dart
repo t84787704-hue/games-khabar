@@ -9,15 +9,36 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/coin_wallet_model.dart';
 import '../models/coin_transaction_model.dart';
+import 'device_referral_token_service.dart';
 import 'gamer_auth_service.dart';
 import 'coin_earning_schedule_service.dart';
 import 'coin_reward_service.dart';
 import 'notification_service.dart';
 import 'supabase_service.dart';
 import 'team_service.dart';
+import 'tournament_host_service.dart';
 import 'wallet_repository.dart';
+
+class ReferralClaimResult {
+  final bool success;
+  final String status;
+  final int coinsAwarded;
+  final String message;
+
+  const ReferralClaimResult({
+    required this.success,
+    required this.status,
+    required this.coinsAwarded,
+    required this.message,
+  });
+
+  bool get isBlockedDuplicateDevice =>
+      status == 'already_claimed_on_device' ||
+      status == 'blocked_duplicate_device';
+}
 
 class CoinWalletService extends ChangeNotifier {
   static final CoinWalletService _instance = CoinWalletService._internal();
@@ -1677,40 +1698,62 @@ class CoinWalletService extends ChangeNotifier {
     }
   }
 
-  /// Idempotently links a referral code for [userId], records the referral in
-  /// `users.referred_by` (and `public.referrals` if available), and credits
-  /// [referralBonusCoins] (200 G-Coins) to BOTH the new user and the referrer.
+  static const String duplicateDeviceBlockedMessage =
+      'Is device par pehle hi referral/account claim ho chuka hai.';
+
+  /// Calls the server-side `SECURITY DEFINER` RPC `public.claim_referral_bonus`
+  /// with the user's entered referral code and SHA-256 `device_hash`.
   ///
-  /// If the user does not have a `public.users` row yet (brand-new Google user
-  /// before CreateGamerIdScreen completes), the pending code is preserved in
-  /// SharedPreferences and this returns `false` so it runs right after profile creation.
-  Future<bool> applyReferralCodeForUser({
+  /// Never mutates coin balances on the client: all validation, duplicate-device
+  /// enforcement (`public.referral_device_claims`), G-Coin crediting, and
+  /// `coin_transactions` audit logging happen atomically inside Postgres.
+  Future<ReferralClaimResult> claimReferralBonusWithResult({
     required String userId,
     String? explicitCode,
     String? newUserName,
     bool allowClearPendingOnFailure = false,
   }) async {
     final cleanUid = userId.trim();
-    if (cleanUid.isEmpty) return false;
+    final authUid = SupabaseService.client.auth.currentUser?.id.trim() ?? '';
+    if (cleanUid.isEmpty || authUid.isEmpty) {
+      return const ReferralClaimResult(
+        success: false,
+        status: 'unauthenticated',
+        coinsAwarded: 0,
+        message: 'Please sign in first to claim a referral bonus.',
+      );
+    }
 
     final pendingSaved = await getPendingReferralCode();
     final rawCode = (explicitCode != null && explicitCode.trim().isNotEmpty)
         ? explicitCode.trim()
         : pendingSaved;
-    if (rawCode.isEmpty) return false;
+    if (rawCode.isEmpty) {
+      return const ReferralClaimResult(
+        success: false,
+        status: 'invalid_referral_code',
+        coinsAwarded: 0,
+        message: 'Please enter a referral code.',
+      );
+    }
 
     if (!_inFlightReferralUsers.add(cleanUid.toLowerCase())) {
-      return false;
+      return const ReferralClaimResult(
+        success: false,
+        status: 'in_progress',
+        coinsAwarded: 0,
+        message: 'Referral request is already being processed.',
+      );
     }
 
     try {
-      // 1. Ensure the user already has a row in `public.users`
+      // Ensure brand-new users keep their pending code until profile creation finishes
       Map<String, dynamic>? userRow;
       if (_isValidUuid(cleanUid)) {
         try {
           userRow = await SupabaseService.client
               .from('users')
-              .select('id, uid, username, display_name, referred_by, coins')
+              .select('id, uid, referred_by')
               .eq('id', cleanUid)
               .maybeSingle()
               .timeout(const Duration(seconds: 5));
@@ -1720,156 +1763,192 @@ class CoinWalletService extends ChangeNotifier {
         try {
           userRow = await SupabaseService.client
               .from('users')
-              .select('id, uid, username, display_name, referred_by, coins')
+              .select('id, uid, referred_by')
               .eq('uid', cleanUid)
               .maybeSingle()
               .timeout(const Duration(seconds: 5));
         } catch (_) {}
       }
 
-      // Brand-new Google user hasn't created their `users` row yet — keep pending code!
       if (userRow == null) {
         if (explicitCode != null && explicitCode.trim().isNotEmpty) {
           await savePendingReferralCode(explicitCode.trim());
         }
-        return false;
-      }
-
-      final String canonicalUserId =
-          (userRow['id'] ?? userRow['uid'] ?? cleanUid).toString().trim();
-      final String existingReferredBy =
-          (userRow['referred_by'] ?? '').toString().trim();
-      final bool hasExistingReferrer = existingReferredBy.isNotEmpty &&
-          existingReferredBy.toLowerCase() != 'null';
-
-      final prefs = await SharedPreferences.getInstance();
-      final bool localRewarded =
-          prefs.getBool('user_referral_rewarded_$cleanUid') ??
-              prefs.getBool('user_referral_rewarded_$canonicalUserId') ??
-              false;
-
-      // If user already had a referral linked AND rewarded, do not double-credit
-      if (hasExistingReferrer && localRewarded) {
-        await clearPendingReferralCode();
-        return false;
-      }
-
-      // 2. Resolve the referrer (use existingReferredBy if already linked, else rawCode)
-      final String lookupToken =
-          hasExistingReferrer ? existingReferredBy : rawCode;
-      final referrer = await resolveReferrerByCode(
-        lookupToken,
-        excludeUserId: canonicalUserId,
-      );
-
-      if (referrer == null) {
-        if (allowClearPendingOnFailure && !hasExistingReferrer) {
-          await clearPendingReferralCode();
-        }
-        return false;
-      }
-
-      final String referrerId =
-          (referrer['id'] ?? referrer['uid'] ?? '').toString().trim();
-      if (referrerId.isEmpty ||
-          referrerId.toLowerCase() == canonicalUserId.toLowerCase() ||
-          referrerId.toLowerCase() == cleanUid.toLowerCase()) {
-        if (allowClearPendingOnFailure) {
-          await clearPendingReferralCode();
-        }
-        return false;
-      }
-
-      final String referrerName =
-          (referrer['display_name'] ?? referrer['username'] ?? 'Gamer')
-              .toString()
-              .trim();
-      final String referredName = (newUserName != null &&
-              newUserName.trim().isNotEmpty)
-          ? newUserName.trim()
-          : (userRow['display_name'] ?? userRow['username'] ?? 'New Gamer')
-              .toString()
-              .trim();
-      final String canonicalRefCode = getReferralCode(referrerId);
-      final String referenceId = 'referral_${referrerId}_$canonicalUserId';
-
-      // Check ledger for existing referral credit on this new user to guarantee idempotency
-      final bool alreadyCreditedInLedger =
-          await _hasReferralTransaction(canonicalUserId, referenceId);
-
-      // 3. Persist `referred_by` on `public.users`
-      if (!hasExistingReferrer || existingReferredBy != referrerId) {
-        try {
-          if (_isValidUuid(canonicalUserId)) {
-            await SupabaseService.client.from('users').update({
-              'referred_by': referrerId,
-              'updated_at': DateTime.now().toIso8601String(),
-            }).eq('id', canonicalUserId);
-          } else {
-            await SupabaseService.client.from('users').update({
-              'referred_by': referrerId,
-              'updated_at': DateTime.now().toIso8601String(),
-            }).eq('uid', canonicalUserId);
-          }
-        } catch (e) {
-          debugPrint('applyReferralCodeForUser users update notice: $e');
-        }
-      }
-
-      await prefs.setString('user_referrer_uid_$cleanUid', referrerId);
-      await prefs.setString('user_referrer_uid_$canonicalUserId', referrerId);
-      await prefs.setBool('user_referral_rewarded_$cleanUid', true);
-      await prefs.setBool('user_referral_rewarded_$canonicalUserId', true);
-
-      // 4. Record in `public.referrals` table (best-effort if table exists)
-      await _recordReferralRow(
-        referrerId: referrerId,
-        referredId: canonicalUserId,
-        referrerName: referrerName.isNotEmpty ? referrerName : 'Gamer',
-        referredName: referredName.isNotEmpty ? referredName : 'New Gamer',
-        referralCode: canonicalRefCode,
-        rewardCoins: referralBonusCoins,
-      );
-
-      // 5. Credit configured referral bonus coins (+200) to BOTH new user and referrer
-      if (!alreadyCreditedInLedger) {
-        await rewardReferralCoins(
-          canonicalUserId,
-          inviteeName: referrerName.isNotEmpty ? referrerName : 'Friend',
-          amount: referralBonusCoins,
-          referenceId: referenceId,
+        return const ReferralClaimResult(
+          success: false,
+          status: 'profile_pending',
+          coinsAwarded: 0,
+          message: 'Complete your Gamer ID setup to apply this referral code.',
         );
-
-        final bool referrerAlreadyCredited =
-            await _hasReferralTransaction(referrerId, referenceId);
-        if (!referrerAlreadyCredited) {
-          await rewardReferralCoins(
-            referrerId,
-            inviteeName: referredName.isNotEmpty ? referredName : 'New Gamer',
-            amount: referralBonusCoins,
-            referenceId: referenceId,
-          );
-        }
       }
 
-      await clearPendingReferralCode();
-      return !alreadyCreditedInLedger;
+      final String deviceHash =
+          await DeviceReferralTokenService.instance.getDeviceHash();
+
+      final dynamic rpcRes = await SupabaseService.client
+          .rpc(
+            'claim_referral_bonus',
+            params: <String, dynamic>{
+              'p_referrer_code': rawCode,
+              'p_device_hash': deviceHash,
+            },
+          )
+          .timeout(const Duration(seconds: 10));
+
+      Map<String, dynamic> payload = <String, dynamic>{};
+      if (rpcRes is Map) {
+        payload = Map<String, dynamic>.from(rpcRes);
+      } else if (rpcRes is List && rpcRes.isNotEmpty && rpcRes.first is Map) {
+        payload = Map<String, dynamic>.from(rpcRes.first as Map);
+      }
+
+      final String status =
+          (payload['status'] ?? '').toString().trim().toLowerCase();
+      final String blockedStatus =
+          (payload['blocked_status'] ?? '').toString().trim().toLowerCase();
+      final bool ok = payload['ok'] == true ||
+          status == 'credited' ||
+          status == 'pending' ||
+          status == 'completed';
+      final int coinsAwarded = (payload['coins_awarded'] is num)
+          ? (payload['coins_awarded'] as num).toInt()
+          : int.tryParse(payload['coins_awarded']?.toString() ?? '0') ?? 0;
+
+      if (status == 'already_claimed_on_device' ||
+          status == 'blocked_duplicate_device' ||
+          blockedStatus == 'blocked_duplicate_device') {
+        await clearPendingReferralCode();
+        return const ReferralClaimResult(
+          success: false,
+          status: 'already_claimed_on_device',
+          coinsAwarded: 0,
+          message: duplicateDeviceBlockedMessage,
+        );
+      }
+
+      if (ok) {
+        final String referrerId =
+            (payload['referrer_user_id'] ?? '').toString().trim();
+        final prefs = await SharedPreferences.getInstance();
+        if (referrerId.isNotEmpty) {
+          await prefs.setString('user_referrer_uid_$cleanUid', referrerId);
+          await prefs.setString('user_referrer_uid_$authUid', referrerId);
+        }
+        await prefs.setBool('user_referral_rewarded_$cleanUid', true);
+        await prefs.setBool('user_referral_rewarded_$authUid', true);
+        await clearPendingReferralCode();
+
+        // Pull authoritative server balance instead of mutating coins locally
+        try {
+          await WalletRepository.instance.refreshForCurrentUser(
+            userId: authUid,
+            force: true,
+          );
+          final int? balanceAfter = (payload['balance_after'] is num)
+              ? (payload['balance_after'] as num).toInt()
+              : int.tryParse(payload['balance_after']?.toString() ?? '');
+          if (balanceAfter != null && balanceAfter > 0) {
+            WalletRepository.instance.publishLiveBalance(
+              balanceAfter,
+              userId: authUid,
+            );
+          }
+        } catch (_) {}
+
+        final String successMsg = (payload['message'] ?? '').toString().trim();
+        return ReferralClaimResult(
+          success: true,
+          status: status.isNotEmpty ? status : 'credited',
+          coinsAwarded: coinsAwarded,
+          message: successMsg.isNotEmpty
+              ? successMsg
+              : (coinsAwarded > 0
+                  ? 'Referral linked! +$coinsAwarded G-Coins credited.'
+                  : 'Referral code linked successfully!'),
+        );
+      }
+
+      if (allowClearPendingOnFailure &&
+          (status == 'already_referred' ||
+              status == 'self_referral_blocked' ||
+              status == 'invalid_referral_code')) {
+        await clearPendingReferralCode();
+      }
+
+      final String serverMsg = (payload['message'] ?? '').toString().trim();
+      return ReferralClaimResult(
+        success: false,
+        status: status.isNotEmpty ? status : 'error',
+        coinsAwarded: 0,
+        message: serverMsg.isNotEmpty
+            ? serverMsg
+            : 'Referral code is invalid or already used.',
+      );
+    } on PostgrestException catch (e) {
+      debugPrint('claimReferralBonusWithResult PostgrestException: $e');
+      final lower = '${e.message} ${e.details ?? ''}'.toLowerCase();
+      if (lower.contains('already_claimed_on_device') ||
+          lower.contains('blocked_duplicate_device') ||
+          lower.contains('referral_device_claims_device_hash')) {
+        await clearPendingReferralCode();
+        return const ReferralClaimResult(
+          success: false,
+          status: 'already_claimed_on_device',
+          coinsAwarded: 0,
+          message: duplicateDeviceBlockedMessage,
+        );
+      }
+      return ReferralClaimResult(
+        success: false,
+        status: 'error',
+        coinsAwarded: 0,
+        message: TournamentHostService.formatRlsOrActionError(
+          e,
+          fallbackAction: 'claim referral bonus',
+        ),
+      );
     } catch (e) {
-      debugPrint('applyReferralCodeForUser error: $e');
-      return false;
+      debugPrint('claimReferralBonusWithResult error: $e');
+      return ReferralClaimResult(
+        success: false,
+        status: 'error',
+        coinsAwarded: 0,
+        message: TournamentHostService.formatRlsOrActionError(
+          e,
+          fallbackAction: 'claim referral bonus',
+        ),
+      );
     } finally {
       _inFlightReferralUsers.remove(cleanUid.toLowerCase());
     }
   }
 
+  /// Idempotently links & claims a referral bonus via server-side RPC
+  /// `public.claim_referral_bonus` (never mutates coin balances client-side).
+  Future<bool> applyReferralCodeForUser({
+    required String userId,
+    String? explicitCode,
+    String? newUserName,
+    bool allowClearPendingOnFailure = false,
+  }) async {
+    final result = await claimReferralBonusWithResult(
+      userId: userId,
+      explicitCode: explicitCode,
+      newUserName: newUserName,
+      allowClearPendingOnFailure: allowClearPendingOnFailure,
+    );
+    return result.success;
+  }
+
   Future<bool> registerReferralCode(String userId, String referrerCode) async {
     final trimmed = referrerCode.trim();
     if (trimmed.isEmpty) return false;
-    return await applyReferralCodeForUser(
+    final result = await claimReferralBonusWithResult(
       userId: userId,
       explicitCode: trimmed,
       allowClearPendingOnFailure: false,
     );
+    return result.success;
   }
 
   String getReferralCode(String userId) {
