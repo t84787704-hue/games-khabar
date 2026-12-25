@@ -62,6 +62,9 @@ class TournamentHostService {
 
   String get currentUserRole => currentUserRoleNotifier.value;
 
+  String get currentUserId =>
+      SupabaseService.client.auth.currentUser?.id.trim() ?? '';
+
   static final RegExp _uuidPattern = RegExp(
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   );
