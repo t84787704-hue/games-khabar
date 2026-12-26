@@ -1539,14 +1539,18 @@ class _TournamentsScreenState extends State<TournamentsScreen>
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  'روم آئی ڈی کسی باہر والے کے ساتھ شیئر نہ کریں۔ اگر کوئی شیئر کرے گا تو اس باہر والے یوزر کو Gamers ID کی طرف سے روم سے نکال دیا جائے گا۔',
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    color: textColor,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    height: 1.5,
+                child: Directionality(
+                  textDirection: ui.TextDirection.rtl,
+                  child: Text(
+                    'روم آئی ڈی کسی باہر والے کے ساتھ شیئر نہ کریں۔ اگر کوئی شیئر کرے گا تو اس باہر والے یوزر کو گیمرز آئی ڈی کی طرف سے روم سے نکال دیا جائے گا۔',
+                    textDirection: ui.TextDirection.rtl,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      color: textColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      height: 1.5,
+                    ),
                   ),
                 ),
               ),
