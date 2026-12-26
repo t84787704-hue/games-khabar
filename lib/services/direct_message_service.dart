@@ -350,6 +350,29 @@ class DirectMessageService {
     return set;
   }
 
+  /// Returns all known alias IDs (`auth.uid()`, `users.id`, `users.uid`, and
+  /// deterministic UUID) cached for [rawId] so push notifications resolve FCM
+  /// tokens reliably across direct and group fallback paths.
+  List<String> knownUserAliasesSync(String rawId) {
+    final clean = rawId.trim();
+    if (clean.isEmpty) return const <String>[];
+    final seenLower = <String>{};
+    final out = <String>[];
+    void addAlias(String val) {
+      final t = val.trim();
+      if (t.isEmpty) return;
+      if (seenLower.add(t.toLowerCase())) {
+        out.add(t);
+      }
+    }
+
+    addAlias(clean);
+    for (final alias in _knownUuidsSync(clean)) {
+      addAlias(alias);
+    }
+    return out;
+  }
+
   List<ChatMessage> getCachedMessages({
     required String userId1,
     required String userId2,
@@ -2743,6 +2766,14 @@ class DirectMessageService {
         replyToSenderName: replyToSenderName,
         replyToImageUrl: replyToImageUrl,
         groupId: groupId,
+        groupName: (groupName != null && groupName.trim().isNotEmpty)
+            ? groupName.trim()
+            : ((groupId != null &&
+                    groupId.trim().isNotEmpty &&
+                    receiverDisplayName != null &&
+                    receiverDisplayName.trim().isNotEmpty)
+                ? receiverDisplayName.trim()
+                : null),
         groupMessageId: groupMessageId,
         senderName: senderName,
         senderAvatar: senderAvatar,
@@ -3067,10 +3098,8 @@ class DirectMessageService {
             ? senderAvatar.trim()
             : currentGamer?.photoUrl;
         final recipientAliases = <String>{
-          receiverId.trim(),
-          receiverUuid.trim(),
-          ..._knownUuidsSync(receiverId),
-          ..._knownUuidsSync(receiverUuid),
+          ...knownUserAliasesSync(receiverId),
+          ...knownUserAliasesSync(receiverUuid),
         }.where((e) => e.isNotEmpty).toList();
         final decodedPreview = ChatMessage.decodeEmbeddedMetadata(
           displayOrFallbackText,

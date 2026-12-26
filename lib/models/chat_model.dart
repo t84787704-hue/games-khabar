@@ -300,6 +300,7 @@ class ChatMessage {
     String? replyToSenderName,
     String? replyToImageUrl,
     String? groupId,
+    String? groupName,
     String? groupMessageId,
     String? senderName,
     String? senderAvatar,
@@ -317,6 +318,9 @@ class ChatMessage {
       }
       if (groupId != null && groupId.trim().isNotEmpty) {
         meta['grp_id'] = groupId.trim();
+      }
+      if (groupName != null && groupName.trim().isNotEmpty) {
+        meta['grp_name'] = groupName.trim();
       }
       if (groupMessageId != null && groupMessageId.trim().isNotEmpty) {
         meta['grp_msg_id'] = groupMessageId.trim();
@@ -366,6 +370,9 @@ class ChatMessage {
     }
     if (groupId != null && groupId.trim().isNotEmpty) {
       meta['grp_id'] = groupId.trim();
+    }
+    if (groupName != null && groupName.trim().isNotEmpty) {
+      meta['grp_name'] = groupName.trim();
     }
     if (groupMessageId != null && groupMessageId.trim().isNotEmpty) {
       meta['grp_msg_id'] = groupMessageId.trim();

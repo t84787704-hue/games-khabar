@@ -24,6 +24,7 @@ import '../services/notification_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../widgets/chat_link_text.dart';
+import '../widgets/swipe_to_reply_wrapper.dart';
 import 'dm_group_sheets.dart';
 import 'gamer_profile_screen.dart';
 
@@ -3654,6 +3655,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                               isMyMsg,
                               isLatestMyMsg: isLatestMyMsg,
                               isHighlighted: isHighlighted,
+                              canReply: !_isGroupChat || isGroupMember,
                               itemKey: isHighlighted ? _highlightedItemKey : null,
                             ),
                           ],
@@ -4503,6 +4505,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
     bool isMyMsg, {
     bool isLatestMyMsg = false,
     bool isHighlighted = false,
+    bool canReply = true,
     Key? itemKey,
   }) {
     if (m.isSystemMessage) {
@@ -4594,10 +4597,16 @@ class _GamerChatScreenState extends State<GamerChatScreen>
       fontWeight: FontWeight.w600,
     );
 
-    return Align(
+    final canSwipeToReply = canReply && !isDeletedForAll && !hasFailed;
+
+    return SwipeToReplyWrapper(
       key: itemKey,
-      alignment: isMyMsg ? Alignment.centerRight : Alignment.centerLeft,
-      child: Column(
+      enabled: canSwipeToReply,
+      accentColor: neonCyan,
+      onReply: () => _startReplyToMessage(m),
+      child: Align(
+        alignment: isMyMsg ? Alignment.centerRight : Alignment.centerLeft,
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment:
             isMyMsg ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -4882,6 +4891,7 @@ class _GamerChatScreenState extends State<GamerChatScreen>
               ),
             ),
         ],
+      ),
       ),
     );
   }

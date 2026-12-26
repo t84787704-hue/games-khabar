@@ -10,6 +10,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../models/chat_model.dart';
 import '../models/news_model.dart';
 import '../models/notification_model.dart';
@@ -145,6 +146,7 @@ class NotificationService {
   final Set<String> _recentRewardNotificationKeys = <String>{};
   final Set<String> _shownLiveStreamAlertIds = <String>{};
   final Map<String, DateTime> _recentChatAlertKeys = <String, DateTime>{};
+  final Map<String, String> _recentChatFingerprintMsgIds = <String, String>{};
   final Map<String, Map<String, String>> _senderProfileCache =
       <String, Map<String, String>>{};
   final Map<String, List<String>> _collapsedDuplicateIdsByPrimaryId =
@@ -260,7 +262,12 @@ class NotificationService {
         }
       }
       _activeGroupChatId = null;
-      unawaited(cancelChatNotification(partnerId: cleanPartner));
+      unawaited(
+        cancelChatNotification(
+          partnerId: cleanPartner,
+          partnerAliases: _activeDirectPartnerAliases.toList(),
+        ),
+      );
     }
   }
 
@@ -311,10 +318,53 @@ class NotificationService {
     return 200000 + (hash % 90000);
   }
 
-  Future<void> cancelChatNotification({String? partnerId, String? groupId}) async {
+  static String? chatNotificationTagFor({String? senderId, String? groupId}) {
+    final cleanGroup = (groupId ?? '').trim();
+    if (cleanGroup.isNotEmpty) return 'group_$cleanGroup';
+    final cleanSender = (senderId ?? '').trim();
+    if (cleanSender.isNotEmpty) return 'dm_$cleanSender';
+    return null;
+  }
+
+  Future<void> cancelChatNotification({
+    String? partnerId,
+    List<String> partnerAliases = const <String>[],
+    String? groupId,
+  }) async {
     try {
       final id = chatNotificationIdFor(senderId: partnerId, groupId: groupId);
       await _localNotifications.cancel(id);
+
+      final cleanGroup = (groupId ?? '').trim();
+      if (cleanGroup.isNotEmpty) {
+        final groupTag = 'group_$cleanGroup';
+        await _localNotifications.cancel(id, tag: groupTag);
+        // OS-delivered FCM notifications with a `tag` use notification ID 0 on Android
+        await _localNotifications.cancel(0, tag: groupTag);
+        return;
+      }
+
+      final candidateSenderIds = <String>{};
+      final cleanPartner = (partnerId ?? '').trim();
+      if (cleanPartner.isNotEmpty) {
+        candidateSenderIds.add(cleanPartner);
+        candidateSenderIds.add(cleanPartner.toLowerCase());
+        candidateSenderIds.add(SupabaseService.toUuid(cleanPartner));
+      }
+      for (final alias in partnerAliases) {
+        final a = alias.trim();
+        if (a.isNotEmpty) {
+          candidateSenderIds.add(a);
+          candidateSenderIds.add(a.toLowerCase());
+          candidateSenderIds.add(SupabaseService.toUuid(a));
+        }
+      }
+
+      for (final sid in candidateSenderIds) {
+        final tag = 'dm_$sid';
+        await _localNotifications.cancel(id, tag: tag);
+        await _localNotifications.cancel(0, tag: tag);
+      }
     } catch (_) {}
   }
 
@@ -383,7 +433,13 @@ class NotificationService {
   }) {
     final now = DateTime.now();
     _recentChatAlertKeys.removeWhere(
-      (_, ts) => now.difference(ts).inSeconds > 120,
+      (k, ts) {
+        final expired = now.difference(ts).inSeconds > 120;
+        if (expired) {
+          _recentChatFingerprintMsgIds.remove(k);
+        }
+        return expired;
+      },
     );
 
     final keys = <String>[];
@@ -411,7 +467,13 @@ class NotificationService {
     }
     final prevFp = _recentChatAlertKeys[fingerprintKey];
     if (prevFp != null && now.difference(prevFp).inSeconds <= 8) {
-      return true;
+      final prevMsgId = _recentChatFingerprintMsgIds[fingerprintKey] ?? '';
+      final bool hasDistinctExplicitIds = cleanMsgId.isNotEmpty &&
+          prevMsgId.isNotEmpty &&
+          cleanMsgId != prevMsgId;
+      if (!hasDistinctExplicitIds) {
+        return true;
+      }
     }
 
     for (final k in keys) {
@@ -419,6 +481,11 @@ class NotificationService {
     }
     if (cleanSender.isNotEmpty || cleanGroup.isNotEmpty) {
       _recentChatAlertKeys[fingerprintKey] = now;
+      if (cleanMsgId.isNotEmpty) {
+        _recentChatFingerprintMsgIds[fingerprintKey] = cleanMsgId;
+      } else {
+        _recentChatFingerprintMsgIds.remove(fingerprintKey);
+      }
     }
     return false;
   }
@@ -711,6 +778,10 @@ class NotificationService {
       final String senderId =
           (data['sender_id'] ?? data['senderId'] ?? '').toString().trim();
 
+      final String? bgChatTag = isChat
+          ? chatNotificationTagFor(senderId: senderId, groupId: groupId)
+          : null;
+
       final androidDetails = AndroidNotificationDetails(
         targetChannelId,
         targetChannelName,
@@ -725,6 +796,7 @@ class NotificationService {
         category: AndroidNotificationCategory.message,
         visibility: NotificationVisibility.public,
         autoCancel: true,
+        tag: bgChatTag,
         groupKey: isChat ? 'com.gameskhabar.gamers_id.CHAT_MESSAGES' : null,
         styleInformation: BigTextStyleInformation(
           body,
@@ -818,12 +890,6 @@ class NotificationService {
                 '')
             .toString()
             .trim();
-        if (notifId.isNotEmpty && _seenNotificationIds.contains(notifId)) {
-          return;
-        }
-        if (notifId.isNotEmpty) {
-          _seenNotificationIds.add(notifId);
-        }
 
         final String title =
             (message.notification?.title ?? data['title'] ?? 'Gamers ID')
@@ -878,8 +944,8 @@ class NotificationService {
               return;
             }
           }
-          // Hydrate incoming chat message into local cache & active streams immediately
-          // so opening the thread (or viewing it live) displays the message in 0ms.
+          // Hydrate incoming chat message into local cache & active streams FIRST
+          // and refresh unread counts BEFORE checking visual duplicate suppression.
           final hydratedIncoming = _buildChatMessageFromNotificationData(
             data,
             isGroup: groupId.isNotEmpty,
@@ -901,7 +967,21 @@ class NotificationService {
           // Refresh the Messages tab unread badge and list immediately
           unawaited(DirectMessageService().refreshUnreadCount(null, true));
           DirectMessageService.requestConversationsRefresh();
+        } else {
+          // Refresh general notification unread count before dedup-skipping banner
+          if (currentUid.isNotEmpty) {
+            unawaited(refreshUnreadCount(currentUid));
+          }
+        }
 
+        if (notifId.isNotEmpty && _seenNotificationIds.contains(notifId)) {
+          return;
+        }
+        if (notifId.isNotEmpty) {
+          _seenNotificationIds.add(notifId);
+        }
+
+        if (isChatMsg) {
           // Suppress popup ONLY if the user is currently viewing this exact sender chat / group
           if (_isMessageForActiveOpenChat(
             senderId: senderId,
@@ -1073,6 +1153,7 @@ class NotificationService {
             _backgroundPollingTimer = null;
             _seenNotificationIds.clear();
             _recentChatAlertKeys.clear();
+            _recentChatFingerprintMsgIds.clear();
             return;
           }
           _subscribeToUserNotifications(user.id);
@@ -1705,6 +1786,10 @@ class NotificationService {
       final AndroidNotificationChannel targetChannel =
           isChatNotif ? _chatAndroidChannel : _androidChannel;
 
+      final String? chatTrayTag = (isChatNotif && !isReactionNotif)
+          ? chatNotificationTagFor(senderId: chatSenderId, groupId: chatGroupId)
+          : null;
+
       final androidDetails = AndroidNotificationDetails(
         targetChannel.id,
         targetChannel.name,
@@ -1721,6 +1806,7 @@ class NotificationService {
         category: AndroidNotificationCategory.message,
         visibility: NotificationVisibility.public,
         autoCancel: true,
+        tag: chatTrayTag,
         groupKey:
             isChatNotif ? 'com.gameskhabar.gamers_id.CHAT_MESSAGES' : null,
         ticker: '${notif.title}: ${notif.body}',
@@ -2100,8 +2186,10 @@ class NotificationService {
       }
 
       final now = DateTime.now().toIso8601String();
+      final String preAssignedNotifId = const Uuid().v4();
 
       final Map<String, dynamic> payload = {
+        'id': preAssignedNotifId,
         'user_id': recipientUuid,
         'type': type,
         'title': title,
@@ -2143,7 +2231,7 @@ class NotificationService {
       }
 
       // Trigger background FCM Push Notification via Supabase Edge Function
-      // (Works alongside the Postgres AFTER INSERT webhook trigger with deduplication)
+      // (Works alongside the Postgres AFTER INSERT webhook trigger with aligned `id` dedup)
       final Map<String, dynamic> pushRecord = insertedRow ?? payload;
       unawaited(_triggerEdgePushNotification(pushRecord));
     } catch (e) {
@@ -2186,15 +2274,34 @@ class NotificationService {
   }
 
   /// Invokes the `send-push-notification` Supabase Edge Function with a valid
-  /// authenticated user JWT (keeping Edge Function JWT verification intact),
-  /// automatically refreshing the session on 401/403 and falling back to direct HTTPS.
+  /// authenticated user JWT (never substituting `supabaseAnonKey` into
+  /// `Authorization: Bearer`), automatically refreshing the session once on
+  /// 401/403 and falling back to direct HTTPS with a single refresh retry if
+  /// not already refreshed.
   Future<void> _invokePushEdgeFunction(Map<String, dynamic> bodyPayload) async {
+    bool isValidBearerJwt(String token) {
+      final t = token.trim();
+      return t.isNotEmpty && !t.startsWith('sb_publishable_');
+    }
+
     String accessToken = await _resolveFreshPushJwt();
     bool refreshedAfterAuthFailure = false;
 
+    if (!isValidBearerJwt(accessToken)) {
+      refreshedAfterAuthFailure = true;
+      accessToken = await _resolveFreshPushJwt(forceRefresh: true);
+    }
+
+    if (!isValidBearerJwt(accessToken)) {
+      debugPrint(
+        '[NotificationService] Skipping send-push-notification: no authenticated user JWT available',
+      );
+      return;
+    }
+
     Map<String, String> buildInvokeHeaders(String token) => {
           'apikey': SupabaseService.supabaseAnonKey,
-          if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+          'Authorization': 'Bearer $token',
         };
 
     // 1. Primary path: Supabase SDK functions.invoke (retry once after forced JWT refresh on 401/403)
@@ -2220,7 +2327,7 @@ class NotificationService {
             !refreshedAfterAuthFailure) {
           refreshedAfterAuthFailure = true;
           final refreshedToken = await _resolveFreshPushJwt(forceRefresh: true);
-          if (refreshedToken.isNotEmpty) {
+          if (isValidBearerJwt(refreshedToken)) {
             accessToken = refreshedToken;
             continue;
           }
@@ -2237,7 +2344,7 @@ class NotificationService {
             '[NotificationService] send-push-notification auth error, refreshing session JWT: $e',
           );
           final refreshedToken = await _resolveFreshPushJwt(forceRefresh: true);
-          if (refreshedToken.isNotEmpty) {
+          if (isValidBearerJwt(refreshedToken)) {
             accessToken = refreshedToken;
             continue;
           }
@@ -2249,25 +2356,32 @@ class NotificationService {
       }
     }
 
-    // 2. Direct HTTPS fallback using the authenticated user JWT (retrying once with
-    //    a freshly refreshed JWT if 401/403 is returned — never substituting a non-JWT key).
+    // 2. Direct HTTPS fallback using ONLY a valid authenticated user JWT
+    //    (never substituting `supabaseAnonKey`), with a single 401/403 refresh
+    //    retry if a refresh has not already been attempted.
     final endpoint = Uri.parse(
       '${SupabaseService.supabaseUrl}/functions/v1/send-push-notification',
     );
     final encodedBody = jsonEncode(bodyPayload);
     try {
-      if (accessToken.isEmpty) {
-        accessToken = await _resolveFreshPushJwt(forceRefresh: true);
+      if (!isValidBearerJwt(accessToken)) {
+        if (!refreshedAfterAuthFailure) {
+          refreshedAfterAuthFailure = true;
+          accessToken = await _resolveFreshPushJwt(forceRefresh: true);
+        }
+        if (!isValidBearerJwt(accessToken)) {
+          debugPrint(
+            '[NotificationService] Aborting Direct HTTPS send-push-notification: no valid user JWT',
+          );
+          return;
+        }
       }
-      final String bearer = accessToken.isNotEmpty
-          ? accessToken
-          : SupabaseService.supabaseAnonKey;
       var res = await http
           .post(
             endpoint,
             headers: {
               'apikey': SupabaseService.supabaseAnonKey,
-              'Authorization': 'Bearer $bearer',
+              'Authorization': 'Bearer $accessToken',
               'Content-Type': 'application/json',
             },
             body: encodedBody,
@@ -2277,7 +2391,7 @@ class NotificationService {
           !refreshedAfterAuthFailure) {
         refreshedAfterAuthFailure = true;
         final refreshedToken = await _resolveFreshPushJwt(forceRefresh: true);
-        if (refreshedToken.isNotEmpty) {
+        if (isValidBearerJwt(refreshedToken)) {
           res = await http
               .post(
                 endpoint,
@@ -2304,8 +2418,12 @@ class NotificationService {
   /// Calls the `send-push-notification` Supabase Edge Function so background/terminated
   /// devices receive an instant FCM HTTP v1 push notification.
   Future<void> _triggerEdgePushNotification(Map<String, dynamic> record) async {
+    final String rowId = (record['id'] ?? '').toString().trim();
+    final String rowType = (record['type'] ?? '').toString().trim();
     await _invokePushEdgeFunction({
       'type': 'INSERT',
+      if (rowType.isNotEmpty) 'notification_type': rowType,
+      if (rowId.isNotEmpty) 'id': rowId,
       'table': 'notifications',
       'record': record,
     });
@@ -2934,9 +3052,13 @@ class NotificationService {
       }
 
       // 2. Also update `fcm_token` + `fcm_updated_at` on `users` table
-      // Match both `id` and `uid` so users whose `users.id` differs from `auth.uid()`
-      // still have their FCM token stored on the exact row referenced by `direct_messages.receiver_id`.
+      // Match both `id` and `uid` (including in the fallback when `fcm_updated_at`
+      // is absent) so users whose `users.id` differs from `auth.uid()` always
+      // have their FCM token stored on the row referenced by `direct_messages.receiver_id`.
       bool usersUpdated = false;
+      final String usersOrFilter = userUuid.toLowerCase() == rawUid.toLowerCase()
+          ? 'id.eq.$userUuid,uid.eq.$rawUid'
+          : 'id.eq.$userUuid,uid.eq.$rawUid,uid.eq.$userUuid';
       try {
         await SupabaseService.client
             .from('users')
@@ -2945,7 +3067,7 @@ class NotificationService {
               'fcm_updated_at': nowIso,
               'updated_at': nowIso,
             })
-            .or('id.eq.$userUuid,uid.eq.$rawUid');
+            .or(usersOrFilter);
         usersUpdated = true;
       } catch (_) {
         try {
@@ -2955,17 +3077,25 @@ class NotificationService {
                 'fcm_token': token,
                 'fcm_updated_at': nowIso,
               })
-              .or('id.eq.$userUuid,uid.eq.$rawUid');
+              .or(usersOrFilter);
           usersUpdated = true;
         } catch (_) {
           try {
             await SupabaseService.client
                 .from('users')
                 .update({'fcm_token': token})
-                .eq('id', userUuid);
+                .or(usersOrFilter);
             usersUpdated = true;
-          } catch (e) {
-            debugPrint('[NotificationService] users.fcm_token update note: $e');
+          } catch (_) {
+            try {
+              await SupabaseService.client
+                  .from('users')
+                  .update({'fcm_token': token})
+                  .eq('id', userUuid);
+              usersUpdated = true;
+            } catch (e) {
+              debugPrint('[NotificationService] users.fcm_token update note: $e');
+            }
           }
         }
       }
@@ -3055,28 +3185,38 @@ class NotificationService {
           }
         } catch (_) {}
 
-        // 2. Null out `fcm_token` in `users`
-        try {
-          await SupabaseService.client
-              .from('users')
-              .update({'fcm_token': null})
-              .or('id.eq.$userUuid,uid.eq.$rawUid');
-        } catch (_) {}
+        // 2. Null out `fcm_token` in `users` ONLY when it matches this device's
+        //    token so multi-device users keep active tokens on other devices.
+        if (token.isNotEmpty) {
+          final String clearUsersOrFilter =
+              userUuid.toLowerCase() == rawUid.toLowerCase()
+                  ? 'id.eq.$userUuid,uid.eq.$rawUid'
+                  : 'id.eq.$userUuid,uid.eq.$rawUid,uid.eq.$userUuid';
+          try {
+            await SupabaseService.client
+                .from('users')
+                .update({'fcm_token': null})
+                .or(clearUsersOrFilter)
+                .eq('fcm_token', token);
+          } catch (_) {
+            try {
+              await SupabaseService.client
+                  .from('users')
+                  .update({'fcm_token': null})
+                  .eq('id', userUuid)
+                  .eq('fcm_token', token);
+            } catch (_) {}
+          }
 
-        // 3. Null out `fcm_token` in `profiles`
-        try {
-          await SupabaseService.client
-              .from('profiles')
-              .update({'fcm_token': null})
-              .eq('id', userUuid);
-        } catch (_) {}
-      } else if (token.isNotEmpty) {
-        try {
-          await SupabaseService.client
-              .from('user_fcm_tokens')
-              .delete()
-              .eq('fcm_token', token);
-        } catch (_) {}
+          // 3. Null out `fcm_token` in `profiles` ONLY when it matches this device's token
+          try {
+            await SupabaseService.client
+                .from('profiles')
+                .update({'fcm_token': null})
+                .eq('id', userUuid)
+                .eq('fcm_token', token);
+          } catch (_) {}
+        }
       }
     } catch (e) {
       debugPrint('[NotificationService] clearUserFcmToken error: $e');

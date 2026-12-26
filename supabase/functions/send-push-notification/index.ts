@@ -31,7 +31,7 @@ interface ServiceAccount {
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
+    "authorization, x-client-info, apikey, content-type, x-push-webhook-secret",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -45,25 +45,43 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-// Short-lived in-memory deduplication map to avoid double-sending when both a
+function timingSafeEqual(a: string, b: string): boolean {
+  const aBytes = new TextEncoder().encode(a);
+  const bBytes = new TextEncoder().encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+// Short-lived in-memory deduplication maps to avoid double-sending when both a
 // Postgres trigger / Database Webhook and client fallback invoke this function
-// for the same row ID.
+// for the same row ID — WITHOUT suppressing a second call if the first call
+// fails or finds zero tokens.
 const recentlySentNotificationIds = new Map<string, number>();
+const inFlightNotificationDeliveries = new Map<string, Promise<boolean>>();
 const DEDUP_TTL_MS = 60_000;
 
-function isDuplicateInvocation(key: string): boolean {
-  if (!key) return false;
-  const now = Date.now();
+function pruneExpiredDedupEntries(now = Date.now()): void {
   for (const [k, ts] of recentlySentNotificationIds.entries()) {
     if (now - ts > DEDUP_TTL_MS) {
       recentlySentNotificationIds.delete(k);
     }
   }
-  if (recentlySentNotificationIds.has(key)) {
-    return true;
-  }
-  recentlySentNotificationIds.set(key, now);
-  return false;
+}
+
+function hasRecentlyDelivered(key: string): boolean {
+  if (!key) return false;
+  pruneExpiredDedupEntries();
+  return recentlySentNotificationIds.has(key);
+}
+
+function markDelivered(key: string): void {
+  if (!key) return;
+  pruneExpiredDedupEntries();
+  recentlySentNotificationIds.set(key, Date.now());
 }
 
 const UUID_REGEX =
@@ -198,20 +216,34 @@ async function getGoogleAccessToken(sa: ServiceAccount): Promise<string> {
 function loadServiceAccount(): ServiceAccount {
   const rawJson = Deno.env.get("FIREBASE_SERVICE_ACCOUNT");
   if (rawJson && rawJson.trim().length > 0) {
-    const parsed = JSON.parse(rawJson);
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    } catch (_) {
+      throw new Error(
+        "FIREBASE_SERVICE_ACCOUNT is set but contains invalid JSON.",
+      );
+    }
+    const projectId = nonEmptyString(parsed.project_id);
+    const clientEmail = nonEmptyString(parsed.client_email);
+    const privateKey = nonEmptyString(parsed.private_key).replace(/\\n/g, "\n");
+    if (!projectId || !clientEmail || !privateKey) {
+      throw new Error(
+        "FIREBASE_SERVICE_ACCOUNT JSON is missing required project_id, client_email, or private_key fields.",
+      );
+    }
     return {
-      project_id: parsed.project_id,
-      client_email: parsed.client_email,
-      private_key: parsed.private_key,
+      project_id: projectId,
+      client_email: clientEmail,
+      private_key: privateKey,
     };
   }
 
-  const projectId = Deno.env.get("FIREBASE_PROJECT_ID") ?? "";
-  const clientEmail = Deno.env.get("FIREBASE_CLIENT_EMAIL") ?? "";
-  const privateKey = (Deno.env.get("FIREBASE_PRIVATE_KEY") ?? "").replace(
-    /\\n/g,
-    "\n",
-  );
+  const projectId = Deno.env.get("FIREBASE_PROJECT_ID")?.trim() ?? "";
+  const clientEmail = Deno.env.get("FIREBASE_CLIENT_EMAIL")?.trim() ?? "";
+  const privateKey = (Deno.env.get("FIREBASE_PRIVATE_KEY") ?? "")
+    .trim()
+    .replace(/\\n/g, "\n");
 
   if (!projectId || !clientEmail || !privateKey) {
     throw new Error(
@@ -242,6 +274,27 @@ function nonEmptyString(val: unknown): string {
   return String(val).trim();
 }
 
+function extractFcmErrorCode(resJson: Record<string, unknown>): string {
+  const errObj =
+    resJson?.error && typeof resJson.error === "object"
+      ? (resJson.error as Record<string, unknown>)
+      : null;
+  if (!errObj) return "";
+
+  const details = Array.isArray(errObj.details) ? errObj.details : [];
+  for (const entry of details) {
+    if (entry && typeof entry === "object") {
+      const code = nonEmptyString(
+        (entry as Record<string, unknown>).errorCode,
+      );
+      if (code) return code;
+    }
+  }
+  return nonEmptyString(errObj.status);
+}
+
+// Only classify confirmed unregistered/missing FCM tokens as stale — NEVER
+// treat generic payload INVALID_ARGUMENT errors as stale tokens.
 function isInvalidOrUnregisteredFcmError(
   httpStatus: number,
   errCode: string,
@@ -249,20 +302,18 @@ function isInvalidOrUnregisteredFcmError(
 ): boolean {
   const upperCode = errCode.toUpperCase();
   const lowerMsg = errMessage.toLowerCase();
-  if (
-    upperCode === "UNREGISTERED" ||
-    upperCode === "INVALID_ARGUMENT" ||
-    upperCode === "NOT_FOUND" ||
-    upperCode === "SENDER_ID_MISMATCH"
-  ) {
+  if (upperCode === "UNREGISTERED" || upperCode === "NOT_FOUND") {
     return true;
   }
   if (
     httpStatus === 404 ||
-    lowerMsg.includes("requested entity was not found") ||
+    lowerMsg.includes("requested entity was not found")
+  ) {
+    return true;
+  }
+  if (
     lowerMsg.includes("not a valid fcm registration token") ||
-    lowerMsg.includes("registration token is not a valid") ||
-    lowerMsg.includes("mismatched credential")
+    lowerMsg.includes("registration token is not a valid")
   ) {
     return true;
   }
@@ -275,8 +326,89 @@ serve(async (req: Request) => {
   }
 
   let dedupKey = "";
+  let resolveInFlight: ((delivered: boolean) => void) | null = null;
+  let ownsInFlight = false;
+
+  const finishInFlight = (delivered: boolean): void => {
+    if (!ownsInFlight) return;
+    ownsInFlight = false;
+    if (dedupKey) {
+      if (delivered) {
+        markDelivered(dedupKey);
+      }
+      inFlightNotificationDeliveries.delete(dedupKey);
+    }
+    if (resolveInFlight) {
+      const fn = resolveInFlight;
+      resolveInFlight = null;
+      fn(delivered);
+    }
+  };
 
   try {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() ?? "";
+    const supabaseServiceKey =
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() ?? "";
+    if (!supabaseUrl || !supabaseServiceKey) {
+      return jsonResponse(
+        {
+          success: false,
+          error: "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY secret",
+        },
+        500,
+      );
+    }
+    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+
+    // Authenticate caller: accept either
+    //  (a) matching internal webhook secret (`x-push-webhook-secret`),
+    //  (b) matching `SUPABASE_SERVICE_ROLE_KEY` bearer token, or
+    //  (c) valid authenticated Supabase user JWT (`supabase.auth.getUser`).
+    const expectedWebhookSecret =
+      Deno.env.get("PUSH_WEBHOOK_SECRET")?.trim() ?? "";
+    const providedWebhookSecret =
+      req.headers.get("x-push-webhook-secret")?.trim() ?? "";
+    const rawAuthHeader = req.headers.get("authorization")?.trim() ?? "";
+    const bearerToken = rawAuthHeader.toLowerCase().startsWith("bearer ")
+      ? rawAuthHeader.slice(7).trim()
+      : "";
+
+    const isWebhookAuthorized =
+      expectedWebhookSecret.length > 0 &&
+      providedWebhookSecret.length > 0 &&
+      timingSafeEqual(providedWebhookSecret, expectedWebhookSecret);
+    const isServiceRoleAuthorized =
+      bearerToken.length > 0 &&
+      timingSafeEqual(bearerToken, supabaseServiceKey);
+
+    let authenticatedUserId = "";
+    if (!isWebhookAuthorized && !isServiceRoleAuthorized) {
+      if (!bearerToken || bearerToken.startsWith("sb_publishable_")) {
+        console.warn(
+          "[send-push-notification] Unauthorized request: missing valid JWT or webhook secret",
+        );
+        return jsonResponse(
+          {
+            success: false,
+            error: "Unauthorized: missing valid user JWT or webhook secret",
+          },
+          401,
+        );
+      }
+      const { data: authData, error: authErr } =
+        await supabase.auth.getUser(bearerToken);
+      if (authErr || !authData?.user?.id) {
+        console.warn("[send-push-notification] Invalid caller JWT:", {
+          error: authErr?.message ?? "No user in token",
+        });
+        return jsonResponse(
+          { success: false, error: "Unauthorized: invalid caller JWT" },
+          401,
+        );
+      }
+      authenticatedUserId = authData.user.id;
+    }
+
     const payload = await req.json();
     const record: Record<string, unknown> =
       payload?.record && typeof payload.record === "object"
@@ -321,12 +453,19 @@ serve(async (req: Request) => {
       ? "direct_messages"
       : (explicitTable || "notifications");
 
-    const recordId = nonEmptyString(
-      record.message_id ??
-        payload?.message_id ??
-        record.id ??
-        payload?.id,
-    );
+    const recordId = isDirectMessageTable
+      ? nonEmptyString(
+          record.message_id ??
+            payload?.message_id ??
+            record.id ??
+            payload?.id,
+        )
+      : nonEmptyString(
+          record.id ??
+            payload?.id ??
+            record.message_id ??
+            payload?.message_id,
+        );
     const targetUserId = nonEmptyString(
       isDirectMessageTable
         ? (record.receiver_id ??
@@ -363,6 +502,43 @@ serve(async (req: Request) => {
           ? (payload.data as Record<string, unknown>).sender_id
           : ""),
     );
+
+    // For client-originated DM/group pushes, verify caller owns senderId (or is admin)
+    if (authenticatedUserId && isDirectMessageTable && senderId) {
+      const callerAliases = new Set<string>([
+        authenticatedUserId.toLowerCase(),
+      ]);
+      let callerIsAdmin = false;
+      if (!callerAliases.has(senderId.toLowerCase())) {
+        try {
+          const { data: callerRows } = await supabase
+            .from("users")
+            .select("id, uid, is_admin")
+            .or(`id.eq.${authenticatedUserId},uid.eq.${authenticatedUserId}`)
+            .limit(3);
+          if (Array.isArray(callerRows)) {
+            for (const row of callerRows) {
+              const rId = nonEmptyString(row?.id).toLowerCase();
+              const rUid = nonEmptyString(row?.uid).toLowerCase();
+              if (rId) callerAliases.add(rId);
+              if (rUid) callerAliases.add(rUid);
+              if (row?.is_admin === true) callerIsAdmin = true;
+            }
+          }
+        } catch (_) {}
+      }
+      if (!callerIsAdmin && !callerAliases.has(senderId.toLowerCase())) {
+        console.warn("[send-push-notification] Sender mismatch rejected", {
+          authenticatedUserId,
+          senderId,
+        });
+        return jsonResponse(
+          { success: false, error: "Forbidden: sender_id does not match caller" },
+          403,
+        );
+      }
+    }
+
     if (senderId && senderId.toLowerCase() === targetUserId.toLowerCase()) {
       console.log("[send-push-notification] Skipped self-message", {
         table,
@@ -407,24 +583,45 @@ serve(async (req: Request) => {
       });
     }
 
-    // Deduplicate concurrent DB trigger + client fallback invocations for the same row
+    // Deduplicate concurrent DB trigger + client fallback invocations for the same row.
+    // Wait for any in-flight delivery on the same key and only suppress if that delivery
+    // actually succeeded (sentCount > 0) — so a 0-token or failed first call never drops
+    // a valid second call carrying richer recipient_aliases / group_name.
     dedupKey = recordId
       ? `${table}:${recordId}:${targetUserId.toLowerCase()}`
       : "";
-    if (dedupKey && isDuplicateInvocation(dedupKey)) {
-      console.log("[send-push-notification] Duplicate invocation suppressed", {
-        dedupKey,
+    if (dedupKey) {
+      if (hasRecentlyDelivered(dedupKey)) {
+        console.log("[send-push-notification] Duplicate invocation suppressed", {
+          dedupKey,
+        });
+        return jsonResponse({
+          success: true,
+          skipped: true,
+          reason: "Duplicate invocation suppressed",
+        });
+      }
+      const existingInFlight = inFlightNotificationDeliveries.get(dedupKey);
+      if (existingInFlight) {
+        const priorDelivered = await existingInFlight.catch(() => false);
+        if (priorDelivered || hasRecentlyDelivered(dedupKey)) {
+          console.log(
+            "[send-push-notification] Duplicate invocation suppressed after in-flight delivery",
+            { dedupKey },
+          );
+          return jsonResponse({
+            success: true,
+            skipped: true,
+            reason: "Duplicate invocation suppressed",
+          });
+        }
+      }
+      const deliveryPromise = new Promise<boolean>((resolve) => {
+        resolveInFlight = resolve;
       });
-      return jsonResponse({
-        success: true,
-        skipped: true,
-        reason: "Duplicate invocation suppressed",
-      });
+      inFlightNotificationDeliveries.set(dedupKey, deliveryPromise);
+      ownsInFlight = true;
     }
-
-    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     // 1. Resolve all recipient alias IDs (users.id, users.uid, profiles.id, plus
     //    any caller-supplied recipient_aliases) so FCM tokens are found even if
@@ -495,6 +692,7 @@ serve(async (req: Request) => {
             "[send-push-notification] Skipped cross-alias self-message",
             { senderId, targetUserId },
           );
+          finishInFlight(false);
           return jsonResponse({
             success: true,
             skipped: true,
@@ -557,7 +755,7 @@ serve(async (req: Request) => {
     });
 
     if (tokens.length === 0) {
-      if (dedupKey) recentlySentNotificationIds.delete(dedupKey);
+      finishInFlight(false);
       return jsonResponse({
         success: true,
         sent: 0,
@@ -576,21 +774,30 @@ serve(async (req: Request) => {
 
     const groupId = nonEmptyString(
       record.group_id ??
+        payload?.group_id ??
         extraData.group_id ??
         extraData.groupId ??
         embeddedMeta.grp_id,
     );
     const groupMessageId = nonEmptyString(
       record.group_message_id ??
+        payload?.group_message_id ??
         extraData.group_message_id ??
+        extraData.groupMessageId ??
         embeddedMeta.grp_msg_id,
     );
     const groupName = nonEmptyString(
-      record.group_name ?? extraData.group_name ?? extraData.groupName,
+      record.group_name ??
+        payload?.group_name ??
+        extraData.group_name ??
+        extraData.groupName ??
+        embeddedMeta.grp_name,
     );
     const isGroupChat = groupId.length > 0;
     const isSystemMessage =
-      Boolean(record.is_system_message) || Boolean(embeddedMeta.sys);
+      Boolean(record.is_system_message) ||
+      Boolean(payload?.is_system_message) ||
+      Boolean(embeddedMeta.sys);
 
     const isPlaceholderUserName = (value: unknown): boolean => {
       const s = nonEmptyString(value);
@@ -959,8 +1166,8 @@ serve(async (req: Request) => {
           fcmMessageName,
         });
       } else {
-        const errCode = nonEmptyString(
-          resJson?.error?.details?.[0]?.errorCode ?? resJson?.error?.status,
+        const errCode = extractFcmErrorCode(
+          (resJson ?? {}) as Record<string, unknown>,
         );
         const errMessage = nonEmptyString(resJson?.error?.message);
         const shouldRemove = isInvalidOrUnregisteredFcmError(
@@ -992,27 +1199,59 @@ serve(async (req: Request) => {
       }
     }
 
-    // 4. Clean up any invalid/unregistered FCM tokens from all token stores
+    // 4. Clean up confirmed invalid/unregistered FCM tokens from all token stores
+    //    checking PostgREST `{ error }` on each mutation.
     let cleanedUpTokensCount = 0;
     if (staleTokens.length > 0) {
       for (const badToken of staleTokens) {
+        const maskedBad = `${badToken.slice(0, 12)}...`;
+        let anyStoreCleaned = false;
         try {
-          await supabase
+          const { error: tokErr } = await supabase
             .from("user_fcm_tokens")
             .delete()
             .eq("fcm_token", badToken);
-          await supabase
+          if (tokErr) {
+            console.warn(
+              "[send-push-notification] user_fcm_tokens cleanup error:",
+              { token: maskedBad, error: tokErr.message },
+            );
+          } else {
+            anyStoreCleaned = true;
+          }
+
+          const { error: usersErr } = await supabase
             .from("users")
             .update({ fcm_token: null })
             .eq("fcm_token", badToken);
-          await supabase
+          if (usersErr) {
+            console.warn("[send-push-notification] users cleanup error:", {
+              token: maskedBad,
+              error: usersErr.message,
+            });
+          } else {
+            anyStoreCleaned = true;
+          }
+
+          const { error: profilesErr } = await supabase
             .from("profiles")
             .update({ fcm_token: null })
             .eq("fcm_token", badToken);
-          cleanedUpTokensCount++;
+          if (profilesErr) {
+            console.warn("[send-push-notification] profiles cleanup error:", {
+              token: maskedBad,
+              error: profilesErr.message,
+            });
+          } else {
+            anyStoreCleaned = true;
+          }
+
+          if (anyStoreCleaned) {
+            cleanedUpTokensCount++;
+          }
         } catch (cleanupErr) {
           console.warn(
-            "[send-push-notification] Token cleanup error:",
+            "[send-push-notification] Token cleanup exception:",
             cleanupErr,
           );
         }
@@ -1022,9 +1261,7 @@ serve(async (req: Request) => {
       });
     }
 
-    if (sentCount === 0 && dedupKey) {
-      recentlySentNotificationIds.delete(dedupKey);
-    }
+    finishInFlight(sentCount > 0);
 
     console.log("[send-push-notification] Delivery summary", {
       type: notifType,
@@ -1050,7 +1287,7 @@ serve(async (req: Request) => {
       results,
     });
   } catch (err) {
-    if (dedupKey) recentlySentNotificationIds.delete(dedupKey);
+    finishInFlight(false);
     const message = err instanceof Error ? err.message : String(err);
     console.error("[send-push-notification] Unhandled error:", message);
     return jsonResponse({ success: false, error: message }, 500);

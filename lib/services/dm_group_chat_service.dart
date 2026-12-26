@@ -3742,6 +3742,7 @@ class DmGroupChatService {
           groupName: currentGroup.name,
           messagePreview: cleanGroupPushPreview,
           groupMessageId: uniqueGroupMsgId,
+          recipientAliases: _dmService.knownUserAliasesSync(primaryReceiverId),
         ),
       );
     }
@@ -3810,6 +3811,7 @@ class DmGroupChatService {
                       groupName: currentGroup.name,
                       messagePreview: cleanGroupPushPreview,
                       groupMessageId: uniqueGroupMsgId,
+                      recipientAliases: _dmService.knownUserAliasesSync(memberId),
                     ),
                   );
                 }
