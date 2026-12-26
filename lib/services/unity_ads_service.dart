@@ -89,6 +89,7 @@ class UnityAdsService {
   factory UnityAdsService() => instance;
 
   static const List<int> _retryDelaysSeconds = <int>[4, 10, 20, 40];
+  static const Duration _bannerNoFillCooldown = Duration(seconds: 20);
 
   final MethodChannel _channel =
       const MethodChannel(UnityAdsConfig.methodChannelName);
@@ -102,6 +103,7 @@ class UnityAdsService {
   final Map<String, int> _retryAttempts = <String, int>{};
   final Map<String, Timer?> _retryTimers = <String, Timer?>{};
   final Map<String, int> _preloadedBannerCounts = <String, int>{};
+  final Map<String, DateTime> _bannerNoFillUntil = <String, DateTime>{};
   final Map<String, UnityAdLoadCallbacks> _loadCallbacks =
       <String, UnityAdLoadCallbacks>{};
   final Map<String, UnityAdShowCallbacks> _showCallbacks =
@@ -141,6 +143,38 @@ class UnityAdsService {
     String placementId = UnityAdsConfig.bannerPlacementId,
   ]) =>
       preloadedBannerCount(placementId) > 0;
+
+  /// Returns true while [placementId] is inside a NO_FILL cooldown window
+  /// so tab switches and preload retries do not flood Unity Ads requests.
+  bool isBannerInNoFillCooldown([
+    String placementId = UnityAdsConfig.bannerPlacementId,
+  ]) {
+    final until = _bannerNoFillUntil[placementId];
+    if (until == null) return false;
+    if (DateTime.now().isAfter(until)) {
+      _bannerNoFillUntil.remove(placementId);
+      return false;
+    }
+    return true;
+  }
+
+  bool _isNoFillError(String errorCode, String message) {
+    final combined = '${errorCode.toUpperCase()} ${message.toUpperCase()}';
+    return combined.contains('NO_FILL') ||
+        combined.contains('NO FILL') ||
+        combined.contains('NOFILL');
+  }
+
+  void _recordBannerNoFillIfApplicable(
+    String placementId,
+    String errorCode,
+    String message,
+  ) {
+    if (_isNoFillError(errorCode, message)) {
+      _bannerNoFillUntil[placementId] =
+          DateTime.now().add(_bannerNoFillCooldown);
+    }
+  }
 
   void _logDiag(
     String event, {
@@ -288,6 +322,13 @@ class UnityAdsService {
     int height = UnityAdsConfig.bannerHeight,
   }) async {
     if (!UnityAdsConfig.isSupportedPlatform) return;
+    if (isBannerInNoFillCooldown(placementId)) {
+      _logDiag(
+        'banner_preload_skipped_cooldown',
+        placementId: placementId,
+      );
+      return;
+    }
     if (!_isInitialized) {
       final ok = await initialize(autoPreload: false);
       if (!ok) return;
@@ -715,7 +756,15 @@ class UnityAdsService {
     final key = 'banner:$placementId';
     final attempt = _retryAttempts[key] ?? 0;
     if (attempt >= _retryDelaysSeconds.length) return;
-    final delaySec = _retryDelaysSeconds[attempt];
+    int delaySec = _retryDelaysSeconds[attempt];
+    final noFillUntil = _bannerNoFillUntil[placementId];
+    if (noFillUntil != null) {
+      final remainingSec =
+          noFillUntil.difference(DateTime.now()).inSeconds + 1;
+      if (remainingSec > delaySec) {
+        delaySec = remainingSec;
+      }
+    }
     _retryAttempts[key] = attempt + 1;
     _retryTimers[key]?.cancel();
     _retryTimers[key] = Timer(Duration(seconds: delaySec), () {
@@ -943,6 +992,7 @@ class UnityAdsService {
       case 'onBannerPreloaded':
         final cachedCount = (args['cachedCount'] as num?)?.toInt() ?? 1;
         _preloadedBannerCounts[placementId] = cachedCount;
+        _bannerNoFillUntil.remove(placementId);
         _retryAttempts.remove('banner:$placementId');
         _retryTimers.remove('banner:$placementId')?.cancel();
         _logDiag(
@@ -961,6 +1011,7 @@ class UnityAdsService {
       case 'onBannerPreloadFailed':
         final cachedCount = (args['cachedCount'] as num?)?.toInt() ?? 0;
         _preloadedBannerCounts[placementId] = cachedCount;
+        _recordBannerNoFillIfApplicable(placementId, errorCode, message);
         _logDiag(
           'banner_preload_failed',
           placementId: placementId,
@@ -973,6 +1024,7 @@ class UnityAdsService {
       case 'onBannerLoaded':
         final viewId = (args['viewId'] as num?)?.toInt();
         final fromCache = args['fromCache'] == true;
+        _bannerNoFillUntil.remove(placementId);
         _logDiag(
           'banner_show',
           placementId: placementId,
@@ -995,6 +1047,7 @@ class UnityAdsService {
 
       case 'onBannerFailed':
         final viewId = (args['viewId'] as num?)?.toInt();
+        _recordBannerNoFillIfApplicable(placementId, errorCode, message);
         _logDiag(
           'banner_failed',
           placementId: placementId,

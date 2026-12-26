@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
+import '../config/unity_ads_config.dart';
 import '../constants/gamer_theme.dart';
 import '../models/live_stream_model.dart';
 import '../services/direct_message_service.dart';
@@ -17,6 +18,7 @@ import '../services/theme_service.dart';
 import '../services/language_service.dart';
 import '../services/streak_service.dart';
 import '../services/app_stay_timer_service.dart';
+import '../services/unity_ads_service.dart';
 import '../widgets/admob_banner_bar.dart';
 import '../widgets/daily_streak_dialog.dart';
 import '../widgets/network_status_banner.dart';
@@ -62,7 +64,15 @@ class GamerMainNavigationScreen extends StatefulWidget {
 
 class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
     with WidgetsBindingObserver {
+  static const Duration _bannerSwitchDebounce = Duration(milliseconds: 350);
+  static const Duration _perTabBannerCooldown = Duration(seconds: 15);
+
   late int _currentIndex;
+  late int _activeBannerTabIndex;
+  final Map<int, int> _tabBannerEpoch = <int, int>{};
+  final Map<int, DateTime> _tabLastBannerRequestAt = <int, DateTime>{};
+  Timer? _bannerSwitchDebounceTimer;
+
   bool _isAdmin = false;
   StreamSubscription? _adminSub;
   Timer? _unreadMessagesPollTimer;
@@ -81,6 +91,9 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
     } else {
       _currentIndex = widget.initialIndex;
     }
+    _activeBannerTabIndex = _currentIndex;
+    _tabBannerEpoch[_currentIndex] = 1;
+    _tabLastBannerRequestAt[_currentIndex] = DateTime.now();
     GamerMainNavigationScreen.requestedTabNotifier
         .addListener(_onRequestedTabChanged);
     _checkUsernameSetup();
@@ -232,6 +245,7 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
     GamerMainNavigationScreen.requestedTabNotifier
         .removeListener(_onRequestedTabChanged);
     WidgetsBinding.instance.removeObserver(this);
+    _bannerSwitchDebounceTimer?.cancel();
     _adminSub?.cancel();
     _unreadMessagesPollTimer?.cancel();
     super.dispose();
@@ -311,7 +325,12 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
               bottomNavigationBar: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const AdMobBannerBar(),
+                  AdMobBannerBar(
+                    key: ValueKey<String>(
+                      '${_bannerSlotNameForTab(_activeBannerTabIndex)}_epoch_${_tabBannerEpoch[_activeBannerTabIndex] ?? 1}',
+                    ),
+                    slotName: _bannerSlotNameForTab(_activeBannerTabIndex),
+                  ),
                   Container(
                     decoration: BoxDecoration(
                       color: ThemeService.bottomNavBg,
@@ -409,9 +428,66 @@ class _GamerMainNavigationScreenState extends State<GamerMainNavigationScreen>
     );
   }
 
+  String _bannerSlotNameForTab(int index) {
+    switch (index) {
+      case GamerMainNavigationScreen.tabFeed:
+        return 'bottom_banner_tab_feed';
+      case GamerMainNavigationScreen.tabGames:
+        return 'bottom_banner_tab_games';
+      case GamerMainNavigationScreen.tabTeams:
+        return 'bottom_banner_tab_teams';
+      case GamerMainNavigationScreen.tabMessages:
+        return 'bottom_banner_tab_messages';
+      case GamerMainNavigationScreen.tabProfile:
+        return 'bottom_banner_tab_profile';
+      case GamerMainNavigationScreen.tabAdmin:
+        return 'bottom_banner_tab_admin';
+      default:
+        return 'bottom_banner_tab_$index';
+    }
+  }
+
+  void _scheduleBannerSwitchForTab(int targetIndex) {
+    _bannerSwitchDebounceTimer?.cancel();
+    _bannerSwitchDebounceTimer = Timer(_bannerSwitchDebounce, () {
+      if (!mounted || _currentIndex != targetIndex) return;
+      if (_activeBannerTabIndex == targetIndex) return;
+
+      final DateTime now = DateTime.now();
+      final DateTime? lastRequestAt = _tabLastBannerRequestAt[targetIndex];
+      if (lastRequestAt != null &&
+          now.difference(lastRequestAt) < _perTabBannerCooldown) {
+        return;
+      }
+
+      // Avoid tearing down an active banner during a NO_FILL cooldown when the
+      // warm preload pool is empty; attach immediately if a preloaded banner is ready.
+      if (UnityAdsConfig.isSupportedPlatform &&
+          UnityAdsService.instance.isBannerInNoFillCooldown() &&
+          !UnityAdsService.instance.hasPreloadedBanner()) {
+        return;
+      }
+
+      setState(() {
+        _activeBannerTabIndex = targetIndex;
+        _tabBannerEpoch[targetIndex] = (_tabBannerEpoch[targetIndex] ?? 0) + 1;
+        _tabLastBannerRequestAt[targetIndex] = now;
+      });
+
+      // Keep the native BP_Banner_Android preload pool warm for upcoming tabs.
+      if (UnityAdsConfig.isSupportedPlatform &&
+          UnityAdsService.instance.isInitialized &&
+          !UnityAdsService.instance.isBannerInNoFillCooldown()) {
+        unawaited(UnityAdsService.instance.preloadBanner());
+      }
+    });
+  }
+
   void _onTabTapped(int index) {
-    if (_currentIndex != index) {
+    final bool tabChanged = _currentIndex != index;
+    if (tabChanged) {
       setState(() => _currentIndex = index);
+      _scheduleBannerSwitchForTab(index);
     }
     unawaited(DirectMessageService().updateUserPresence());
     if (index == 2) {

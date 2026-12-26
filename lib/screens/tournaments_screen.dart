@@ -1561,6 +1561,32 @@ class _TournamentsScreenState extends State<TournamentsScreen>
     );
   }
 
+  static const String _urduMatchRulesDisplayText =
+      'میچ کے وقت جتنے کھلاڑی آئیں گے، فارمیٹ اسی حساب سے خود بخود تبدیل ہو جائے گا: '
+      '8 کھلاڑی = \u200F4v4\u200F، \u200F6 کھلاڑی = \u200F3v3\u200F، \u200F4 کھلاڑی = \u200F2v2\u200F (ڈوئو)۔ '
+      'ٹورنامنٹ منسوخ نہیں ہوگا؛ کم کھلاڑی ہونے پر موجودہ کھلاڑیوں کے ساتھ میچ شروع کر دیا جائے گا '
+      '(یا کوئی نہ آئے تو اگلے ٹائم سلاٹ میں منتقل ہو جائے گا)۔';
+
+  String _formatMatchRulesForDisplay(String rules) {
+    if (TeamService.isAutoFormatConversionRules(rules)) {
+      return _urduMatchRulesDisplayText;
+    }
+    if (!TeamService.containsRtlScript(rules)) {
+      return rules;
+    }
+    // Keep Latin format tokens (e.g. 4v4, 3v3, 2v2) bounded by RLM marks so
+    // Unicode UAX #9 W7 never pulls the following comma + player count into an LTR run.
+    return rules
+        .replaceAllMapped(
+          RegExp(r'\b(\d+\s*vs?\s*\d+)\b', caseSensitive: false),
+          (m) => '\u200F${m.group(1)}\u200F',
+        )
+        .replaceAllMapped(
+          RegExp(r'،\s*(?=\d)'),
+          (_) => '، \u200F',
+        );
+  }
+
   Widget _buildTournamentTabPage({
     required List<Map<String, dynamic>> items,
     required bool isHostedTab,
@@ -1989,11 +2015,13 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                   Expanded(
                     child: Builder(
                       builder: (context) {
-                        final String displayRules =
+                        final String resolvedRules =
                             TeamService.resolveTournamentDisplayRules(
                           item,
                           formatOverride: format,
                         );
+                        final String displayRules =
+                            _formatMatchRulesForDisplay(resolvedRules);
                         final bool isRtl =
                             TeamService.containsRtlScript(displayRules);
                         return Directionality(
@@ -2002,6 +2030,9 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                               : ui.TextDirection.ltr,
                           child: Text(
                             displayRules,
+                            textDirection: isRtl
+                                ? ui.TextDirection.rtl
+                                : ui.TextDirection.ltr,
                             textAlign: isRtl ? TextAlign.right : TextAlign.left,
                             style: TextStyle(
                               color: ThemeService.textPrimary,

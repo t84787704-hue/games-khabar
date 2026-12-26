@@ -15,6 +15,7 @@ import 'multi_network_banner_bar.dart';
 /// only one active banner and clean zero-height collapse on no-fill.
 class AdMobBannerBar extends StatefulWidget {
   final String? adUnitId;
+  final String slotName;
   final bool showTopDivider;
   final bool respectBottomSafeArea;
   final double horizontalPadding;
@@ -24,6 +25,7 @@ class AdMobBannerBar extends StatefulWidget {
   const AdMobBannerBar({
     super.key,
     this.adUnitId,
+    this.slotName = 'bottom_banner',
     this.showTopDivider = true,
     this.respectBottomSafeArea = false,
     this.horizontalPadding = 12.0,
@@ -307,6 +309,7 @@ class _AdMobBannerBarState extends State<AdMobBannerBar>
     if (widget.useMediationWaterfall) {
       return MultiNetworkBannerBar(
         admobUnitIdOverride: widget.adUnitId,
+        slotName: widget.slotName,
         showTopDivider: widget.showTopDivider,
         respectBottomSafeArea: widget.respectBottomSafeArea,
         horizontalPadding: widget.horizontalPadding,

@@ -101,6 +101,7 @@ class BannerNetworkRegistry {
 ///   with bounded backoff.
 class MultiNetworkBannerBar extends StatefulWidget {
   final String? admobUnitIdOverride;
+  final String slotName;
   final bool showTopDivider;
   final bool respectBottomSafeArea;
   final double horizontalPadding;
@@ -109,6 +110,7 @@ class MultiNetworkBannerBar extends StatefulWidget {
   const MultiNetworkBannerBar({
     super.key,
     this.admobUnitIdOverride,
+    this.slotName = 'bottom_banner',
     this.showTopDivider = true,
     this.respectBottomSafeArea = false,
     this.horizontalPadding = 12.0,
@@ -144,7 +146,8 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
   @override
   void didUpdateWidget(covariant MultiNetworkBannerBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.admobUnitIdOverride != widget.admobUnitIdOverride) {
+    if (oldWidget.admobUnitIdOverride != widget.admobUnitIdOverride ||
+        oldWidget.slotName != widget.slotName) {
       _startWaterfallCycle(resetBackoff: true);
     }
   }
@@ -191,7 +194,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
           network: 'Unity',
           placementId: unityEntry.placementId,
           event: 'banner_instant_select_admob_cooldown',
-          slot: 'bottom_banner',
+          slot: widget.slotName,
           extra: 'preloaded=${UnityAdsService.instance.hasPreloadedBanner()}',
         );
       }
@@ -230,14 +233,14 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
             placementId: entry.placementId,
             errorCode: 'TIMEOUT',
             message: 'Banner load timed out; falling back to Unity Ads',
-            slot: 'bottom_banner',
+            slot: widget.slotName,
           );
         } else {
           DualAdManager.logEvent(
             network: entry.displayName,
             placementId: entry.placementId,
             event: 'load_timeout',
-            slot: 'bottom_banner',
+            slot: widget.slotName,
             errorCode: 'TIMEOUT',
           );
         }
@@ -263,7 +266,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
         DualAdManager.instance.recordAdMobSuccess(
           AdFormatType.banner,
           placementId: entry.placementId,
-          slot: 'bottom_banner',
+          slot: widget.slotName,
           event: 'banner_show',
         );
       } else {
@@ -271,7 +274,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
           AdFormatType.banner,
           placementId: entry.placementId,
           event: 'banner_show',
-          slot: 'bottom_banner',
+          slot: widget.slotName,
           extra: 'eCPM=${entry.expectedEcpm.toStringAsFixed(2)}',
         );
       }
@@ -300,14 +303,14 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
         placementId: entry.placementId,
         errorCode: errorCode,
         message: reason,
-        slot: 'bottom_banner',
+        slot: widget.slotName,
       );
     } else {
       DualAdManager.instance.recordUnityEvent(
         AdFormatType.banner,
         placementId: entry.placementId,
         event: 'banner_failed',
-        slot: 'bottom_banner',
+        slot: widget.slotName,
         errorCode: 'BANNER_FAILED',
         message: reason,
       );
@@ -389,7 +392,7 @@ class _MultiNetworkBannerBarState extends State<MultiNetworkBannerBar>
       children: [
         KeyedSubtree(
           key: ValueKey<String>(
-            'banner_waterfall_${entry.networkKey}_${idx}_$gen',
+            'banner_waterfall_${widget.slotName}_${entry.networkKey}_${idx}_$gen',
           ),
           child: adapter(
             context,

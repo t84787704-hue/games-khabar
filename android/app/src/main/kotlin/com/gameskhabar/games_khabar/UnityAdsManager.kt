@@ -49,6 +49,7 @@ class UnityAdsManager(
         const val DEFAULT_ANDROID_GAME_ID = "800535993"
         const val DEFAULT_BANNER_PLACEMENT = "BP_Banner_Android"
         private const val MAX_PRELOADED_BANNERS_PER_PLACEMENT = 3
+        private const val BANNER_NO_FILL_COOLDOWN_MS = 20_000L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -58,6 +59,7 @@ class UnityAdsManager(
     // Main-thread guarded preload pools & pending-init queue for zero-delay banners
     private val readyPreloadedBanners = HashMap<String, ArrayDeque<BannerView>>()
     private val loadingPreloadedBanners = HashMap<String, MutableSet<BannerView>>()
+    private val bannerNoFillCooldownUntilMs = HashMap<String, Long>()
     private val pendingInitBanners = LinkedHashSet<UnityBannerPlatformView>()
     @Volatile
     private var isManagerDisposed = false
@@ -393,6 +395,12 @@ class UnityAdsManager(
                 return@post
             }
 
+            val cooldownUntil = bannerNoFillCooldownUntilMs[placementId] ?: 0L
+            if (System.currentTimeMillis() < cooldownUntil) {
+                Log.d(TAG, "[Unity] banner preload skipped (NO_FILL cooldown) placementId=$placementId")
+                return@post
+            }
+
             val readyQueue = readyPreloadedBanners.getOrPut(placementId) { ArrayDeque() }
             val loadingSet = loadingPreloadedBanners.getOrPut(placementId) { mutableSetOf() }
 
@@ -411,6 +419,7 @@ class UnityAdsManager(
                     override fun onBannerLoaded(bannerAdView: BannerView?) {
                         mainHandler.post {
                             loadingSet.remove(banner)
+                            bannerNoFillCooldownUntilMs.remove(placementId)
                             if (isManagerDisposed || activity.isFinishing || activity.isDestroyed) {
                                 safeDestroyBanner(banner)
                                 return@post
@@ -450,6 +459,13 @@ class UnityAdsManager(
                             safeDestroyBanner(banner)
                             val code = errorInfo?.errorCode?.name ?: "BANNER_PRELOAD_FAILED"
                             val msg = errorInfo?.errorMessage ?: "Failed to preload Unity banner"
+                            if (code.contains("NO_FILL", ignoreCase = true) ||
+                                msg.contains("NO_FILL", ignoreCase = true) ||
+                                msg.contains("no fill", ignoreCase = true)
+                            ) {
+                                bannerNoFillCooldownUntilMs[placementId] =
+                                    System.currentTimeMillis() + BANNER_NO_FILL_COOLDOWN_MS
+                            }
                             Log.w(
                                 TAG,
                                 "[Unity] banner preload failed placementId=$placementId errorCode=$code message=$msg"
@@ -700,6 +716,7 @@ class UnityAdsManager(
                 override fun onBannerLoaded(bannerAdView: BannerView?) {
                     if (isDisposed) return
                     mainHandler.post {
+                        bannerNoFillCooldownUntilMs.remove(placementId)
                         if (isDisposed) return@post
                         bannerView?.visibility = View.VISIBLE
                         container.requestLayout()
@@ -734,6 +751,15 @@ class UnityAdsManager(
                     if (isDisposed) return
                     val code = errorInfo?.errorCode?.name ?: "BANNER_LOAD_FAILED"
                     val msg = errorInfo?.errorMessage ?: "Failed to load Unity banner"
+                    if (code.contains("NO_FILL", ignoreCase = true) ||
+                        msg.contains("NO_FILL", ignoreCase = true) ||
+                        msg.contains("no fill", ignoreCase = true)
+                    ) {
+                        mainHandler.post {
+                            bannerNoFillCooldownUntilMs[placementId] =
+                                System.currentTimeMillis() + BANNER_NO_FILL_COOLDOWN_MS
+                        }
+                    }
                     Log.w(TAG, "[Unity] banner failed viewId=$viewId placementId=$placementId errorCode=$code message=$msg")
                     sendCallback(
                         "onBannerFailed",
