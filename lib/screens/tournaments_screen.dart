@@ -1473,6 +1473,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                   ),
                 ),
               ),
+              _buildRoomShareNoticeBanner(isDark),
               Expanded(
                 child: _isLoading && _tournaments.isEmpty
                     ? const Center(
@@ -1502,6 +1503,57 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           ),
         );
       },
+    );
+  }
+
+  Widget _buildRoomShareNoticeBanner(bool isDark) {
+    final Color iconColor =
+        isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
+    final Color textColor =
+        isDark ? const Color(0xFFE0F2FE) : const Color(0xFF0C4A6E);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF38BDF8).withOpacity(isDark ? 0.12 : 0.10),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: const Color(0xFF38BDF8).withOpacity(isDark ? 0.35 : 0.40),
+          ),
+        ),
+        child: Directionality(
+          textDirection: ui.TextDirection.rtl,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(
+                  Icons.shield_outlined,
+                  size: 16,
+                  color: iconColor,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'روم آئی ڈی کسی باہر والے کے ساتھ شیئر نہ کریں۔ اگر کوئی شیئر کرے گا تو اس باہر والے یوزر کو Gamers ID کی طرف سے روم سے نکال دیا جائے گا۔',
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    height: 1.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
