@@ -21,8 +21,10 @@ import 'coin_wallet_screen.dart';
 import 'team_profile_screen.dart';
 import '../services/app_share_service.dart';
 import '../services/tournament_host_service.dart';
+import '../services/tournament_payout_service.dart';
 import '../utils/local_time_utils.dart';
 import '../widgets/tournament_host_badge.dart';
+import '../widgets/tournament_payout_banner.dart';
 import '../widgets/win_proof_standards.dart';
 
 class TournamentDetailScreen extends StatefulWidget {
@@ -4051,6 +4053,34 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                             ],
                                           ),
                                         ),
+                                        if (currentUid.isNotEmpty &&
+                                            _isCurrentUserInWinningTeam(true)) ...[
+                                          const SizedBox(height: 12),
+                                          TournamentPayoutBanner(
+                                            tournamentId: effectiveTournamentId,
+                                            showFallbackIfApprovedWinner: true,
+                                            fallbackTournamentTitle: title,
+                                            fallbackGameName: game,
+                                            fallbackTeamId:
+                                                (_tournament?['winner_team_id'] ??
+                                                        _tournament?['submitted_team_id'] ??
+                                                        '')
+                                                    .toString(),
+                                            fallbackTeamName:
+                                                '$winnerDisplay$tagDisplay',
+                                            fallbackPrizePoolPkr:
+                                                TournamentPayoutService
+                                                    .parsePrizePoolPkr(
+                                              _tournament?['prize_pool'],
+                                              fallback: prizePool,
+                                            ),
+                                            fallbackMemberCount:
+                                                (_winnerMemberIds.isNotEmpty
+                                                        ? _winnerMemberIds.length
+                                                        : (isSinglePlayerSlot ? 1 : 4))
+                                                    .clamp(1, 20),
+                                          ),
+                                        ],
                                         if (proofUrl.isNotEmpty) ...[
                                           const SizedBox(height: 12),
                                           GestureDetector(

@@ -17,8 +17,11 @@ import '../services/dm_group_chat_service.dart';
 import '../services/live_stream_service.dart';
 import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
+import '../services/tournament_payout_service.dart';
 import '../widgets/gamer_avatar.dart';
 import '../widgets/reward_currency_icon.dart';
+import '../widgets/tournament_payout_banner.dart';
+import '../widgets/tournament_payout_form_sheet.dart';
 import 'gamer_chat_screen.dart';
 import 'gamer_profile_screen.dart';
 import 'team_match_room_screen.dart';
@@ -123,6 +126,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               t.contains('perk') ||
               t.contains('bonus') ||
               t.contains('reward') ||
+              t.contains('payout') ||
               t.contains('referral') ||
               b.contains('wallet_referral_bonus_reason');
         }).toList();
@@ -646,6 +650,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final String groupId =
         (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
 
+    if (lowerType.startsWith('tournament_payout')) {
+      await _openPayoutFormFromNotification(notif);
+      return;
+    }
+
     if (_isRewardSentNotification(notif)) {
       _showRewardSentPopupDialog(notif);
       return;
@@ -941,6 +950,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           body: Column(
             children: [
               _buildFilterTabs(),
+              const TournamentPayoutBanner(
+                margin: EdgeInsets.fromLTRB(14, 4, 14, 2),
+              ),
               Expanded(
                 child: StreamBuilder<List<InAppNotification>>(
                   key: _streamKey,
@@ -1670,11 +1682,90 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     );
   }
 
+  Future<void> _openPayoutFormFromNotification(InAppNotification notif) async {
+    final data = notif.data ?? {};
+    final String tId =
+        (data['tournament_id'] ?? data['tournamentId'] ?? '').toString().trim();
+    if (tId.isEmpty) {
+      if (mounted) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const CoinWalletScreen(initialPage: 1),
+          ),
+        );
+      }
+      return;
+    }
+
+    final req = await TournamentPayoutService.fetchMyPayoutForTournament(
+      tournamentId: tId,
+      fallbackTitle:
+          (data['tournament_title'] ?? data['tournamentTitle'] ?? 'Tournament Victory')
+              .toString(),
+      fallbackGameName:
+          (data['game_name'] ?? data['gameName'] ?? 'Free Fire').toString(),
+      fallbackTeamId: (data['team_id'] ?? data['teamId'] ?? '').toString(),
+      fallbackTeamName:
+          (data['team_name'] ?? data['teamName'] ?? 'Winning Team').toString(),
+      fallbackPrizePoolPkr:
+          (data['total_prize_pool_pkr'] as num?)?.toInt() ?? 0,
+      fallbackMemberCount:
+          (data['team_member_count'] as num?)?.toInt() ?? 1,
+      allowProvisionFallback: true,
+    );
+    if (!mounted) return;
+    if (req != null) {
+      await TournamentPayoutFormSheet.show(context, request: req);
+    }
+  }
+
   Widget _buildInteractiveActions(InAppNotification notif) {
     final data = notif.data ?? {};
     final challengeId = data['challenge_id'] ?? data['challengeId'];
     final matchId = data['match_id'] ?? data['matchId'];
     final tournamentId = data['tournament_id'] ?? data['tournamentId'];
+    final lowerType = notif.type.trim().toLowerCase();
+
+    if (lowerType.startsWith('tournament_payout')) {
+      final bool isPaid = lowerType == 'tournament_payout_paid';
+      final bool isRejected = lowerType == 'tournament_payout_rejected';
+      final Color btnColor = isPaid
+          ? const Color(0xFF10B981)
+          : (isRejected ? const Color(0xFFFF4655) : const Color(0xFFF59E0B));
+      return Padding(
+        padding: const EdgeInsetsDirectional.only(top: 10, start: 52),
+        child: ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: btnColor,
+            foregroundColor: isPaid || isRejected ? Colors.white : Colors.black,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            minimumSize: Size.zero,
+            elevation: 0,
+          ),
+          icon: Icon(
+            isPaid ? Icons.receipt_long_rounded : Icons.payments_rounded,
+            size: 14,
+          ),
+          label: Text(
+            isPaid
+                ? 'View Paid Receipt'
+                : (isRejected ? 'Re-submit Payout Details' : 'Submit Payout Details'),
+            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
+          ),
+          onPressed: () async {
+            setState(() {
+              _locallyReadIds.add(notif.id);
+            });
+            await _notificationService.markAsRead(notif.id);
+            await _openPayoutFormFromNotification(notif);
+          },
+        ),
+      );
+    }
 
     if (notif.type == 'challenge_received' && challengeId != null) {
       return Padding(

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/supabase_service.dart';
 import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
+import '../../services/tournament_payout_service.dart';
 
 // Saare Tabs Imports
 import 'admin_tournaments_tab.dart';
@@ -28,6 +29,7 @@ import 'admin_games_tab.dart';
 import 'admin_topup_logos_tab.dart';
 import 'admin_tournament_claims_tab.dart';
 import 'admin_weekly_claim_counts_tab.dart';
+import 'admin_payout_requests_tab.dart';
 
 class _AdminTabItemEntry {
   final String key;
@@ -51,14 +53,14 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
   int _currentIndex = 0;
   final Set<int> _mountedTabIndices = {0};
 
-  // Unseen count tracking for all 18 tabs
-  final Map<int, int> _unseenCounts = {for (int i = 0; i < 18; i++) i: 0};
+  // Unseen count tracking for all 19 tabs
+  final Map<int, int> _unseenCounts = {for (int i = 0; i < 19; i++) i: 0};
   final Map<int, int> _lastSeenTimestampsMs = {};
   final Map<int, Set<String>> _seenItemKeys = {
-    for (int i = 0; i < 18; i++) i: <String>{},
+    for (int i = 0; i < 19; i++) i: <String>{},
   };
   final Map<int, bool> _tabEverVisited = {
-    for (int i = 0; i < 18; i++) i: false,
+    for (int i = 0; i < 19; i++) i: false,
   };
 
   bool _prefsLoaded = false;
@@ -85,6 +87,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     const AdminUnderReviewTab(),        // 15: Under Review
     const AdminProofHistoryTab(),       // 16: Proof History
     const AdminWeeklyClaimCountsTab(),  // 17: Weekly Claim Counts
+    const AdminPayoutRequestsTab(),     // 18: Payout Requests (Direct Tournament Payouts)
   ];
 
   // Tabs ke naam Drawer ke liye
@@ -107,12 +110,13 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     'Under Review Items',
     'Proof History Logs',
     'Weekly Claim Counts',
+    'Payout Requests',
   ];
 
-  // Drawer display order (keeps Weekly Claim Counts right beside Weekly & Tournament Rewards
-  // without shifting persisted SharedPreferences badge keys for indices 0..16)
+  // Drawer display order (keeps Payout Requests & Weekly Claim Counts right beside Weekly & Milestone Rewards
+  // without shifting persisted SharedPreferences badge keys for indices 0..17)
   static const List<int> _drawerTabOrder = [
-    0, 1, 2, 3, 4, 5, 6, 7, 17, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    0, 1, 2, 3, 4, 5, 18, 6, 7, 17, 8, 9, 10, 11, 12, 13, 14, 15, 16,
   ];
 
   @override
@@ -310,6 +314,15 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         );
       }
 
+      // 9. Direct Tournament Payout Requests (feeds Payout Requests [18])
+      if (force || TournamentPayoutService.cachedAdminRequests.isEmpty) {
+        tasks.add(
+          TournamentPayoutService.fetchAllPayoutRequestsForAdmin(
+            forceRefresh: force,
+          ).then((_) {}).catchError((_) {}),
+        );
+      }
+
       if (tasks.isNotEmpty) {
         await Future.wait(tasks);
       }
@@ -451,7 +464,8 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
           if (TeamService.isWinProofSubmissionRow(c) ||
               SupabaseService.isWinProofRecordMap(c) ||
               TeamService.isTournamentRewardClaimRow(c) ||
-              TeamService.isMilestoneRewardClaimRow(c)) {
+              TeamService.isMilestoneRewardClaimRow(c) ||
+              TeamService.isDirectPayoutRequestRow(c)) {
             continue;
           }
           final pUid = (c['player_uid'] ?? '').toString().trim().toUpperCase();
@@ -481,6 +495,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
           if (id.isEmpty) continue;
           if (TeamService.isWinProofSubmissionRow(c) ||
               SupabaseService.isWinProofRecordMap(c) ||
+              TeamService.isDirectPayoutRequestRow(c) ||
               (!TeamService.isMilestoneRewardClaimRow(c) &&
                   !TeamService.isTournamentRewardClaimRow(c))) {
             continue;
@@ -720,6 +735,22 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
           );
         }
         break;
+
+      case 18: // Payout Requests (submitted & pending direct tournament payouts)
+        for (final r in TournamentPayoutService.cachedAdminRequests) {
+          if (r.status != 'submitted' && r.status != 'pending_details') continue;
+          final int ts = (r.submittedAt ?? r.updatedAt ?? r.createdAt)
+                  ?.toUtc()
+                  .millisecondsSinceEpoch ??
+              0;
+          items.add(
+            _AdminTabItemEntry(
+              key: 'payout_${r.tournamentId}_${r.userId}_${r.status}',
+              timestampMs: ts,
+            ),
+          );
+        }
+        break;
     }
 
     return items;
@@ -739,7 +770,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     final bool hasVisited = _tabEverVisited[tabIndex] ?? false;
 
     // Tabs that represent actionable queues / incoming requests
-    const Set<int> requestQueueTabs = {4, 5, 6, 7, 12, 15};
+    const Set<int> requestQueueTabs = {4, 5, 6, 7, 12, 15, 18};
     final int cutoff24hMs = DateTime.now()
         .toUtc()
         .subtract(const Duration(hours: 24))
@@ -1054,6 +1085,8 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         return Icons.history_edu_rounded;
       case 17:
         return Icons.analytics_rounded;
+      case 18:
+        return Icons.payments_rounded;
       default:
         return Icons.folder_rounded;
     }

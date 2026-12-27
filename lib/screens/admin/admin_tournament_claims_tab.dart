@@ -119,6 +119,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     if (claim == null ||
         TeamService.isWinProofSubmissionRow(claim) ||
         SupabaseService.isWinProofRecordMap(claim) ||
+        TeamService.isDirectPayoutRequestRow(claim) ||
         (!TeamService.isMilestoneRewardClaimRow(claim) &&
             !TeamService.isTournamentRewardClaimRow(claim))) {
       return false;

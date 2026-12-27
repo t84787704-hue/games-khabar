@@ -853,7 +853,8 @@ class AdminUcRequestsTabState extends State<AdminUcRequestsTab> {
                 !SupabaseService.isWinProofRecordMap(c) &&
                 !_isUnclaimedPlaceholder(c) &&
                 !_isTournamentRewardClaim(c) &&
-                !TeamService.isMilestoneRewardClaimRow(c))
+                !TeamService.isMilestoneRewardClaimRow(c) &&
+                !TeamService.isDirectPayoutRequestRow(c))
             .toList();
 
         int newRequestCount = 0;

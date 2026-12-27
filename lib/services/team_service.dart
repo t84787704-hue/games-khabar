@@ -10,6 +10,7 @@ import "gamer_auth_service.dart";
 import "coin_wallet_service.dart";
 import "wallet_repository.dart";
 import "notification_service.dart";
+import "tournament_payout_service.dart";
 
 /// Service to manage teams in Supabase
 class TeamService {
@@ -247,11 +248,13 @@ class TeamService {
     for (final c in allClaims) {
       if (isWinProofSubmissionRow(c) ||
           isTournamentRewardClaimRow(c) ||
-          isMilestoneRewardClaimRow(c)) continue;
+          isMilestoneRewardClaimRow(c) ||
+          isDirectPayoutRequestRow(c)) continue;
       final String cWeek = (c['week_key'] ?? '').toString().trim();
       if (cWeek.isEmpty ||
           cWeek.toLowerCase().startsWith('tourn_') ||
-          cWeek.toLowerCase().startsWith('mission_')) continue;
+          cWeek.toLowerCase().startsWith('mission_') ||
+          cWeek.toLowerCase().startsWith('payout_')) continue;
       final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
       if (!isConcludedWeeklyCycleKey(baseW)) continue;
 
@@ -291,12 +294,14 @@ class TeamService {
       for (final c in allClaims) {
         if (isWinProofSubmissionRow(c) ||
             isTournamentRewardClaimRow(c) ||
-            isMilestoneRewardClaimRow(c)) continue;
+            isMilestoneRewardClaimRow(c) ||
+            isDirectPayoutRequestRow(c)) continue;
         if (SupabaseService.isRewardClaimDeletedInSession(c)) continue;
         final String cWeek = (c['week_key'] ?? '').toString().trim();
         if (cWeek.isEmpty ||
             cWeek.toLowerCase().startsWith('tourn_') ||
-            cWeek.toLowerCase().startsWith('mission_')) continue;
+            cWeek.toLowerCase().startsWith('mission_') ||
+            cWeek.toLowerCase().startsWith('payout_')) continue;
         final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
         final String baseLower = baseW.toLowerCase();
         if (baseW != activeConcludedWeekKey || !isConcludedWeeklyCycleKey(baseW)) {
@@ -2853,11 +2858,25 @@ class TeamService {
         pIgn.startsWith('https://');
   }
 
+  /// Returns true when [claim] represents a direct tournament cash payout request
+  /// stored via the fallback table (`payout_...` / `#PAY-...` / `PAYOUT_REQ|`).
+  static bool isDirectPayoutRequestRow(Map<String, dynamic>? claim) {
+    if (claim == null) return false;
+    final String wk = (claim['week_key'] ?? '').toString().trim().toLowerCase();
+    final String code =
+        (claim['claim_code'] ?? '').toString().trim().toUpperCase();
+    final String note =
+        (claim['admin_note'] ?? '').toString().trim().toUpperCase();
+    return wk.startsWith('payout_') ||
+        code.startsWith('#PAY-') ||
+        note.startsWith('PAYOUT_REQ|');
+  }
+
   /// Returns true when [claim] represents a tournament victory reward claim (not a weekly
   /// leaderboard reward). Keeps tournament reward eligibility strictly separate from weekly rewards.
   static bool isTournamentRewardClaimRow(Map<String, dynamic>? claim) {
     if (claim == null) return false;
-    if (isWinProofSubmissionRow(claim)) return false;
+    if (isWinProofSubmissionRow(claim) || isDirectPayoutRequestRow(claim)) return false;
     final String wk = (claim['week_key'] ?? '').toString().trim().toLowerCase();
     final String code =
         (claim['claim_code'] ?? '').toString().trim().toUpperCase();
@@ -2879,7 +2898,7 @@ class TeamService {
   /// Reward claim (independent of tournament fee payouts and Weekly #1 team rewards).
   static bool isMilestoneRewardClaimRow(Map<String, dynamic>? claim) {
     if (claim == null) return false;
-    if (isWinProofSubmissionRow(claim)) return false;
+    if (isWinProofSubmissionRow(claim) || isDirectPayoutRequestRow(claim)) return false;
     final String wk = (claim['week_key'] ?? '').toString().trim().toLowerCase();
     final String code =
         (claim['claim_code'] ?? '').toString().trim().toUpperCase();
@@ -5522,6 +5541,32 @@ class TeamService {
               perMemberCoins: perMemberCoins,
             );
           }
+        }
+
+        // 5b. Post-Approval Direct Payout Collection Flow:
+        // Provision a `pending_details` payout request & send an in-app payout
+        // notification to EVERY member of the approved winning team.
+        try {
+          final int resolvedPayoutPoolPkr = TournamentPayoutService.parsePrizePoolPkr(
+            tournRow?['prize_pool'],
+            fallback: prizePool > 0
+                ? prizePool
+                : (isWeeklyReward ? weeklyRewardPoolPkr : 0),
+          );
+          final String fullTeamDisplayName =
+              teamTag.isNotEmpty ? '$teamName [$teamTag]' : teamName;
+          await TournamentPayoutService.provisionWinningTeamPayouts(
+            tournamentId: cleanTournamentId.isNotEmpty ? cleanTournamentId : tournamentId,
+            tournamentTitle:
+                (tournRow?['title'] ?? tournamentTitle).toString().trim(),
+            gameName: game,
+            teamId: teamUuid,
+            teamName: fullTeamDisplayName,
+            memberIds: memberIds,
+            totalPrizePoolPkr: resolvedPayoutPoolPkr,
+          );
+        } catch (payoutErr) {
+          debugPrint('[TeamService] Direct payout provisioning warning: $payoutErr');
         }
       }
 

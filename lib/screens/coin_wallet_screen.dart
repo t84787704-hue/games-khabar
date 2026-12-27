@@ -26,9 +26,11 @@ import '../services/gamer_auth_service.dart';
 import '../services/milestone_rewards_service.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
+import '../services/tournament_payout_service.dart';
 import '../services/weekly_claim_tracker_service.dart';
 import '../widgets/milestone_mission_rewards_section.dart';
 import '../widgets/reward_currency_icon.dart';
+import '../widgets/tournament_payout_banner.dart';
 import '../services/theme_service.dart';
 import '../widgets/admob_banner_bar.dart';
 import '../widgets/coin_earning_cards.dart';
@@ -2892,6 +2894,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
       await _teamService.checkAndDistributeWeeklyGameRewards();
       await CoinWalletService.recalculateCoins(_userId);
       MilestoneRewardsService.invalidateProgressCache(_userId);
+      TournamentPayoutService.invalidateCache(_userId);
     }
   }
 
@@ -4412,6 +4415,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                         // 3. Full Passbook Option/Access for Coin History
                                         _buildFullPassbookAccessOption(isDark),
                                         const SizedBox(height: 14),
+
+                                        // 3b. Prominent Post-Approval Direct Tournament Payout Banner (visible when user has winning tournament payouts)
+                                        const TournamentPayoutBanner(
+                                          margin: EdgeInsets.only(bottom: 4),
+                                        ),
 
                                         // 2b. Featured Partner / Native Ad near upper scroll position (active on G-Coins tab)
                                         if (_currentWalletPage == 0)
@@ -8030,6 +8038,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Prominent Post-Approval Direct Tournament Payout Banner (EasyPaisa / JazzCash / Bank IBAN)
+          const TournamentPayoutBanner(
+            margin: EdgeInsets.only(bottom: 6),
+          ),
+
           // Compact Weekly Reward Claim Count Banner for the current user
           ValueListenableBuilder<int>(
             valueListenable: WeeklyClaimTrackerService.revisionNotifier,

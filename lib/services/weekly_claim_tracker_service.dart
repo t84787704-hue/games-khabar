@@ -289,6 +289,7 @@ class WeeklyClaimTrackerService {
   static bool _isTrackableClaimRow(Map<String, dynamic> c) {
     if (TeamService.isWinProofSubmissionRow(c)) return false;
     if (TeamService.isMilestoneRewardClaimRow(c)) return false;
+    if (TeamService.isDirectPayoutRequestRow(c)) return false;
     if (SupabaseService.isRewardClaimDeletedInSession(c)) return false;
 
     final String status =
