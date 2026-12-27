@@ -635,10 +635,14 @@ class AdminUcHistoryTabState extends State<AdminUcHistoryTab> {
               }).toList();
 
               final weeklyHistory = allProcessed
-                  .where((req) => !TeamService.isTournamentRewardClaimRow(req))
+                  .where((req) =>
+                      !TeamService.isTournamentRewardClaimRow(req) &&
+                      !TeamService.isMilestoneRewardClaimRow(req))
                   .toList();
               final tournamentHistory = allProcessed
-                  .where((req) => TeamService.isTournamentRewardClaimRow(req))
+                  .where((req) =>
+                      TeamService.isTournamentRewardClaimRow(req) ||
+                      TeamService.isMilestoneRewardClaimRow(req))
                   .toList();
               final historyList = _claimCategory == 'tournament'
                   ? tournamentHistory

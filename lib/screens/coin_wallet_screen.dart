@@ -23,9 +23,11 @@ import '../services/ad_free_service.dart';
 import '../services/coin_earning_schedule_service.dart';
 import '../services/coin_wallet_service.dart';
 import '../services/gamer_auth_service.dart';
+import '../services/milestone_rewards_service.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
 import '../services/weekly_claim_tracker_service.dart';
+import '../widgets/milestone_mission_rewards_section.dart';
 import '../widgets/reward_currency_icon.dart';
 import '../services/theme_service.dart';
 import '../widgets/admob_banner_bar.dart';
@@ -2889,6 +2891,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
       await _loadUserTeams();
       await _teamService.checkAndDistributeWeeklyGameRewards();
       await CoinWalletService.recalculateCoins(_userId);
+      MilestoneRewardsService.invalidateProgressCache(_userId);
     }
   }
 
@@ -4388,7 +4391,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        // 1. Prominent Personal G-Coins Balance Card
+                                        // 1. Watch Sponsored Video Ads Card (top of G-Coins tab)
+                                        RewardedAdCooldownCard(
+                                          state: _adScheduleState,
+                                          isWatchingAd: _isWatchingAd,
+                                          buttonKey: _watchAdButtonKey,
+                                          onWatchAd: _watchAdFor25Coins,
+                                        ),
+                                        const SizedBox(height: 14),
+
+                                        // 2. Prominent Personal G-Coins Balance Card
                                         _buildBalanceCard(
                                           wallet,
                                           isDark,
@@ -4397,7 +4409,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                                         ),
                                         const SizedBox(height: 14),
 
-                                        // 2. Full Passbook Option/Access for Coin History
+                                        // 3. Full Passbook Option/Access for Coin History
                                         _buildFullPassbookAccessOption(isDark),
                                         const SizedBox(height: 14),
 
@@ -7074,13 +7086,6 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
           onClaim: _claimDailyBonus,
         ),
         const SizedBox(height: 12),
-        RewardedAdCooldownCard(
-          state: _adScheduleState,
-          isWatchingAd: _isWatchingAd,
-          buttonKey: _watchAdButtonKey,
-          onWatchAd: _watchAdFor25Coins,
-        ),
-        const SizedBox(height: 12),
         _earnCard(
           title: 'Invite Friend & Earn Referral Coins',
           reward: '+100 Coins',
@@ -8107,16 +8112,22 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
             },
           ),
 
-          // 1. Upper Section: Tournament Winner Rewards (Grouped cleanly by Game: Free Fire & PUBG Mobile, with per-member share tier enablement)
-          _buildTournamentWinRewardsSectionCard(
-            wallet: wallet,
+          // 1. Upper Section: Requirement-Based Milestone & Mission Rewards (Independent of direct tournament fee payouts)
+          MilestoneMissionRewardsSection(
+            userId: _userId,
             activeTeams: activeTeams,
-            isDark: isDark,
-            isLoadingTeams: isLoadingTeams,
+            dailyCheckInState: _dailyCheckInState,
+            adScheduleState: _adScheduleState,
+            allRewardClaimsStream: _allRewardClaimsStream,
+            initialGame: _selectedTournamentGameTab,
+            onClaimSubmitted: () {
+              if (!mounted) return;
+              setState(() {});
+            },
           ),
           const SizedBox(height: 14),
 
-          // Featured Partner / Ad Sponsored card between top Tournament Rewards card and "Weekly #1 Team Rewards" card (matches G-Coins tab styling)
+          // Featured Partner / Ad Sponsored card between Milestone Rewards card and "Weekly #1 Team Rewards" card (matches G-Coins tab styling)
           if (_currentWalletPage == 1)
             const NativeAdWidget(
               key: ValueKey('wallet_rewards_tab_native_ad'),
@@ -8124,6 +8135,29 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
               usePreloadPool: true,
               margin: EdgeInsets.only(bottom: 14),
             ),
+
+          // Clear visual divider separating Milestone & Mission Rewards from Weekly #1 Team Rewards
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              children: [
+                Expanded(child: Divider(color: ThemeService.border, height: 1)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Text(
+                    'WEEKLY #1 TEAM LEADERBOARD REWARDS',
+                    style: TextStyle(
+                      color: ThemeService.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                ),
+                Expanded(child: Divider(color: ThemeService.border, height: 1)),
+              ],
+            ),
+          ),
 
           // 2. Lower Section: Weekly #1 Team Winner Rewards (Clearly separated below, grouped cleanly by Game: Free Fire & PUBG Mobile)
           _buildRedeemGameCurrencySection(
@@ -9839,15 +9873,21 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
         ? ''
         : SupabaseService.extractProofImageUrlFromRow(claim);
 
-    final bool isDelivered = status == 'delivered' || status == 'completed';
+    final bool isMilestoneClaim =
+        MilestoneRewardsService.isMilestoneClaimRow(claim);
+    final bool isDelivered =
+        status == 'delivered' || status == 'completed' || status == 'sent';
+    final bool isApproved = status == 'approved' || status == 'verified';
     final bool isRejected = status == 'rejected';
     final bool isDark = ThemeService.isDarkMode;
 
     final Color accentColor = isDelivered
         ? (isDark ? GamerTheme.neonGreen : const Color(0xFF047857))
-        : (isRejected
-            ? GamerTheme.redAccent
-            : (isDark ? const Color(0xFFFFB800) : const Color(0xFF92400E)));
+        : (isApproved
+            ? const Color(0xFF38BDF8)
+            : (isRejected
+                ? GamerTheme.redAccent
+                : (isDark ? const Color(0xFFFFB800) : const Color(0xFF92400E))));
     final Color goldColor = isDark ? const Color(0xFFFFD700) : const Color(0xFF92400E);
     final Color greenColor = isDark ? GamerTheme.neonGreen : const Color(0xFF047857);
 
@@ -9856,7 +9896,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
     final String dateText = timestamp != null
         ? DateFormat('dd MMM yyyy • hh:mm a').format(timestamp.toLocal())
         : (weekKey.isNotEmpty
-            ? (isTournamentClaim ? 'Tournament Win Reward' : 'Week $weekKey')
+            ? (isMilestoneClaim
+                ? 'Milestone Mission'
+                : (isTournamentClaim ? 'Tournament Win Reward' : 'Week $weekKey'))
             : 'Recent');
 
     return Container(
@@ -9885,7 +9927,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                 child: Icon(
                   isDelivered
                       ? Icons.verified_rounded
-                      : (isRejected ? Icons.cancel_rounded : Icons.check_circle_rounded),
+                      : (isApproved
+                          ? Icons.thumb_up_alt_rounded
+                          : (isRejected
+                              ? Icons.cancel_rounded
+                              : Icons.hourglass_top_rounded)),
                   color: accentColor,
                   size: 20,
                 ),
@@ -9896,9 +9942,11 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      isTournamentClaim
-                          ? '🏆 Tournament Win Reward (+25 Pts) • $gameLabel'
-                          : '🎁 Weekly #1 Team Reward • $gameLabel',
+                      isMilestoneClaim
+                          ? '🎯 Milestone & Mission Reward • $gameLabel'
+                          : (isTournamentClaim
+                              ? '🏆 Tournament Win Reward (+25 Pts) • $gameLabel'
+                              : '🎁 Weekly #1 Team Reward • $gameLabel'),
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontSize: 13.5,
@@ -9935,8 +9983,14 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                 ),
                 child: Text(
                   isDelivered
-                      ? '✅ Claim Done (Delivered)'
-                      : (isRejected ? '❌ Rejected' : '✅ Claim Done (Top-up within 4 hrs)'),
+                      ? (isMilestoneClaim ? '✅ Sent' : '✅ Claim Done (Delivered)')
+                      : (isApproved
+                          ? '🔵 Approved (Preparing Top-Up)'
+                          : (isRejected
+                              ? '❌ Rejected'
+                              : (isMilestoneClaim
+                                  ? '⏳ Pending Verification'
+                                  : '✅ Claim Done (Top-up within 4 hrs)'))),
                   style: TextStyle(
                     color: accentColor,
                     fontSize: 10.5,

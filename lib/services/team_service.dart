@@ -245,9 +245,13 @@ class TeamService {
     Map<String, dynamic>? latestClaimed;
 
     for (final c in allClaims) {
-      if (isWinProofSubmissionRow(c) || isTournamentRewardClaimRow(c)) continue;
+      if (isWinProofSubmissionRow(c) ||
+          isTournamentRewardClaimRow(c) ||
+          isMilestoneRewardClaimRow(c)) continue;
       final String cWeek = (c['week_key'] ?? '').toString().trim();
-      if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) continue;
+      if (cWeek.isEmpty ||
+          cWeek.toLowerCase().startsWith('tourn_') ||
+          cWeek.toLowerCase().startsWith('mission_')) continue;
       final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
       if (!isConcludedWeeklyCycleKey(baseW)) continue;
 
@@ -285,10 +289,14 @@ class TeamService {
     // the immediately concluded week key.
     if (claimWindowOpen && isConcludedWeeklyCycleKey(activeConcludedWeekKey)) {
       for (final c in allClaims) {
-        if (isWinProofSubmissionRow(c) || isTournamentRewardClaimRow(c)) continue;
+        if (isWinProofSubmissionRow(c) ||
+            isTournamentRewardClaimRow(c) ||
+            isMilestoneRewardClaimRow(c)) continue;
         if (SupabaseService.isRewardClaimDeletedInSession(c)) continue;
         final String cWeek = (c['week_key'] ?? '').toString().trim();
-        if (cWeek.isEmpty || cWeek.toLowerCase().startsWith('tourn_')) continue;
+        if (cWeek.isEmpty ||
+            cWeek.toLowerCase().startsWith('tourn_') ||
+            cWeek.toLowerCase().startsWith('mission_')) continue;
         final String baseW = cWeek.contains('_r') ? cWeek.split('_r').first.trim() : cWeek;
         final String baseLower = baseW.toLowerCase();
         if (baseW != activeConcludedWeekKey || !isConcludedWeeklyCycleKey(baseW)) {
@@ -2865,6 +2873,25 @@ class TeamService {
         claimType == 'tournament' ||
         label.contains('tournament') ||
         label.contains('championship');
+  }
+
+  /// Returns true when [claim] represents a requirement-based Milestone & Mission
+  /// Reward claim (independent of tournament fee payouts and Weekly #1 team rewards).
+  static bool isMilestoneRewardClaimRow(Map<String, dynamic>? claim) {
+    if (claim == null) return false;
+    if (isWinProofSubmissionRow(claim)) return false;
+    final String wk = (claim['week_key'] ?? '').toString().trim().toLowerCase();
+    final String code =
+        (claim['claim_code'] ?? '').toString().trim().toUpperCase();
+    final String note =
+        (claim['admin_note'] ?? '').toString().trim().toUpperCase();
+    final String label =
+        (claim['reward_label'] ?? '').toString().trim().toLowerCase();
+    return wk.startsWith('mission_') ||
+        code.startsWith('#MSN-') ||
+        note.startsWith('MILESTONE|') ||
+        label.contains('milestone') ||
+        label.contains('mission');
   }
 
   /// Returns true ONLY when [weekKey] is a valid weekly cycle key (`YYYY-MM-DD`, optionally

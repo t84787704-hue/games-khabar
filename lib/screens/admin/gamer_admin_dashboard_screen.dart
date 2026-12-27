@@ -96,7 +96,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     'Rank Verification',
     'Blue Tick Requests',
     'Weekly Reward',
-    'Tournament Reward Claims',
+    'Milestone & Reward Claims',
     'Top-Up Providers Logos',
     'Reward Claims History',
     'Posts Moderation',
@@ -450,7 +450,8 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
           if (id.isEmpty) continue;
           if (TeamService.isWinProofSubmissionRow(c) ||
               SupabaseService.isWinProofRecordMap(c) ||
-              TeamService.isTournamentRewardClaimRow(c)) {
+              TeamService.isTournamentRewardClaimRow(c) ||
+              TeamService.isMilestoneRewardClaimRow(c)) {
             continue;
           }
           final pUid = (c['player_uid'] ?? '').toString().trim().toUpperCase();
@@ -474,13 +475,14 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         }
         break;
 
-      case 7: // Tournament Reward Claims (pending tournament reward claims only)
+      case 7: // Milestone & Reward Claims (pending milestone & tournament claims)
         for (final c in SupabaseService.cachedRewardClaims) {
           final id = (c['id'] ?? c['claim_code'] ?? '').toString().trim();
           if (id.isEmpty) continue;
           if (TeamService.isWinProofSubmissionRow(c) ||
               SupabaseService.isWinProofRecordMap(c) ||
-              !TeamService.isTournamentRewardClaimRow(c)) {
+              (!TeamService.isMilestoneRewardClaimRow(c) &&
+                  !TeamService.isTournamentRewardClaimRow(c))) {
             continue;
           }
           final pUid = (c['player_uid'] ?? '').toString().trim().toUpperCase();
