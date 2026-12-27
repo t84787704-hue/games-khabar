@@ -1445,6 +1445,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       }
 
       final nextSlot = currentTeams + 1;
+      bool alreadyRegisteredSquad = false;
       if (effectiveSoloMatch) {
         await SupabaseService.client.from('tournament_registrations').insert({
           'tournament_id': tId,
@@ -1452,39 +1453,31 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           'slot_number': nextSlot,
         });
       } else {
-        try {
-          await SupabaseService.client.from('tournament_registrations').insert({
-            'tournament_id': tId,
-            'team_id': _myTeamId,
-            'leader_id': uid,
-            'slot_number': nextSlot,
-          });
-        } catch (e) {
-          if (e.toString().contains('leader_id') ||
-              e.toString().contains('slot_number')) {
-            await SupabaseService.client
-                .from('tournament_registrations')
-                .insert({
-              'tournament_id': tId,
-              'team_id': _myTeamId,
-              'user_id': uid,
-            });
-          } else {
-            rethrow;
-          }
+        final squadRes = await TeamService().registerSquadForTournament(
+          tournament: _tournament ?? <String, dynamic>{'id': tId},
+          actingUserId: uid,
+          teamId: (_myTeamId ?? '').trim(),
+          nextSlotNumber: nextSlot,
+        );
+        alreadyRegisteredSquad = squadRes['already_registered'] == true;
+        final resolvedTeamId = (squadRes['team_id'] ?? '').toString().trim();
+        if (resolvedTeamId.isNotEmpty) {
+          _myTeamId = resolvedTeamId;
         }
       }
 
-      try {
-        await SupabaseService.client
-            .rpc('increment_tournament_teams', params: {'t_id': tId});
-      } catch (_) {
+      if (!alreadyRegisteredSquad) {
         try {
-          await SupabaseService.client.from('tournaments').update({
-            'current_teams': nextSlot,
-            'joined_teams_count': nextSlot,
-          }).eq('id', tId);
-        } catch (_) {}
+          await SupabaseService.client
+              .rpc('increment_tournament_teams', params: {'t_id': tId});
+        } catch (_) {
+          try {
+            await SupabaseService.client.from('tournaments').update({
+              'current_teams': nextSlot,
+              'joined_teams_count': nextSlot,
+            }).eq('id', tId);
+          } catch (_) {}
+        }
       }
 
       // Defensive guard so registration never prematurely marks an upcoming tournament completed

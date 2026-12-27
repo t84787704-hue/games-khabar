@@ -2115,6 +2115,441 @@ class TeamService {
     return pool.first;
   }
 
+  /// Checks whether [err] is the legacy Postgres `P0001` trigger error
+  /// `"Registration closed! This tournament is <NULL>"`.
+  static bool _isNullTournamentStatusTriggerError(Object err) {
+    final String msg = err is PostgrestException
+        ? '${err.code ?? ''} ${err.message}'.toLowerCase()
+        : err.toString().toLowerCase();
+    final bool isP0001 =
+        (err is PostgrestException && err.code == 'P0001') ||
+        msg.contains('p0001');
+    final bool isClosedNull = msg.contains('registration closed') &&
+        (msg.contains('<null>') || msg.contains('is null'));
+    return isP0001 && isClosedNull;
+  }
+
+  /// Checks whether [err] indicates a missing Supabase RPC function.
+  static bool _isMissingRpcError(Object err) {
+    final String msg = err is PostgrestException
+        ? '${err.code ?? ''} ${err.message} ${err.details ?? ''}'.toLowerCase()
+        : err.toString().toLowerCase();
+    return msg.contains('42883') ||
+        msg.contains('pgrst202') ||
+        msg.contains('could not find the function') ||
+        (msg.contains('function') && msg.contains('does not exist'));
+  }
+
+  /// Checks whether [err] indicates a unique constraint violation (duplicate registration).
+  static bool _isDuplicateRegistrationError(Object err) {
+    if (err is PostgrestException && err.code == '23505') return true;
+    final String msg = err.toString().toLowerCase();
+    return msg.contains('23505') || msg.contains('duplicate key');
+  }
+
+  /// Inserts a row into `tournament_registrations` with column-schema fallbacks
+  /// (`leader_id` / `slot_number` -> `user_id`), optionally returning the inserted row.
+  Future<Map<String, dynamic>?> _insertRegistrationRowWithColumnFallback({
+    required String tournamentId,
+    required String actingUserId,
+    String? teamId,
+    int? slotNumber,
+    bool returningRow = false,
+  }) async {
+    Future<Map<String, dynamic>?> runInsert(Map<String, dynamic> payload) async {
+      if (returningRow) {
+        final res = await SupabaseService.client
+            .from('tournament_registrations')
+            .insert(payload)
+            .select()
+            .maybeSingle();
+        return res != null ? Map<String, dynamic>.from(res) : null;
+      }
+      await SupabaseService.client
+          .from('tournament_registrations')
+          .insert(payload);
+      return null;
+    }
+
+    final Map<String, dynamic> primary = <String, dynamic>{
+      'tournament_id': tournamentId,
+      if (teamId != null && teamId.trim().isNotEmpty) 'team_id': teamId.trim(),
+      'leader_id': actingUserId,
+      if (slotNumber != null && slotNumber > 0) 'slot_number': slotNumber,
+    };
+
+    try {
+      return await runInsert(primary);
+    } catch (e) {
+      final String errStr = e.toString().toLowerCase();
+      final bool missingLeaderCol = errStr.contains('leader_id');
+      final bool missingSlotCol = errStr.contains('slot_number');
+      if (!missingLeaderCol && !missingSlotCol) rethrow;
+
+      final Map<String, dynamic> fallback = <String, dynamic>{
+        'tournament_id': tournamentId,
+        if (teamId != null && teamId.trim().isNotEmpty) 'team_id': teamId.trim(),
+        if (missingLeaderCol) 'user_id': actingUserId else 'leader_id': actingUserId,
+        if (!missingSlotCol && slotNumber != null && slotNumber > 0)
+          'slot_number': slotNumber,
+      };
+      try {
+        return await runInsert(fallback);
+      } catch (e2) {
+        final String err2Str = e2.toString().toLowerCase();
+        if (err2Str.contains('leader_id') || err2Str.contains('slot_number')) {
+          final Map<String, dynamic> minimal = <String, dynamic>{
+            'tournament_id': tournamentId,
+            if (teamId != null && teamId.trim().isNotEmpty)
+              'team_id': teamId.trim(),
+            'user_id': actingUserId,
+          };
+          return await runInsert(minimal);
+        }
+        rethrow;
+      }
+    }
+  }
+
+  /// Registers a validated Squad/Team into a non-Solo tournament without touching
+  /// the working Solo registration flow.
+  ///
+  /// Performs:
+  /// 1. Authenticated user check + authoritative `teams.id` & squad membership validation.
+  /// 2. Live `tournaments` existence & status verification (healing `NULL`/blank status to `'upcoming'`).
+  /// 3. Duplicate `(tournament_id, team_id)` check.
+  /// 4. RPC-first (`register_squad_for_tournament`) registration, falling back to standard squad insert.
+  /// 5. Targeted, rollback-safe recovery ONLY when a legacy DB trigger throws
+  ///    `P0001: Registration closed! This tournament is <NULL>`.
+  Future<Map<String, dynamic>> registerSquadForTournament({
+    required Map<String, dynamic> tournament,
+    required String actingUserId,
+    required String teamId,
+    int? nextSlotNumber,
+  }) async {
+    final String authUid =
+        SupabaseService.client.auth.currentUser?.id.trim() ?? '';
+    final String requestedUid = actingUserId.trim();
+    if (authUid.isEmpty) {
+      throw const PostgrestException(
+        message: 'Please sign in to register your squad.',
+        code: '42501',
+      );
+    }
+    if (requestedUid.isNotEmpty &&
+        authUid != requestedUid &&
+        SupabaseService.toUuid(authUid).toLowerCase() !=
+            SupabaseService.toUuid(requestedUid).toLowerCase()) {
+      throw const PostgrestException(
+        message: 'Authenticated user does not match registration request.',
+        code: '42501',
+      );
+    }
+
+    final String tournamentId = (tournament['id'] ?? '').toString().trim();
+    if (tournamentId.isEmpty) {
+      throw const PostgrestException(
+        message: 'Invalid tournament ID. Please refresh and try again.',
+        code: '22P02',
+      );
+    }
+
+    // 1) Resolve authoritative team row & verify squad membership
+    final String fallbackGame =
+        (tournament['game'] ?? 'Free Fire').toString().trim();
+    String candidateTeamId = teamId.trim();
+    TeamModel? resolvedTeam = candidateTeamId.isNotEmpty
+        ? await _resolveAuthoritativeTeamForEntry(
+            candidateTeamId,
+            fallbackGame: fallbackGame,
+          )
+        : null;
+
+    if (resolvedTeam == null) {
+      final TeamModel? freshTeam = await resolveUserTeamForTournament(
+        userId: authUid,
+        tournament: tournament,
+        preferredTeamId: candidateTeamId.isNotEmpty ? candidateTeamId : null,
+      );
+      if (freshTeam != null && freshTeam.id.trim().isNotEmpty) {
+        candidateTeamId = freshTeam.id.trim();
+        resolvedTeam = await _resolveAuthoritativeTeamForEntry(
+              candidateTeamId,
+              fallbackGame: fallbackGame,
+            ) ??
+            freshTeam;
+      }
+    }
+
+    if (resolvedTeam == null || resolvedTeam.id.trim().isEmpty) {
+      throw const PostgrestException(
+        message:
+            'No active Squad/Team found. Create or join a team in the Teams tab first.',
+        code: '42501',
+      );
+    }
+
+    final String verifiedTeamId = resolvedTeam.id.trim();
+    final String authUidLower = authUid.toLowerCase();
+    final String authUidUuidLower =
+        SupabaseService.toUuid(authUid).toLowerCase();
+    final List<String> squadMemberIds = await resolveSquadMemberIds(verifiedTeamId);
+    final Set<String> allowedMembers = <String>{
+      resolvedTeam.leaderId.trim().toLowerCase(),
+      SupabaseService.toUuid(resolvedTeam.leaderId.trim()).toLowerCase(),
+      ...resolvedTeam.memberIds.map((m) => m.trim().toLowerCase()),
+      ...resolvedTeam.memberIds
+          .map((m) => SupabaseService.toUuid(m.trim()).toLowerCase()),
+      ...squadMemberIds.map((m) => m.trim().toLowerCase()),
+      ...squadMemberIds
+          .map((m) => SupabaseService.toUuid(m.trim()).toLowerCase()),
+    }..removeWhere((e) => e.isEmpty);
+
+    if (allowedMembers.isNotEmpty &&
+        !allowedMembers.contains(authUidLower) &&
+        !allowedMembers.contains(authUidUuidLower)) {
+      throw const PostgrestException(
+        message: 'Only members of this squad can register it for a tournament.',
+        code: '42501',
+      );
+    }
+
+    // 2) Verify live tournament row & heal NULL/blank status to 'upcoming'
+    Map<String, dynamic>? liveTournament;
+    try {
+      final res = await SupabaseService.client
+          .from('tournaments')
+          .select('id, status')
+          .eq('id', tournamentId)
+          .maybeSingle();
+      if (res != null) {
+        liveTournament = Map<String, dynamic>.from(res);
+      }
+    } catch (e) {
+      debugPrint('registerSquadForTournament live check warning: $e');
+    }
+
+    if (liveTournament != null) {
+      final String liveStatus =
+          (liveTournament['status'] ?? '').toString().trim().toLowerCase();
+      if (liveStatus == 'completed' ||
+          liveStatus == 'cancelled' ||
+          liveStatus == 'canceled' ||
+          liveStatus == 'closed') {
+        throw PostgrestException(
+          message: 'Registration closed! This tournament is $liveStatus.',
+          code: 'P0001',
+        );
+      }
+      if (liveStatus.isEmpty) {
+        tournament['status'] = 'upcoming';
+        try {
+          await SupabaseService.client
+              .from('tournaments')
+              .update({'status': 'upcoming'})
+              .eq('id', tournamentId);
+        } catch (e) {
+          debugPrint('registerSquadForTournament status heal warning: $e');
+        }
+      }
+    }
+
+    // 3) Deduplicate (tournament_id, team_id) before insert
+    try {
+      final existing = await SupabaseService.client
+          .from('tournament_registrations')
+          .select('id')
+          .eq('tournament_id', tournamentId)
+          .eq('team_id', verifiedTeamId)
+          .limit(1)
+          .maybeSingle();
+      if (existing != null) {
+        return <String, dynamic>{
+          'ok': true,
+          'already_registered': true,
+          'team_id': verifiedTeamId,
+          'tournament_id': tournamentId,
+          'via': 'existing',
+        };
+      }
+    } catch (_) {}
+
+    // 4) Attempt 1: Server-side RPC (installed by supabase_fix_squad_registration.sql)
+    try {
+      final rpcParams = <String, dynamic>{
+        'p_tournament_id': tournamentId,
+        'p_team_id': verifiedTeamId,
+        'p_leader_id': authUid,
+        if (nextSlotNumber != null && nextSlotNumber > 0)
+          'p_slot_number': nextSlotNumber,
+      };
+      final rpcResult = await SupabaseService.client.rpc(
+        'register_squad_for_tournament',
+        params: rpcParams,
+      );
+      if (rpcResult is Map) {
+        return <String, dynamic>{
+          ...Map<String, dynamic>.from(rpcResult),
+          'ok': true,
+          'team_id': verifiedTeamId,
+          'tournament_id': tournamentId,
+          'via': 'rpc',
+        };
+      }
+      return <String, dynamic>{
+        'ok': true,
+        'team_id': verifiedTeamId,
+        'tournament_id': tournamentId,
+        'via': 'rpc',
+      };
+    } catch (rpcErr) {
+      if (_isDuplicateRegistrationError(rpcErr)) {
+        return <String, dynamic>{
+          'ok': true,
+          'already_registered': true,
+          'team_id': verifiedTeamId,
+          'tournament_id': tournamentId,
+          'via': 'rpc_duplicate',
+        };
+      }
+      if (!_isMissingRpcError(rpcErr) &&
+          !_isNullTournamentStatusTriggerError(rpcErr)) {
+        rethrow;
+      }
+    }
+
+    // 5) Attempt 2: Standard Squad registration insert
+    try {
+      await _insertRegistrationRowWithColumnFallback(
+        tournamentId: tournamentId,
+        actingUserId: authUid,
+        teamId: verifiedTeamId,
+        slotNumber: nextSlotNumber,
+      );
+      return <String, dynamic>{
+        'ok': true,
+        'team_id': verifiedTeamId,
+        'tournament_id': tournamentId,
+        'via': 'direct_insert',
+      };
+    } catch (insertErr) {
+      if (_isDuplicateRegistrationError(insertErr)) {
+        return <String, dynamic>{
+          'ok': true,
+          'already_registered': true,
+          'team_id': verifiedTeamId,
+          'tournament_id': tournamentId,
+          'via': 'duplicate',
+        };
+      }
+      if (!_isNullTournamentStatusTriggerError(insertErr)) {
+        rethrow;
+      }
+
+      // 6) Attempt 3: Targeted recovery ONLY for legacy P0001 "<NULL>" trigger bug
+      // First heal NULL status and retry standard insert once.
+      try {
+        await SupabaseService.client
+            .from('tournaments')
+            .update({'status': 'upcoming'})
+            .eq('id', tournamentId);
+        await _insertRegistrationRowWithColumnFallback(
+          tournamentId: tournamentId,
+          actingUserId: authUid,
+          teamId: verifiedTeamId,
+          slotNumber: nextSlotNumber,
+        );
+        return <String, dynamic>{
+          'ok': true,
+          'team_id': verifiedTeamId,
+          'tournament_id': tournamentId,
+          'via': 'status_healed_insert',
+        };
+      } catch (retryErr) {
+        if (_isDuplicateRegistrationError(retryErr)) {
+          return <String, dynamic>{
+            'ok': true,
+            'already_registered': true,
+            'team_id': verifiedTeamId,
+            'tournament_id': tournamentId,
+            'via': 'duplicate_after_heal',
+          };
+        }
+        if (!_isNullTournamentStatusTriggerError(retryErr)) {
+          rethrow;
+        }
+      }
+
+      // If a legacy BEFORE INSERT trigger still rejects NEW.team_id IS NOT NULL
+      // with "<NULL>", perform verified insert + UPDATE team_id with strict rollback.
+      Map<String, dynamic>? insertedRow;
+      try {
+        insertedRow = await _insertRegistrationRowWithColumnFallback(
+          tournamentId: tournamentId,
+          actingUserId: authUid,
+          teamId: null,
+          slotNumber: nextSlotNumber,
+          returningRow: true,
+        );
+      } catch (_) {
+        throw const PostgrestException(
+          message:
+              'Squad registration is blocked by an outdated database trigger (status <NULL>). Please run supabase_fix_squad_registration.sql in Supabase SQL Editor.',
+          code: 'P0001',
+        );
+      }
+
+      final String insertedId = (insertedRow?['id'] ?? '').toString().trim();
+      if (insertedId.isEmpty) {
+        throw const PostgrestException(
+          message:
+              'Squad registration could not verify team link. Please run supabase_fix_squad_registration.sql in Supabase SQL Editor.',
+          code: 'P0001',
+        );
+      }
+
+      try {
+        final updated = await SupabaseService.client
+            .from('tournament_registrations')
+            .update({'team_id': verifiedTeamId})
+            .eq('id', insertedId)
+            .select('id, team_id')
+            .maybeSingle();
+        final String persistedTeamId =
+            (updated?['team_id'] ?? '').toString().trim();
+        if (updated != null &&
+            (persistedTeamId == verifiedTeamId ||
+                SupabaseService.toUuid(persistedTeamId).toLowerCase() ==
+                    SupabaseService.toUuid(verifiedTeamId).toLowerCase())) {
+          return <String, dynamic>{
+            'ok': true,
+            'team_id': verifiedTeamId,
+            'tournament_id': tournamentId,
+            'via': 'verified_two_step_recovery',
+          };
+        }
+      } catch (updateErr) {
+        debugPrint('registerSquadForTournament team_id attach failed: $updateErr');
+      }
+
+      // Strict rollback so no orphaned team_id=NULL squad registration remains
+      try {
+        await SupabaseService.client
+            .from('tournament_registrations')
+            .delete()
+            .eq('id', insertedId);
+      } catch (rollbackErr) {
+        debugPrint('registerSquadForTournament rollback failed: $rollbackErr');
+      }
+
+      throw const PostgrestException(
+        message:
+            'Squad registration is blocked by a legacy database trigger (tournament status <NULL>). Please run supabase_fix_squad_registration.sql in Supabase SQL Editor.',
+        code: 'P0001',
+      );
+    }
+  }
+
   /// Loads a fresh [TeamModel] with all unique active squad members merged from
   /// `teams` and `team_members`.
   Future<TeamModel?> _resolveAuthoritativeTeamForEntry(

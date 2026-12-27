@@ -347,6 +347,7 @@ class TournamentCreateEditSheet {
                       .trim()
                       .toLowerCase();
               final String resolvedStatus = (!isEdit ||
+                      existingStatus.isEmpty ||
                       (existingStatus != 'completed' && isBeforeEntryLock))
                   ? 'upcoming'
                   : existingStatus;

@@ -175,8 +175,8 @@ class _TournamentsScreenState extends State<TournamentsScreen>
       for (final item in tournaments) {
         final tId = item['id']?.toString() ?? '';
         if (tId.isEmpty) continue;
-        final status =
-            (item['status'] ?? 'upcoming').toString().trim().toLowerCase();
+        final rawStatusVal = (item['status'] ?? '').toString().trim().toLowerCase();
+        final status = rawStatusVal.isEmpty ? 'upcoming' : rawStatusVal;
         if (status == 'completed') continue;
 
         final matchTimeUtc = _parseMatchTimeUtc(item['match_time']);
@@ -190,6 +190,18 @@ class _TournamentsScreenState extends State<TournamentsScreen>
         final roomId = (item['room_id'] ?? '').toString().trim();
 
         if (!isEntryClosed || currentTeams >= 2 || roomId.isNotEmpty) {
+          // Heal NULL/blank status to 'upcoming' so Squad DB triggers never see NULL status
+          if (rawStatusVal.isEmpty) {
+            item['status'] = 'upcoming';
+            if (_persistedStatusByTournamentId[tId] != 'upcoming') {
+              _persistedStatusByTournamentId[tId] = 'upcoming';
+              try {
+                await _supabase
+                    .from('tournaments')
+                    .update({'status': 'upcoming'}).eq('id', tId);
+              } catch (_) {}
+            }
+          }
           // Restore any tournament erroneously marked 'cancelled' before 3m entry lock or when >=2 teams / room is active
           if (status == 'cancelled' && matchTimeUtc != null) {
             final nowUtc = DateTime.now().toUtc();
@@ -1243,46 +1255,44 @@ class _TournamentsScreenState extends State<TournamentsScreen>
 
     try {
       final String regTeamId = (selectedTeamId ?? _myTeamId ?? '').trim();
+      bool alreadyRegisteredSquad = false;
       if (effectiveSoloMatch) {
         await _supabase.from('tournament_registrations').insert({
           'tournament_id': tournamentId,
           'leader_id': user.id,
         });
       } else {
-        try {
-          await _supabase.from('tournament_registrations').insert({
-            'tournament_id': tournamentId,
-            'team_id': regTeamId,
-            'leader_id': user.id,
-          });
-        } catch (e) {
-          if (e.toString().contains('leader_id')) {
-            await _supabase.from('tournament_registrations').insert({
-              'tournament_id': tournamentId,
-              'team_id': regTeamId,
-              'user_id': user.id,
-            });
-          } else {
-            rethrow;
-          }
+        final squadRes = await TeamService().registerSquadForTournament(
+          tournament: tournament,
+          actingUserId: user.id,
+          teamId: regTeamId,
+        );
+        alreadyRegisteredSquad = squadRes['already_registered'] == true;
+        final resolvedTeamId = (squadRes['team_id'] ?? '').toString().trim();
+        if (resolvedTeamId.isNotEmpty) {
+          selectedTeamId = resolvedTeamId;
+          _myTeamId = resolvedTeamId;
+          _cachedMyTeamId = resolvedTeamId;
         }
       }
 
-      try {
-        await _supabase.rpc('increment_tournament_teams',
-            params: {'t_id': tournamentId});
-      } catch (_) {
+      if (!alreadyRegisteredSquad) {
         try {
-          final curCount = int.tryParse(
-                  tournament['current_teams']?.toString() ??
-                      tournament['joined_teams_count']?.toString() ??
-                      '0') ??
-              0;
-          await _supabase.from('tournaments').update({
-            'current_teams': curCount + 1,
-            'joined_teams_count': curCount + 1,
-          }).eq('id', tournamentId);
-        } catch (_) {}
+          await _supabase.rpc('increment_tournament_teams',
+              params: {'t_id': tournamentId});
+        } catch (_) {
+          try {
+            final curCount = int.tryParse(
+                    tournament['current_teams']?.toString() ??
+                        tournament['joined_teams_count']?.toString() ??
+                        '0') ??
+                0;
+            await _supabase.from('tournaments').update({
+              'current_teams': curCount + 1,
+              'joined_teams_count': curCount + 1,
+            }).eq('id', tournamentId);
+          } catch (_) {}
+        }
       }
 
       // Defensive guard: team registration must never auto-complete an upcoming tournament without a declared winner/approved proof
