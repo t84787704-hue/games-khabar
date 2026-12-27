@@ -2297,8 +2297,11 @@ class TeamService {
     final Set<String> allowedMembers = <String>{
       resolvedTeam.leaderId.trim().toLowerCase(),
       SupabaseService.toUuid(resolvedTeam.leaderId.trim()).toLowerCase(),
-      ...resolvedTeam.memberIds.map((m) => m.trim().toLowerCase()),
-      ...resolvedTeam.memberIds
+      ...resolvedTeam.members.map((m) => m.trim().toLowerCase()),
+      ...resolvedTeam.members
+          .map((m) => SupabaseService.toUuid(m.trim()).toLowerCase()),
+      ...resolvedTeam.cappedMembers.map((m) => m.trim().toLowerCase()),
+      ...resolvedTeam.cappedMembers
           .map((m) => SupabaseService.toUuid(m.trim()).toLowerCase()),
       ...squadMemberIds.map((m) => m.trim().toLowerCase()),
       ...squadMemberIds
