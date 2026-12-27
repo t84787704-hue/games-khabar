@@ -152,7 +152,11 @@ class AppShareService {
     if (map != null && map.isNotEmpty) {
       buffer.writeln('🗺️ Map: $map');
     }
-    buffer.writeln('💰 Prize: $prize | 🎟️ Entry: $fee');
+    if (prize.trim().isNotEmpty) {
+      buffer.writeln('💰 Prize: $prize | 🎟️ Entry: $fee');
+    } else {
+      buffer.writeln('🎟️ Entry: $fee');
+    }
 
     await shareExternalText(
       buffer.toString(),

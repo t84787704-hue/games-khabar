@@ -1902,64 +1902,69 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isCompleted
-                          ? const Color(0xFFFFD700).withOpacity(0.15)
-                          : isProofSubmitted
-                              ? const Color(0xFFFF8A00).withOpacity(0.15)
-                              : isCancelled
-                                  ? const Color(0xFFFF4655).withOpacity(0.15)
-                                  : (isWeeklyReward
-                                          ? const Color(0xFFFFD700)
-                                          : const Color(0xFF00FF88))
-                                      .withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
+                if (isCompleted ||
+                    isProofSubmitted ||
+                    isCancelled ||
+                    prizeBadge.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
                         color: isCompleted
-                            ? const Color(0xFFFFD700).withOpacity(0.4)
+                            ? const Color(0xFFFFD700).withOpacity(0.15)
                             : isProofSubmitted
-                                ? const Color(0xFFFF8A00).withOpacity(0.45)
+                                ? const Color(0xFFFF8A00).withOpacity(0.15)
                                 : isCancelled
-                                    ? const Color(0xFFFF4655).withOpacity(0.4)
+                                    ? const Color(0xFFFF4655).withOpacity(0.15)
                                     : (isWeeklyReward
                                             ? const Color(0xFFFFD700)
                                             : const Color(0xFF00FF88))
-                                        .withOpacity(0.35),
+                                        .withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: isCompleted
+                              ? const Color(0xFFFFD700).withOpacity(0.4)
+                              : isProofSubmitted
+                                  ? const Color(0xFFFF8A00).withOpacity(0.45)
+                                  : isCancelled
+                                      ? const Color(0xFFFF4655).withOpacity(0.4)
+                                      : (isWeeklyReward
+                                              ? const Color(0xFFFFD700)
+                                              : const Color(0xFF00FF88))
+                                          .withOpacity(0.35),
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      isCompleted
-                          ? 'Completed 🏆'
-                          : isProofSubmitted
-                              ? 'Completed · Proof Submitted'
-                              : isCancelled
-                                  ? (entryFeeCoins > 0
-                                      ? 'Cancelled (Refunded)'
-                                      : 'Cancelled (< 2 Teams)')
-                                  : prizeBadge,
-                      style: TextStyle(
-                        color: isCompleted
-                            ? const Color(0xFFFFD700)
+                      child: Text(
+                        isCompleted
+                            ? 'Completed 🏆'
                             : isProofSubmitted
-                                ? const Color(0xFFFF8A00)
+                                ? 'Completed · Proof Submitted'
                                 : isCancelled
-                                    ? const Color(0xFFFF4655)
-                                    : (isWeeklyReward
-                                        ? const Color(0xFFFFD700)
-                                        : const Color(0xFF00FF88)),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 11.5,
+                                    ? (entryFeeCoins > 0
+                                        ? 'Cancelled (Refunded)'
+                                        : 'Cancelled (< 2 Teams)')
+                                    : prizeBadge,
+                        style: TextStyle(
+                          color: isCompleted
+                              ? const Color(0xFFFFD700)
+                              : isProofSubmitted
+                                  ? const Color(0xFFFF8A00)
+                                  : isCancelled
+                                      ? const Color(0xFFFF4655)
+                                      : (isWeeklyReward
+                                          ? const Color(0xFFFFD700)
+                                          : const Color(0xFF00FF88)),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11.5,
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
             Padding(

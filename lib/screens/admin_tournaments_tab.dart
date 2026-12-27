@@ -490,39 +490,47 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
             ],
           ),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Text(
-                TeamService.isWeeklyRewardTournament(data)
-                    ? '💎 Weekly: '
-                    : '🏆 Regular: ',
-                style: const TextStyle(color: Colors.grey, fontSize: 12),
-              ),
-              Flexible(
-                child: Text(
+          Builder(
+            builder: (context) {
+              final String rewardLabel =
                   TeamService.getTournamentRewardDisplayLabel(
-                    data,
-                    compact: true,
+                data,
+                compact: true,
+              );
+              return Row(
+                children: [
+                  if (rewardLabel.isNotEmpty) ...[
+                    Text(
+                      TeamService.isWeeklyRewardTournament(data)
+                          ? '💎 Weekly: '
+                          : '🏆 Regular: ',
+                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    ),
+                    Flexible(
+                      child: Text(
+                        rewardLabel,
+                        style: TextStyle(
+                          color: TeamService.isWeeklyRewardTournament(data)
+                              ? const Color(0xFFFFD700)
+                              : const Color(0xFF00FF88),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11.5,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  const Text('🎟️ Fee: ', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                  Text(
+                    TeamService.getTournamentEntryFeeDisplayLabel(data, compact: true),
+                    style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 11.5),
                   ),
-                  style: TextStyle(
-                    color: TeamService.isWeeklyRewardTournament(data)
-                        ? const Color(0xFFFFD700)
-                        : const Color(0xFF00FF88),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 11.5,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 10),
-              const Text('🎟️ Fee: ', style: TextStyle(color: Colors.grey, fontSize: 12)),
-              Text(
-                TeamService.getTournamentEntryFeeDisplayLabel(data, compact: true),
-                style: TextStyle(color: ThemeService.textPrimary, fontWeight: FontWeight.bold, fontSize: 11.5),
-              ),
-              const Spacer(),
-              Text('Slots: $joinedSlots/$maxSlots (${_getMaxSlotsHelperText(format, maxSlots)})', style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 11.5)),
-            ],
+                  const Spacer(),
+                  Text('Slots: $joinedSlots/$maxSlots (${_getMaxSlotsHelperText(format, maxSlots)})', style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 11.5)),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           Container(
@@ -997,9 +1005,13 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                             style: TextStyle(color: ThemeService.textPrimary, fontSize: 13),
                             decoration: InputDecoration(
                               labelText: 'Optional G-Coins Reward',
-                              helperText: parsedRegularCoins > 0
-                                  ? '+$parsedRegularCoins G-Coins + 25 Pts (No PKR/UC/Diamonds)'
-                                  : '+25 Pts Only (No PKR/UC/Diamonds)',
+                              helperText: (isSoloSelected || isDuel1v1Selected)
+                                  ? (parsedRegularCoins > 0
+                                      ? '+$parsedRegularCoins G-Coins (No PKR/UC/Diamonds)'
+                                      : 'Optional G-Coins (No Team Leaderboard Pts in Solo)')
+                                  : (parsedRegularCoins > 0
+                                      ? '+$parsedRegularCoins G-Coins + 25 Pts (No PKR/UC/Diamonds)'
+                                      : '+25 Pts Only (No PKR/UC/Diamonds)'),
                               helperMaxLines: 2,
                               helperStyle: const TextStyle(
                                 color: Color(0xFF00FF88),

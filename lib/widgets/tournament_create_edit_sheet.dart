@@ -926,9 +926,13 @@ class TournamentCreateEditSheet {
                             ),
                             decoration: InputDecoration(
                               labelText: 'Optional G-Coins Reward',
-                              helperText: parsedRegularCoins > 0
-                                  ? '+$parsedRegularCoins G-Coins + 25 Pts'
-                                  : '+25 Leaderboard Pts Only',
+                              helperText: (isSoloSelected || isDuel1v1Selected)
+                                  ? (parsedRegularCoins > 0
+                                      ? '+$parsedRegularCoins G-Coins'
+                                      : 'Optional G-Coins (No Team Leaderboard Pts in Solo)')
+                                  : (parsedRegularCoins > 0
+                                      ? '+$parsedRegularCoins G-Coins + 25 Pts'
+                                      : '+25 Leaderboard Pts Only'),
                               helperMaxLines: 2,
                               helperStyle: TextStyle(
                                 color: regularAccent,

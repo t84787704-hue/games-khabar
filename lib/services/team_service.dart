@@ -788,6 +788,20 @@ class TeamService {
     return lower.contains('solo') || isDuel1v1Format(lower);
   }
 
+  /// True when a tournament uses single-player slots (Solo / 1vs1 Duel)
+  /// without team/squad leaderboard scoring.
+  static bool isSoloTournament(Map<String, dynamic>? tournament) {
+    if (tournament == null) return false;
+    final rawFormat = (tournament['game_mode'] ??
+            tournament['match_format'] ??
+            tournament['format'] ??
+            tournament['mode'] ??
+            '')
+        .toString()
+        .trim();
+    return isSinglePlayerSlotFormat(rawFormat);
+  }
+
   static const String defaultTournamentRules =
       'میچ کے وقت جتنے کھلاڑی آئیں گے، فارمیٹ اسی حساب سے خود بخود تبدیل ہو جائے گا: 8 کھلاڑی = 4v4، 6 کھلاڑی = 3v3، 4 کھلاڑی = 2v2 (ڈوئو)۔ ٹورنامنٹ منسوخ نہیں ہوگا؛ کم کھلاڑی ہونے پر موجودہ کھلاڑیوں کے ساتھ میچ شروع کر دیا جائے گا (یا کوئی نہ آئے تو اگلے ٹائم سلاٹ میں منتقل ہو جائے گا)۔';
 
@@ -1064,6 +1078,7 @@ class TeamService {
     bool includePoints = true,
     bool compact = false,
   }) {
+    final bool showTeamPoints = includePoints && !isSoloTournament(tournament);
     if (isWeeklyRewardTournament(tournament)) {
       final String game = (tournament?['game_name'] ??
               tournament?['game'] ??
@@ -1079,20 +1094,23 @@ class TeamService {
               ? '520 Diamonds'
               : (cleanGame.isNotEmpty ? '$cleanGame Reward' : 'Reward Pool'));
       if (compact) {
-        return includePoints
+        return showTeamPoints
             ? '1,500 PKR ($currencyPool) • +$tournamentWinPointsAward Pts'
             : '1,500 PKR ($currencyPool)';
       }
-      return includePoints
+      return showTeamPoints
           ? 'Weekly Pool: 1,500 PKR ($currencyPool) • +$tournamentWinPointsAward Pts'
           : '1,500 PKR ($currencyPool)';
     }
 
     final int gCoins = parseRegularTournamentGCoinsReward(tournament);
     if (gCoins > 0) {
-      return includePoints
+      return showTeamPoints
           ? '+$gCoins G-Coins • +$tournamentWinPointsAward Pts'
           : '+$gCoins G-Coins';
+    }
+    if (!showTeamPoints) {
+      return '';
     }
     return '+$tournamentWinPointsAward Leaderboard Pts';
   }

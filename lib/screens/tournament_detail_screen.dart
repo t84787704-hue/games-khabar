@@ -2765,7 +2765,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           scaleBasis: TeamService.tournamentWinRewardScaleBasis,
         );
         final String topRightCoinBadgeText = isWeeklyReward
-            ? 'Weekly Reward: $ucDiamondsPoolLabel (1,500 PKR) • +25 Pts'
+            ? (isSinglePlayerSlot
+                ? 'Weekly Reward: $ucDiamondsPoolLabel (1,500 PKR)'
+                : 'Weekly Reward: $ucDiamondsPoolLabel (1,500 PKR) • +25 Pts')
             : TeamService.getTournamentRewardDisplayLabel(_tournament, compact: true);
 
         final rawStatus =
@@ -3260,48 +3262,49 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       ),
                                     ),
                                   ),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: (isWeeklyReward
-                                              ? const Color(0xFFFFD700)
-                                              : accentGreen)
-                                          .withOpacity(0.12),
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
+                                  if (topRightCoinBadgeText.isNotEmpty)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
                                         color: (isWeeklyReward
                                                 ? const Color(0xFFFFD700)
                                                 : accentGreen)
-                                            .withOpacity(0.45),
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          isWeeklyReward ? '💎 ' : '🏆 ',
-                                          style: const TextStyle(fontSize: 13),
+                                            .withOpacity(0.12),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: (isWeeklyReward
+                                                  ? const Color(0xFFFFD700)
+                                                  : accentGreen)
+                                              .withOpacity(0.45),
                                         ),
-                                        Flexible(
-                                          child: Text(
-                                            topRightCoinBadgeText,
-                                            style: TextStyle(
-                                              color: isWeeklyReward
-                                                  ? (isDark
-                                                      ? const Color(0xFFFFD700)
-                                                      : const Color(0xFFB45309))
-                                                  : accentGreen,
-                                              fontWeight: FontWeight.w900,
-                                              fontSize: 12.5,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            isWeeklyReward ? '💎 ' : '🏆 ',
+                                            style: const TextStyle(fontSize: 13),
+                                          ),
+                                          Flexible(
+                                            child: Text(
+                                              topRightCoinBadgeText,
+                                              style: TextStyle(
+                                                color: isWeeklyReward
+                                                    ? (isDark
+                                                        ? const Color(0xFFFFD700)
+                                                        : const Color(0xFFB45309))
+                                                    : accentGreen,
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 12.5,
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
-                                  ),
                                 ],
                               ),
                               const SizedBox(height: 10),
@@ -3395,18 +3398,29 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                     ),
                                     const SizedBox(width: 8),
                                     Expanded(
-                                      child: _buildGridItem(
-                                        icon: Icons.map_outlined,
-                                        label: 'Map & Win Reward',
-                                        value: mapName,
-                                        subValue: isWeeklyReward
-                                            ? 'Win: $ucDiamondsPoolLabel (1,500 PKR) • +25 Pts'
-                                            : TeamService
-                                                .getTournamentRewardDisplayLabel(
-                                                _tournament,
-                                                compact: true,
-                                              ),
-                                        isDark: isDark,
+                                      child: Builder(
+                                        builder: (context) {
+                                          final String rewardSub = isWeeklyReward
+                                              ? (isSinglePlayerSlot
+                                                  ? 'Win: $ucDiamondsPoolLabel (1,500 PKR)'
+                                                  : 'Win: $ucDiamondsPoolLabel (1,500 PKR) • +25 Pts')
+                                              : TeamService
+                                                  .getTournamentRewardDisplayLabel(
+                                                  _tournament,
+                                                  compact: true,
+                                                );
+                                          return _buildGridItem(
+                                            icon: Icons.map_outlined,
+                                            label: rewardSub.isNotEmpty
+                                                ? 'Map & Win Reward'
+                                                : 'Map',
+                                            value: mapName,
+                                            subValue: rewardSub.isNotEmpty
+                                                ? rewardSub
+                                                : 'Solo Match',
+                                            isDark: isDark,
+                                          );
+                                        },
                                       ),
                                     ),
                                   ],
@@ -3951,11 +3965,17 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         ),
                                         const SizedBox(height: 4),
                                         Text(
-                                          isWeeklyReward
-                                              ? '• +25 Points Added to Team Profile & Leaderboard • $ucDiamondsPoolLabel ($ucDiamondsMemberShareLabel / member)'
-                                              : (regularGCoinsReward > 0
-                                                  ? '• +25 Points Added to Team Profile & Leaderboard • +$regularGCoinsReward G-Coins (Regular / Daily Match)'
-                                                  : '• +25 Points Added to Team Profile & Leaderboard (Regular / Daily Match)'),
+                                          isSinglePlayerSlot
+                                              ? (isWeeklyReward
+                                                  ? '• Solo Winner Verified • $ucDiamondsPoolLabel ($ucDiamondsMemberShareLabel)'
+                                                  : (regularGCoinsReward > 0
+                                                      ? '• Solo Winner Verified • +$regularGCoinsReward G-Coins (Regular / Daily Match)'
+                                                      : '• Solo Winner Verified (Regular / Daily Match)'))
+                                              : (isWeeklyReward
+                                                  ? '• +25 Points Added to Team Profile & Leaderboard • $ucDiamondsPoolLabel ($ucDiamondsMemberShareLabel / member)'
+                                                  : (regularGCoinsReward > 0
+                                                      ? '• +25 Points Added to Team Profile & Leaderboard • +$regularGCoinsReward G-Coins (Regular / Daily Match)'
+                                                      : '• +25 Points Added to Team Profile & Leaderboard (Regular / Daily Match)')),
                                           style: TextStyle(
                                             color: accentGreen,
                                             fontSize: 11.5,
@@ -3990,7 +4010,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                               Expanded(
                                                 child: Text(
                                                   !isWeeklyReward
-                                                      ? 'Victory Verified ✓ • Approved by Admin (+25 Leaderboard Points)'
+                                                      ? (isSinglePlayerSlot
+                                                          ? 'Victory Verified ✓ • Approved by Admin'
+                                                          : 'Victory Verified ✓ • Approved by Admin (+25 Leaderboard Points)')
                                                       : ((currentUid.isNotEmpty &&
                                                               _isCurrentUserInWinningTeam(
                                                                   true) &&
