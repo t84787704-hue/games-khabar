@@ -136,8 +136,15 @@ class _TournamentsScreenState extends State<TournamentsScreen>
     return 'Entry: ${NumberFormat('#,###').format(coins)} G-Coins';
   }
 
-  String _formatPrizePoolBadge(Map<String, dynamic> item) {
-    return TeamService.getTournamentRewardDisplayLabel(item, compact: true);
+  String _formatPrizePoolBadge(
+    Map<String, dynamic> item, {
+    String? formatOverride,
+  }) {
+    return TeamService.getTournamentRewardDisplayLabel(
+      item,
+      compact: true,
+      formatOverride: formatOverride,
+    );
   }
 
   DateTime? _parseMatchTimeUtc(dynamic rawMatchTime) {
@@ -1765,11 +1772,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
   }) {
     final tId = item['id'].toString();
 
-    final format = (item['game_mode'] ??
-            item['match_format'] ??
-            item['format'] ??
-            'Squad 4v4')
-        .toString();
+    final format = TeamService.resolveTournamentFormat(item);
     final maxTeams = TeamService.resolveMaxSlotsForTournament(
       item,
       formatOverride: format,
@@ -1788,7 +1791,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
       item,
       compact: true,
     );
-    final prizeBadge = _formatPrizePoolBadge(item);
+    final prizeBadge = _formatPrizePoolBadge(item, formatOverride: format);
 
     final status =
         (item['status'] ?? 'upcoming').toString().trim().toLowerCase();

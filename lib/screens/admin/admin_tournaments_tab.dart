@@ -466,7 +466,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final id = data['id']?.toString() ?? '';
     final title = (data['title'] ?? data['name'] ?? 'Untitled Tournament').toString();
     final game = (data['game_name'] ?? data['game'] ?? 'BGMI').toString();
-    final format = (data['match_format'] ?? data['format'] ?? 'Squad 4v4').toString();
+    final format = TeamService.resolveTournamentFormat(data);
     final prizePool = data['prize_pool'] ?? data['prize'] ?? '1000';
     final entryFee = data['entry_fee'] ?? 'Free';
     final int maxSlots = TeamService.resolveMaxSlotsForTournament(
@@ -538,8 +538,18 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final bool isWeeklyReward = TeamService.isWeeklyRewardTournament(data);
     final int effectiveEntryFeeCoins =
         TeamService.parseTournamentEntryFeeTotal(data);
-    final String rewardDisplayLabel =
-        TeamService.getTournamentRewardDisplayLabel(data, compact: true);
+    final bool isSoloOrSinglePlayer =
+        TeamService.isSoloTournament(data, formatOverride: format);
+    final String rawRewardDisplayLabel =
+        TeamService.getTournamentRewardDisplayLabel(
+      data,
+      compact: true,
+      formatOverride: format,
+    );
+    final String rewardDisplayLabel = (isSoloOrSinglePlayer &&
+            rawRewardDisplayLabel.toLowerCase().contains('leaderboard'))
+        ? ''
+        : rawRewardDisplayLabel;
     final String feeDisplayLabel =
         TeamService.getTournamentEntryFeeDisplayLabel(data, compact: true);
 

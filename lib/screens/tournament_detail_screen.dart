@@ -2723,10 +2723,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             (_tournament?['game'] ?? _tournament?['game_name'] ?? 'Free Fire')
                 .toString()
                 .toUpperCase();
-        final mode = (_tournament?['game_mode'] ??
-                _tournament?['match_format'] ??
-                'Squad 4v4')
-            .toString();
+        final mode = TeamService.resolveTournamentFormat(_tournament);
         final bool isDuel1v1 = TeamService.isDuel1v1Format(mode);
         final bool isSinglePlayerSlot =
             TeamService.isSinglePlayerSlotFormat(mode);
@@ -2744,7 +2741,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             ? TeamService.weeklyRewardPoolPkr
             : regularGCoinsReward;
         final String prizePoolText =
-            TeamService.getTournamentRewardDisplayLabel(_tournament);
+            TeamService.getTournamentRewardDisplayLabel(
+          _tournament,
+          formatOverride: mode,
+        );
         final int entryFeeCoins =
             TeamService.parseTournamentEntryFeeTotal(_tournament);
         final int entryFeePerPlayer =
@@ -2768,7 +2768,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             ? (isSinglePlayerSlot
                 ? 'Weekly Reward: $ucDiamondsPoolLabel (1,500 PKR)'
                 : 'Weekly Reward: $ucDiamondsPoolLabel (1,500 PKR) • +25 Pts')
-            : TeamService.getTournamentRewardDisplayLabel(_tournament, compact: true);
+            : TeamService.getTournamentRewardDisplayLabel(
+                _tournament,
+                compact: true,
+                formatOverride: mode,
+              );
 
         final rawStatus =
             (_tournament?['status'] ?? 'upcoming').toString().toLowerCase();
@@ -3408,6 +3412,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                   .getTournamentRewardDisplayLabel(
                                                   _tournament,
                                                   compact: true,
+                                                  formatOverride: mode,
                                                 );
                                           return _buildGridItem(
                                             icon: Icons.map_outlined,

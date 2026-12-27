@@ -785,21 +785,90 @@ class TeamService {
   /// True for formats where each slot is a single competing player (never locks a 4-player team).
   static bool isSinglePlayerSlotFormat(String? format) {
     final lower = (format ?? '').trim().toLowerCase();
-    return lower.contains('solo') || isDuel1v1Format(lower);
+    if (lower.isEmpty) return false;
+    return lower.contains('solo') ||
+        isDuel1v1Format(lower) ||
+        lower.contains('single player') ||
+        lower.contains('single-player') ||
+        lower.contains('1 player/slot') ||
+        lower.contains('1 slot = 1 player');
+  }
+
+  /// Resolves the authoritative tournament match format from a tournament row.
+  /// Always checks explicit format columns (`match_format`, `format`, `mode`)
+  /// ahead of legacy `game_mode`, which may store a default `'Squad 4v4'` or game name.
+  static String resolveTournamentFormat(
+    Map<String, dynamic>? tournament, {
+    String? formatOverride,
+  }) {
+    final override = (formatOverride ?? '').trim();
+    if (override.isNotEmpty) return override;
+    if (tournament == null) return 'Squad 4v4';
+
+    for (final key in const [
+      'match_format',
+      'format',
+      'tournament_format',
+      'slot_mode',
+      'mode',
+      'game_mode',
+    ]) {
+      final val = (tournament[key] ?? '').toString().trim();
+      if (val.isEmpty) continue;
+      if (key == 'game_mode' &&
+          (matchesGameName(val, 'Free Fire') ||
+              matchesGameName(val, 'PUBG Mobile') ||
+              val.toLowerCase().contains('call of duty') ||
+              val.toLowerCase() == 'cod' ||
+              val.toLowerCase() == 'bgmi')) {
+        continue;
+      }
+      return val;
+    }
+    return 'Squad 4v4';
   }
 
   /// True when a tournament uses single-player slots (Solo / 1vs1 Duel)
   /// without team/squad leaderboard scoring.
-  static bool isSoloTournament(Map<String, dynamic>? tournament) {
+  static bool isSoloTournament(
+    Map<String, dynamic>? tournament, {
+    String? formatOverride,
+  }) {
+    final override = (formatOverride ?? '').trim();
+    if (override.isNotEmpty) {
+      return isSinglePlayerSlotFormat(override);
+    }
     if (tournament == null) return false;
-    final rawFormat = (tournament['game_mode'] ??
-            tournament['match_format'] ??
-            tournament['format'] ??
-            tournament['mode'] ??
-            '')
-        .toString()
-        .trim();
-    return isSinglePlayerSlotFormat(rawFormat);
+
+    final resolved = resolveTournamentFormat(tournament);
+    if (isSinglePlayerSlotFormat(resolved)) return true;
+
+    final lowerResolved = resolved.toLowerCase();
+    final bool isExplicitTeamFormat = lowerResolved.contains('squad') ||
+        lowerResolved.contains('duo') ||
+        lowerResolved.contains('4v4') ||
+        lowerResolved.contains('3v3') ||
+        lowerResolved.contains('2v2');
+    if (!isExplicitTeamFormat) {
+      for (final key in const [
+        'match_format',
+        'format',
+        'tournament_format',
+        'slot_mode',
+        'mode',
+        'game_mode',
+      ]) {
+        final val = (tournament[key] ?? '').toString().trim();
+        if (isSinglePlayerSlotFormat(val)) return true;
+      }
+      final int? playersPerSlot = int.tryParse(
+        (tournament['players_per_slot'] ?? tournament['team_size'] ?? '')
+            .toString()
+            .trim(),
+      );
+      if (playersPerSlot == 1) return true;
+    }
+    return false;
   }
 
   static const String defaultTournamentRules =
@@ -1077,8 +1146,10 @@ class TeamService {
     Map<String, dynamic>? tournament, {
     bool includePoints = true,
     bool compact = false,
+    String? formatOverride,
   }) {
-    final bool showTeamPoints = includePoints && !isSoloTournament(tournament);
+    final bool showTeamPoints = includePoints &&
+        !isSoloTournament(tournament, formatOverride: formatOverride);
     if (isWeeklyRewardTournament(tournament)) {
       final String game = (tournament?['game_name'] ??
               tournament?['game'] ??

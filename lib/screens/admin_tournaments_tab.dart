@@ -496,6 +496,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   TeamService.getTournamentRewardDisplayLabel(
                 data,
                 compact: true,
+                formatOverride: format,
               );
               return Row(
                 children: [
