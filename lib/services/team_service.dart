@@ -767,12 +767,16 @@ class TeamService {
   static final RegExp _gCoinsRewardMarkerRegex =
       RegExp(r'\[GCOINS_REWARD:(\d+)\]', caseSensitive: false);
 
+  static final RegExp _adGateAdsMarkerRegex =
+      RegExp(r'\[AD_GATE_ADS:(\d+)\]', caseSensitive: false);
+
   /// Strips internal tournament mode markers before showing rules text to users.
   static String stripInternalTournamentMarkers(String rawRules) {
     return rawRules
         .replaceAll(weeklyRewardRulesMarker, '')
         .replaceAll(regularModeRulesMarker, '')
         .replaceAll(_gCoinsRewardMarkerRegex, '')
+        .replaceAll(_adGateAdsMarkerRegex, '')
         .replaceAll(RegExp(r'\n{3,}'), '\n\n')
         .trim();
   }
@@ -1013,6 +1017,7 @@ class TeamService {
     required String rawRules,
     required bool isWeeklyReward,
     int regularGCoinsReward = 0,
+    int requiredAdsToJoin = 0,
     String? matchFormat,
   }) {
     final bool isDuel = isDuel1v1Format(matchFormat);
@@ -1031,12 +1036,16 @@ class TeamService {
           ? defaultTournamentRules
           : cleaned;
     }
-    final marker = isWeeklyReward
-        ? weeklyRewardRulesMarker
-        : (regularGCoinsReward > 0
-            ? '$regularModeRulesMarker [GCOINS_REWARD:$regularGCoinsReward]'
-            : regularModeRulesMarker);
-    return '$effectiveRules\n$marker';
+    final int safeRequiredAds =
+        isWeeklyReward ? 0 : requiredAdsToJoin.clamp(0, 10);
+    final List<String> markers = <String>[
+      isWeeklyReward ? weeklyRewardRulesMarker : regularModeRulesMarker,
+      if (!isWeeklyReward && regularGCoinsReward > 0)
+        '[GCOINS_REWARD:$regularGCoinsReward]',
+      if (!isWeeklyReward && safeRequiredAds > 0)
+        '[AD_GATE_ADS:$safeRequiredAds]',
+    ];
+    return '$effectiveRules\n${markers.join(' ')}';
   }
 
   /// Authoritative check: returns true ONLY when [tournament] is a Weekly Reward Tournament
@@ -1799,6 +1808,7 @@ class TeamService {
       'entry_fee_per_player',
       'entry_fee_per_team',
       'reward_g_coins',
+      'required_ads_to_join',
     ];
     const List<String> mirrorCols = [
       'max_teams',

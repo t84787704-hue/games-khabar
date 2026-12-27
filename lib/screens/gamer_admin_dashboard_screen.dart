@@ -25,6 +25,7 @@ import '../services/supabase_service.dart';
 import '../services/tournament_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
+import '../services/tournament_ad_gate_service.dart';
 import '../services/tournament_host_service.dart';
 import '../widgets/win_proof_standards.dart';
 import '../models/team_model.dart';
@@ -3279,6 +3280,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
     final roomController = TextEditingController();
     final passController = TextEditingController();
     int maxTeams = 2;
+    int requiredAdsToJoin = 0;
     String mode = 'Squad 4v4';
     String selectedGame = 'Free Fire';
 
@@ -3530,6 +3532,41 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                       ),
                     ),
                   ),
+                  if (!isWeeklyRewardMode) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      value: requiredAdsToJoin,
+                      dropdownColor: const Color(0xFF161A22),
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: const InputDecoration(
+                        labelText: 'Optional Ad-Gate (Required Ads to Join)',
+                        labelStyle: TextStyle(color: Colors.white60),
+                        prefixIcon: Icon(
+                          Icons.ondemand_video_rounded,
+                          color: Color(0xFF38BDF8),
+                          size: 18,
+                        ),
+                      ),
+                      items: [
+                        for (int i = TournamentAdGateService.minConfigurableAds;
+                            i <= TournamentAdGateService.maxConfigurableAds;
+                            i++)
+                          DropdownMenuItem<int>(
+                            value: i,
+                            child: Text(
+                              i == 0
+                                  ? '0 Ads (Disabled — Direct Join)'
+                                  : '$i Completed ${i == 1 ? 'Ad' : 'Ads'} Required',
+                            ),
+                          ),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDState(() => requiredAdsToJoin = val);
+                        }
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Row(
                     children: [
@@ -3583,6 +3620,12 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                       TeamService.isSinglePlayerSlotFormat(mode)
                           ? TeamService.weeklyRewardEntryFeePerPlayer
                           : TeamService.weeklyRewardEntryFeePerSquad;
+                  final int effectiveRequiredAds = isWeeklyRewardMode
+                      ? 0
+                      : requiredAdsToJoin.clamp(
+                          TournamentAdGateService.minConfigurableAds,
+                          TournamentAdGateService.maxConfigurableAds,
+                        );
                   final String encodedRules =
                       TeamService.encodeRulesWithTournamentMode(
                     rawRules: TeamService.isDuel1v1Format(mode)
@@ -3590,6 +3633,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                         : TeamService.defaultTournamentRules,
                     isWeeklyReward: isWeeklyRewardMode,
                     regularGCoinsReward: regularGCoinsVal,
+                    requiredAdsToJoin: effectiveRequiredAds,
                     matchFormat: mode,
                   );
 
@@ -3619,6 +3663,7 @@ class _AdminTournamentsTabState extends State<_AdminTournamentsTab> {
                             ? TeamService.weeklyRewardPoolPkr
                             : 0,
                         'reward_g_coins': regularGCoinsVal,
+                        'required_ads_to_join': effectiveRequiredAds,
                         'rules': encodedRules,
                         'max_teams': effectiveMaxSlots,
                         'max_slots': effectiveMaxSlots,

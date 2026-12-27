@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../services/supabase_service.dart';
 import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
+import '../../services/tournament_ad_gate_service.dart';
 import '../tournament_bracket_screen.dart';
 
 class AdminTournamentsTab extends StatefulWidget {
@@ -552,6 +553,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
         : rawRewardDisplayLabel;
     final String feeDisplayLabel =
         TeamService.getTournamentEntryFeeDisplayLabel(data, compact: true);
+    final int requiredAdsToJoin =
+        TournamentAdGateService.resolveRequiredAdsToJoin(data);
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -706,6 +709,41 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               ],
             ],
           ),
+          if (!isWeeklyReward && requiredAdsToJoin > 0) ...[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFF38BDF8).withOpacity(0.12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: const Color(0xFF38BDF8).withOpacity(0.42),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.ondemand_video_rounded,
+                    size: 14,
+                    color: blueText,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'Ad-Gate Active: Watch $requiredAdsToJoin ${requiredAdsToJoin == 1 ? 'Ad' : 'Ads'} to Join',
+                      style: TextStyle(
+                        color: blueText,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 4),
           Text(
             '$slotCapacityHelper • Min 2 slots required${effectiveEntryFeeCoins > 0 ? " (auto-refund if <2)" : ""}',
@@ -836,6 +874,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
 
     final int existingGCoinsReward = isEdit && !isWeeklyRewardMode
         ? TeamService.parseRegularTournamentGCoinsReward(existingData)
+        : 0;
+    int requiredAdsToJoin = isEdit && !isWeeklyRewardMode
+        ? TournamentAdGateService.resolveRequiredAdsToJoin(existingData)
         : 0;
     final int existingWeeklyFeePerPlayer = isEdit && isWeeklyRewardMode
         ? ((int.tryParse((existingData['entry_fee_per_player'] ?? '').toString()) ??
@@ -990,11 +1031,18 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                 ? 0
                 : (int.tryParse(regularGCoinsController.text.trim()) ?? 0)
                     .clamp(0, 1000000);
+            final int effectiveRequiredAds = isWeeklyRewardMode
+                ? 0
+                : requiredAdsToJoin.clamp(
+                    TournamentAdGateService.minConfigurableAds,
+                    TournamentAdGateService.maxConfigurableAds,
+                  );
             final String effectiveFormat = selectedFormat;
             final String encodedRules = TeamService.encodeRulesWithTournamentMode(
               rawRules: rulesController.text.trim(),
               isWeeklyReward: isWeeklyRewardMode,
               regularGCoinsReward: regularGCoinsVal,
+              requiredAdsToJoin: effectiveRequiredAds,
               matchFormat: effectiveFormat,
             );
 
@@ -1025,6 +1073,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   ? effectiveWeeklyPerTeam
                   : 0,
               'reward_g_coins': regularGCoinsVal,
+              'required_ads_to_join': effectiveRequiredAds,
               'max_slots': clampedMaxSlots,
               'max_teams': clampedMaxSlots,
               'map_name': selectedMap,
@@ -1665,6 +1714,173 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: requiredAdsToJoin > 0
+                            ? const Color(0xFF38BDF8).withOpacity(0.10)
+                            : ThemeService.cardSecondary,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: requiredAdsToJoin > 0
+                              ? const Color(0xFF38BDF8).withOpacity(0.50)
+                              : ThemeService.border,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.ondemand_video_rounded,
+                                size: 16,
+                                color: requiredAdsToJoin > 0
+                                    ? (isDarkModal
+                                        ? const Color(0xFF38BDF8)
+                                        : const Color(0xFF0369A1))
+                                    : ThemeService.textSecondary,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Optional Ad-Gate (Required Ads to Join)',
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: requiredAdsToJoin > 0
+                                      ? const Color(0xFF38BDF8).withOpacity(0.18)
+                                      : ThemeService.card,
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: requiredAdsToJoin > 0
+                                        ? const Color(0xFF38BDF8).withOpacity(0.45)
+                                        : ThemeService.border,
+                                  ),
+                                ),
+                                child: Text(
+                                  requiredAdsToJoin == 0
+                                      ? 'Off (0)'
+                                      : '$requiredAdsToJoin ${requiredAdsToJoin == 1 ? 'Ad' : 'Ads'}',
+                                  style: TextStyle(
+                                    color: requiredAdsToJoin > 0
+                                        ? (isDarkModal
+                                            ? const Color(0xFF38BDF8)
+                                            : const Color(0xFF0369A1))
+                                        : ThemeService.textSecondary,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            requiredAdsToJoin == 0
+                                ? 'Players can join this Free tournament directly without watching ads.'
+                                : 'Players must complete $requiredAdsToJoin rewarded ${requiredAdsToJoin == 1 ? 'ad' : 'ads'} before joining this Free tournament.',
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 10.8,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final count
+                                        in TournamentAdGateService.adminPresetCounts)
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(8),
+                                        onTap: () => setModalState(() {
+                                          requiredAdsToJoin = count;
+                                        }),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 6,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: requiredAdsToJoin == count
+                                                ? const Color(0xFF38BDF8)
+                                                    .withOpacity(0.22)
+                                                : ThemeService.card,
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color: requiredAdsToJoin == count
+                                                  ? const Color(0xFF38BDF8)
+                                                  : ThemeService.border,
+                                              width: requiredAdsToJoin == count
+                                                  ? 1.4
+                                                  : 1.0,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            count == 0 ? '0 (Off)' : '$count',
+                                            style: TextStyle(
+                                              color: requiredAdsToJoin == count
+                                                  ? (isDarkModal
+                                                      ? const Color(0xFF38BDF8)
+                                                      : const Color(0xFF0369A1))
+                                                  : ThemeService.textPrimary,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              IconButton(
+                                tooltip: 'Decrease required ads',
+                                onPressed: requiredAdsToJoin >
+                                        TournamentAdGateService.minConfigurableAds
+                                    ? () => setModalState(() {
+                                          requiredAdsToJoin--;
+                                        })
+                                    : null,
+                                icon: const Icon(Icons.remove_circle_outline_rounded),
+                                iconSize: 20,
+                                color: ThemeService.textPrimary,
+                              ),
+                              IconButton(
+                                tooltip: 'Increase required ads',
+                                onPressed: requiredAdsToJoin <
+                                        TournamentAdGateService.maxConfigurableAds
+                                    ? () => setModalState(() {
+                                          requiredAdsToJoin++;
+                                        })
+                                    : null,
+                                icon: const Icon(Icons.add_circle_outline_rounded),
+                                iconSize: 20,
+                                color: const Color(0xFF38BDF8),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                   const SizedBox(height: 10),
                   Row(

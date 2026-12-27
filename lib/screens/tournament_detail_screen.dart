@@ -20,9 +20,11 @@ import '../models/team_model.dart';
 import 'coin_wallet_screen.dart';
 import 'team_profile_screen.dart';
 import '../services/app_share_service.dart';
+import '../services/tournament_ad_gate_service.dart';
 import '../services/tournament_host_service.dart';
 import '../services/tournament_payout_service.dart';
 import '../utils/local_time_utils.dart';
+import '../widgets/tournament_ad_gate_widgets.dart';
 import '../widgets/tournament_host_badge.dart';
 import '../widgets/tournament_payout_banner.dart';
 import '../widgets/win_proof_standards.dart';
@@ -582,6 +584,17 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         _tournament = Map<String, dynamic>.from(res);
         _isTournamentUnavailable = false;
         tId = _tournament!['id']?.toString() ?? tId;
+        final int detailRequiredAds =
+            TournamentAdGateService.resolveRequiredAdsToJoin(_tournament);
+        if (detailRequiredAds > 0 && tId.isNotEmpty) {
+          unawaited(
+            TournamentAdGateService.fetchUserProgress(
+              tournamentId: tId,
+              requiredAds: detailRequiredAds,
+              forceRefresh: true,
+            ),
+          );
+        }
       } else if (!_isFullTournamentRecord(_tournament)) {
         // The requested tournament record does not exist in Supabase (deleted or expired)
         _tournament = null;
@@ -1240,6 +1253,47 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         ),
       );
       return;
+    }
+
+    final int requiredAdsToJoin =
+        TournamentAdGateService.resolveRequiredAdsToJoin(_tournament);
+    if (!isWeeklyReward && requiredAdsToJoin > 0) {
+      final adProgress = await TournamentAdGateService.fetchUserProgress(
+        tournamentId: tId,
+        requiredAds: requiredAdsToJoin,
+        forceRefresh: true,
+      );
+      if (!adProgress.isUnlocked) {
+        if (!mounted) return;
+        final bool unlockedAndConfirmed = await TournamentAdGateJoinSheet.show(
+          context: context,
+          tournamentId: tId,
+          tournamentTitle:
+              (_tournament?['title'] ?? _tournament?['name'] ?? 'Tournament')
+                  .toString(),
+          requiredAds: requiredAdsToJoin,
+          isSoloMatch: effectiveSoloMatch,
+        );
+        if (!unlockedAndConfirmed || !mounted) return;
+        final verifiedProgress = await TournamentAdGateService.fetchUserProgress(
+          tournamentId: tId,
+          requiredAds: requiredAdsToJoin,
+          forceRefresh: true,
+        );
+        if (!verifiedProgress.isUnlocked) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Please complete all $requiredAdsToJoin required ads before joining.',
+                ),
+                backgroundColor: const Color(0xFFFF8A00),
+              ),
+            );
+          }
+          return;
+        }
+      }
     }
 
     setState(() => _isRegistering = true);
@@ -3580,123 +3634,206 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                   ),
                                 ),
                               ] else if (!isTournamentCompleted) ...[
-                                const SizedBox(height: 14),
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: ElevatedButton.icon(
-                                    style: ElevatedButton.styleFrom(
-                                      minimumSize:
-                                          const Size(double.infinity, 48),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 12,
-                                      ),
-                                      backgroundColor: _isUserRegistered
-                                          ? accentGreen.withOpacity(0.16)
-                                          : isCancelledUnder2
-                                              ? const Color(0xFFFF4655)
-                                                  .withOpacity(0.15)
-                                              : isRegistrationOpen
-                                                  ? const Color(0xFF00FF88)
-                                                  : cardSec,
-                                      foregroundColor: _isUserRegistered
-                                          ? accentGreen
-                                          : isCancelledUnder2
-                                              ? const Color(0xFFFF4655)
-                                              : isRegistrationOpen
-                                                  ? Colors.black
-                                                  : textSec,
-                                      elevation: isRegistrationOpen &&
-                                              !_isUserRegistered
-                                          ? 2
-                                          : 0,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                        side: _isUserRegistered
-                                            ? BorderSide(
-                                                color: accentGreen,
-                                                width: 1.3,
-                                              )
-                                            : isCancelledUnder2
-                                                ? const BorderSide(
-                                                    color: Color(0xFFFF4655),
-                                                    width: 1.2,
+                                Builder(
+                                  builder: (context) {
+                                    final int requiredAdsToJoin =
+                                        TournamentAdGateService
+                                            .resolveRequiredAdsToJoin(
+                                      _tournament,
+                                    );
+                                    final String detailTId =
+                                        effectiveTournamentId;
+                                    return ValueListenableBuilder<int>(
+                                      valueListenable: TournamentAdGateService
+                                          .revisionNotifier,
+                                      builder: (context, _, __) {
+                                        final adGateProgress =
+                                            requiredAdsToJoin > 0
+                                                ? TournamentAdGateService
+                                                    .getCachedProgress(
+                                                    tournamentId: detailTId,
+                                                    requiredAds:
+                                                        requiredAdsToJoin,
                                                   )
-                                                : BorderSide.none,
-                                      ),
-                                    ),
-                                    onPressed: (_isUserRegistered ||
-                                            !isRegistrationOpen ||
-                                            _isRegistering)
-                                        ? null
-                                        : _registerForTournament,
-                                    icon: _isRegistering
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(
-                                              color: Colors.black,
-                                              strokeWidth: 2.2,
+                                                : null;
+                                        final bool isAdGatePending =
+                                            !isWeeklyReward &&
+                                                requiredAdsToJoin > 0 &&
+                                                !_isUserRegistered &&
+                                                isRegistrationOpen &&
+                                                adGateProgress != null &&
+                                                !adGateProgress.isUnlocked;
+
+                                        return Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            if (!isWeeklyReward &&
+                                                requiredAdsToJoin > 0 &&
+                                                !_isUserRegistered &&
+                                                !isCancelledUnder2) ...[
+                                              const SizedBox(height: 12),
+                                              TournamentAdGateCardProgress(
+                                                tournamentId: detailTId,
+                                                requiredAds: requiredAdsToJoin,
+                                                compact: false,
+                                                onTapWatch: (isRegistrationOpen &&
+                                                        !_isRegistering)
+                                                    ? _registerForTournament
+                                                    : null,
+                                              ),
+                                            ],
+                                            const SizedBox(height: 14),
+                                            SizedBox(
+                                              width: double.infinity,
+                                              child: ElevatedButton.icon(
+                                                style: ElevatedButton.styleFrom(
+                                                  minimumSize: const Size(
+                                                    double.infinity,
+                                                    48,
+                                                  ),
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 14,
+                                                    vertical: 12,
+                                                  ),
+                                                  backgroundColor:
+                                                      _isUserRegistered
+                                                          ? accentGreen
+                                                              .withOpacity(0.16)
+                                                          : isCancelledUnder2
+                                                              ? const Color(
+                                                                      0xFFFF4655)
+                                                                  .withOpacity(
+                                                                      0.15)
+                                                              : isRegistrationOpen
+                                                                  ? (isAdGatePending
+                                                                      ? const Color(
+                                                                          0xFF38BDF8)
+                                                                      : const Color(
+                                                                          0xFF00FF88))
+                                                                  : cardSec,
+                                                  foregroundColor:
+                                                      _isUserRegistered
+                                                          ? accentGreen
+                                                          : isCancelledUnder2
+                                                              ? const Color(
+                                                                  0xFFFF4655)
+                                                              : isRegistrationOpen
+                                                                  ? Colors.black
+                                                                  : textSec,
+                                                  elevation:
+                                                      isRegistrationOpen &&
+                                                              !_isUserRegistered
+                                                          ? 2
+                                                          : 0,
+                                                  shape: RoundedRectangleBorder(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            12),
+                                                    side: _isUserRegistered
+                                                        ? BorderSide(
+                                                            color: accentGreen,
+                                                            width: 1.3,
+                                                          )
+                                                        : isCancelledUnder2
+                                                            ? const BorderSide(
+                                                                color: Color(
+                                                                    0xFFFF4655),
+                                                                width: 1.2,
+                                                              )
+                                                            : BorderSide.none,
+                                                  ),
+                                                ),
+                                                onPressed: (_isUserRegistered ||
+                                                        !isRegistrationOpen ||
+                                                        _isRegistering)
+                                                    ? null
+                                                    : _registerForTournament,
+                                                icon: _isRegistering
+                                                    ? const SizedBox(
+                                                        width: 18,
+                                                        height: 18,
+                                                        child:
+                                                            CircularProgressIndicator(
+                                                          color: Colors.black,
+                                                          strokeWidth: 2.2,
+                                                        ),
+                                                      )
+                                                    : Icon(
+                                                        _isUserRegistered
+                                                            ? Icons
+                                                                .verified_rounded
+                                                            : isCancelledUnder2
+                                                                ? Icons
+                                                                    .cancel_outlined
+                                                                : isAdGatePending
+                                                                    ? Icons
+                                                                        .ondemand_video_rounded
+                                                                    : isRegistrationOpen
+                                                                        ? Icons
+                                                                            .group_add_rounded
+                                                                        : Icons
+                                                                            .lock_outline_rounded,
+                                                        size: 19,
+                                                      ),
+                                                label: Text(
+                                                  _isRegistering
+                                                      ? (isSoloMatch
+                                                          ? 'Registering...'
+                                                          : 'Registering Squad...')
+                                                      : _isUserRegistered
+                                                          ? (isDuel1v1
+                                                              ? '✓ You Are Registered for This 1vs1 Duel'
+                                                              : (isSoloMatch
+                                                                  ? '✓ You Are Registered for This Match'
+                                                                  : '✓ Squad Registered for This Tournament'))
+                                                          : isCancelledUnder2
+                                                              ? (entryFeeCoins >
+                                                                      0
+                                                                  ? 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'} • Entry Fee Refunded)'
+                                                                  : 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'})')
+                                                              : isSlotsFull
+                                                                  ? 'Slots Full ($currentTeams / $maxTeams)'
+                                                                  : isEntryWindowClosed
+                                                                      ? 'Entry Locked (2–3m Before Start)'
+                                                                      : isAdGatePending
+                                                                          ? 'Watch Ads to Unlock Join (${adGateProgress.clampedWatched}/$requiredAdsToJoin)'
+                                                                          : (isWeeklyReward
+                                                                              ? (isSinglePlayerSlot
+                                                                                  ? 'Join Weekly Reward ($entryFeePerPlayer G-Coins • Personal Wallet)'
+                                                                                  : 'Join Weekly Reward (8,000 G-Coins • Team Wallet)')
+                                                                              : (isDuel1v1
+                                                                                  ? 'Join 1vs1 Duel (Free Entry)'
+                                                                                  : (isSoloMatch
+                                                                                      ? 'Register / Join Match (Free Entry)'
+                                                                                      : 'Register / Join Squad (Free Entry)'))),
+                                                  textAlign: TextAlign.center,
+                                                  softWrap: true,
+                                                  maxLines: 3,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.w900,
+                                                    fontSize: 13,
+                                                    height: 1.25,
+                                                    color: _isUserRegistered
+                                                        ? accentGreen
+                                                        : isCancelledUnder2
+                                                            ? const Color(
+                                                                0xFFFF4655)
+                                                            : isRegistrationOpen
+                                                                ? Colors.black
+                                                                : textSec,
+                                                  ),
+                                                ),
+                                              ),
                                             ),
-                                          )
-                                        : Icon(
-                                            _isUserRegistered
-                                                ? Icons.verified_rounded
-                                                : isCancelledUnder2
-                                                    ? Icons.cancel_outlined
-                                                    : isRegistrationOpen
-                                                        ? Icons
-                                                            .group_add_rounded
-                                                        : Icons
-                                                            .lock_outline_rounded,
-                                            size: 19,
-                                          ),
-                                    label: Text(
-                                      _isRegistering
-                                          ? (isSoloMatch
-                                              ? 'Registering...'
-                                              : 'Registering Squad...')
-                                          : _isUserRegistered
-                                              ? (isDuel1v1
-                                                  ? '✓ You Are Registered for This 1vs1 Duel'
-                                                  : (isSoloMatch
-                                                      ? '✓ You Are Registered for This Match'
-                                                      : '✓ Squad Registered for This Tournament'))
-                                              : isCancelledUnder2
-                                                  ? (entryFeeCoins > 0
-                                                      ? 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'} • Entry Fee Refunded)'
-                                                      : 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'})')
-                                                  : isSlotsFull
-                                                      ? 'Slots Full ($currentTeams / $maxTeams)'
-                                                      : isEntryWindowClosed
-                                                          ? 'Entry Locked (2–3m Before Start)'
-                                                          : (isWeeklyReward
-                                                              ? (isSinglePlayerSlot
-                                                                  ? 'Join Weekly Reward ($entryFeePerPlayer G-Coins • Personal Wallet)'
-                                                                  : 'Join Weekly Reward (8,000 G-Coins • Team Wallet)')
-                                                              : (isDuel1v1
-                                                                  ? 'Join 1vs1 Duel (Free Entry)'
-                                                                  : (isSoloMatch
-                                                                      ? 'Register / Join Match (Free Entry)'
-                                                                      : 'Register / Join Squad (Free Entry)'))),
-                                      textAlign: TextAlign.center,
-                                      softWrap: true,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w900,
-                                        fontSize: 13,
-                                        height: 1.25,
-                                        color: _isUserRegistered
-                                            ? accentGreen
-                                            : isCancelledUnder2
-                                                ? const Color(0xFFFF4655)
-                                                : isRegistrationOpen
-                                                    ? Colors.black
-                                                    : textSec,
-                                      ),
-                                    ),
-                                  ),
+                                          ],
+                                        );
+                                      },
+                                    );
+                                  },
                                 ),
                               ],
                             ],

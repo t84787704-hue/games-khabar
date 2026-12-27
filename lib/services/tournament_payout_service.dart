@@ -19,7 +19,7 @@
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
-import 'admin_auth_helper.dart';
+import '../utils/admin_security.dart';
 import 'notification_service.dart';
 import 'supabase_service.dart';
 import 'tournament_host_service.dart';

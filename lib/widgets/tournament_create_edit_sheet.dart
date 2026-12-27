@@ -14,6 +14,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
+import '../services/tournament_ad_gate_service.dart';
 import '../services/tournament_host_service.dart';
 
 class TournamentCreateEditSheet {
@@ -180,6 +181,9 @@ class TournamentCreateEditSheet {
         : false;
     final int existingGCoinsReward = isEdit && !isWeeklyRewardMode
         ? TeamService.parseRegularTournamentGCoinsReward(existingData)
+        : 0;
+    int requiredAdsToJoin = isEdit && !isWeeklyRewardMode
+        ? TournamentAdGateService.resolveRequiredAdsToJoin(existingData)
         : 0;
     final int existingWeeklyFeePerPlayer = isEdit && isWeeklyRewardMode
         ? ((int.tryParse((existingData['entry_fee_per_player'] ?? '').toString()) ??
@@ -358,11 +362,24 @@ class TournamentCreateEditSheet {
                   ? 0
                   : (int.tryParse(regularGCoinsController.text.trim()) ?? 0)
                       .clamp(0, 1000000);
+              final int effectiveRequiredAds = isWeeklyRewardMode
+                  ? 0
+                  : (isAdminAccount
+                      ? requiredAdsToJoin.clamp(
+                          TournamentAdGateService.minConfigurableAds,
+                          TournamentAdGateService.maxConfigurableAds,
+                        )
+                      : (isEdit
+                          ? TournamentAdGateService.resolveRequiredAdsToJoin(
+                              existingData,
+                            )
+                          : 0));
               final String encodedRules =
                   TeamService.encodeRulesWithTournamentMode(
                 rawRules: rulesController.text.trim(),
                 isWeeklyReward: isWeeklyRewardMode,
                 regularGCoinsReward: regularGCoinsVal,
+                requiredAdsToJoin: effectiveRequiredAds,
                 matchFormat: selectedFormat,
               );
               final int effectiveWeeklyPerPlayer =
@@ -391,6 +408,7 @@ class TournamentCreateEditSheet {
                 'entry_fee_per_team':
                     isWeeklyRewardMode ? effectiveWeeklyPerTeam : 0,
                 'reward_g_coins': regularGCoinsVal,
+                'required_ads_to_join': effectiveRequiredAds,
                 'max_slots': clampedMaxSlots,
                 'max_teams': clampedMaxSlots,
                 'map_name': selectedMap,
@@ -1008,6 +1026,145 @@ class TournamentCreateEditSheet {
                           color: regularAccent,
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                    if (isAdminAccount) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: requiredAdsToJoin > 0
+                              ? const Color(0xFF38BDF8).withOpacity(0.10)
+                              : ThemeService.cardSecondary,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: requiredAdsToJoin > 0
+                                ? const Color(0xFF38BDF8).withOpacity(0.50)
+                                : ThemeService.border,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.ondemand_video_rounded,
+                                  size: 16,
+                                  color: requiredAdsToJoin > 0
+                                      ? (isDarkModal
+                                          ? const Color(0xFF38BDF8)
+                                          : const Color(0xFF0369A1))
+                                      : ThemeService.textSecondary,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Optional Ad-Gate (Required Ads to Join)',
+                                    style: TextStyle(
+                                      color: ThemeService.textPrimary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: requiredAdsToJoin > 0
+                                        ? const Color(0xFF38BDF8)
+                                            .withOpacity(0.18)
+                                        : ThemeService.card,
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: requiredAdsToJoin > 0
+                                          ? const Color(0xFF38BDF8)
+                                              .withOpacity(0.45)
+                                          : ThemeService.border,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    requiredAdsToJoin == 0
+                                        ? 'Off (0)'
+                                        : '$requiredAdsToJoin ${requiredAdsToJoin == 1 ? 'Ad' : 'Ads'}',
+                                    style: TextStyle(
+                                      color: requiredAdsToJoin > 0
+                                          ? (isDarkModal
+                                              ? const Color(0xFF38BDF8)
+                                              : const Color(0xFF0369A1))
+                                          : ThemeService.textSecondary,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              requiredAdsToJoin == 0
+                                  ? 'Direct Free join without watching ads.'
+                                  : 'Players must complete $requiredAdsToJoin rewarded ${requiredAdsToJoin == 1 ? 'ad' : 'ads'} before joining.',
+                              style: TextStyle(
+                                color: ThemeService.textSecondary,
+                                fontSize: 10.8,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final count
+                                    in TournamentAdGateService.adminPresetCounts)
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () => setModalState(() {
+                                      requiredAdsToJoin = count;
+                                    }),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: requiredAdsToJoin == count
+                                            ? const Color(0xFF38BDF8)
+                                                .withOpacity(0.22)
+                                            : ThemeService.card,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: requiredAdsToJoin == count
+                                              ? const Color(0xFF38BDF8)
+                                              : ThemeService.border,
+                                          width: requiredAdsToJoin == count
+                                              ? 1.4
+                                              : 1.0,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        count == 0 ? '0 (Off)' : '$count',
+                                        style: TextStyle(
+                                          color: requiredAdsToJoin == count
+                                              ? (isDarkModal
+                                                  ? const Color(0xFF38BDF8)
+                                                  : const Color(0xFF0369A1))
+                                              : ThemeService.textPrimary,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
                         ),
                       ),
                     ],
