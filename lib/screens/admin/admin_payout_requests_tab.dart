@@ -12,11 +12,15 @@
 // - Live admin role authorization enforced on every mutation.
 // ===============================================================================
 
+import 'dart:typed_data';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import '../../services/theme_service.dart';
 import '../../services/tournament_payout_service.dart';
+import '../../widgets/payout_receipt_preview_dialog.dart';
 
 class AdminPayoutRequestsTab extends StatefulWidget {
   const AdminPayoutRequestsTab({super.key});
@@ -27,11 +31,14 @@ class AdminPayoutRequestsTab extends StatefulWidget {
 
 class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
   final TextEditingController _searchCtrl = TextEditingController();
+  final ImagePicker _imagePicker = ImagePicker();
   List<TournamentPayoutRequest> _requests = const [];
   bool _isLoading = true;
   String _selectedStatusFilter = 'all'; // all, submitted, pending_details, paid, rejected
   String _searchQuery = '';
   final Set<String> _busyKeys = {};
+  final Set<String> _uploadingKeys = {};
+  final Map<String, Uint8List> _localProofBytes = {};
 
   @override
   void initState() {
@@ -87,12 +94,213 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
     }
   }
 
+  Future<ImageSource?> _chooseImageSourceSheet() async {
+    final bool isDark = ThemeService.isDarkMode;
+    return showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: isDark ? const Color(0xFF141923) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: ThemeService.border,
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+              ),
+              Text(
+                'Upload Payment Proof / Receipt',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Choose an EasyPaisa, JazzCash, or Bank transfer screenshot.',
+                style: TextStyle(
+                  color: ThemeService.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () =>
+                          Navigator.pop(sheetCtx, ImageSource.gallery),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF10B981),
+                        side: const BorderSide(color: Color(0xFF10B981)),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.photo_library_rounded, size: 20),
+                      label: const Text(
+                        'Gallery',
+                        style: TextStyle(fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () =>
+                          Navigator.pop(sheetCtx, ImageSource.camera),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF38BDF8),
+                        side: const BorderSide(color: Color(0xFF38BDF8)),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.camera_alt_rounded, size: 20),
+                      label: const Text(
+                        'Camera',
+                        style: TextStyle(fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Picks a receipt photo from [source] and uploads it to Supabase Storage.
+  /// If [persistImmediately] is true, saves the receipt URL directly on the
+  /// payout request record and refreshes the queue.
+  Future<PayoutProofUploadResult?> _pickAndUploadProof(
+    TournamentPayoutRequest req, {
+    required ImageSource source,
+    bool persistImmediately = false,
+  }) async {
+    final key = _requestKey(req);
+    try {
+      final XFile? picked = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 82,
+      );
+      if (picked == null) return null;
+
+      if (mounted) setState(() => _uploadingKeys.add(key));
+
+      final Uint8List rawBytes = await picked.readAsBytes();
+      final uploadRes = await TournamentPayoutService.uploadPayoutProofImage(
+        request: req,
+        rawBytes: rawBytes,
+      );
+
+      if (!uploadRes.success || uploadRes.publicUrl == null) {
+        if (mounted) {
+          setState(() => _uploadingKeys.remove(key));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                uploadRes.errorMessage ?? 'Failed to upload payment proof.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+        return uploadRes;
+      }
+
+      if (uploadRes.compressedBytes != null) {
+        _localProofBytes[key] = uploadRes.compressedBytes!;
+      }
+
+      if (persistImmediately) {
+        final saveRes = await TournamentPayoutService.adminAttachPayoutProofImage(
+          request: req,
+          proofImageUrl: uploadRes.publicUrl!,
+        );
+        if (mounted) setState(() => _uploadingKeys.remove(key));
+        if (!mounted) return uploadRes;
+        if (saveRes.success) {
+          await _loadRequests(forceRefresh: true);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Payment proof receipt uploaded & saved ✅'),
+                backgroundColor: Color(0xFF10B981),
+              ),
+            );
+          }
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                saveRes.errorMessage ?? 'Proof uploaded, but failed to save link.',
+              ),
+              backgroundColor: const Color(0xFFFF4655),
+            ),
+          );
+        }
+      } else {
+        if (mounted) setState(() => _uploadingKeys.remove(key));
+      }
+      return uploadRes;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _uploadingKeys.remove(key));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not pick receipt image. Please check permissions.'),
+            backgroundColor: Color(0xFFFF4655),
+          ),
+        );
+      }
+      return null;
+    }
+  }
+
+  Future<void> _handleQuickCardProofUpload(TournamentPayoutRequest req) async {
+    final source = await _chooseImageSourceSheet();
+    if (source == null || !mounted) return;
+    await _pickAndUploadProof(
+      req,
+      source: source,
+      persistImmediately: true,
+    );
+  }
+
   Future<void> _openUpdateDialog(
     TournamentPayoutRequest req, {
     required String initialStatus,
   }) async {
+    final key = _requestKey(req);
     final noteCtrl = TextEditingController(text: req.referenceNote ?? '');
     String selectedStatus = initialStatus;
+    String? pendingProofUrl = req.proofImageUrl;
+    Uint8List? pendingProofBytes = _localProofBytes[key];
+    bool clearProof = false;
+    bool isUploadingProof = false;
+    bool allowMarkPaidWithoutProof = false;
+    bool highlightMissingProof = false;
     bool isSaving = false;
 
     await showDialog<void>(
@@ -102,6 +310,32 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             final Color accent = _statusColor(selectedStatus);
+            final bool hasProof = !clearProof &&
+                TournamentPayoutService.isValidReceiptUrl(pendingProofUrl);
+
+            Future<void> pickProofInDialog(ImageSource src) async {
+              if (isUploadingProof || isSaving) return;
+              setDialogState(() {
+                isUploadingProof = true;
+                highlightMissingProof = false;
+              });
+              final res = await _pickAndUploadProof(
+                req,
+                source: src,
+                persistImmediately: false,
+              );
+              if (!dialogCtx.mounted) return;
+              setDialogState(() {
+                isUploadingProof = false;
+                if (res != null && res.success && res.publicUrl != null) {
+                  pendingProofUrl = res.publicUrl;
+                  pendingProofBytes = res.compressedBytes ?? pendingProofBytes;
+                  clearProof = false;
+                  highlightMissingProof = false;
+                }
+              });
+            }
+
             return AlertDialog(
               backgroundColor: isDark ? const Color(0xFF141923) : Colors.white,
               shape: RoundedRectangleBorder(
@@ -114,7 +348,9 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Update Payout Request',
+                      selectedStatus == 'paid'
+                          ? 'Mark Payout as Paid'
+                          : 'Update Payout Request',
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontWeight: FontWeight.w900,
@@ -206,13 +442,343 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
-                            onSelected: isSaving
+                            onSelected: (isSaving || isUploadingProof)
                                 ? null
-                                : (_) =>
-                                    setDialogState(() => selectedStatus = st),
+                                : (_) => setDialogState(() {
+                                      selectedStatus = st;
+                                      highlightMissingProof = false;
+                                    }),
                           ),
                       ],
                     ),
+
+                    const SizedBox(height: 14),
+
+                    // Payment Proof Receipt Image Upload Section
+                    Text(
+                      'Payment Proof / Transfer Receipt',
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: hasProof
+                            ? const Color(0xFF10B981).withOpacity(0.09)
+                            : (highlightMissingProof
+                                ? const Color(0xFFFF4655).withOpacity(0.09)
+                                : ThemeService.cardSecondary),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: hasProof
+                              ? const Color(0xFF10B981).withOpacity(0.5)
+                              : (highlightMissingProof
+                                  ? const Color(0xFFFF4655)
+                                  : ThemeService.border),
+                          width: highlightMissingProof ? 1.5 : 1.0,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (hasProof) ...[
+                            Row(
+                              children: [
+                                GestureDetector(
+                                  onTap: () => PayoutReceiptPreviewDialog.show(
+                                    context,
+                                    imageUrl: pendingProofUrl,
+                                    localBytes: pendingProofBytes,
+                                    title: 'Payment Receipt Preview',
+                                    subtitle:
+                                        '${req.memberName} • ${req.tournamentTitle}',
+                                    referenceNote: noteCtrl.text.trim(),
+                                    amountPkr: req.calculatedSharePkr,
+                                    methodLabel: req.displayMethodLabel,
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(9),
+                                    child: SizedBox(
+                                      width: 58,
+                                      height: 58,
+                                      child: pendingProofBytes != null
+                                          ? Image.memory(
+                                              pendingProofBytes!,
+                                              fit: BoxFit.cover,
+                                            )
+                                          : CachedNetworkImage(
+                                              imageUrl: pendingProofUrl!,
+                                              fit: BoxFit.cover,
+                                              placeholder: (_, __) => Container(
+                                                color: Colors.black26,
+                                                child: const Center(
+                                                  child: SizedBox(
+                                                    width: 16,
+                                                    height: 16,
+                                                    child:
+                                                        CircularProgressIndicator(
+                                                      strokeWidth: 2,
+                                                      color: Color(0xFF10B981),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                              errorWidget: (_, __, ___) =>
+                                                  const Icon(
+                                                Icons.receipt_long_rounded,
+                                                color: Color(0xFF10B981),
+                                              ),
+                                            ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Receipt Uploaded ✅',
+                                        style: TextStyle(
+                                          color: Color(0xFF10B981),
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w900,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Tap thumbnail to zoom. Winner can view this receipt once paid.',
+                                        style: TextStyle(
+                                          color: ThemeService.textSecondary,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Remove receipt',
+                                  onPressed: (isSaving || isUploadingProof)
+                                      ? null
+                                      : () => setDialogState(() {
+                                            pendingProofUrl = null;
+                                            pendingProofBytes = null;
+                                            clearProof = true;
+                                          }),
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    color: Color(0xFFFF4655),
+                                    size: 19,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          if (isUploadingProof)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 8),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Color(0xFF10B981),
+                                    ),
+                                  ),
+                                  SizedBox(width: 10),
+                                  Text(
+                                    'Uploading receipt screenshot...',
+                                    style: TextStyle(
+                                      color: Color(0xFF10B981),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: isSaving
+                                        ? null
+                                        : () => pickProofInDialog(
+                                              ImageSource.gallery,
+                                            ),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF10B981),
+                                      side: const BorderSide(
+                                        color: Color(0xFF10B981),
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 8,
+                                        horizontal: 8,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(9),
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.photo_library_rounded,
+                                      size: 15,
+                                    ),
+                                    label: Text(
+                                      hasProof ? 'Replace' : 'Gallery',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: isSaving
+                                        ? null
+                                        : () => pickProofInDialog(
+                                              ImageSource.camera,
+                                            ),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF38BDF8),
+                                      side: const BorderSide(
+                                        color: Color(0xFF38BDF8),
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 8,
+                                        horizontal: 8,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(9),
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.camera_alt_rounded,
+                                      size: 15,
+                                    ),
+                                    label: const Text(
+                                      'Camera',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
+
+                    // Missing-proof warning + manual confirmation toggle when marking Paid
+                    if (selectedStatus == 'paid' && !hasProof) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: (highlightMissingProof
+                                  ? const Color(0xFFFF4655)
+                                  : const Color(0xFFF59E0B))
+                              .withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: (highlightMissingProof
+                                    ? const Color(0xFFFF4655)
+                                    : const Color(0xFFF59E0B))
+                                .withOpacity(0.55),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  color: highlightMissingProof
+                                      ? const Color(0xFFFF4655)
+                                      : const Color(0xFFF59E0B),
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    'No payment receipt uploaded yet. Please upload a transfer screenshot so the winner can verify their payout.',
+                                    style: TextStyle(
+                                      color: ThemeService.textPrimary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            InkWell(
+                              onTap: isSaving
+                                  ? null
+                                  : () => setDialogState(() {
+                                        allowMarkPaidWithoutProof =
+                                            !allowMarkPaidWithoutProof;
+                                        if (allowMarkPaidWithoutProof) {
+                                          highlightMissingProof = false;
+                                        }
+                                      }),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 28,
+                                    height: 28,
+                                    child: Checkbox(
+                                      value: allowMarkPaidWithoutProof,
+                                      activeColor: const Color(0xFFF59E0B),
+                                      onChanged: isSaving
+                                          ? null
+                                          : (val) => setDialogState(() {
+                                                allowMarkPaidWithoutProof =
+                                                    val ?? false;
+                                                if (allowMarkPaidWithoutProof) {
+                                                  highlightMissingProof = false;
+                                                }
+                                              }),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'Confirm Mark Paid without proof image (manual override)',
+                                      style: TextStyle(
+                                        color: ThemeService.textSecondary,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
                     const SizedBox(height: 14),
                     TextField(
                       controller: noteCtrl,
@@ -225,12 +791,12 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
                         fontWeight: FontWeight.w600,
                       ),
                       decoration: InputDecoration(
-                        labelText: 'Reference Note (TID / Bank Ref / Reason)',
+                        labelText: 'Transaction ID / Reference Note (Optional)',
                         hintText: selectedStatus == 'paid'
                             ? 'e.g., EasyPaisa TID #884920124 sent'
                             : (selectedStatus == 'rejected'
                                 ? 'e.g., Account title mismatch — please re-submit'
-                                : 'Optional internal reference note'),
+                                : 'Optional TID or internal reference note'),
                         labelStyle: TextStyle(
                           color: ThemeService.textSecondary,
                           fontSize: 12,
@@ -260,7 +826,9 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
               ),
               actions: [
                 TextButton(
-                  onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
+                  onPressed: (isSaving || isUploadingProof)
+                      ? null
+                      : () => Navigator.pop(dialogCtx),
                   child: Text(
                     'Cancel',
                     style: TextStyle(color: ThemeService.textSecondary),
@@ -276,7 +844,7 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  onPressed: isSaving
+                  onPressed: (isSaving || isUploadingProof)
                       ? null
                       : () async {
                           if (selectedStatus == 'rejected' &&
@@ -291,14 +859,29 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
                             );
                             return;
                           }
+                          if (selectedStatus == 'paid' &&
+                              !hasProof &&
+                              !allowMarkPaidWithoutProof) {
+                            setDialogState(() => highlightMissingProof = true);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Upload a payment proof screenshot first, or check the manual override toggle to mark Paid without proof.',
+                                ),
+                                backgroundColor: Color(0xFFF59E0B),
+                              ),
+                            );
+                            return;
+                          }
                           setDialogState(() => isSaving = true);
-                          final key = _requestKey(req);
                           if (mounted) setState(() => _busyKeys.add(key));
                           final res = await TournamentPayoutService
                               .adminUpdatePayoutRequest(
                             request: req,
                             newStatus: selectedStatus,
                             referenceNote: noteCtrl.text.trim(),
+                            proofImageUrl: clearProof ? null : pendingProofUrl,
+                            clearProofImage: clearProof,
                           );
                           if (mounted) setState(() => _busyKeys.remove(key));
                           if (dialogCtx.mounted) Navigator.pop(dialogCtx);
@@ -336,9 +919,9 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
                           ),
                         )
                       : const Icon(Icons.check_rounded, size: 17),
-                  label: const Text(
-                    'Save Update',
-                    style: TextStyle(fontWeight: FontWeight.w900),
+                  label: Text(
+                    selectedStatus == 'paid' ? 'Confirm Paid' : 'Save Update',
+                    style: const TextStyle(fontWeight: FontWeight.w900),
                   ),
                 ),
               ],
@@ -890,6 +1473,104 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
             ),
           ],
 
+          // Uploaded Payment Proof Thumbnail Preview (if present)
+          if (req.hasProofImage) ...[
+            const SizedBox(height: 8),
+            InkWell(
+              onTap: () => PayoutReceiptPreviewDialog.show(
+                context,
+                imageUrl: req.proofImageUrl,
+                localBytes: _localProofBytes[_requestKey(req)],
+                title: 'Payment Receipt',
+                subtitle: '$memberLabel • ${req.tournamentTitle}',
+                referenceNote: req.referenceNote,
+                paidAt: req.paidAt,
+                amountPkr: req.calculatedSharePkr,
+                methodLabel: req.displayMethodLabel,
+              ),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981).withOpacity(0.10),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFF10B981).withOpacity(0.42),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(7),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: _localProofBytes[_requestKey(req)] != null
+                            ? Image.memory(
+                                _localProofBytes[_requestKey(req)]!,
+                                fit: BoxFit.cover,
+                              )
+                            : CachedNetworkImage(
+                                imageUrl: req.proofImageUrl!,
+                                fit: BoxFit.cover,
+                                placeholder: (_, __) => Container(
+                                  color: Colors.black12,
+                                  child: const Center(
+                                    child: SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Color(0xFF10B981),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                errorWidget: (_, __, ___) => const Icon(
+                                  Icons.receipt_long_rounded,
+                                  color: Color(0xFF10B981),
+                                  size: 20,
+                                ),
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Payment Proof Attached ✅',
+                            style: TextStyle(
+                              color: Color(0xFF10B981),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            'Tap to view full receipt screenshot',
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.open_in_full_rounded,
+                      color: Color(0xFF10B981),
+                      size: 16,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+
           const SizedBox(height: 10),
 
           // Admin Action Buttons
@@ -897,11 +1578,52 @@ class _AdminPayoutRequestsTabState extends State<AdminPayoutRequestsTab> {
             spacing: 8,
             runSpacing: 8,
             children: [
+              OutlinedButton.icon(
+                onPressed: (isBusy || _uploadingKeys.contains(_requestKey(req)))
+                    ? null
+                    : () => _handleQuickCardProofUpload(req),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF8B5CF6),
+                  side: const BorderSide(color: Color(0xFF8B5CF6)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 8,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                icon: _uploadingKeys.contains(_requestKey(req))
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Color(0xFF8B5CF6),
+                        ),
+                      )
+                    : Icon(
+                        req.hasProofImage
+                            ? Icons.sync_rounded
+                            : Icons.upload_file_rounded,
+                        size: 15,
+                      ),
+                label: Text(
+                  req.hasProofImage
+                      ? 'Replace Proof'
+                      : 'Upload Payment Proof',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
               if (!req.isPaid)
                 ElevatedButton.icon(
-                  onPressed: isBusy
-                      ? null
-                      : () => _openUpdateDialog(req, initialStatus: 'paid'),
+                  onPressed:
+                      (isBusy || _uploadingKeys.contains(_requestKey(req)))
+                          ? null
+                          : () => _openUpdateDialog(req, initialStatus: 'paid'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF10B981),
                     foregroundColor: Colors.white,

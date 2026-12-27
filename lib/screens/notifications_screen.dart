@@ -19,6 +19,7 @@ import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
 import '../services/tournament_payout_service.dart';
 import '../widgets/gamer_avatar.dart';
+import '../widgets/payout_receipt_preview_dialog.dart';
 import '../widgets/reward_currency_icon.dart';
 import '../widgets/tournament_payout_banner.dart';
 import '../widgets/tournament_payout_form_sheet.dart';
@@ -43,7 +44,7 @@ class NotificationsScreen extends StatefulWidget {
 
 class _NotificationsScreenState extends State<NotificationsScreen> {
   final NotificationService _notificationService = NotificationService();
-  int _selectedFilterIndex = 0; // 0: All, 1: Unread, 2: Social, 3: Matches, 4: Coins
+  int _selectedFilterIndex = 1; // 0: Payouts, 1: All, 2: Unread, 3: Social, 4: Matches, 5: Coins
   List<InAppNotification>? _localNotifications;
   Key _streamKey = UniqueKey();
   final Set<String> _locallyReadIds = {};
@@ -73,6 +74,28 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         'Referral Bonus!',
       );
     }
+    // Strip legacy hardcoded 1,500 PKR / calculated share & pool breakdown phrases
+    normalized = normalized
+        .replaceAll(
+          RegExp(
+            r'\s*Your calculated share is\s+[\d,]+\s*PKR\s*\([^)]*\)\.?',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'\bYour\s+[\d,]+\s*PKR\s+payout\b', caseSensitive: false),
+          'Your direct payout',
+        )
+        .replaceAll(
+          RegExp(
+            r'\s*[•\-]?\s*\(?1,500\s*PKR(?:\s+(?:pool|share|prize|equivalent))?\)?',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r' {2,}'), ' ')
+        .trim();
     final translated = normalized.tr();
     return (translated.isNotEmpty && translated != normalized)
         ? translated
@@ -83,6 +106,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   void initState() {
     super.initState();
     _notificationService.refreshUnreadCount(_currentUid);
+    TournamentPayoutService.revisionNotifier.addListener(_onPayoutRevisionChanged);
+    _syncUserPayoutRequests(forceRefresh: false);
     // Refresh relative timestamps ("1m ago", "2m ago", etc.) live while viewing
     _timeAgoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) {
@@ -93,31 +118,249 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   @override
   void dispose() {
+    TournamentPayoutService.revisionNotifier.removeListener(_onPayoutRevisionChanged);
     _timeAgoRefreshTimer?.cancel();
     super.dispose();
   }
 
+  void _onPayoutRevisionChanged() {
+    if (!mounted) return;
+    _syncUserPayoutRequests(forceRefresh: true);
+  }
+
+  Future<void> _syncUserPayoutRequests({bool forceRefresh = false}) async {
+    final uid = _currentUid.trim();
+    if (uid.isEmpty) return;
+    try {
+      await TournamentPayoutService.fetchMyPayoutRequests(
+        userId: uid,
+        forceRefresh: forceRefresh,
+      );
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  TournamentPayoutRequest? _findSyncedPayoutForNotif(InAppNotification notif) {
+    final uid = _currentUid.trim();
+    if (uid.isEmpty) return null;
+    final data = notif.data ?? const <String, dynamic>{};
+    final rawTId =
+        (data['tournament_id'] ?? data['tournamentId'] ?? '').toString().trim();
+    if (rawTId.isEmpty) return null;
+    final cleanTarget = SupabaseService.extractTournamentIdFromKey(rawTId)
+        .trim()
+        .toLowerCase();
+    final cached = TournamentPayoutService.getCachedRequestsForUser(uid);
+    for (final req in cached) {
+      if (req.tournamentId.trim().toLowerCase() == cleanTarget) {
+        return req;
+      }
+    }
+    return null;
+  }
+
+  String? _resolvePayoutReceiptUrl(
+    InAppNotification notif, {
+    TournamentPayoutRequest? synced,
+  }) {
+    if (synced != null &&
+        TournamentPayoutService.isValidReceiptUrl(synced.proofImageUrl)) {
+      return synced.proofImageUrl!.trim();
+    }
+    final data = notif.data ?? const <String, dynamic>{};
+    for (final key in const ['proof_image_url', 'receipt_url', 'proofUrl']) {
+      final candidate = (data[key] ?? '').toString().trim();
+      if (TournamentPayoutService.isValidReceiptUrl(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  bool _isPayoutOrRewardNotification(InAppNotification n) {
+    final t = n.type.trim().toLowerCase();
+    final title = n.title.trim().toLowerCase();
+    final body = n.body.trim().toLowerCase();
+    final data = n.data ?? const <String, dynamic>{};
+
+    if (t.startsWith('tournament_payout') ||
+        t.contains('payout') ||
+        t.contains('payment') ||
+        t.contains('withdraw') ||
+        t.contains('reward') ||
+        t.contains('milestone') ||
+        t.contains('uc_claim') ||
+        t.contains('diamond_claim') ||
+        t == 'claim_approved' ||
+        t == 'claim_rejected' ||
+        t == 'claim_submitted') {
+      return true;
+    }
+
+    if (_isRewardSentNotification(n)) return true;
+
+    if (title.contains('payout') ||
+        title.contains('payment receipt') ||
+        title.contains('weekly reward') ||
+        title.contains('reward champion') ||
+        title.contains('milestone reward') ||
+        title.contains('claim reward') ||
+        title.contains('reward approved') ||
+        title.contains('reward delivered') ||
+        title.contains('reward sent') ||
+        body.contains('direct payout') ||
+        body.contains('submit payout details') ||
+        body.contains('payout details') ||
+        body.contains('payment receipt') ||
+        body.contains('easypaisa') ||
+        body.contains('jazzcash') ||
+        body.contains('weekly reward') ||
+        body.contains('milestone reward')) {
+      return true;
+    }
+
+    if (data.containsKey('calculated_share_pkr') ||
+        data.containsKey('payout_method') ||
+        data.containsKey('claim_code') ||
+        data.containsKey('claimCode') ||
+        data.containsKey('milestone_id')) {
+      return true;
+    }
+
+    return false;
+  }
+
+  ({String label, Color color, IconData icon}) _resolvePayoutHighlightMeta(
+    InAppNotification notif,
+  ) {
+    final t = notif.type.trim().toLowerCase();
+    final title = notif.title.trim().toLowerCase();
+    final body = notif.body.trim().toLowerCase();
+    final data = notif.data ?? const <String, dynamic>{};
+    final dataStatus = (data['status'] ?? '').toString().trim().toLowerCase();
+    final synced =
+        t.startsWith('tournament_payout') ? _findSyncedPayoutForNotif(notif) : null;
+
+    if (synced != null) {
+      if (synced.isPaid) {
+        return (
+          label: 'PAID',
+          color: const Color(0xFF10B981),
+          icon: Icons.verified_rounded,
+        );
+      }
+      if (synced.isRejected) {
+        return (
+          label: 'ACTION NEEDED',
+          color: const Color(0xFFFF4655),
+          icon: Icons.warning_amber_rounded,
+        );
+      }
+      if (synced.isSubmitted) {
+        return (
+          label: 'SUBMITTED',
+          color: const Color(0xFF38BDF8),
+          icon: Icons.hourglass_top_rounded,
+        );
+      }
+      return (
+        label: 'ACTION NEEDED',
+        color: const Color(0xFFF59E0B),
+        icon: Icons.priority_high_rounded,
+      );
+    }
+
+    if (t == 'tournament_payout_paid' ||
+        dataStatus == 'paid' ||
+        dataStatus == 'delivered' ||
+        _isRewardSentNotification(notif) ||
+        title.contains('payout sent') ||
+        title.contains('payout paid') ||
+        body.contains('has been paid') ||
+        body.contains('payment receipt')) {
+      return (
+        label: 'PAID',
+        color: const Color(0xFF10B981),
+        icon: Icons.verified_rounded,
+      );
+    }
+
+    if (t == 'tournament_payout_rejected' ||
+        dataStatus == 'rejected' ||
+        title.contains('rejected') ||
+        body.contains('re-submit')) {
+      return (
+        label: 'ACTION NEEDED',
+        color: const Color(0xFFFF4655),
+        icon: Icons.warning_amber_rounded,
+      );
+    }
+
+    if (t == 'tournament_payout_ready' ||
+        t == 'tournament_payout_pending' ||
+        t == 'tournament_payout_action' ||
+        dataStatus == 'pending_details' ||
+        title.contains('submit payout') ||
+        title.contains('action needed') ||
+        title.contains('claim your') ||
+        body.contains('submit payout details') ||
+        body.contains('submit your payout')) {
+      return (
+        label: 'ACTION NEEDED',
+        color: const Color(0xFFF59E0B),
+        icon: Icons.priority_high_rounded,
+      );
+    }
+
+    if (t == 'tournament_payout_submitted' ||
+        dataStatus == 'submitted' ||
+        title.contains('submitted') ||
+        body.contains('payout submitted') ||
+        body.contains('in admin queue') ||
+        body.contains('under review')) {
+      return (
+        label: 'SUBMITTED',
+        color: const Color(0xFF38BDF8),
+        icon: Icons.hourglass_top_rounded,
+      );
+    }
+
+    return (
+      label: 'REWARD',
+      color: const Color(0xFFF59E0B),
+      icon: Icons.emoji_events_rounded,
+    );
+  }
+
   List<InAppNotification> _filterNotifications(List<InAppNotification> list) {
     switch (_selectedFilterIndex) {
-      case 1:
-        return list.where((n) => !n.isRead && !_locallyReadIds.contains(n.id)).toList();
+      case 0:
+        return list.where(_isPayoutOrRewardNotification).toList();
       case 2:
-        return list.where((n) =>
-            n.type == 'follow' ||
-            n.type == 'post_like' ||
-            n.type == 'like' ||
-            n.type == 'post_comment' ||
-            n.type == 'comment' ||
-            n.type.startsWith('live_stream')).toList();
+        return list
+            .where((n) => !n.isRead && !_locallyReadIds.contains(n.id))
+            .toList();
       case 3:
-        return list.where((n) =>
-            n.type.contains('challenge') ||
-            n.type.contains('team') ||
-            n.type.contains('proof') ||
-            n.type.contains('match') ||
-            n.type.contains('tournament') ||
-            n.type.contains('room')).toList();
+        return list
+            .where((n) =>
+                n.type == 'follow' ||
+                n.type == 'post_like' ||
+                n.type == 'like' ||
+                n.type == 'post_comment' ||
+                n.type == 'comment' ||
+                n.type.startsWith('live_stream'))
+            .toList();
       case 4:
+        return list
+            .where((n) =>
+                n.type.contains('challenge') ||
+                n.type.contains('team') ||
+                n.type.contains('proof') ||
+                n.type.contains('match') ||
+                n.type.contains('tournament') ||
+                n.type.contains('room'))
+            .toList();
+      case 5:
         return list.where((n) {
           final t = n.type.toLowerCase();
           final b = n.body.toLowerCase();
@@ -130,7 +373,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               t.contains('referral') ||
               b.contains('wallet_referral_bonus_reason');
         }).toList();
-      case 0:
+      case 1:
       default:
         return list;
     }
@@ -289,56 +532,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   void _openFullScreenDeliveryProof(String imageUrl, String claimCode) {
-    if (imageUrl.isEmpty) return;
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: const EdgeInsets.all(14),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: Stack(
-          alignment: Alignment.topRight,
-          children: [
-             ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: InteractiveViewer(
-                minScale: 0.8,
-                maxScale: 4.0,
-                child: CachedNetworkImage(
-                  imageUrl: imageUrl,
-                  fit: BoxFit.contain,
-                  placeholder: (_, __) => const SizedBox(
-                    height: 280,
-                    child: Center(
-                      child: CircularProgressIndicator(color: Color(0xFF00FF88)),
-                    ),
-                  ),
-                  errorWidget: (_, __, ___) => const SizedBox(
-                    height: 240,
-                    child: Center(
-                      child: Icon(
-                        Icons.broken_image_rounded,
-                        color: Colors.white54,
-                        size: 48,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: CircleAvatar(
-                backgroundColor: Colors.black87,
-                child: IconButton(
-                  icon: const Icon(Icons.close_rounded, color: Colors.white),
-                  onPressed: () => Navigator.pop(ctx),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    if (!TournamentPayoutService.isValidReceiptUrl(imageUrl)) return;
+    PayoutReceiptPreviewDialog.show(
+      context,
+      imageUrl: imageUrl,
+      title: 'Delivery Proof Receipt',
+      subtitle: claimCode.isNotEmpty ? 'Claim ID: $claimCode' : null,
     );
   }
 
@@ -947,60 +1146,111 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               ),
             ],
           ),
-          body: Column(
-            children: [
-              _buildFilterTabs(),
-              const TournamentPayoutBanner(
-                margin: EdgeInsets.fromLTRB(14, 4, 14, 2),
-              ),
-              Expanded(
-                child: StreamBuilder<List<InAppNotification>>(
-                  key: _streamKey,
-                  stream: _notificationService.notificationsStream(_currentUid),
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting &&
-                        !snapshot.hasData &&
-                        _localNotifications == null) {
-                      return const Center(child: CircularProgressIndicator(color: Color(0xFF1877F2)));
-                    }
+          body: StreamBuilder<List<InAppNotification>>(
+            key: _streamKey,
+            stream: _notificationService.notificationsStream(_currentUid),
+            builder: (context, snapshot) {
+              if (snapshot.hasData) {
+                _localNotifications = snapshot.data;
+              }
 
-                    if (snapshot.hasData) {
-                      _localNotifications = snapshot.data;
-                    }
+              final allNotifs = _localNotifications ?? snapshot.data ?? [];
+              final int payoutCount =
+                  allNotifs.where(_isPayoutOrRewardNotification).length;
+              final int unreadCount = allNotifs
+                  .where((n) => !n.isRead && !_locallyReadIds.contains(n.id))
+                  .length;
+              final filtered = _filterNotifications(allNotifs);
 
-                    final allNotifs = _localNotifications ?? snapshot.data ?? [];
-                    final filtered = _filterNotifications(allNotifs);
-
-                    if (filtered.isEmpty) {
-                      return _buildEmptyState();
-                    }
-
-                    return ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
-                      itemCount: filtered.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
-                      itemBuilder: (context, index) {
-                        final notif = filtered[index];
-                        return _buildNotificationCard(notif);
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
+              return Column(
+                children: [
+                  _buildFilterTabs(
+                    payoutCount: payoutCount,
+                    unreadCount: unreadCount,
+                  ),
+                  const TournamentPayoutBanner(
+                    margin: EdgeInsets.fromLTRB(14, 4, 14, 2),
+                  ),
+                  Expanded(
+                    child: (snapshot.connectionState ==
+                                ConnectionState.waiting &&
+                            !snapshot.hasData &&
+                            _localNotifications == null)
+                        ? const Center(
+                            child: CircularProgressIndicator(
+                              color: Color(0xFF1877F2),
+                            ),
+                          )
+                        : filtered.isEmpty
+                            ? _buildEmptyState()
+                            : ListView.separated(
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 8, 14, 24),
+                                itemCount: filtered.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(height: 8),
+                                itemBuilder: (context, index) {
+                                  final notif = filtered[index];
+                                  return _buildNotificationCard(notif);
+                                },
+                              ),
+                  ),
+                ],
+              );
+            },
           ),
         );
       },
     );
   }
 
-  Widget _buildFilterTabs() {
+  Widget _buildFilterTabs({
+    required int payoutCount,
+    required int unreadCount,
+  }) {
     final tabs = [
-      {'key': 'filter_tab_all'.tr(), 'icon': Icons.all_inbox_rounded},
-      {'key': 'filter_tab_unread'.tr(), 'icon': Icons.mark_email_unread_rounded},
-      {'key': 'filter_tab_social'.tr(), 'icon': Icons.people_rounded},
-      {'key': 'filter_tab_matches'.tr(), 'icon': Icons.sports_esports_rounded},
-      {'key': 'filter_tab_coins'.tr(), 'icon': Icons.monetization_on_rounded},
+      {
+        'key': 'Payouts',
+        'icon': Icons.payments_rounded,
+        'accent': const Color(0xFF10B981),
+        'count': payoutCount,
+        'isPayoutTab': true,
+      },
+      {
+        'key': 'filter_tab_all'.tr(),
+        'icon': Icons.all_inbox_rounded,
+        'accent': const Color(0xFF1877F2),
+        'count': 0,
+        'isPayoutTab': false,
+      },
+      {
+        'key': 'filter_tab_unread'.tr(),
+        'icon': Icons.mark_email_unread_rounded,
+        'accent': const Color(0xFF1877F2),
+        'count': unreadCount,
+        'isPayoutTab': false,
+      },
+      {
+        'key': 'filter_tab_social'.tr(),
+        'icon': Icons.people_rounded,
+        'accent': const Color(0xFF1877F2),
+        'count': 0,
+        'isPayoutTab': false,
+      },
+      {
+        'key': 'filter_tab_matches'.tr(),
+        'icon': Icons.sports_esports_rounded,
+        'accent': const Color(0xFF1877F2),
+        'count': 0,
+        'isPayoutTab': false,
+      },
+      {
+        'key': 'filter_tab_coins'.tr(),
+        'icon': Icons.monetization_on_rounded,
+        'accent': const Color(0xFF1877F2),
+        'count': 0,
+        'isPayoutTab': false,
+      },
     ];
 
     return Container(
@@ -1014,36 +1264,87 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         itemBuilder: (context, idx) {
           final isSelected = _selectedFilterIndex == idx;
           final tab = tabs[idx];
+          final Color accent = tab['accent'] as Color;
+          final int badgeCount = tab['count'] as int;
+          final bool isPayoutTab = tab['isPayoutTab'] == true;
+          final bool showBadge = isPayoutTab || badgeCount > 0;
+
+          final Color bgColor = isSelected
+              ? accent.withOpacity(0.20)
+              : (isPayoutTab && badgeCount > 0
+                  ? accent.withOpacity(0.09)
+                  : ThemeService.cardSecondary);
+          final Color borderColor = isSelected
+              ? accent
+              : (isPayoutTab && badgeCount > 0
+                  ? accent.withOpacity(0.55)
+                  : ThemeService.border);
+          final Color fgColor = isSelected
+              ? accent
+              : (isPayoutTab && badgeCount > 0
+                  ? accent
+                  : ThemeService.textSecondary);
+
           return GestureDetector(
             onTap: () => setState(() => _selectedFilterIndex = idx),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
               decoration: BoxDecoration(
-                color: isSelected
-                    ? const Color(0xFF1877F2).withOpacity(0.18)
-                    : ThemeService.cardSecondary,
+                color: bgColor,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: isSelected ? const Color(0xFF1877F2) : ThemeService.border,
-                  width: isSelected ? 1.5 : 1.0,
+                  color: borderColor,
+                  width: isSelected ? 1.6 : (isPayoutTab ? 1.2 : 1.0),
                 ),
               ),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
                     tab['icon'] as IconData,
-                    size: 14,
-                    color: isSelected ? const Color(0xFF1877F2) : ThemeService.textSecondary,
+                    size: 14.5,
+                    color: fgColor,
                   ),
                   const SizedBox(width: 6),
                   Text(
                     tab['key'] as String,
                     style: TextStyle(
-                      color: isSelected ? const Color(0xFF1877F2) : ThemeService.textSecondary,
+                      color: fgColor,
                       fontSize: 12,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                      fontWeight: (isSelected || isPayoutTab)
+                          ? FontWeight.w800
+                          : FontWeight.w500,
                     ),
                   ),
+                  if (showBadge) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? accent
+                            : accent.withOpacity(
+                                badgeCount > 0 ? 0.22 : 0.12,
+                              ),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        '$badgeCount',
+                        style: TextStyle(
+                          color: isSelected
+                              ? Colors.white
+                              : (badgeCount > 0
+                                  ? accent
+                                  : ThemeService.textSecondary),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1185,7 +1486,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     Color iconColor;
     IconData icon;
 
-    if (notif.type == 'proof_rejected' || notif.type.contains('reject')) {
+    if (notif.type.toLowerCase().contains('payout') ||
+        notif.type.toLowerCase().contains('payment')) {
+      final payoutMeta = _resolvePayoutHighlightMeta(notif);
+      bgColor = payoutMeta.color.withOpacity(0.18);
+      iconColor = payoutMeta.color;
+      icon = payoutMeta.label == 'PAID'
+          ? Icons.verified_rounded
+          : Icons.payments_rounded;
+    } else if (notif.type == 'proof_rejected' || notif.type.contains('reject')) {
       bgColor = const Color(0xFFFF4655).withOpacity(0.16);
       iconColor = const Color(0xFFFF4655);
       icon = Icons.cancel_rounded;
@@ -1255,6 +1564,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final bool isRead = notif.isRead || _locallyReadIds.contains(notif.id);
     final bool isDark = ThemeService.isDarkMode;
     final bool isRewardDelivered = _isRewardSentNotification(notif);
+    final bool isPayoutOrReward = _isPayoutOrRewardNotification(notif);
+    final payoutMeta =
+        isPayoutOrReward ? _resolvePayoutHighlightMeta(notif) : null;
     final senderName = notif.senderName ?? 'system_notification_label'.tr();
     final senderPhoto = notif.senderAvatar ?? '';
     final senderId = notif.senderId ?? '';
@@ -1313,18 +1625,49 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               ),
             ],
           )
-        : BoxDecoration(
-            color: isRead
-                ? (isDark ? const Color(0xFF101726) : ThemeService.card)
-                : (isDark ? const Color(0xFF141F33) : const Color(0xFFE7F3FF)),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: isRead
-                  ? ThemeService.border
-                  : const Color(0xFF1877F2).withOpacity(0.35),
-              width: isRead ? 1.0 : 1.4,
-            ),
-          );
+        : (isPayoutOrReward && payoutMeta != null
+            ? BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: isDark
+                      ? [
+                          payoutMeta.color.withOpacity(isRead ? 0.12 : 0.20),
+                          const Color(0xFF111827),
+                        ]
+                      : [
+                          payoutMeta.color.withOpacity(isRead ? 0.08 : 0.14),
+                          Colors.white,
+                        ],
+                ),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: payoutMeta.color.withOpacity(isRead ? 0.45 : 0.78),
+                  width: 1.45,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: payoutMeta.color
+                        .withOpacity(isRead ? 0.08 : (isDark ? 0.20 : 0.14)),
+                    blurRadius: isRead ? 6 : 12,
+                    offset: Offset(0, isRead ? 2 : 3),
+                  ),
+                ],
+              )
+            : BoxDecoration(
+                color: isRead
+                    ? (isDark ? const Color(0xFF101726) : ThemeService.card)
+                    : (isDark
+                        ? const Color(0xFF141F33)
+                        : const Color(0xFFE7F3FF)),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isRead
+                      ? ThemeService.border
+                      : const Color(0xFF1877F2).withOpacity(0.35),
+                  width: isRead ? 1.0 : 1.4,
+                ),
+              ));
 
     return Dismissible(
       key: Key(notif.id.isNotEmpty ? notif.id : UniqueKey().toString()),
@@ -1369,6 +1712,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       ),
                     ),
                   ),
+                )
+              else if (isPayoutOrReward && payoutMeta != null)
+                PositionedDirectional(
+                  start: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 4.0,
+                  child: Container(color: payoutMeta.color),
                 ),
               Material(
                 color: Colors.transparent,
@@ -1378,7 +1729,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   onTap: () => _handleNotificationTap(notif),
                   child: Padding(
                     padding: EdgeInsetsDirectional.fromSTEB(
-                      isRewardDelivered ? 15 : 12,
+                      (isRewardDelivered || isPayoutOrReward) ? 15 : 12,
                       12,
                       12,
                       12,
@@ -1432,62 +1783,96 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                         ),
                                       ),
                                       const SizedBox(width: 6),
-                                      if (isRewardDelivered)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            gradient: const LinearGradient(
-                                              colors: [
-                                                Color(0xFFF59E0B),
-                                                Color(0xFF059669),
+                                        if (isRewardDelivered)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              gradient: const LinearGradient(
+                                                colors: [
+                                                  Color(0xFFF59E0B),
+                                                  Color(0xFF059669),
+                                                ],
+                                              ),
+                                              borderRadius: BorderRadius.circular(20),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: const Color(0xFFF59E0B).withOpacity(0.28),
+                                                  blurRadius: 4,
+                                                  offset: const Offset(0, 1),
+                                                ),
                                               ],
                                             ),
-                                            borderRadius: BorderRadius.circular(20),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: const Color(0xFFF59E0B).withOpacity(0.28),
-                                                blurRadius: 4,
-                                                offset: const Offset(0, 1),
-                                              ),
-                                            ],
-                                          ),
-                                          child: const Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                Icons.verified_rounded,
-                                                color: Colors.white,
-                                                size: 10.5,
-                                              ),
-                                              SizedBox(width: 3),
-                                              Text(
-                                                'Reward Sent',
-                                                style: TextStyle(
+                                            child: const Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  Icons.verified_rounded,
                                                   color: Colors.white,
-                                                  fontSize: 9.5,
-                                                  fontWeight: FontWeight.w800,
-                                                  letterSpacing: 0.2,
+                                                  size: 10.5,
                                                 ),
+                                                SizedBox(width: 3),
+                                                Text(
+                                                  'PAID',
+                                                  style: TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 9.5,
+                                                    fontWeight: FontWeight.w900,
+                                                    letterSpacing: 0.3,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        else if (isPayoutOrReward && payoutMeta != null)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7.5,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: payoutMeta.color.withOpacity(0.18),
+                                              borderRadius: BorderRadius.circular(20),
+                                              border: Border.all(
+                                                color: payoutMeta.color.withOpacity(0.6),
                                               ),
-                                            ],
-                                          ),
-                                        )
-                                      else
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: notif.iconColor.withOpacity(0.12),
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: Text(
-                                            notif.categoryTag,
-                                            style: TextStyle(
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  payoutMeta.icon,
+                                                  color: payoutMeta.color,
+                                                  size: 10.5,
+                                                ),
+                                                const SizedBox(width: 3),
+                                                Text(
+                                                  payoutMeta.label,
+                                                  style: TextStyle(
+                                                    color: payoutMeta.color,
+                                                    fontSize: 9,
+                                                    fontWeight: FontWeight.w900,
+                                                    letterSpacing: 0.3,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        else
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: notif.iconColor.withOpacity(0.12),
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              notif.categoryTag,
+                                              style: TextStyle(
                                               color: notif.iconColor,
                                               fontSize: 9.5,
                                               fontWeight: FontWeight.bold,
@@ -1698,7 +2083,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       return;
     }
 
-    final req = await TournamentPayoutService.fetchMyPayoutForTournament(
+    TournamentPayoutRequest? req =
+        await TournamentPayoutService.fetchMyPayoutForTournament(
       tournamentId: tId,
       fallbackTitle:
           (data['tournament_title'] ?? data['tournamentTitle'] ?? 'Tournament Victory')
@@ -1716,8 +2102,87 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     );
     if (!mounted) return;
     if (req != null) {
+      final String? notifReceiptUrl = _resolvePayoutReceiptUrl(notif);
+      final String notifRefNote =
+          (data['reference_note'] ?? '').toString().trim();
+      if ((!req.hasProofImage && notifReceiptUrl != null) ||
+          ((req.referenceNote ?? '').trim().isEmpty && notifRefNote.isNotEmpty)) {
+        req = req.copyWith(
+          proofImageUrl: req.hasProofImage ? req.proofImageUrl : notifReceiptUrl,
+          referenceNote: (req.referenceNote ?? '').trim().isNotEmpty
+              ? req.referenceNote
+              : (notifRefNote.isNotEmpty ? notifRefNote : null),
+        );
+      }
       await TournamentPayoutFormSheet.show(context, request: req);
+      await _syncUserPayoutRequests(forceRefresh: true);
     }
+  }
+
+  Future<void> _openReceiptFromNotification(
+    InAppNotification notif, {
+    TournamentPayoutRequest? synced,
+    bool preferChrome = false,
+  }) async {
+    final data = notif.data ?? const <String, dynamic>{};
+    TournamentPayoutRequest? resolved = synced;
+    String? receiptUrl = _resolvePayoutReceiptUrl(notif, synced: resolved);
+
+    if (receiptUrl == null) {
+      final tId =
+          (data['tournament_id'] ?? data['tournamentId'] ?? '').toString().trim();
+      if (tId.isNotEmpty) {
+        resolved = await TournamentPayoutService.fetchMyPayoutForTournament(
+          tournamentId: tId,
+          allowProvisionFallback: false,
+        );
+        receiptUrl = _resolvePayoutReceiptUrl(notif, synced: resolved);
+      }
+    }
+
+    if (!mounted) return;
+    if (receiptUrl == null) {
+      await _openPayoutFormFromNotification(notif);
+      return;
+    }
+
+    if (preferChrome) {
+      final launched =
+          await TournamentPayoutService.openReceiptUrlInChrome(receiptUrl);
+      if (launched) {
+        await _syncUserPayoutRequests(forceRefresh: true);
+        return;
+      }
+    }
+
+    final String subtitle = [
+      (resolved?.tournamentTitle ??
+              data['tournament_title'] ??
+              data['tournamentTitle'] ??
+              '')
+          .toString()
+          .trim(),
+      (resolved?.teamName ?? data['team_name'] ?? data['teamName'] ?? '')
+          .toString()
+          .trim(),
+    ].where((s) => s.isNotEmpty).join(' • ');
+
+    final String? refNote = (resolved?.referenceNote ?? '').trim().isNotEmpty
+        ? resolved!.referenceNote
+        : ((data['reference_note'] ?? '').toString().trim().isNotEmpty
+            ? data['reference_note'].toString().trim()
+            : null);
+
+    await PayoutReceiptPreviewDialog.show(
+      context,
+      imageUrl: receiptUrl,
+      title: 'Payment Receipt',
+      subtitle: subtitle.isNotEmpty ? subtitle : null,
+      referenceNote: refNote,
+      paidAt: resolved?.paidAt,
+      methodLabel: resolved?.displayMethodLabel,
+    );
+    await _syncUserPayoutRequests(forceRefresh: true);
   }
 
   Widget _buildInteractiveActions(InAppNotification notif) {
@@ -1728,41 +2193,176 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final lowerType = notif.type.trim().toLowerCase();
 
     if (lowerType.startsWith('tournament_payout')) {
-      final bool isPaid = lowerType == 'tournament_payout_paid';
-      final bool isRejected = lowerType == 'tournament_payout_rejected';
+      final synced = _findSyncedPayoutForNotif(notif);
+      final receiptUrl = _resolvePayoutReceiptUrl(notif, synced: synced);
+      final bool isPaid =
+          (synced?.isPaid ?? false) || lowerType == 'tournament_payout_paid';
+      final bool isRejected =
+          (synced?.isRejected ?? false) || lowerType == 'tournament_payout_rejected';
+      final bool isSubmitted =
+          (synced?.isSubmitted ?? false) || lowerType == 'tournament_payout_submitted';
+
+      final String syncedMethod =
+          (synced != null && synced.hasSubmittedDetails)
+              ? synced.displayMethodLabel
+              : '';
+      final String syncedRef =
+          ((synced?.referenceNote ?? data['reference_note']) ?? '')
+              .toString()
+              .trim();
+
       final Color btnColor = isPaid
           ? const Color(0xFF10B981)
-          : (isRejected ? const Color(0xFFFF4655) : const Color(0xFFF59E0B));
+          : (isRejected
+              ? const Color(0xFFFF4655)
+              : (isSubmitted
+                  ? const Color(0xFF38BDF8)
+                  : const Color(0xFFF59E0B)));
+
       return Padding(
         padding: const EdgeInsetsDirectional.only(top: 10, start: 52),
-        child: ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: btnColor,
-            foregroundColor: isPaid || isRejected ? Colors.white : Colors.black,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (isPaid && (syncedMethod.isNotEmpty || syncedRef.isNotEmpty)) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: const Color(0xFF10B981).withOpacity(0.38),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.verified_rounded,
+                      size: 13,
+                      color: Color(0xFF10B981),
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        [
+                          if (syncedMethod.isNotEmpty) syncedMethod,
+                          if (syncedRef.isNotEmpty) 'Ref: $syncedRef',
+                        ].join(' • '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF10B981),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: btnColor,
+                    foregroundColor:
+                        (isPaid || isRejected || isSubmitted)
+                            ? Colors.white
+                            : Colors.black,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    minimumSize: Size.zero,
+                    elevation: 0,
+                  ),
+                  icon: Icon(
+                    isPaid
+                        ? Icons.receipt_long_rounded
+                        : (isSubmitted
+                            ? Icons.visibility_rounded
+                            : Icons.payments_rounded),
+                    size: 14,
+                  ),
+                  label: Text(
+                    isPaid
+                        ? (receiptUrl != null
+                            ? 'View Payment Receipt'
+                            : 'View Paid Details')
+                        : (isRejected
+                            ? 'Re-submit Payout Details'
+                            : (isSubmitted
+                                ? 'View Submitted Details'
+                                : 'Submit Payout Details')),
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  onPressed: () async {
+                    setState(() {
+                      _locallyReadIds.add(notif.id);
+                    });
+                    await _notificationService.markAsRead(notif.id);
+                    if (isPaid && receiptUrl != null) {
+                      await _openReceiptFromNotification(
+                        notif,
+                        synced: synced,
+                        preferChrome: false,
+                      );
+                    } else {
+                      await _openPayoutFormFromNotification(notif);
+                    }
+                  },
+                ),
+                if (receiptUrl != null)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF38BDF8),
+                      side: BorderSide(
+                        color: const Color(0xFF38BDF8).withOpacity(0.65),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 7,
+                      ),
+                      minimumSize: Size.zero,
+                    ),
+                    icon: const Icon(Icons.open_in_browser_rounded, size: 14),
+                    label: const Text(
+                      'Open in Chrome',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    onPressed: () async {
+                      setState(() {
+                        _locallyReadIds.add(notif.id);
+                      });
+                      await _notificationService.markAsRead(notif.id);
+                      await _openReceiptFromNotification(
+                        notif,
+                        synced: synced,
+                        preferChrome: true,
+                      );
+                    },
+                  ),
+              ],
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            minimumSize: Size.zero,
-            elevation: 0,
-          ),
-          icon: Icon(
-            isPaid ? Icons.receipt_long_rounded : Icons.payments_rounded,
-            size: 14,
-          ),
-          label: Text(
-            isPaid
-                ? 'View Paid Receipt'
-                : (isRejected ? 'Re-submit Payout Details' : 'Submit Payout Details'),
-            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
-          ),
-          onPressed: () async {
-            setState(() {
-              _locallyReadIds.add(notif.id);
-            });
-            await _notificationService.markAsRead(notif.id);
-            await _openPayoutFormFromNotification(notif);
-          },
+          ],
         ),
       );
     }
@@ -2240,6 +2840,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Widget _buildEmptyState() {
+    final bool isPayoutsTab = _selectedFilterIndex == 0;
+    final bool isUnreadTab = _selectedFilterIndex == 2;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -2249,24 +2851,50 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: ThemeService.cardSecondary,
+                color: isPayoutsTab
+                    ? const Color(0xFF10B981).withOpacity(0.12)
+                    : ThemeService.cardSecondary,
                 shape: BoxShape.circle,
-                border: Border.all(color: ThemeService.border),
+                border: Border.all(
+                  color: isPayoutsTab
+                      ? const Color(0xFF10B981).withOpacity(0.45)
+                      : ThemeService.border,
+                ),
               ),
-              child: Icon(Icons.notifications_none_rounded, color: ThemeService.textSecondary, size: 48),
+              child: Icon(
+                isPayoutsTab
+                    ? Icons.payments_outlined
+                    : Icons.notifications_none_rounded,
+                color: isPayoutsTab
+                    ? const Color(0xFF10B981)
+                    : ThemeService.textSecondary,
+                size: 48,
+              ),
             ),
             const SizedBox(height: 16),
             Text(
-              _selectedFilterIndex == 1
-                  ? 'no_unread_notifications'.tr()
-                  : 'no_notifications_yet'.tr(),
-              style: TextStyle(color: ThemeService.textPrimary, fontSize: 16, fontWeight: FontWeight.bold),
+              isPayoutsTab
+                  ? 'No Payout or Reward Updates Yet'
+                  : (isUnreadTab
+                      ? 'no_unread_notifications'.tr()
+                      : 'no_notifications_yet'.tr()),
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
             ),
             const SizedBox(height: 6),
             Text(
-              'notifications_empty_sub'.tr(),
+              isPayoutsTab
+                  ? 'Direct tournament payouts, submitted details, payment receipts, and weekly or milestone rewards will appear here.'
+                  : 'notifications_empty_sub'.tr(),
               textAlign: TextAlign.center,
-              style: TextStyle(color: ThemeService.textSecondary, fontSize: 12, height: 1.4),
+              style: TextStyle(
+                color: ThemeService.textSecondary,
+                fontSize: 12,
+                height: 1.4,
+              ),
             ),
           ],
         ),

@@ -11,11 +11,11 @@
 // ===============================================================================
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../services/gamer_auth_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../services/tournament_payout_service.dart';
+import 'payout_receipt_preview_dialog.dart';
 import 'tournament_payout_form_sheet.dart';
 
 class TournamentPayoutBanner extends StatefulWidget {
@@ -217,7 +217,11 @@ class _TournamentPayoutBannerState extends State<TournamentPayoutBanner> {
               ? 'Submit Payout Details'
               : (req.isRejected
                   ? 'Re-submit Details'
-                  : (req.isSubmitted ? 'View Submitted' : 'View Paid Info'));
+                  : (req.isSubmitted
+                      ? 'View Submitted'
+                      : (req.hasProofImage
+                          ? 'View Payment Receipt'
+                          : 'View Paid Info')));
 
           final String headline = req.isPendingDetails
               ? 'Win Approved! Claim Your Direct Payout'
@@ -227,9 +231,8 @@ class _TournamentPayoutBannerState extends State<TournamentPayoutBanner> {
                       ? 'Direct Payout Submitted — In Admin Queue'
                       : 'Direct Payout Paid ✓'));
 
-          final String shareSummary = req.calculatedSharePkr > 0
-              ? 'Your Share: ${NumberFormat('#,###').format(req.calculatedSharePkr)} PKR'
-              : 'Approved Winning Team Payout';
+          final String shareSummary =
+              'Approved Winning Team Payout • ${req.gameName}';
 
           return Container(
             width: double.infinity,
@@ -358,56 +361,120 @@ class _TournamentPayoutBannerState extends State<TournamentPayoutBanner> {
                                   ),
                                 ),
                                 const SizedBox(height: 2),
-                                Text(
-                                  req.isPendingDetails
-                                      ? 'EasyPaisa • JazzCash • Bank / IBAN'
-                                      : (req.hasSubmittedDetails
-                                          ? '${req.displayMethodLabel} • ${req.accountNumber}'
-                                          : 'Tap to review payout status'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: ThemeService.textSecondary,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
+                                  Text(
+                                    req.isPendingDetails
+                                        ? 'EasyPaisa • JazzCash • Bank / IBAN'
+                                        : (req.hasSubmittedDetails
+                                            ? '${req.displayMethodLabel} • ${req.accountNumber}'
+                                            : 'Tap to review payout status'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: ThemeService.textSecondary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
+                                  if (req.isPaid &&
+                                      (req.referenceNote ?? '')
+                                          .trim()
+                                          .isNotEmpty) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Ref: ${req.referenceNote!.trim()}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: isDark
+                                            ? const Color(0xFF6EE7B7)
+                                            : const Color(0xFF047857),
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            if (req.isPaid && req.hasProofImage) ...[
+                              IconButton(
+                                tooltip: 'Open Receipt in Chrome',
+                                onPressed: () async {
+                                  final launched = await TournamentPayoutService
+                                      .openReceiptUrlInChrome(
+                                    req.proofImageUrl,
+                                  );
+                                  if (!launched && context.mounted) {
+                                    await PayoutReceiptPreviewDialog.show(
+                                      context,
+                                      imageUrl: req.proofImageUrl,
+                                      title: 'Payment Receipt',
+                                      subtitle:
+                                          '${req.tournamentTitle} • ${req.teamName}',
+                                      referenceNote: req.referenceNote,
+                                      paidAt: req.paidAt,
+                                      methodLabel: req.displayMethodLabel,
+                                    );
+                                  }
+                                },
+                                icon: const Icon(
+                                  Icons.open_in_browser_rounded,
+                                  color: Color(0xFF38BDF8),
+                                  size: 20,
                                 ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          ElevatedButton.icon(
-                            onPressed: () => _openForm(req),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: accent,
-                              foregroundColor:
-                                  req.isPendingDetails ? Colors.black : Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 9,
                               ),
-                              minimumSize: const Size(0, 38),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
+                            ],
+                            ElevatedButton.icon(
+                              onPressed: () {
+                                if (req.isPaid && req.hasProofImage) {
+                                  PayoutReceiptPreviewDialog.show(
+                                    context,
+                                    imageUrl: req.proofImageUrl,
+                                    title: 'Payment Receipt',
+                                    subtitle:
+                                        '${req.tournamentTitle} • ${req.teamName}',
+                                    referenceNote: req.referenceNote,
+                                    paidAt: req.paidAt,
+                                    methodLabel: req.displayMethodLabel,
+                                  );
+                                } else {
+                                  _openForm(req);
+                                }
+                              },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: accent,
+                                foregroundColor: req.isPendingDetails
+                                    ? Colors.black
+                                    : Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 9,
+                                ),
+                                minimumSize: const Size(0, 38),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                elevation: 0,
                               ),
-                              elevation: 0,
-                            ),
-                            icon: Icon(
-                              needsAction
-                                  ? Icons.arrow_forward_rounded
-                                  : Icons.visibility_rounded,
-                              size: 15,
-                            ),
-                            label: Text(
-                              ctaLabel,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w900,
+                              icon: Icon(
+                                needsAction
+                                    ? Icons.arrow_forward_rounded
+                                    : (req.isPaid && req.hasProofImage
+                                        ? Icons.receipt_long_rounded
+                                        : Icons.visibility_rounded),
+                                size: 15,
+                              ),
+                              label: Text(
+                                ctaLabel,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
+                          ],
+                        ),
                     ],
                   ),
                 ),

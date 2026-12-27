@@ -18,8 +18,12 @@
 
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../utils/admin_security.dart';
+import 'image_compression_service.dart';
 import 'notification_service.dart';
 import 'supabase_service.dart';
 import 'tournament_host_service.dart';
@@ -42,6 +46,7 @@ class TournamentPayoutRequest {
   final String? accountNumber;
   final String status; // 'pending_details', 'submitted', 'paid', 'rejected'
   final String? referenceNote;
+  final String? proofImageUrl;
   final String? approvedBy;
   final DateTime? approvedAt;
   final DateTime? submittedAt;
@@ -70,6 +75,7 @@ class TournamentPayoutRequest {
     this.accountNumber,
     required this.status,
     this.referenceNote,
+    this.proofImageUrl,
     this.approvedBy,
     this.approvedAt,
     this.submittedAt,
@@ -90,6 +96,8 @@ class TournamentPayoutRequest {
       (payoutMethod ?? '').trim().isNotEmpty &&
       (accountHolderName ?? '').trim().isNotEmpty &&
       (accountNumber ?? '').trim().isNotEmpty;
+  bool get hasProofImage =>
+      TournamentPayoutService.isValidReceiptUrl(proofImageUrl);
 
   String get displayMethodLabel {
     switch ((payoutMethod ?? '').trim().toLowerCase()) {
@@ -129,6 +137,8 @@ class TournamentPayoutRequest {
     String? accountNumber,
     String? status,
     String? referenceNote,
+    String? proofImageUrl,
+    bool clearProofImage = false,
     DateTime? submittedAt,
     DateTime? paidAt,
     DateTime? updatedAt,
@@ -151,6 +161,8 @@ class TournamentPayoutRequest {
       accountNumber: accountNumber ?? this.accountNumber,
       status: status ?? this.status,
       referenceNote: referenceNote ?? this.referenceNote,
+      proofImageUrl:
+          clearProofImage ? null : (proofImageUrl ?? this.proofImageUrl),
       approvedBy: approvedBy,
       approvedAt: approvedAt,
       submittedAt: submittedAt ?? this.submittedAt,
@@ -176,9 +188,30 @@ class PayoutActionResult {
   });
 }
 
+class PayoutProofUploadResult {
+  final bool success;
+  final String? publicUrl;
+  final Uint8List? compressedBytes;
+  final String? errorMessage;
+
+  const PayoutProofUploadResult({
+    required this.success,
+    this.publicUrl,
+    this.compressedBytes,
+    this.errorMessage,
+  });
+}
+
 class TournamentPayoutService {
   static const String tableName = 'tournament_payout_requests';
   static const String fallbackNotePrefix = 'PAYOUT_REQ|';
+  static const String _embeddedReceiptTagPrefix = '[RECEIPT_URL:';
+  static const int _maxRawReceiptBytes = 15 * 1024 * 1024; // 15 MB pre-compression limit
+  static const List<String> proofStorageBuckets = [
+    'reward-proofs',
+    'tournament-proofs',
+    'match_proofs',
+  ];
   static const Set<String> allowedMethods = {
     'easypaisa',
     'jazzcash',
@@ -195,6 +228,7 @@ class TournamentPayoutService {
   static final Map<String, List<TournamentPayoutRequest>> _userCache = {};
   static List<TournamentPayoutRequest> _adminCache = const [];
   static bool? _dedicatedTableAvailable;
+  static bool? _proofImageColumnAvailable;
 
   static List<TournamentPayoutRequest> get cachedAdminRequests => _adminCache;
 
@@ -292,12 +326,149 @@ class TournamentPayoutService {
         msg.contains('relation "$tableName" does not exist');
   }
 
+  static bool _isMissingProofColumnError(Object err) {
+    final msg = err.toString().toLowerCase();
+    return msg.contains('proof_image_url') &&
+        (msg.contains('42703') ||
+            msg.contains('pgrst204') ||
+            msg.contains('does not exist') ||
+            msg.contains('could not find'));
+  }
+
+  /// Validates that [raw] is a safe http/https URL (blocks javascript:, data:, file:, etc.).
+  static bool isValidReceiptUrl(String? raw) {
+    final clean = (raw ?? '').trim();
+    if (clean.isEmpty) return false;
+    final uri = Uri.tryParse(clean);
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return (scheme == 'https' || scheme == 'http') && uri.host.trim().isNotEmpty;
+  }
+
+  /// Opens a validated receipt/proof URL cleanly in Chrome Custom Tabs
+  /// (`LaunchMode.inAppBrowserView`) with safe fallback to external Chrome/browser.
+  /// Returns `false` if the URL is invalid or cannot be launched so callers can
+  /// safely fall back to the in-app zoomable receipt preview.
+  static Future<bool> openReceiptUrlInChrome(String? rawUrl) async {
+    if (!isValidReceiptUrl(rawUrl)) return false;
+    final uri = Uri.parse(rawUrl!.trim());
+    try {
+      final launchedCustomTab = await launchUrl(
+        uri,
+        mode: LaunchMode.inAppBrowserView,
+      );
+      if (launchedCustomTab) return true;
+    } catch (e) {
+      debugPrint('[TournamentPayout] Custom Tabs launch fallback: $e');
+    }
+    try {
+      final launchedExternal = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (launchedExternal) return true;
+    } catch (e) {
+      debugPrint('[TournamentPayout] External browser launch fallback: $e');
+    }
+    try {
+      return await launchUrl(uri, mode: LaunchMode.platformDefault);
+    } catch (e) {
+      debugPrint('[TournamentPayout] Default browser launch failed: $e');
+      return false;
+    }
+  }
+
+  /// Checks raw image magic bytes (JPEG, PNG, WEBP, GIF, HEIC/HEIF) to block non-image uploads.
+  static bool _isSupportedImageBytes(Uint8List bytes) {
+    if (bytes.length < 12) return false;
+    // JPEG: FF D8 FF
+    if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return true;
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return true;
+    }
+    // GIF: GIF8
+    if (bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38) {
+      return true;
+    }
+    // WEBP: RIFF....WEBP
+    if (bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return true;
+    }
+    // HEIC / HEIF / AVIF ISO-BMFF container: ....ftyp
+    if (bytes[4] == 0x66 &&
+        bytes[5] == 0x74 &&
+        bytes[6] == 0x79 &&
+        bytes[7] == 0x70) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Splits any fallback-embedded `[RECEIPT_URL:...]` tag from a stored reference note
+  /// so the visible ref note stays clean while preserving receipt URLs even before
+  /// the optional `proof_image_url` DB column migration is run.
+  static Map<String, String?> _splitNoteAndEmbeddedReceipt(
+    String? rawNote,
+    String? explicitProofUrl,
+  ) {
+    String cleanNote = (rawNote ?? '').trim();
+    String? resolvedUrl =
+        isValidReceiptUrl(explicitProofUrl) ? explicitProofUrl!.trim() : null;
+
+    final tagRegex = RegExp(r'\[RECEIPT_URL:([^\]]+)\]');
+    final match = tagRegex.firstMatch(cleanNote);
+    if (match != null) {
+      final extracted = (match.group(1) ?? '').trim();
+      if (resolvedUrl == null && isValidReceiptUrl(extracted)) {
+        resolvedUrl = extracted;
+      }
+      cleanNote = cleanNote.replaceAll(tagRegex, '').trim();
+    }
+
+    return {
+      'note': cleanNote.isNotEmpty ? cleanNote : null,
+      'proofUrl': resolvedUrl,
+    };
+  }
+
+  static String? _composeNoteWithEmbeddedReceipt(
+    String cleanNote,
+    String? receiptUrl,
+  ) {
+    final trimmedNote = cleanNote.trim();
+    final hasUrl = isValidReceiptUrl(receiptUrl);
+    if (!hasUrl) {
+      return trimmedNote.isNotEmpty ? trimmedNote : null;
+    }
+    final tag = '$_embeddedReceiptTagPrefix${receiptUrl!.trim()}]';
+    if (trimmedNote.isEmpty) return tag;
+    return '$trimmedNote\n$tag';
+  }
+
   static DateTime? _parseDt(dynamic raw) {
     if (raw == null) return null;
     return DateTime.tryParse(raw.toString().trim());
   }
 
   static TournamentPayoutRequest _fromPrimaryRow(Map<String, dynamic> row) {
+    final parsedNoteAndProof = _splitNoteAndEmbeddedReceipt(
+      row['reference_note'] as String?,
+      (row['proof_image_url'] ?? row['receipt_url'])?.toString(),
+    );
     return TournamentPayoutRequest(
       id: (row['id'] ?? '').toString().trim(),
       tournamentId: (row['tournament_id'] ?? '').toString().trim(),
@@ -317,7 +488,8 @@ class TournamentPayoutService {
       accountHolderName: (row['account_holder_name'] as String?)?.trim(),
       accountNumber: (row['account_number'] as String?)?.trim(),
       status: normalizeStatus(row['status']),
-      referenceNote: (row['reference_note'] as String?)?.trim(),
+      referenceNote: parsedNoteAndProof['note'],
+      proofImageUrl: parsedNoteAndProof['proofUrl'],
       approvedBy: (row['approved_by'] as String?)?.trim(),
       approvedAt: _parseDt(row['approved_at']),
       submittedAt: _parseDt(row['submitted_at']),
@@ -389,6 +561,12 @@ class TournamentPayoutService {
               : null),
       status: status,
       referenceNote: (meta['reference_note'] as String?)?.trim(),
+      proofImageUrl: isValidReceiptUrl(
+              (meta['proof_image_url'] ?? row['proof_image_url'])?.toString())
+          ? (meta['proof_image_url'] ?? row['proof_image_url'])
+              .toString()
+              .trim()
+          : null,
       approvedBy: (meta['approved_by'] as String?)?.trim(),
       approvedAt: _parseDt(meta['approved_at'] ?? row['created_at']),
       submittedAt: _parseDt(meta['submitted_at']),
@@ -418,6 +596,7 @@ class TournamentPayoutService {
     String? accountHolderName,
     String? accountNumber,
     String? referenceNote,
+    String? proofImageUrl,
     String? approvedBy,
     String? approvedAtIso,
     String? submittedAtIso,
@@ -445,6 +624,8 @@ class TournamentPayoutService {
         'account_number': accountNumber,
       if (referenceNote != null && referenceNote.isNotEmpty)
         'reference_note': referenceNote,
+      if (proofImageUrl != null && isValidReceiptUrl(proofImageUrl))
+        'proof_image_url': proofImageUrl.trim(),
       if (approvedBy != null && approvedBy.isNotEmpty) 'approved_by': approvedBy,
       if (approvedAtIso != null && approvedAtIso.isNotEmpty)
         'approved_at': approvedAtIso,
@@ -661,14 +842,11 @@ class TournamentPayoutService {
       // 3. Send in-app notification to each winning team member (once per approval)
       if (!alreadyNotifiedOrSubmitted) {
         try {
-          final String shareText = sharePkr > 0
-              ? ' Your calculated share is $sharePkr PKR ($safePrizePool PKR ÷ $memberCount).'
-              : '';
           await NotificationService().createNotification(
             userId: rawUid,
             title: '💰 Win Proof Approved! Submit Payout Details',
             body:
-                'Congratulations! $cleanTeamName\'s victory in "$cleanTitle" has been approved.$shareText Tap here to submit your EasyPaisa, JazzCash, or Bank/IBAN payout details.',
+                'Congratulations! $cleanTeamName\'s victory in "$cleanTitle" has been approved. Tap here to submit your EasyPaisa, JazzCash, or Bank/IBAN payout details.',
             type: 'tournament_payout_ready',
             additionalData: {
               'tournament_id': cleanTournamentId,
@@ -1389,13 +1567,144 @@ class TournamentPayoutService {
     return list;
   }
 
+  /// Admin-only: validates, compresses, and uploads a manual payment proof
+  /// screenshot to Supabase Storage (`reward-proofs` bucket convention) and
+  /// returns its verified public URL.
+  static Future<PayoutProofUploadResult> uploadPayoutProofImage({
+    required TournamentPayoutRequest request,
+    required Uint8List rawBytes,
+  }) async {
+    // 1. Live server-backed admin verification
+    final authCheck = await Future.wait<dynamic>([
+      TournamentHostService.instance.fetchCurrentUserRole(forceRefresh: true),
+      checkIsAdmin(),
+    ]);
+    final String role = (authCheck[0] as String?) ?? '';
+    final bool isAdminFlag = (authCheck[1] as bool?) ?? false;
+    if (!TournamentHostService.isAdminRole(role) && !isAdminFlag) {
+      return const PayoutProofUploadResult(
+        success: false,
+        errorMessage: 'Permission denied: Only admins can upload payment proofs.',
+      );
+    }
+
+    // 2. Validate file payload size & image header bytes
+    if (rawBytes.isEmpty) {
+      return const PayoutProofUploadResult(
+        success: false,
+        errorMessage: 'Selected image is empty. Please choose another receipt photo.',
+      );
+    }
+    if (rawBytes.length > _maxRawReceiptBytes) {
+      return const PayoutProofUploadResult(
+        success: false,
+        errorMessage: 'Image file is too large (max 15 MB). Please choose a smaller photo.',
+      );
+    }
+    if (!_isSupportedImageBytes(rawBytes)) {
+      return const PayoutProofUploadResult(
+        success: false,
+        errorMessage: 'Unsupported file format. Please select a valid JPG, PNG, or WEBP receipt image.',
+      );
+    }
+
+    try {
+      final Uint8List compressed = await ImageCompressionService.compressBytes(
+        rawBytes,
+        maxDimension: ImageCompressionService.postMaxDimension,
+        quality: ImageCompressionService.defaultQuality,
+        maxBytes: ImageCompressionService.postMaxBytes,
+      );
+
+      // Strictly sanitized storage path (no path traversal possible)
+      final safeTourn = request.tournamentId
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '')
+          .trim();
+      final safeUser = request.userId
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '')
+          .trim();
+      final tournSlug = safeTourn.isNotEmpty
+          ? (safeTourn.length > 16 ? safeTourn.substring(0, 16) : safeTourn)
+          : 'tourn';
+      final userSlug = safeUser.isNotEmpty
+          ? (safeUser.length > 12 ? safeUser.substring(0, 12) : safeUser)
+          : 'player';
+      final int ts = DateTime.now().millisecondsSinceEpoch;
+      final String storagePath = 'payout_proofs/pay_${tournSlug}_${userSlug}_$ts.jpg';
+
+      String? uploadedUrl;
+      Object? lastErr;
+
+      for (final bucket in proofStorageBuckets) {
+        try {
+          await SupabaseService.client.storage.from(bucket).uploadBinary(
+                storagePath,
+                compressed,
+                fileOptions: const FileOptions(
+                  upsert: true,
+                  contentType: 'image/jpeg',
+                  cacheControl: '31536000',
+                ),
+              );
+          final candidateUrl =
+              SupabaseService.client.storage.from(bucket).getPublicUrl(storagePath).trim();
+          if (isValidReceiptUrl(candidateUrl)) {
+            uploadedUrl = candidateUrl;
+            break;
+          }
+        } catch (e) {
+          lastErr = e;
+          debugPrint('[TournamentPayout] Storage upload failed on bucket $bucket: $e');
+        }
+      }
+
+      if (uploadedUrl == null) {
+        return PayoutProofUploadResult(
+          success: false,
+          errorMessage:
+              'Could not upload receipt image to storage. ${lastErr != null ? 'Check bucket permissions and retry.' : ''}',
+        );
+      }
+
+      return PayoutProofUploadResult(
+        success: true,
+        publicUrl: uploadedUrl,
+        compressedBytes: compressed,
+      );
+    } catch (e) {
+      debugPrint('[TournamentPayout] Receipt compression/upload error: $e');
+      return const PayoutProofUploadResult(
+        success: false,
+        errorMessage: 'Failed to process receipt image. Please try again.',
+      );
+    }
+  }
+
+  /// Admin-only: persists an uploaded payment proof receipt URL directly on a
+  /// payout request record without changing its current status.
+  static Future<PayoutActionResult> adminAttachPayoutProofImage({
+    required TournamentPayoutRequest request,
+    required String proofImageUrl,
+  }) {
+    return adminUpdatePayoutRequest(
+      request: request,
+      newStatus: request.status,
+      referenceNote: request.referenceNote,
+      proofImageUrl: proofImageUrl,
+      notifyPlayer: false,
+    );
+  }
+
   /// Admin-only: updates a payout request's status (`pending_details`,
-  /// `submitted`, `paid`, `rejected`) and `reference_note` after live admin
-  /// authorization verification.
+  /// `submitted`, `paid`, `rejected`), `reference_note`, and optional
+  /// `proof_image_url` after live admin authorization verification.
   static Future<PayoutActionResult> adminUpdatePayoutRequest({
     required TournamentPayoutRequest request,
     required String newStatus,
     String? referenceNote,
+    String? proofImageUrl,
+    bool clearProofImage = false,
+    bool notifyPlayer = true,
   }) async {
     // Live server-backed admin verification
     final authCheck = await Future.wait<dynamic>([
@@ -1427,6 +1736,20 @@ class TournamentPayoutService {
       );
     }
 
+    String? effectiveProofUrl;
+    if (!clearProofImage) {
+      final candidate = (proofImageUrl ?? request.proofImageUrl ?? '').trim();
+      if (candidate.isNotEmpty) {
+        if (!isValidReceiptUrl(candidate)) {
+          return const PayoutActionResult(
+            success: false,
+            errorMessage: 'Invalid payment proof URL.',
+          );
+        }
+        effectiveProofUrl = candidate;
+      }
+    }
+
     final String nowIso = DateTime.now().toUtc().toIso8601String();
     final bool isPaidTarget = cleanStatus == 'paid';
 
@@ -1434,34 +1757,71 @@ class TournamentPayoutService {
       TournamentPayoutRequest updated;
 
       if (!request.storedInFallbackTable && _dedicatedTableAvailable != false) {
-        final Map<String, dynamic> body = {
-          'status': cleanStatus,
-          'reference_note': cleanNote.isNotEmpty ? cleanNote : null,
-          'updated_at': nowIso,
-          if (isPaidTarget) 'paid_at': nowIso,
-        };
-        Map<String, dynamic>? saved;
-        if (request.id.isNotEmpty) {
-          saved = await SupabaseService.client
+        Future<Map<String, dynamic>?> runPrimaryUpdate(
+          Map<String, dynamic> payload,
+        ) async {
+          if (request.id.isNotEmpty) {
+            return await SupabaseService.client
+                .from(tableName)
+                .update(payload)
+                .eq('id', request.id)
+                .select()
+                .maybeSingle();
+          }
+          return await SupabaseService.client
               .from(tableName)
-              .update(body)
-              .eq('id', request.id)
-              .select()
-              .maybeSingle();
-        } else {
-          saved = await SupabaseService.client
-              .from(tableName)
-              .update(body)
+              .update(payload)
               .eq('tournament_id', request.tournamentId)
               .eq('user_id', request.userId)
               .select()
               .maybeSingle();
         }
+
+        Map<String, dynamic>? saved;
+        if (_proofImageColumnAvailable != false) {
+          final Map<String, dynamic> bodyWithProof = {
+            'status': cleanStatus,
+            'reference_note': cleanNote.isNotEmpty ? cleanNote : null,
+            'proof_image_url': effectiveProofUrl,
+            'updated_at': nowIso,
+            if (isPaidTarget) 'paid_at': nowIso,
+          };
+          try {
+            saved = await runPrimaryUpdate(bodyWithProof);
+            _proofImageColumnAvailable = true;
+          } catch (e) {
+            if (_isMissingProofColumnError(e)) {
+              _proofImageColumnAvailable = false;
+              final Map<String, dynamic> bodyFallbackNote = {
+                'status': cleanStatus,
+                'reference_note':
+                    _composeNoteWithEmbeddedReceipt(cleanNote, effectiveProofUrl),
+                'updated_at': nowIso,
+                if (isPaidTarget) 'paid_at': nowIso,
+              };
+              saved = await runPrimaryUpdate(bodyFallbackNote);
+            } else {
+              rethrow;
+            }
+          }
+        } else {
+          final Map<String, dynamic> bodyFallbackNote = {
+            'status': cleanStatus,
+            'reference_note':
+                _composeNoteWithEmbeddedReceipt(cleanNote, effectiveProofUrl),
+            'updated_at': nowIso,
+            if (isPaidTarget) 'paid_at': nowIso,
+          };
+          saved = await runPrimaryUpdate(bodyFallbackNote);
+        }
+
         updated = saved != null
             ? _fromPrimaryRow(saved)
             : request.copyWith(
                 status: cleanStatus,
                 referenceNote: cleanNote,
+                proofImageUrl: effectiveProofUrl,
+                clearProofImage: clearProofImage,
                 paidAt: isPaidTarget ? DateTime.now().toUtc() : request.paidAt,
                 updatedAt: DateTime.now().toUtc(),
               );
@@ -1483,6 +1843,7 @@ class TournamentPayoutService {
           accountHolderName: request.accountHolderName,
           accountNumber: request.accountNumber,
           referenceNote: cleanNote.isNotEmpty ? cleanNote : null,
+          proofImageUrl: effectiveProofUrl,
           approvedBy: request.approvedBy,
           approvedAtIso: request.approvedAt?.toUtc().toIso8601String(),
           submittedAtIso: request.submittedAt?.toUtc().toIso8601String(),
@@ -1492,33 +1853,49 @@ class TournamentPayoutService {
           updatedAtIso: nowIso,
         );
 
+        Future<void> runFallbackUpdate(Map<String, dynamic> payload) async {
+          if (request.id.isNotEmpty && !request.id.startsWith('#PAY-')) {
+            await SupabaseService.client
+                .from('reward_claims')
+                .update(payload)
+                .eq('id', request.id);
+          } else if ((request.fallbackClaimCode ?? '').isNotEmpty) {
+            await SupabaseService.client
+                .from('reward_claims')
+                .update(payload)
+                .eq('claim_code', request.fallbackClaimCode!);
+          } else if ((request.fallbackWeekKey ?? '').isNotEmpty) {
+            await SupabaseService.client
+                .from('reward_claims')
+                .update(payload)
+                .eq('user_id', request.userId)
+                .eq('week_key', request.fallbackWeekKey!);
+          }
+        }
+
         final Map<String, dynamic> fbBody = {
           'status': _mapStatusToFallbackDbColumn(cleanStatus),
           'admin_note': '$fallbackNotePrefix${jsonEncode(meta)}',
+          'proof_image_url': effectiveProofUrl,
           if (isPaidTarget) 'delivered_at': nowIso,
         };
 
-        if (request.id.isNotEmpty && !request.id.startsWith('#PAY-')) {
-          await SupabaseService.client
-              .from('reward_claims')
-              .update(fbBody)
-              .eq('id', request.id);
-        } else if ((request.fallbackClaimCode ?? '').isNotEmpty) {
-          await SupabaseService.client
-              .from('reward_claims')
-              .update(fbBody)
-              .eq('claim_code', request.fallbackClaimCode!);
-        } else if ((request.fallbackWeekKey ?? '').isNotEmpty) {
-          await SupabaseService.client
-              .from('reward_claims')
-              .update(fbBody)
-              .eq('user_id', request.userId)
-              .eq('week_key', request.fallbackWeekKey!);
+        try {
+          await runFallbackUpdate(fbBody);
+        } catch (e) {
+          if (_isMissingProofColumnError(e)) {
+            fbBody.remove('proof_image_url');
+            await runFallbackUpdate(fbBody);
+          } else {
+            rethrow;
+          }
         }
 
         updated = request.copyWith(
           status: cleanStatus,
           referenceNote: cleanNote,
+          proofImageUrl: effectiveProofUrl,
+          clearProofImage: clearProofImage,
           paidAt: isPaidTarget ? DateTime.now().toUtc() : request.paidAt,
           updatedAt: DateTime.now().toUtc(),
         );
@@ -1535,18 +1912,23 @@ class TournamentPayoutService {
       invalidateCache(request.userId);
 
       // Notify the player when marked Paid or Rejected
-      if (request.userId.isNotEmpty &&
+      if (notifyPlayer &&
+          request.userId.isNotEmpty &&
           (cleanStatus == 'paid' || cleanStatus == 'rejected')) {
         try {
           final String noteSuffix =
               cleanNote.isNotEmpty ? ' Ref/Note: $cleanNote' : '';
+          final String receiptSuffix =
+              (cleanStatus == 'paid' && effectiveProofUrl != null)
+                  ? ' Tap to view your payment receipt.'
+                  : '';
           await NotificationService().createNotification(
             userId: request.userId,
             title: cleanStatus == 'paid'
                 ? '✅ Tournament Payout Sent!'
                 : '⚠️ Payout Details Rejected — Action Needed',
             body: cleanStatus == 'paid'
-                ? 'Your ${request.calculatedSharePkr > 0 ? "${request.calculatedSharePkr} PKR " : ""}payout for "${request.tournamentTitle}" has been paid via ${request.displayMethodLabel}.$noteSuffix'
+                ? 'Your direct payout for "${request.tournamentTitle}" has been paid via ${request.displayMethodLabel}.$noteSuffix$receiptSuffix'
                 : 'Your payout details for "${request.tournamentTitle}" were rejected.$noteSuffix Tap to re-submit accurate details.',
             type: cleanStatus == 'paid'
                 ? 'tournament_payout_paid'
@@ -1559,6 +1941,7 @@ class TournamentPayoutService {
               'calculated_share_pkr': request.calculatedSharePkr,
               'status': cleanStatus,
               if (cleanNote.isNotEmpty) 'reference_note': cleanNote,
+              if (effectiveProofUrl != null) 'proof_image_url': effectiveProofUrl,
             },
           );
         } catch (_) {}

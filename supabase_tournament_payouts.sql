@@ -6,9 +6,8 @@
 --    so each winning team member can submit payout details once per tournament.
 -- 2. Enforces strict status values: pending_details, submitted, paid, rejected.
 -- 3. Enforces Row Level Security (RLS) so members can only read/submit their own
---    payout details, while only admins can create/approve/mark paid/reject rows
---    and update reference notes.
--- Note: Does NOT alter database-level settings (no ALTER DATABASE).
+--    payout details, while only admins can create/approve/mark paid/reject rows,
+--    upload payout receipt proof URLs, and update reference notes.
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS public.tournament_payout_requests (
@@ -33,6 +32,7 @@ CREATE TABLE IF NOT EXISTS public.tournament_payout_requests (
     status IN ('pending_details', 'submitted', 'paid', 'rejected')
   ),
   reference_note text,
+  proof_image_url text,
   approved_by text,
   approved_at timestamptz NOT NULL DEFAULT now(),
   submitted_at timestamptz,
@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS public.tournament_payout_requests (
   CONSTRAINT tournament_payout_requests_unique_user_tournament
     UNIQUE (tournament_id, user_id)
 );
+
+ALTER TABLE public.tournament_payout_requests
+  ADD COLUMN IF NOT EXISTS proof_image_url text;
 
 CREATE INDEX IF NOT EXISTS idx_tournament_payout_requests_user_id
   ON public.tournament_payout_requests (user_id);
@@ -110,6 +113,7 @@ BEGIN
     NEW.team_member_count := OLD.team_member_count;
     NEW.calculated_share_pkr := OLD.calculated_share_pkr;
     NEW.reference_note := OLD.reference_note;
+    NEW.proof_image_url := OLD.proof_image_url;
     NEW.approved_by := OLD.approved_by;
     NEW.approved_at := OLD.approved_at;
     NEW.paid_at := OLD.paid_at;
@@ -120,6 +124,7 @@ BEGIN
         USING ERRCODE = '42501';
     END IF;
     NEW.reference_note := NULL;
+    NEW.proof_image_url := NULL;
     NEW.paid_at := NULL;
   END IF;
 
