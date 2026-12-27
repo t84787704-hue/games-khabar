@@ -6309,12 +6309,10 @@ class TeamService {
     String winBody;
     if (isApproved) {
       if (isWeeklyReward) {
-        final String mLabel = memberRewardLabel ?? 'Weekly Reward';
-        final String pLabel = poolRewardLabel ?? 'Reward';
         winTitle =
-            '🏆 Weekly Reward Champion! (+$tournamentWinPointsAward Pts & $mLabel)';
+            '🏆 Weekly Reward Champion! (+$tournamentWinPointsAward Pts)';
         winBody =
-            'Your squad "$cleanWinName" won "$cleanTitle"! +$tournamentWinPointsAward Points added to Leaderboard & $mLabel ($pLabel Pool) unlocked to claim.';
+            'Your squad "$cleanWinName" won "$cleanTitle"! +$tournamentWinPointsAward Points added to Leaderboard & direct payout approved.';
       } else {
         winTitle = perMemberCoins > 0
             ? '🏆 Tournament Champion! (+$tournamentWinPointsAward Pts & +$perMemberCoins G-Coins)'

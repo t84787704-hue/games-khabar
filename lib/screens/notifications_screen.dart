@@ -44,7 +44,7 @@ class NotificationsScreen extends StatefulWidget {
 
 class _NotificationsScreenState extends State<NotificationsScreen> {
   final NotificationService _notificationService = NotificationService();
-  int _selectedFilterIndex = 1; // 0: Payouts, 1: All, 2: Unread, 3: Social, 4: Matches, 5: Coins
+  int _selectedFilterIndex = 0; // 0: All, 1: Payouts, 2: Unread, 3: Social, 4: Matches, 5: Coins
   List<InAppNotification>? _localNotifications;
   Key _streamKey = UniqueKey();
   final Set<String> _locallyReadIds = {};
@@ -74,7 +74,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         'Referral Bonus!',
       );
     }
-    // Strip legacy hardcoded 1,500 PKR / calculated share & pool breakdown phrases
+    // Strip legacy hardcoded 1,500 Scale / 1,500 PKR / Diamonds or UC Pool breakdown phrases
     normalized = normalized
         .replaceAll(
           RegExp(
@@ -89,11 +89,27 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         )
         .replaceAll(
           RegExp(
-            r'\s*[•\-]?\s*\(?1,500\s*PKR(?:\s+(?:pool|share|prize|equivalent))?\)?',
+            r'\s*\(\s*1,500\s*(?:Scale|PKR(?:\s+(?:Share|Pool|Prize|Equivalent))?)\s*\)',
             caseSensitive: false,
           ),
           '',
         )
+        .replaceAll(
+          RegExp(
+            r'\s*\(\s*\d+\s*(?:Diamonds|UC)[^)]*Pool\s*\)',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'\s*[•\-]?\s*\(?1,500\s*(?:Scale|PKR)(?:\s+(?:pool|share|prize|equivalent))?\)?',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'\(\s*\)'), '')
+        .replaceAll(RegExp(r'\s+\)'), ')')
         .replaceAll(RegExp(r' {2,}'), ' ')
         .trim();
     final translated = normalized.tr();
@@ -334,7 +350,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   List<InAppNotification> _filterNotifications(List<InAppNotification> list) {
     switch (_selectedFilterIndex) {
-      case 0:
+      case 1:
         return list.where(_isPayoutOrRewardNotification).toList();
       case 2:
         return list
@@ -373,7 +389,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               t.contains('referral') ||
               b.contains('wallet_referral_bonus_reason');
         }).toList();
-      case 1:
+      case 0:
       default:
         return list;
     }
@@ -1210,18 +1226,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }) {
     final tabs = [
       {
-        'key': 'Payouts',
-        'icon': Icons.payments_rounded,
-        'accent': const Color(0xFF10B981),
-        'count': payoutCount,
-        'isPayoutTab': true,
-      },
-      {
         'key': 'filter_tab_all'.tr(),
         'icon': Icons.all_inbox_rounded,
         'accent': const Color(0xFF1877F2),
         'count': 0,
         'isPayoutTab': false,
+      },
+      {
+        'key': 'Payouts',
+        'icon': Icons.payments_rounded,
+        'accent': const Color(0xFF10B981),
+        'count': payoutCount,
+        'isPayoutTab': true,
       },
       {
         'key': 'filter_tab_unread'.tr(),
@@ -2122,7 +2138,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   Future<void> _openReceiptFromNotification(
     InAppNotification notif, {
     TournamentPayoutRequest? synced,
-    bool preferChrome = false,
   }) async {
     final data = notif.data ?? const <String, dynamic>{};
     TournamentPayoutRequest? resolved = synced;
@@ -2144,15 +2159,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (receiptUrl == null) {
       await _openPayoutFormFromNotification(notif);
       return;
-    }
-
-    if (preferChrome) {
-      final launched =
-          await TournamentPayoutService.openReceiptUrlInChrome(receiptUrl);
-      if (launched) {
-        await _syncUserPayoutRequests(forceRefresh: true);
-        return;
-      }
     }
 
     final String subtitle = [
@@ -2264,103 +2270,60 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 ),
               ),
             ],
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: btnColor,
-                    foregroundColor:
-                        (isPaid || isRejected || isSubmitted)
-                            ? Colors.white
-                            : Colors.black,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    minimumSize: Size.zero,
-                    elevation: 0,
-                  ),
-                  icon: Icon(
-                    isPaid
-                        ? Icons.receipt_long_rounded
-                        : (isSubmitted
-                            ? Icons.visibility_rounded
-                            : Icons.payments_rounded),
-                    size: 14,
-                  ),
-                  label: Text(
-                    isPaid
-                        ? (receiptUrl != null
-                            ? 'View Payment Receipt'
-                            : 'View Paid Details')
-                        : (isRejected
-                            ? 'Re-submit Payout Details'
-                            : (isSubmitted
-                                ? 'View Submitted Details'
-                                : 'Submit Payout Details')),
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  onPressed: () async {
-                    setState(() {
-                      _locallyReadIds.add(notif.id);
-                    });
-                    await _notificationService.markAsRead(notif.id);
-                    if (isPaid && receiptUrl != null) {
-                      await _openReceiptFromNotification(
-                        notif,
-                        synced: synced,
-                        preferChrome: false,
-                      );
-                    } else {
-                      await _openPayoutFormFromNotification(notif);
-                    }
-                  },
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: btnColor,
+                foregroundColor:
+                    (isPaid || isRejected || isSubmitted)
+                        ? Colors.white
+                        : Colors.black,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                if (receiptUrl != null)
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFF38BDF8),
-                      side: BorderSide(
-                        color: const Color(0xFF38BDF8).withOpacity(0.65),
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 7,
-                      ),
-                      minimumSize: Size.zero,
-                    ),
-                    icon: const Icon(Icons.open_in_browser_rounded, size: 14),
-                    label: const Text(
-                      'Open in Chrome',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    onPressed: () async {
-                      setState(() {
-                        _locallyReadIds.add(notif.id);
-                      });
-                      await _notificationService.markAsRead(notif.id);
-                      await _openReceiptFromNotification(
-                        notif,
-                        synced: synced,
-                        preferChrome: true,
-                      );
-                    },
-                  ),
-              ],
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
+                minimumSize: Size.zero,
+                elevation: 0,
+              ),
+              icon: Icon(
+                isPaid
+                    ? Icons.receipt_long_rounded
+                    : (isSubmitted
+                        ? Icons.visibility_rounded
+                        : Icons.payments_rounded),
+                size: 14,
+              ),
+              label: Text(
+                isPaid
+                    ? (receiptUrl != null
+                        ? 'View Payment Receipt'
+                        : 'View Paid Details')
+                    : (isRejected
+                        ? 'Re-submit Payout Details'
+                        : (isSubmitted
+                            ? 'View Submitted Details'
+                            : 'Submit Payout Details')),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              onPressed: () async {
+                setState(() {
+                  _locallyReadIds.add(notif.id);
+                });
+                await _notificationService.markAsRead(notif.id);
+                if (isPaid && receiptUrl != null) {
+                  await _openReceiptFromNotification(
+                    notif,
+                    synced: synced,
+                  );
+                } else {
+                  await _openPayoutFormFromNotification(notif);
+                }
+              },
             ),
           ],
         ),
@@ -2840,7 +2803,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Widget _buildEmptyState() {
-    final bool isPayoutsTab = _selectedFilterIndex == 0;
+    final bool isPayoutsTab = _selectedFilterIndex == 1;
     final bool isUnreadTab = _selectedFilterIndex == 2;
     return Center(
       child: Padding(

@@ -1565,132 +1565,121 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       }
       return;
     }
-    final isDark = ThemeService.isDarkMode;
-    final bool isWeeklyReward =
-        TeamService.isWeeklyRewardTournament(_tournament);
-    final int regGCoins =
-        TeamService.parseRegularTournamentGCoinsReward(_tournament);
-    final String gameRaw =
-        (_tournament?['game'] ?? _tournament?['game_name'] ?? 'Free Fire')
-            .toString();
-    final int memberCount =
-        (_winnerMemberIds.isNotEmpty ? _winnerMemberIds.length : 4).clamp(1, 4);
-    final String poolRewardText = TeamService.getTournamentUcDiamondsPoolLabel(
-      gameRaw,
-      rawScaleOrPool: TeamService.tournamentWinRewardScaleBasis,
-    );
-    final String memberShareText =
-        TeamService.getTournamentUcDiamondsMemberShareLabel(
-      gameRaw,
-      memberCount: memberCount,
-      scaleBasis: TeamService.tournamentWinRewardScaleBasis,
-    );
+    final bool isDark = ThemeService.isDarkMode;
+    final String cleanTeamName =
+        teamName.trim().isNotEmpty ? teamName.trim() : 'Champions';
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: ThemeService.card,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(22),
           side: BorderSide(
-            color: isWeeklyReward
-                ? const Color(0xFFFFD700)
-                : const Color(0xFF00FF88),
-            width: 1.5,
+            color: const Color(0xFFFFD700).withOpacity(isDark ? 0.75 : 0.9),
+            width: 1.6,
           ),
         ),
+        contentPadding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const SizedBox(height: 10),
             Container(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
-                color: (isWeeklyReward
-                        ? const Color(0xFFFFD700)
-                        : const Color(0xFF00FF88))
-                    .withOpacity(0.15),
+                color: const Color(0xFFFFD700).withOpacity(0.14),
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: isWeeklyReward
-                      ? const Color(0xFFFFD700)
-                      : const Color(0xFF00FF88),
+                  color: const Color(0xFFFFD700),
                   width: 2,
                 ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFFFFD700).withOpacity(0.22),
+                    blurRadius: 16,
+                    spreadRadius: 1,
+                  ),
+                ],
               ),
-              child: const Text('👑', style: TextStyle(fontSize: 48)),
+              child: const Text('👑', style: TextStyle(fontSize: 46)),
             ),
             const SizedBox(height: 16),
             Text(
-              isWeeklyReward ? 'WEEKLY CHAMPION CEREMONY' : 'MATCH VICTORY!',
+              'CHAMPIONS CEREMONY',
+              textAlign: TextAlign.center,
               style: TextStyle(
-                color: isWeeklyReward
+                color: isDark
                     ? const Color(0xFFFFD700)
-                    : const Color(0xFF00FF88),
+                    : const Color(0xFFB45309),
                 fontWeight: FontWeight.w900,
-                fontSize: 18,
-                letterSpacing: 1.2,
+                fontSize: 13,
+                letterSpacing: 1.4,
               ),
             ),
             const SizedBox(height: 8),
             Text(
-              '🎉 Congratulations $teamName! 🎉',
+              'Congratulations!',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: ThemeService.textPrimary,
-                fontWeight: FontWeight.bold,
-                fontSize: 16,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF00FF88).withOpacity(0.12),
-                borderRadius: BorderRadius.circular(10),
-                border:
-                    Border.all(color: const Color(0xFF00FF88).withOpacity(0.4)),
-              ),
-              child: Text(
-                isWeeklyReward
-                    ? '💎 $poolRewardText Unlocked ($memberShareText / member) • +25 Leaderboard Points Added! 🏆'
-                    : (regGCoins > 0
-                        ? '🏆 +25 Leaderboard Points & +$regGCoins G-Coins Added! 🪙'
-                        : '🏆 +25 Leaderboard Points Added to Team Profile!'),
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color:
-                      isDark ? const Color(0xFF00FF88) : const Color(0xFF00A855),
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12.5,
-                ),
+                fontWeight: FontWeight.w900,
+                fontSize: 21,
               ),
             ),
             const SizedBox(height: 12),
-            Text(
-              isWeeklyReward
-                  ? '+25 Points added to Team Profile & Leaderboard. Visit Coin Wallet or Team Profile to submit your Weekly Reward Tournament claim (1,500 PKR pool)!'
-                  : '+25 Points added to your Team Profile & Leaderboard! (Regular / Daily tournaments award leaderboard points${regGCoins > 0 ? " and G-Coins" : ""} only.)',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: ThemeService.textSecondary, fontSize: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFD700)
+                    .withOpacity(isDark ? 0.12 : 0.14),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: const Color(0xFFFFD700).withOpacity(0.45),
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Text('🏆', style: TextStyle(fontSize: 18)),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      cleanTeamName,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 18,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 20),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: isWeeklyReward
-                    ? const Color(0xFFFFD700)
-                    : const Color(0xFF00FF88),
-                foregroundColor: Colors.black,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
+            SizedBox(
+              width: double.infinity,
+              height: 44,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFFD700),
+                  foregroundColor: Colors.black,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
-              ),
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(
-                isWeeklyReward ? 'Claim Glory' : 'Awesome!',
-                style: const TextStyle(fontWeight: FontWeight.bold),
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text(
+                  'Close',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 14,
+                  ),
+                ),
               ),
             ),
           ],
@@ -2800,23 +2789,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             TeamService.parseTournamentEntryFeePerPlayer(_tournament);
         final String entryFeeText =
             TeamService.getTournamentEntryFeeDisplayLabel(_tournament);
-        final String ucDiamondsPoolLabel =
-            TeamService.getTournamentUcDiamondsPoolLabel(
-          game,
-          rawScaleOrPool: TeamService.tournamentWinRewardScaleBasis,
-        );
-        final String ucDiamondsMemberShareLabel =
-            TeamService.getTournamentUcDiamondsMemberShareLabel(
-          game,
-          memberCount:
-              (_winnerMemberIds.isNotEmpty ? _winnerMemberIds.length : 4)
-                  .clamp(1, 4),
-          scaleBasis: TeamService.tournamentWinRewardScaleBasis,
-        );
         final String topRightCoinBadgeText = isWeeklyReward
             ? (isSinglePlayerSlot
-                ? 'Weekly Reward: $ucDiamondsPoolLabel (1,500 PKR)'
-                : 'Weekly Reward: $ucDiamondsPoolLabel (1,500 PKR) • +25 Pts')
+                ? 'Direct Payout Match'
+                : 'Direct Payout • +25 Pts')
             : TeamService.getTournamentRewardDisplayLabel(
                 _tournament,
                 compact: true,
@@ -3455,8 +3431,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         builder: (context) {
                                           final String rewardSub = isWeeklyReward
                                               ? (isSinglePlayerSlot
-                                                  ? 'Win: $ucDiamondsPoolLabel (1,500 PKR)'
-                                                  : 'Win: $ucDiamondsPoolLabel (1,500 PKR) • +25 Pts')
+                                                  ? 'Win: Direct Payout'
+                                                  : 'Win: Direct Payout • +25 Pts')
                                               : TeamService
                                                   .getTournamentRewardDisplayLabel(
                                                   _tournament,
@@ -4104,12 +4080,12 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         Text(
                                           isSinglePlayerSlot
                                               ? (isWeeklyReward
-                                                  ? '• Solo Winner Verified • $ucDiamondsPoolLabel ($ucDiamondsMemberShareLabel)'
+                                                  ? '• Solo Winner Verified • Direct Payout Approved'
                                                   : (regularGCoinsReward > 0
                                                       ? '• Solo Winner Verified • +$regularGCoinsReward G-Coins (Regular / Daily Match)'
                                                       : '• Solo Winner Verified (Regular / Daily Match)'))
                                               : (isWeeklyReward
-                                                  ? '• +25 Points Added to Team Profile & Leaderboard • $ucDiamondsPoolLabel ($ucDiamondsMemberShareLabel / member)'
+                                                  ? '• +25 Points Added to Team Profile & Leaderboard • Direct Payout Approved'
                                                   : (regularGCoinsReward > 0
                                                       ? '• +25 Points Added to Team Profile & Leaderboard • +$regularGCoinsReward G-Coins (Regular / Daily Match)'
                                                       : '• +25 Points Added to Team Profile & Leaderboard (Regular / Daily Match)')),
@@ -4290,122 +4266,6 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                 ),
                                               ],
                                             ),
-                                          ),
-                                        ],
-                                        if (isWeeklyReward &&
-                                            currentUid.isNotEmpty) ...[
-                                          const SizedBox(height: 10),
-                                          Builder(
-                                            builder: (ctx) {
-                                              final bool isAlreadyClaimed =
-                                                  SupabaseService
-                                                      .isTournamentClaimLockedForUser(
-                                                userId: currentUid,
-                                                tournamentId:
-                                                    effectiveTournamentId,
-                                              );
-                                              if (isAlreadyClaimed) {
-                                                return const SizedBox.shrink();
-                                              }
-                                              return SizedBox(
-                                                width: double.infinity,
-                                                child: ElevatedButton.icon(
-                                                  style:
-                                                      ElevatedButton.styleFrom(
-                                                    backgroundColor:
-                                                        const Color(0xFF00FF88),
-                                                    foregroundColor:
-                                                        Colors.black,
-                                                    padding: const EdgeInsets
-                                                        .symmetric(
-                                                      vertical: 11,
-                                                    ),
-                                                    shape:
-                                                        RoundedRectangleBorder(
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              10),
-                                                    ),
-                                                    elevation: 2,
-                                                  ),
-                                                  icon: const Icon(
-                                                    Icons.redeem_rounded,
-                                                    size: 18,
-                                                  ),
-                                                  label: Text(
-                                                    'Redeem / Claim Reward ($ucDiamondsMemberShareLabel)',
-                                                    style: const TextStyle(
-                                                      fontWeight:
-                                                          FontWeight.w900,
-                                                      fontSize: 12.2,
-                                                    ),
-                                                  ),
-                                                  onPressed: () async {
-                                                    final String tournGame =
-                                                        (_tournament?[
-                                                                    'game_name'] ??
-                                                                _tournament?[
-                                                                    'game'] ??
-                                                                'Free Fire')
-                                                            .toString()
-                                                            .trim();
-                                                    final TeamModel? winTeam =
-                                                        (_winnerTeamId !=
-                                                                    null &&
-                                                                _winnerTeamId!
-                                                                    .isNotEmpty)
-                                                            ? TeamService()
-                                                                .getCachedTeam(
-                                                                    _winnerTeamId!)
-                                                            : (_myTeamId !=
-                                                                        null &&
-                                                                    _myTeamId!
-                                                                        .isNotEmpty
-                                                                ? TeamService()
-                                                                    .getCachedTeam(
-                                                                        _myTeamId!)
-                                                                : null);
-                                                    if (winTeam != null) {
-                                                      await CoinWalletScreen
-                                                          .openWinnerTeamMemberClaimDialog(
-                                                        context: context,
-                                                        activeTeam: winTeam,
-                                                        userId: currentUid,
-                                                        isTournamentReward:
-                                                            true,
-                                                        tournamentWeekKey:
-                                                            'tourn_$effectiveTournamentId',
-                                                        requestedGame:
-                                                            tournGame,
-                                                        onClaimSubmitted: () {
-                                                          if (mounted) {
-                                                            setState(() {});
-                                                          }
-                                                        },
-                                                      );
-                                                    } else {
-                                                      await Navigator.push(
-                                                        context,
-                                                        MaterialPageRoute(
-                                                          builder: (_) =>
-                                                              CoinWalletScreen(
-                                                            initialPage: 1,
-                                                            userId: currentUid,
-                                                            initialGameTab:
-                                                                tournGame,
-                                                            initialTournamentGameTab:
-                                                                tournGame,
-                                                          ),
-                                                        ),
-                                                      );
-                                                      if (mounted) {
-                                                        setState(() {});
-                                                      }
-                                                    }
-                                                  },
-                                                ),
-                                              );
-                                            },
                                           ),
                                         ],
                                         const SizedBox(height: 12),

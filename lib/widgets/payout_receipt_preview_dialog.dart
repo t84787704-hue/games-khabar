@@ -72,28 +72,11 @@ class PayoutReceiptPreviewDialog extends StatelessWidget {
     );
   }
 
-  Future<void> _openInChrome(BuildContext context) async {
-    final launched =
-        await TournamentPayoutService.openReceiptUrlInChrome(imageUrl);
-    if (!launched && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Could not open Chrome. Viewing receipt safely inside the app.',
-          ),
-          duration: Duration(seconds: 2),
-        ),
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final cleanNote = (referenceNote ?? '').trim();
     final cleanMethod = (methodLabel ?? '').trim();
     final hasAmount = showAmountChip && (amountPkr ?? 0) > 0;
-    final hasValidExternalUrl =
-        TournamentPayoutService.isValidReceiptUrl(imageUrl);
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -111,7 +94,7 @@ class PayoutReceiptPreviewDialog extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Header
+            // Header (in-app viewer only; no external Chrome/URL link buttons)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
               child: Row(
@@ -157,16 +140,6 @@ class PayoutReceiptPreviewDialog extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (hasValidExternalUrl)
-                    IconButton(
-                      tooltip: 'Open in Chrome',
-                      onPressed: () => _openInChrome(context),
-                      icon: const Icon(
-                        Icons.open_in_browser_rounded,
-                        color: Color(0xFF38BDF8),
-                        size: 21,
-                      ),
-                    ),
                   IconButton(
                     tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
@@ -180,11 +153,11 @@ class PayoutReceiptPreviewDialog extends StatelessWidget {
               ),
             ),
 
-            // Zoomable Receipt Image
+            // Zoomable Receipt Image (clean, no overlays on top of the image)
             Flexible(
               child: Container(
                 width: double.infinity,
-                constraints: const BoxConstraints(minHeight: 220, maxHeight: 460),
+                constraints: const BoxConstraints(minHeight: 220, maxHeight: 440),
                 color: Colors.black,
                 child: InteractiveViewer(
                   minScale: 1.0,
@@ -205,46 +178,26 @@ class PayoutReceiptPreviewDialog extends StatelessWidget {
                                 strokeWidth: 2.4,
                               ),
                             ),
-                            errorWidget: (_, __, ___) => Padding(
-                              padding: const EdgeInsets.all(28),
+                            errorWidget: (_, __, ___) => const Padding(
+                              padding: EdgeInsets.all(28),
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(
+                                  Icon(
                                     Icons.broken_image_outlined,
                                     color: Color(0xFFFF4655),
                                     size: 38,
                                   ),
-                                  const SizedBox(height: 8),
-                                  const Text(
-                                    'Could not load receipt preview inline.',
+                                  SizedBox(height: 8),
+                                  Text(
+                                    'Could not load receipt image. Please try again shortly.',
+                                    textAlign: TextAlign.center,
                                     style: TextStyle(
                                       color: Colors.white70,
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
-                                  if (hasValidExternalUrl) ...[
-                                    const SizedBox(height: 12),
-                                    ElevatedButton.icon(
-                                      onPressed: () => _openInChrome(context),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: const Color(0xFF38BDF8),
-                                        foregroundColor: Colors.black,
-                                      ),
-                                      icon: const Icon(
-                                        Icons.open_in_browser_rounded,
-                                        size: 16,
-                                      ),
-                                      label: const Text(
-                                        'Open Receipt in Chrome',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w900,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
                                 ],
                               ),
                             ),
@@ -254,12 +207,47 @@ class PayoutReceiptPreviewDialog extends StatelessWidget {
               ),
             ),
 
-            // Footer Metadata
+            // Footer Metadata & Confirmation Note (strictly below the image)
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withOpacity(0.16),
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: const Color(0xFF10B981).withOpacity(0.5),
+                      ),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(
+                          Icons.verified_rounded,
+                          color: Color(0xFF10B981),
+                          size: 18,
+                        ),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Your reward has been sent from Gamers ID.',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 9),
                   const Row(
                     children: [
                       Icon(
@@ -345,36 +333,6 @@ class PayoutReceiptPreviewDialog extends StatelessWidget {
                             ),
                           ),
                         ],
-                      ),
-                    ),
-                  ],
-                  if (hasValidExternalUrl) ...[
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 40,
-                      child: OutlinedButton.icon(
-                        onPressed: () => _openInChrome(context),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFF38BDF8),
-                          side: BorderSide(
-                            color: const Color(0xFF38BDF8).withOpacity(0.6),
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                        icon: const Icon(
-                          Icons.open_in_browser_rounded,
-                          size: 17,
-                        ),
-                        label: const Text(
-                          'Open Receipt in Chrome',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
                       ),
                     ),
                   ],

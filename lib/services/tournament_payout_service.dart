@@ -21,7 +21,6 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../utils/admin_security.dart';
 import 'image_compression_service.dart';
 import 'notification_service.dart';
@@ -343,39 +342,6 @@ class TournamentPayoutService {
     if (uri == null) return false;
     final scheme = uri.scheme.toLowerCase();
     return (scheme == 'https' || scheme == 'http') && uri.host.trim().isNotEmpty;
-  }
-
-  /// Opens a validated receipt/proof URL cleanly in Chrome Custom Tabs
-  /// (`LaunchMode.inAppBrowserView`) with safe fallback to external Chrome/browser.
-  /// Returns `false` if the URL is invalid or cannot be launched so callers can
-  /// safely fall back to the in-app zoomable receipt preview.
-  static Future<bool> openReceiptUrlInChrome(String? rawUrl) async {
-    if (!isValidReceiptUrl(rawUrl)) return false;
-    final uri = Uri.parse(rawUrl!.trim());
-    try {
-      final launchedCustomTab = await launchUrl(
-        uri,
-        mode: LaunchMode.inAppBrowserView,
-      );
-      if (launchedCustomTab) return true;
-    } catch (e) {
-      debugPrint('[TournamentPayout] Custom Tabs launch fallback: $e');
-    }
-    try {
-      final launchedExternal = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
-      if (launchedExternal) return true;
-    } catch (e) {
-      debugPrint('[TournamentPayout] External browser launch fallback: $e');
-    }
-    try {
-      return await launchUrl(uri, mode: LaunchMode.platformDefault);
-    } catch (e) {
-      debugPrint('[TournamentPayout] Default browser launch failed: $e');
-      return false;
-    }
   }
 
   /// Checks raw image magic bytes (JPEG, PNG, WEBP, GIF, HEIC/HEIF) to block non-image uploads.

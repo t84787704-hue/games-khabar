@@ -397,34 +397,6 @@ class _TournamentPayoutBannerState extends State<TournamentPayoutBanner> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            if (req.isPaid && req.hasProofImage) ...[
-                              IconButton(
-                                tooltip: 'Open Receipt in Chrome',
-                                onPressed: () async {
-                                  final launched = await TournamentPayoutService
-                                      .openReceiptUrlInChrome(
-                                    req.proofImageUrl,
-                                  );
-                                  if (!launched && context.mounted) {
-                                    await PayoutReceiptPreviewDialog.show(
-                                      context,
-                                      imageUrl: req.proofImageUrl,
-                                      title: 'Payment Receipt',
-                                      subtitle:
-                                          '${req.tournamentTitle} • ${req.teamName}',
-                                      referenceNote: req.referenceNote,
-                                      paidAt: req.paidAt,
-                                      methodLabel: req.displayMethodLabel,
-                                    );
-                                  }
-                                },
-                                icon: const Icon(
-                                  Icons.open_in_browser_rounded,
-                                  color: Color(0xFF38BDF8),
-                                  size: 20,
-                                ),
-                              ),
-                            ],
                             ElevatedButton.icon(
                               onPressed: () {
                                 if (req.isPaid && req.hasProofImage) {

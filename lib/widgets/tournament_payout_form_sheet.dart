@@ -100,24 +100,6 @@ class _TournamentPayoutFormSheetState extends State<TournamentPayoutFormSheet> {
     } catch (_) {}
   }
 
-  Future<void> _openReceiptInChromeOrFallback() async {
-    final launched = await TournamentPayoutService.openReceiptUrlInChrome(
-      _currentRequest.proofImageUrl,
-    );
-    if (!launched && mounted) {
-      await PayoutReceiptPreviewDialog.show(
-        context,
-        imageUrl: _currentRequest.proofImageUrl,
-        title: 'Payment Receipt',
-        subtitle:
-            '${_currentRequest.tournamentTitle} • ${_currentRequest.teamName}',
-        referenceNote: _currentRequest.referenceNote,
-        paidAt: _currentRequest.paidAt,
-        methodLabel: _currentRequest.displayMethodLabel,
-      );
-    }
-  }
-
   @override
   void dispose() {
     _bankNameCtrl.dispose();
@@ -595,87 +577,40 @@ class _TournamentPayoutFormSheetState extends State<TournamentPayoutFormSheet> {
                           ),
                         ),
                         const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: SizedBox(
-                                height: 42,
-                                child: ElevatedButton.icon(
-                                  onPressed: () =>
-                                      PayoutReceiptPreviewDialog.show(
-                                    context,
-                                    imageUrl: _currentRequest.proofImageUrl,
-                                    title: 'Payment Receipt',
-                                    subtitle:
-                                        '${_currentRequest.tournamentTitle} • ${_currentRequest.teamName}',
-                                    referenceNote: _currentRequest.referenceNote,
-                                    paidAt: _currentRequest.paidAt,
-                                    methodLabel:
-                                        _currentRequest.displayMethodLabel,
-                                  ),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF10B981),
-                                    foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(11),
-                                    ),
-                                    elevation: 0,
-                                  ),
-                                  icon: const Icon(
-                                    Icons.receipt_long_rounded,
-                                    size: 16,
-                                  ),
-                                  label: const Text(
-                                    'View Receipt',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                ),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 42,
+                          child: ElevatedButton.icon(
+                            onPressed: () => PayoutReceiptPreviewDialog.show(
+                              context,
+                              imageUrl: _currentRequest.proofImageUrl,
+                              title: 'Payment Receipt',
+                              subtitle:
+                                  '${_currentRequest.tournamentTitle} • ${_currentRequest.teamName}',
+                              referenceNote: _currentRequest.referenceNote,
+                              paidAt: _currentRequest.paidAt,
+                              methodLabel: _currentRequest.displayMethodLabel,
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF10B981),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              elevation: 0,
+                            ),
+                            icon: const Icon(
+                              Icons.receipt_long_rounded,
+                              size: 17,
+                            ),
+                            label: const Text(
+                              'View Payment Receipt',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w900,
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: SizedBox(
-                                height: 42,
-                                child: OutlinedButton.icon(
-                                  onPressed: _openReceiptInChromeOrFallback,
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: const Color(0xFF38BDF8),
-                                    side: BorderSide(
-                                      color: const Color(0xFF38BDF8)
-                                          .withOpacity(0.65),
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(11),
-                                    ),
-                                  ),
-                                  icon: const Icon(
-                                    Icons.open_in_browser_rounded,
-                                    size: 16,
-                                  ),
-                                  label: const Text(
-                                    'Open in Chrome',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
                       ],
                     ),
