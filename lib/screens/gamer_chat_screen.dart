@@ -23,6 +23,7 @@ import '../services/gamer_auth_service.dart';
 import '../services/notification_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
+import '../widgets/blue_tick_badge.dart';
 import '../widgets/chat_link_text.dart';
 import '../widgets/swipe_to_reply_wrapper.dart';
 import 'dm_group_sheets.dart';
@@ -3452,14 +3453,13 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              if (!_isGroupChat && widget.otherUserVerified) ...[
-                                const SizedBox(width: 4),
-                                const Icon(
-                                  Icons.verified,
-                                  color: neonCyan,
-                                  size: 14,
+                              if (!_isGroupChat)
+                                UserBlueTickBadge(
+                                  userId: widget.otherUserId,
+                                  size: 15,
+                                  padding: const EdgeInsets.only(left: 4),
+                                  initialVerified: widget.otherUserVerified,
                                 ),
-                              ],
                             ],
                           ),
                           if (_isGroupChat) ...[
@@ -4693,15 +4693,28 @@ class _GamerChatScreenState extends State<GamerChatScreen>
                         right: hasImage ? 6 : 0,
                         bottom: 4,
                       ),
-                      child: Text(
-                        groupSenderProfile['name'] ?? 'Gamer',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: neonCyan,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              groupSenderProfile['name'] ?? 'Gamer',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: neonCyan,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          if (m.senderId.trim().isNotEmpty)
+                            UserBlueTickBadge(
+                              userId: m.senderId,
+                              size: 12,
+                              padding: const EdgeInsets.only(left: 3),
+                            ),
+                        ],
                       ),
                     ),
                   ],

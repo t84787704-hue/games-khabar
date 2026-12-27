@@ -8,6 +8,7 @@ import '../../models/gamer_user_model.dart';
 import '../../services/notification_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/theme_service.dart';
+import '../../services/verification_service.dart';
 import '../../widgets/gamer_avatar.dart';
 
 class AdminBlueTickTab extends StatefulWidget {
@@ -315,25 +316,25 @@ class AdminBlueTickTabState extends State<AdminBlueTickTab> {
 
   Future<void> _approveBlueTick(GamerUser user) async {
     try {
-      await SupabaseService.client.from('users').update({
-        'is_verified': true,
-        'verification_status': 'approved',
-      }).eq('id', user.uid);
+      final result = await VerificationService.setUserVerifiedByAdmin(
+        targetUserId: user.uid,
+        targetUsername: user.username,
+        isVerified: true,
+      );
 
-      try {
-        await NotificationService().createNotification(
-          userId: user.uid,
-          title: 'Blue Tick Verified! 💙',
-          body: 'Congratulations! Your profile verification request has been approved by admin.',
-          type: 'blue_tick_approved',
-        );
-      } catch (_) {}
-
-      if (mounted) {
+      if (!mounted) return;
+      if (result.success) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Approved Blue Tick for @${user.username}! 💙'),
-            backgroundColor: const Color(0xFF38BDF8),
+            backgroundColor: const Color(0xFF1D9BF0),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result.errorMessage ?? 'Could not approve blue tick.'),
+            backgroundColor: const Color(0xFFFF4655),
           ),
         );
       }
@@ -370,9 +371,20 @@ class AdminBlueTickTabState extends State<AdminBlueTickTab> {
               Navigator.pop(ctx);
               try {
                 await SupabaseService.client.from('users').update({
+                  'is_verified': false,
+                  'blue_tick_status': 'rejected',
                   'verification_status': 'rejected',
                   'verification_reject_reason': reasonCtrl.text.trim().isNotEmpty ? reasonCtrl.text.trim() : 'Requirements not met.',
                 }).eq('id', user.uid);
+                SupabaseService.updateCachedUserVerifiedState(
+                  userId: user.uid,
+                  resolvedId: user.uid,
+                  username: user.username,
+                  isVerified: false,
+                  blueTickStatus: 'rejected',
+                  verificationStatus: 'rejected',
+                );
+                VerificationService.setCache(user.uid, false);
 
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(

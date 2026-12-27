@@ -1476,6 +1476,55 @@ class SupabaseService {
     }
   }
 
+  static void updateCachedUserVerifiedState({
+    required String userId,
+    String? resolvedId,
+    String? resolvedUid,
+    String? username,
+    required bool isVerified,
+    String? blueTickStatus,
+    String? verificationStatus,
+  }) {
+    final cleanId = userId.trim();
+    final uuidId = cleanId.isNotEmpty ? toUuid(cleanId) : '';
+    final cleanUsername =
+        (username ?? '').trim().replaceAll('@', '').toLowerCase();
+    final nextBlueStatus =
+        blueTickStatus ?? (isVerified ? 'approved' : 'none');
+    final nextVerificationStatus =
+        verificationStatus ?? (isVerified ? 'verified' : 'none');
+
+    for (final row in _cachedUsers) {
+      final rId = (row['id'] ?? '').toString().trim();
+      final rUid = (row['uid'] ?? '').toString().trim();
+      final rUser = (row['username'] ?? '').toString().trim().toLowerCase();
+
+      final matchesId = (cleanId.isNotEmpty &&
+              (rId == cleanId || rUid == cleanId || rId == uuidId)) ||
+          (resolvedId != null &&
+              resolvedId.isNotEmpty &&
+              (rId == resolvedId || rUid == resolvedId)) ||
+          (resolvedUid != null &&
+              resolvedUid.isNotEmpty &&
+              (rId == resolvedUid || rUid == resolvedUid)) ||
+          (cleanUsername.isNotEmpty && rUser == cleanUsername);
+
+      if (matchesId) {
+        row['is_verified'] = isVerified;
+        row['isVerified'] = isVerified;
+        row['verified_badge'] = isVerified;
+        row['verifiedBadge'] = isVerified;
+        row['is_blue_tick_verified'] = isVerified;
+        row['isBlueTickVerified'] = isVerified;
+        row['is_verified_blue'] = isVerified;
+        row['blue_tick_status'] = nextBlueStatus;
+        row['blueTickStatus'] = nextBlueStatus;
+        row['verification_status'] = nextVerificationStatus;
+        row['verificationStatus'] = nextVerificationStatus;
+      }
+    }
+  }
+
   static Future<bool> _setUserBanStatus({
     required String userId,
     required bool isBanned,
@@ -1665,7 +1714,7 @@ class SupabaseService {
   }
 
   static Future<bool> approveBlueTick(String userId) async {
-    return await update('users', {
+    final ok = await update('users', {
       'is_blue_tick_verified': true,
       'blue_tick_status': 'approved',
       'is_verified_blue': true,
@@ -1673,16 +1722,49 @@ class SupabaseService {
       'verification_status': 'verified',
       'updated_at': DateTime.now().toIso8601String(),
     }, 'id', userId);
+    if (ok) {
+      try {
+        await client
+            .from('users')
+            .update({'verified_badge': true})
+            .eq('id', userId);
+      } catch (_) {}
+      updateCachedUserVerifiedState(
+        userId: userId,
+        resolvedId: userId,
+        isVerified: true,
+        blueTickStatus: 'approved',
+        verificationStatus: 'verified',
+      );
+    }
+    return ok;
   }
 
   static Future<bool> rejectBlueTick(String userId) async {
-    return await update('users', {
+    final ok = await update('users', {
       'is_blue_tick_verified': false,
       'blue_tick_status': 'rejected',
       'is_verified_blue': false,
+      'is_verified': false,
       'verification_status': 'rejected',
       'updated_at': DateTime.now().toIso8601String(),
     }, 'id', userId);
+    if (ok) {
+      try {
+        await client
+            .from('users')
+            .update({'verified_badge': false})
+            .eq('id', userId);
+      } catch (_) {}
+      updateCachedUserVerifiedState(
+        userId: userId,
+        resolvedId: userId,
+        isVerified: false,
+        blueTickStatus: 'rejected',
+        verificationStatus: 'rejected',
+      );
+    }
+    return ok;
   }
 
   static Future<bool> approveRank({

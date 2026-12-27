@@ -22,6 +22,7 @@ import 'teams_screen.dart';
 import 'private_match_room_screen.dart';
 import '../services/app_share_service.dart';
 import '../services/direct_message_service.dart';
+import '../widgets/blue_tick_badge.dart';
 import '../widgets/reward_currency_icon.dart';
 import '../widgets/topup_balance_coming_soon_section.dart';
 import '../utils/local_time_utils.dart';
@@ -2348,12 +2349,27 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                       ),
                                     ),
                                     const SizedBox(height: 6),
-                                    Text(
-                                      '👑 Team Leader: ${team.leaderName}',
-                                      style: TextStyle(
-                                          color: isDark ? textSec : const Color(0xFF1E293B),
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 12),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            '👑 Team Leader: ${team.leaderName}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                                color: isDark ? textSec : const Color(0xFF1E293B),
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 12),
+                                          ),
+                                        ),
+                                        if (team.leaderId.trim().isNotEmpty)
+                                          UserBlueTickBadge(
+                                            userId: team.leaderId,
+                                            size: 13,
+                                            padding: const EdgeInsets.only(left: 4),
+                                          ),
+                                      ],
                                     ),
                                   ],
                                 ),
@@ -2560,17 +2576,29 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                           CrossAxisAlignment
                                                               .start,
                                                       children: [
-                                                        Text(
-                                                          displayName,
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow
-                                                              .ellipsis,
-                                                          style: TextStyle(
-                                                            color: textPri,
-                                                            fontWeight:
-                                                                FontWeight.bold,
-                                                            fontSize: 13.5,
-                                                          ),
+                                                        Row(
+                                                          children: [
+                                                            Flexible(
+                                                              child: Text(
+                                                                displayName,
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow
+                                                                    .ellipsis,
+                                                                style: TextStyle(
+                                                                  color: textPri,
+                                                                  fontWeight:
+                                                                      FontWeight.bold,
+                                                                  fontSize: 13.5,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            if (cleanUid.isNotEmpty)
+                                                              UserBlueTickBadge(
+                                                                userId: cleanUid,
+                                                                size: 13.5,
+                                                                padding: const EdgeInsets.only(left: 4),
+                                                              ),
+                                                          ],
                                                         ),
                                                         if (subtitle
                                                             .isNotEmpty) ...[
@@ -2854,6 +2882,12 @@ class _TeamProfileScreenState extends State<TeamProfileScreen> {
                                                             ),
                                                           ),
                                                         ),
+                                                        if (memberId.trim().isNotEmpty)
+                                                          UserBlueTickBadge(
+                                                            userId: memberId,
+                                                            size: 14,
+                                                            padding: const EdgeInsets.only(left: 4),
+                                                          ),
                                                         if (isCurrentUser) ...[
                                                           const SizedBox(width: 5),
                                                           Container(

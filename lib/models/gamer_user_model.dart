@@ -309,10 +309,16 @@ class GamerUser {
     this.lastSeen,
   });
 
-  bool get isPendingVerification =>
-      verificationStatus == 'pending' || blueTickStatus == 'pending';
+  bool get isPendingVerification {
+    if (hasBlueTick) return false;
+    final v = verificationStatus.toLowerCase().trim();
+    final b = blueTickStatus.toLowerCase().trim();
+    const pendingStatuses = {'pending', 'under_review', 'submitted', 'applied'};
+    return pendingStatuses.contains(v) || pendingStatuses.contains(b);
+  }
   bool get isRejectedVerification =>
-      verificationStatus == 'rejected' || blueTickStatus == 'rejected';
+      verificationStatus.toLowerCase().trim() == 'rejected' ||
+      blueTickStatus.toLowerCase().trim() == 'rejected';
 
   bool get isRankPending => rankStatus.toLowerCase() == 'pending';
   bool get isRankApproved =>
@@ -337,8 +343,12 @@ class GamerUser {
 
   bool get hasBlueTick =>
       isOwnerUser ||
+      isVerified ||
       ((isBlueTickVerified || isVerifiedBlue) &&
-          (blueTickStatus == 'approved' || verificationStatus == 'verified'));
+          (blueTickStatus == 'approved' ||
+              blueTickStatus == 'verified' ||
+              verificationStatus == 'verified' ||
+              verificationStatus == 'approved'));
 
   bool get isVerifiedBadge => hasBlueTick;
 
@@ -617,11 +627,15 @@ class GamerUser {
         parseBoolFlag(data['isBlueTickVerified']) ||
         parseBoolFlag(data['blueTickVerified']) ||
         parseBoolFlag(data['is_blue_tick_verified']) ||
+        parseBoolFlag(data['verified_badge']) ||
+        parseBoolFlag(data['verifiedBadge']) ||
         parseBoolFlag(data['is_verified']) ||
         parseBoolFlag(data['isVerified']);
     final bool hasApprovedBlueTick = isOwner ||
         parseBoolFlag(data['is_verified']) ||
         parseBoolFlag(data['isVerified']) ||
+        parseBoolFlag(data['verified_badge']) ||
+        parseBoolFlag(data['verifiedBadge']) ||
         rawBlueStatus == 'approved' ||
         rawBlueStatus == 'verified' ||
         rawStatus == 'verified' ||

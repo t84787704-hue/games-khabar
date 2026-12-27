@@ -9,6 +9,7 @@ import '../../services/demo_accounts_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/theme_service.dart';
 import '../../services/tournament_host_service.dart';
+import '../../services/verification_service.dart';
 import '../../utils/admin_security.dart';
 import '../../widgets/gamer_avatar.dart';
 import '../../widgets/tournament_host_badge.dart';
@@ -32,6 +33,8 @@ class AdminUsersTabState extends State<AdminUsersTab> {
   final Map<String, String> _profileRolesByUserId = {};
   final Set<String> _fetchedProfileRoleIds = {};
   final Set<String> _updatingHostUserIds = {};
+  final Map<String, bool> _verifiedOverridesByUserId = {};
+  final Set<String> _updatingVerifiedUserIds = {};
   List<String> _latestVisibleUserIds = const [];
   Map<String, String> _latestUsernamesById = const {};
   bool _isLoadingRoles = false;
@@ -159,6 +162,7 @@ class AdminUsersTabState extends State<AdminUsersTab> {
 
   Future<void> _refreshUsersAndRoles() async {
     await _refreshCallerAdminStatus();
+    _verifiedOverridesByUserId.clear();
     if (_latestVisibleUserIds.isNotEmpty) {
       await _fetchProfileRolesForIds(
         _latestVisibleUserIds,
@@ -275,6 +279,76 @@ class AdminUsersTabState extends State<AdminUsersTab> {
     } finally {
       if (mounted) {
         setState(() => _updatingHostUserIds.remove(uid));
+      }
+    }
+  }
+
+  Future<void> _toggleVerifiedStatus(
+    GamerUser user,
+    bool currentlyVerified,
+  ) async {
+    final uid = user.uid.trim();
+    if (uid.isEmpty || _updatingVerifiedUserIds.contains(uid)) return;
+
+    if (!_isSignedInAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Permission denied: Only admins can update verified badges.',
+          ),
+          backgroundColor: Color(0xFFFF4655),
+        ),
+      );
+      return;
+    }
+
+    final bool nextVerified = !currentlyVerified;
+    setState(() => _updatingVerifiedUserIds.add(uid));
+
+    try {
+      final result = await VerificationService.setUserVerifiedByAdmin(
+        targetUserId: uid,
+        targetUsername: user.username,
+        isVerified: nextVerified,
+      );
+
+      if (!mounted) return;
+
+      if (result.success) {
+        setState(() {
+          _verifiedOverridesByUserId[uid] = nextVerified;
+        });
+
+        final handle =
+            user.username.isNotEmpty ? '@${user.username}' : user.displayName;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              nextVerified
+                  ? '$handle is now Verified ✓'
+                  : 'Removed Verified badge from $handle',
+            ),
+            backgroundColor: nextVerified
+                ? const Color(0xFF1D9BF0)
+                : const Color(0xFF64748B),
+          ),
+        );
+      } else {
+        if (result.isRlsDenied) {
+          unawaited(_refreshCallerAdminStatus());
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.errorMessage ?? 'Could not update verified status.',
+            ),
+            backgroundColor: const Color(0xFFFF4655),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _updatingVerifiedUserIds.remove(uid));
       }
     }
   }
@@ -648,6 +722,16 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                         _isDocAdminAccount(rawDoc, profileRole);
                     final bool isUpdatingHost =
                         _updatingHostUserIds.contains(uid);
+                    final bool isTargetVerified =
+                        _verifiedOverridesByUserId.containsKey(uid)
+                            ? _verifiedOverridesByUserId[uid]!
+                            : (VerificationService.isVerifiedFromRow(rawDoc) ||
+                                user.hasBlueTick);
+                    final bool hasPendingTickRequest = !isTargetVerified &&
+                        (VerificationService.isPendingFromRow(rawDoc) ||
+                            user.isPendingVerification);
+                    final bool isUpdatingVerified =
+                        _updatingVerifiedUserIds.contains(uid);
 
                     return Container(
                       decoration: BoxDecoration(
@@ -708,12 +792,63 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                                                         TextOverflow.ellipsis,
                                                   ),
                                                 ),
-                                                if (user.hasBlueTick) ...[
+                                                if (isTargetVerified) ...[
                                                   const SizedBox(width: 4),
                                                   const Icon(
                                                     Icons.verified,
-                                                    color: Color(0xFF38BDF8),
-                                                    size: 14,
+                                                    color: Color(0xFF1D9BF0),
+                                                    size: 15,
+                                                  ),
+                                                ],
+                                                if (hasPendingTickRequest) ...[
+                                                  const SizedBox(width: 6),
+                                                  Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: const Color(
+                                                              0xFFF59E0B)
+                                                          .withOpacity(0.14),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                        10,
+                                                      ),
+                                                      border: Border.all(
+                                                        color: const Color(
+                                                          0xFFF59E0B,
+                                                        ),
+                                                        width: 0.9,
+                                                      ),
+                                                    ),
+                                                    child: const Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons
+                                                              .hourglass_top_rounded,
+                                                          color:
+                                                              Color(0xFFD97706),
+                                                          size: 10,
+                                                        ),
+                                                        SizedBox(width: 3),
+                                                        Text(
+                                                          'TICK APPLIED',
+                                                          style: TextStyle(
+                                                            color: Color(
+                                                              0xFFD97706,
+                                                            ),
+                                                            fontSize: 9,
+                                                            fontWeight:
+                                                                FontWeight.w900,
+                                                            letterSpacing: 0.4,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
                                                   ),
                                                 ],
                                                 if (isTargetHost) ...[
@@ -788,6 +923,72 @@ class AdminUsersTabState extends State<AdminUsersTab> {
                                     crossAxisAlignment:
                                         WrapCrossAlignment.center,
                                     children: [
+                                      if (_isSignedInAdmin)
+                                        OutlinedButton.icon(
+                                          onPressed: isUpdatingVerified
+                                              ? null
+                                              : () => _toggleVerifiedStatus(
+                                                    user,
+                                                    isTargetVerified,
+                                                  ),
+                                          style: OutlinedButton.styleFrom(
+                                            backgroundColor: isTargetVerified
+                                                ? const Color(0xFF1D9BF0)
+                                                    .withOpacity(0.14)
+                                                : (hasPendingTickRequest
+                                                    ? const Color(0xFFF59E0B)
+                                                        .withOpacity(0.12)
+                                                    : const Color(0xFF1D9BF0)
+                                                        .withOpacity(0.06)),
+                                            foregroundColor: isTargetVerified
+                                                ? const Color(0xFF1D9BF0)
+                                                : (hasPendingTickRequest
+                                                    ? const Color(0xFFD97706)
+                                                    : const Color(0xFF1D9BF0)),
+                                            side: BorderSide(
+                                              color: isTargetVerified
+                                                  ? const Color(0xFF1D9BF0)
+                                                  : (hasPendingTickRequest
+                                                      ? const Color(0xFFF59E0B)
+                                                      : const Color(0xFF1D9BF0)),
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 5,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                          ),
+                                          icon: isUpdatingVerified
+                                              ? const SizedBox(
+                                                  width: 12,
+                                                  height: 12,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                    strokeWidth: 2,
+                                                    color: Color(0xFF1D9BF0),
+                                                  ),
+                                                )
+                                              : Icon(
+                                                  isTargetVerified
+                                                      ? Icons.verified_rounded
+                                                      : Icons.verified_outlined,
+                                                  size: 14,
+                                                ),
+                                          label: Text(
+                                            isTargetVerified
+                                                ? 'Verified'
+                                                : (hasPendingTickRequest
+                                                    ? 'Approve Tick'
+                                                    : 'Verify'),
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ),
                                       if (_isSignedInAdmin && !isTargetAdmin)
                                         OutlinedButton.icon(
                                           onPressed: isUpdatingHost

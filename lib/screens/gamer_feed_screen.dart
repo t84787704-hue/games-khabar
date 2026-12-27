@@ -30,6 +30,7 @@ import '../services/r2_storage_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
 import '../services/translation_service.dart';
+import '../widgets/blue_tick_badge.dart';
 import '../widgets/feed_engagement_widgets.dart';
 import '../widgets/gamer_avatar.dart';
 import '../widgets/native_ad_widget.dart';
@@ -2968,7 +2969,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                 onTap: () => _openUserProfile(postUserId, username.toString()),
                                 child: Row(
                                   children: [
-                                    Expanded(
+                                    Flexible(
                                       child: Text(
                                         username.toString(),
                                         style: TextStyle(
@@ -2976,9 +2977,17 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                           fontSize: 15,
                                           color: isSteamNews ? const Color(0xFF00FF88) : ThemeService.textPrimary,
                                         ),
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
-                                    if (isSteamNews)
+                                    if (!isSteamNews && postUserId.trim().isNotEmpty)
+                                      UserBlueTickBadge(
+                                        userId: postUserId,
+                                        size: 15,
+                                        padding: const EdgeInsets.only(left: 4),
+                                      ),
+                                    if (isSteamNews) ...[
+                                      const SizedBox(width: 6),
                                       Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                         decoration: BoxDecoration(
@@ -2995,6 +3004,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                           ),
                                         ),
                                       ),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -3058,7 +3068,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                           radius: 12,
                                         ),
                                         const SizedBox(width: 6),
-                                        Expanded(
+                                        Flexible(
                                           child: Text(
                                             '@${origAuthorName ?? "gamer"}',
                                             style: TextStyle(
@@ -3069,6 +3079,20 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                             overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
+                                        if ((post['original_author_id'] ??
+                                                post['orig_author_id'] ??
+                                                '')
+                                            .toString()
+                                            .trim()
+                                            .isNotEmpty)
+                                          UserBlueTickBadge(
+                                            userId: (post['original_author_id'] ??
+                                                    post['orig_author_id'] ??
+                                                    '')
+                                                .toString(),
+                                            size: 13,
+                                            padding: const EdgeInsets.only(left: 3),
+                                          ),
                                       ],
                                     ),
                                     if (origContent != null && origContent.isNotEmpty) ...[
@@ -3639,13 +3663,27 @@ class _CommentSheetState extends State<CommentSheet> {
                                       ),
                                       title: GestureDetector(
                                         onTap: () => _openCommentUserProfile(commentUserId),
-                                        child: Text(
-                                          username,
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 13,
-                                            color: ThemeService.textPrimary,
-                                          ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                username,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 13,
+                                                  color: ThemeService.textPrimary,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            if (commentUserId.trim().isNotEmpty)
+                                              UserBlueTickBadge(
+                                                userId: commentUserId,
+                                                size: 13,
+                                                padding: const EdgeInsets.only(left: 3),
+                                              ),
+                                          ],
                                         ),
                                       ),
                                       subtitle: Text(

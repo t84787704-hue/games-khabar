@@ -9,13 +9,32 @@
 //   4. At least 500 comments received from other users on the user's posts
 //   5. At least 2 successful referrals
 // ═══════════════════════════════════════════════════════════════════════════════
+import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/gamer_user_model.dart';
+import '../utils/admin_security.dart';
 import 'coin_wallet_service.dart';
 import 'gamer_social_service.dart';
+import 'notification_service.dart';
 import 'supabase_service.dart';
+import 'tournament_host_service.dart';
+
+class VerificationUpdateResult {
+  final bool success;
+  final bool isVerified;
+  final bool isRlsDenied;
+  final String? errorMessage;
+
+  const VerificationUpdateResult({
+    required this.success,
+    required this.isVerified,
+    this.isRlsDenied = false,
+    this.errorMessage,
+  });
+}
 
 class VerificationRequirementItem {
   final int id;
@@ -172,40 +191,483 @@ class VerificationService {
   static const int requiredReferralsCount = 2;
 
   static final Map<String, bool> _verifiedCache = {};
+  static final Map<String, Future<bool>> _inFlightLookups = {};
+  static final ValueNotifier<int> cacheVersionNotifier = ValueNotifier<int>(0);
+
+  static bool _parseBool(dynamic val) {
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    if (val is String) {
+      final s = val.trim().toLowerCase();
+      return s == 'true' || s == '1' || s == 't' || s == 'yes';
+    }
+    return false;
+  }
+
+  static bool isVerifiedFromRow(Map<String, dynamic>? row) {
+    if (row == null) return false;
+    if (_parseBool(row['is_verified']) ||
+        _parseBool(row['isVerified']) ||
+        _parseBool(row['verified_badge']) ||
+        _parseBool(row['verifiedBadge']) ||
+        _parseBool(row['is_blue_tick_verified']) ||
+        _parseBool(row['isBlueTickVerified']) ||
+        _parseBool(row['blueTickVerified']) ||
+        _parseBool(row['is_verified_blue'])) {
+      return true;
+    }
+    final blueStatus =
+        (row['blue_tick_status'] ?? row['blueTickStatus'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+    final verStatus =
+        (row['verification_status'] ?? row['verificationStatus'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+    return blueStatus == 'approved' ||
+        blueStatus == 'verified' ||
+        verStatus == 'approved' ||
+        verStatus == 'verified';
+  }
+
+  static bool isPendingFromRow(Map<String, dynamic>? row) {
+    if (row == null || isVerifiedFromRow(row)) return false;
+    final blueStatus =
+        (row['blue_tick_status'] ?? row['blueTickStatus'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+    final verStatus =
+        (row['verification_status'] ?? row['verificationStatus'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+    const pendingStatuses = {'pending', 'under_review', 'submitted', 'applied'};
+    return pendingStatuses.contains(blueStatus) ||
+        pendingStatuses.contains(verStatus);
+  }
+
+  static void _notifyCacheChanged() {
+    cacheVersionNotifier.value = cacheVersionNotifier.value + 1;
+  }
+
+  static bool? getCachedVerifiedStatus(String userId) {
+    final cleanId = userId.trim();
+    if (cleanId.isEmpty) return null;
+    if (_verifiedCache.containsKey(cleanId)) {
+      return _verifiedCache[cleanId];
+    }
+    final uuidId = SupabaseService.toUuid(cleanId);
+    if (uuidId.isNotEmpty && _verifiedCache.containsKey(uuidId)) {
+      return _verifiedCache[uuidId];
+    }
+    for (final row in SupabaseService.cachedUsers) {
+      final rId = (row['id'] ?? '').toString().trim();
+      final rUid = (row['uid'] ?? '').toString().trim();
+      if (rId == cleanId ||
+          rUid == cleanId ||
+          (uuidId.isNotEmpty && (rId == uuidId || rUid == uuidId))) {
+        final verified = isVerifiedFromRow(row);
+        _verifiedCache[cleanId] = verified;
+        if (rId.isNotEmpty) _verifiedCache[rId] = verified;
+        if (rUid.isNotEmpty) _verifiedCache[rUid] = verified;
+        return verified;
+      }
+    }
+    return null;
+  }
 
   static bool isVerifiedCached(String userId) {
-    return _verifiedCache[userId] ?? false;
+    return getCachedVerifiedStatus(userId) ?? false;
   }
 
-  static void setCache(String userId, bool isVerified) {
-    _verifiedCache[userId] = isVerified;
-  }
+  static void setCache(
+    String userId,
+    bool isVerified, {
+    Iterable<String> aliasIds = const [],
+  }) {
+    final cleanId = userId.trim();
+    final keys = <String>{
+      if (cleanId.isNotEmpty) cleanId,
+      if (cleanId.isNotEmpty) SupabaseService.toUuid(cleanId),
+      ...aliasIds.map((e) => e.trim()).where((e) => e.isNotEmpty),
+    }..removeWhere((e) => e.isEmpty);
 
-  static Future<bool> isUserVerified(String userId) async {
-    if (userId.isEmpty) return false;
-    if (_verifiedCache.containsKey(userId)) {
-      return _verifiedCache[userId]!;
+    bool changed = false;
+    for (final key in keys) {
+      if (_verifiedCache[key] != isVerified) {
+        changed = true;
+      }
+      _verifiedCache[key] = isVerified;
     }
+    if (changed || keys.isNotEmpty) {
+      _notifyCacheChanged();
+    }
+  }
+
+  static Future<bool> ensureUserVerifiedLoaded(
+    String userId, {
+    bool forceRefresh = false,
+  }) async {
+    final cleanId = userId.trim();
+    if (cleanId.isEmpty) return false;
+    if (!forceRefresh) {
+      final cached = getCachedVerifiedStatus(cleanId);
+      if (cached != null) return cached;
+    }
+    final existing = _inFlightLookups[cleanId];
+    if (existing != null) return existing;
+
+    final future = _fetchUserVerifiedStatus(cleanId);
+    _inFlightLookups[cleanId] = future;
     try {
-      final row = await SupabaseService.client
-          .from('users')
-          .select('is_verified, blue_tick_status')
-          .or('id.eq.$userId,uid.eq.$userId')
-          .maybeSingle();
+      return await future;
+    } finally {
+      _inFlightLookups.remove(cleanId);
+    }
+  }
+
+  static Future<bool> _fetchUserVerifiedStatus(String cleanId) async {
+    try {
+      Map<String, dynamic>? row;
+      try {
+        row = await SupabaseService.client
+            .from('users')
+            .select()
+            .eq('id', cleanId)
+            .limit(1)
+            .maybeSingle();
+      } catch (_) {}
 
       if (row == null) {
-        _verifiedCache[userId] = false;
+        try {
+          row = await SupabaseService.client
+              .from('users')
+              .select()
+              .eq('uid', cleanId)
+              .limit(1)
+              .maybeSingle();
+        } catch (_) {}
+      }
+
+      if (row == null) {
+        final uuidId = SupabaseService.toUuid(cleanId);
+        if (uuidId.isNotEmpty && uuidId != cleanId) {
+          try {
+            row = await SupabaseService.client
+                .from('users')
+                .select()
+                .eq('id', uuidId)
+                .limit(1)
+                .maybeSingle();
+          } catch (_) {}
+        }
+      }
+
+      if (row == null) {
+        setCache(cleanId, false);
         return false;
       }
 
-      final isVerified = row['is_verified'] == true &&
-          (row['blue_tick_status']?.toString().toLowerCase() ?? '') == 'approved';
-      _verifiedCache[userId] = isVerified;
-      return isVerified;
+      final verified = isVerifiedFromRow(row);
+      final rId = (row['id'] ?? '').toString().trim();
+      final rUid = (row['uid'] ?? '').toString().trim();
+      setCache(
+        cleanId,
+        verified,
+        aliasIds: [
+          if (rId.isNotEmpty) rId,
+          if (rUid.isNotEmpty) rUid,
+        ],
+      );
+      return verified;
     } catch (e) {
-      debugPrint('Error fetching verification for $userId: $e');
-      return false;
+      debugPrint('Error fetching verification for $cleanId: $e');
+      return _verifiedCache[cleanId] ?? false;
     }
+  }
+
+  static Future<bool> isUserVerified(String userId) async {
+    return ensureUserVerifiedLoaded(userId);
+  }
+
+  static bool _isRlsDeniedError(Object error) {
+    if (error is PostgrestException) {
+      final code = (error.code ?? '').trim();
+      final msg = '${error.message} ${error.details ?? ''}'.toLowerCase();
+      if (code == '42501' ||
+          msg.contains('row-level security') ||
+          msg.contains('permission denied') ||
+          msg.contains('not authorized')) {
+        return true;
+      }
+    }
+    final lower = error.toString().toLowerCase();
+    return lower.contains('42501') ||
+        lower.contains('row-level security') ||
+        lower.contains('permission denied');
+  }
+
+  /// Admin-only toggle for user Blue Tick verification (`is_verified` / `verified_badge`).
+  /// Enforces live admin role verification and preserves Supabase RLS policies.
+  static Future<VerificationUpdateResult> setUserVerifiedByAdmin({
+    required String targetUserId,
+    String? targetUsername,
+    required bool isVerified,
+  }) async {
+    final authUser = SupabaseService.client.auth.currentUser;
+    if (authUser == null) {
+      return VerificationUpdateResult(
+        success: false,
+        isVerified: isVerified,
+        isRlsDenied: true,
+        errorMessage: 'Please sign in as an admin to update verification.',
+      );
+    }
+
+    final adminCheck = await Future.wait<dynamic>([
+      TournamentHostService.instance.fetchCurrentUserRole(forceRefresh: true),
+      checkIsAdmin(),
+    ]);
+    final String callerRole = (adminCheck[0] as String?) ?? '';
+    final bool verifiedAdminFlag = (adminCheck[1] as bool?) ?? false;
+    final bool isAdminCaller =
+        TournamentHostService.isAdminRole(callerRole) || verifiedAdminFlag;
+
+    if (!isAdminCaller) {
+      return VerificationUpdateResult(
+        success: false,
+        isVerified: isVerified,
+        isRlsDenied: true,
+        errorMessage:
+            'Permission denied: Only admins can update verified status.',
+      );
+    }
+
+    final cleanId = targetUserId.trim();
+    final cleanUsername =
+        (targetUsername ?? '').trim().replaceAll('@', '');
+    final uuidId = cleanId.isNotEmpty ? SupabaseService.toUuid(cleanId) : '';
+    final nowIso = DateTime.now().toIso8601String();
+
+    String? resolvedId;
+    String? resolvedUid;
+
+    // 1. Parameterized lookup to locate the target user row accurately
+    try {
+      Map<String, dynamic>? row;
+      if (cleanId.isNotEmpty) {
+        try {
+          row = await SupabaseService.client
+              .from('users')
+              .select('id, uid, username')
+              .eq('id', cleanId)
+              .limit(1)
+              .maybeSingle();
+        } catch (_) {}
+
+        if (row == null) {
+          try {
+            row = await SupabaseService.client
+                .from('users')
+                .select('id, uid, username')
+                .eq('uid', cleanId)
+                .limit(1)
+                .maybeSingle();
+          } catch (_) {}
+        }
+
+        if (row == null && uuidId.isNotEmpty && uuidId != cleanId) {
+          try {
+            row = await SupabaseService.client
+                .from('users')
+                .select('id, uid, username')
+                .eq('id', uuidId)
+                .limit(1)
+                .maybeSingle();
+          } catch (_) {}
+        }
+      }
+
+      if (row == null && cleanUsername.isNotEmpty) {
+        try {
+          row = await SupabaseService.client
+              .from('users')
+              .select('id, uid, username')
+              .ilike('username', cleanUsername)
+              .limit(1)
+              .maybeSingle();
+        } catch (_) {}
+      }
+
+      if (row != null) {
+        final rawId = (row['id'] ?? '').toString().trim();
+        final rawUid = (row['uid'] ?? '').toString().trim();
+        if (rawId.isNotEmpty) resolvedId = rawId;
+        if (rawUid.isNotEmpty) resolvedUid = rawUid;
+      }
+    } catch (e) {
+      debugPrint('Verification target lookup warning: $e');
+    }
+
+    final List<MapEntry<String, String>> matchTargets = [];
+    void addTarget(String key, String value) {
+      final v = value.trim();
+      if (v.isEmpty) return;
+      if (!matchTargets.any((e) => e.key == key && e.value == v)) {
+        matchTargets.add(MapEntry(key, v));
+      }
+    }
+
+    if (resolvedId != null) addTarget('id', resolvedId);
+    if (resolvedUid != null) {
+      addTarget('uid', resolvedUid);
+      if (resolvedId == null) addTarget('id', resolvedUid);
+    }
+    if (cleanId.isNotEmpty) {
+      addTarget('id', cleanId);
+      addTarget('uid', cleanId);
+      if (uuidId.isNotEmpty && uuidId != cleanId) {
+        addTarget('id', uuidId);
+      }
+    }
+
+    if (matchTargets.isEmpty) {
+      return VerificationUpdateResult(
+        success: false,
+        isVerified: isVerified,
+        errorMessage: 'Target user ID is missing.',
+      );
+    }
+
+    // 2. Core parameterized update using admin's authenticated Supabase session (RLS enforced)
+    final List<Map<String, dynamic>> corePayloads = [
+      {'is_verified': isVerified},
+      {'verified_badge': isVerified},
+      {'isVerified': isVerified},
+    ];
+
+    bool updated = false;
+    bool sawRlsDenied = false;
+    String? lastError;
+    MapEntry<String, String>? matchedTarget;
+
+    for (final payload in corePayloads) {
+      if (updated) break;
+      for (final target in matchTargets) {
+        try {
+          final List<dynamic> res = await SupabaseService.client
+              .from('users')
+              .update(payload)
+              .eq(target.key, target.value)
+              .select('id');
+          if (res.isNotEmpty) {
+            updated = true;
+            matchedTarget = target;
+            break;
+          }
+        } catch (e) {
+          if (_isRlsDeniedError(e)) {
+            sawRlsDenied = true;
+          }
+          lastError = e.toString();
+        }
+      }
+    }
+
+    if (!updated) {
+      return VerificationUpdateResult(
+        success: false,
+        isVerified: isVerified,
+        isRlsDenied: sawRlsDenied,
+        errorMessage: sawRlsDenied
+            ? 'Permission denied by database security policy (admin role required).'
+            : (lastError ?? 'Could not update verified status for this user.'),
+      );
+    }
+
+    // 3. Best-effort sync of optional verification columns on `public.users`
+    final primaryTarget = matchedTarget ?? matchTargets.first;
+    final String nextBlueStatus = isVerified ? 'approved' : 'none';
+    final String nextVerificationStatus = isVerified ? 'verified' : 'none';
+    final Map<String, dynamic> optionalUserColumns = {
+      'verified_badge': isVerified,
+      'is_blue_tick_verified': isVerified,
+      'is_verified_blue': isVerified,
+      'blue_tick_status': nextBlueStatus,
+      'verification_status': nextVerificationStatus,
+      'updated_at': nowIso,
+    };
+
+    for (final entry in optionalUserColumns.entries) {
+      try {
+        await SupabaseService.client
+            .from('users')
+            .update({entry.key: entry.value})
+            .eq(primaryTarget.key, primaryTarget.value);
+      } catch (_) {}
+    }
+
+    // 4. Best-effort sync of optional verification columns on `public.profiles` (never touches `role`)
+    final Set<String> profileTargetIds = {
+      if (resolvedId != null && resolvedId.isNotEmpty) resolvedId,
+      if (resolvedUid != null && resolvedUid.isNotEmpty) resolvedUid,
+      if (cleanId.isNotEmpty) cleanId,
+      if (uuidId.isNotEmpty) uuidId,
+    };
+    for (final col in ['is_verified', 'verified_badge']) {
+      for (final pid in profileTargetIds) {
+        try {
+          final res = await SupabaseService.client
+              .from('profiles')
+              .update({col: isVerified})
+              .eq('id', pid)
+              .select('id');
+          if (res.isNotEmpty) break;
+        } catch (_) {}
+      }
+    }
+
+    // 5. Immediately sync in-memory caches so all screens reflect the toggle right away
+    SupabaseService.updateCachedUserVerifiedState(
+      userId: cleanId,
+      resolvedId: resolvedId,
+      resolvedUid: resolvedUid,
+      username: cleanUsername,
+      isVerified: isVerified,
+      blueTickStatus: nextBlueStatus,
+      verificationStatus: nextVerificationStatus,
+    );
+    setCache(
+      cleanId,
+      isVerified,
+      aliasIds: [
+        if (resolvedId != null && resolvedId.isNotEmpty) resolvedId,
+        if (resolvedUid != null && resolvedUid.isNotEmpty) resolvedUid,
+        if (uuidId.isNotEmpty) uuidId,
+      ],
+    );
+
+    if (isVerified) {
+      try {
+        final notifyUserId = (resolvedId != null && resolvedId.isNotEmpty)
+            ? resolvedId
+            : cleanId;
+        await NotificationService().createNotification(
+          userId: notifyUserId,
+          title: 'Blue Tick Verified! 💙',
+          body: 'Congratulations! Your account has been verified by admin.',
+          type: 'blue_tick_approved',
+        );
+      } catch (_) {}
+    }
+
+    return VerificationUpdateResult(
+      success: true,
+      isVerified: isVerified,
+    );
   }
 
   /// Strict Rank Check helper preserved for compatibility

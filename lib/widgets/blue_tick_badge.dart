@@ -1,56 +1,53 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import '../services/supabase_service.dart';
+import '../services/verification_service.dart';
 
-/// Renders the verified influencer Blue Tick icon (✓)
-/// ONLY IF the user document has isBlueTickVerified == true / is_verified == true
+/// Renders the verified Blue Tick icon (✓) reactively using VerificationService's
+/// shared cache + single-flight lookup (no per-card realtime socket proliferation).
 class UserBlueTickBadge extends StatelessWidget {
   final String userId;
   final double size;
   final EdgeInsetsGeometry padding;
+  final bool initialVerified;
 
   const UserBlueTickBadge({
     super.key,
     required this.userId,
     this.size = 15,
     this.padding = const EdgeInsets.only(left: 3),
+    this.initialVerified = false,
   });
 
   /// Static helper to check raw user document data
   static bool isApproved(Map<String, dynamic>? data) {
-    if (data == null) return false;
-    final bool isBlue = data['is_verified'] == true ||
-        data['isBlueTickVerified'] == true ||
-        data['blueTickVerified'] == true;
-    final String status = (data['blueTickStatus'] ?? data['blue_tick_status'] ?? '').toString().toLowerCase().trim();
-    return isBlue || status == 'approved';
+    return VerificationService.isVerifiedFromRow(data);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (userId.trim().isEmpty) return const SizedBox.shrink();
+    final cleanId = userId.trim();
+    if (cleanId.isEmpty) {
+      if (!initialVerified) return const SizedBox.shrink();
+      return Padding(
+        padding: padding,
+        child: BlueTickIcon(size: size),
+      );
+    }
 
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: SupabaseService.client
-          .from('users')
-          .stream(primaryKey: ['id'])
-          .eq('id', userId),
-      builder: (context, snapshot) {
-        final rows = snapshot.data;
-        if (rows == null || rows.isEmpty) {
-          return const SizedBox.shrink();
+    return ValueListenableBuilder<int>(
+      valueListenable: VerificationService.cacheVersionNotifier,
+      builder: (context, _, __) {
+        final bool? cached =
+            VerificationService.getCachedVerifiedStatus(cleanId);
+        if (cached == null) {
+          unawaited(VerificationService.ensureUserVerifiedLoaded(cleanId));
         }
-        final data = rows.first;
-        if (!isApproved(data)) {
-          return const SizedBox.shrink();
-        }
+        final bool showBadge = cached ?? initialVerified;
+        if (!showBadge) return const SizedBox.shrink();
 
         return Padding(
           padding: padding,
-          child: Icon(
-            Icons.verified,
-            color: const Color(0xFF1D9BF0),
-            size: size,
-          ),
+          child: BlueTickIcon(size: size),
         );
       },
     );

@@ -20,6 +20,7 @@ import '../services/gamer_social_service.dart';
 import '../services/network_resilience_service.dart';
 import '../services/supabase_service.dart';
 import '../services/theme_service.dart';
+import '../widgets/blue_tick_badge.dart';
 import 'dm_group_sheets.dart';
 import 'gamer_chat_screen.dart';
 
@@ -1965,10 +1966,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if (u.isVerified) ...[
-                        const SizedBox(width: 4),
-                        const Icon(Icons.verified, color: neonCyan, size: 14),
-                      ],
+                      UserBlueTickBadge(
+                        userId: u.uid,
+                        size: 14,
+                        padding: const EdgeInsets.only(left: 4),
+                        initialVerified: u.hasBlueTick,
+                      ),
                       if (u.showMainGameRank) ...[
                         const SizedBox(width: 6),
                         Container(
@@ -2196,6 +2199,12 @@ class _GamerMessagesScreenState extends State<GamerMessagesScreen>
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
+                            ),
+                            UserBlueTickBadge(
+                              userId: c.otherUserId,
+                              size: 14,
+                              padding: const EdgeInsets.only(left: 4),
+                              initialVerified: c.isVerified,
                             ),
                             const SizedBox(width: 6),
                             Container(
@@ -2651,10 +2660,12 @@ class _UserSearchSheetState extends State<_UserSearchSheet> {
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                if (u.isVerified) ...[
-                                  const SizedBox(width: 4),
-                                  const Icon(Icons.verified, color: neonCyan, size: 14),
-                                ],
+                                UserBlueTickBadge(
+                                  userId: u.uid,
+                                  size: 14,
+                                  padding: const EdgeInsets.only(left: 4),
+                                  initialVerified: u.hasBlueTick,
+                                ),
                               ],
                             ),
                           );

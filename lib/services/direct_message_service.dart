@@ -20,6 +20,7 @@ import 'gamer_social_service.dart';
 import 'notification_service.dart';
 import 'r2_storage_service.dart';
 import 'supabase_service.dart';
+import 'verification_service.dart';
 
 class DmAccessResult {
   final bool allowed;
@@ -4476,9 +4477,7 @@ class DirectMessageService {
             final rowPhoto = extractAvatarFromMap(row);
             if (photo.isEmpty && rowPhoto.isNotEmpty) photo = rowPhoto;
 
-            if (row['is_verified'] == true ||
-                row['isVerified'] == true ||
-                row['isBlueTickVerified'] == true) {
+            if (VerificationService.isVerifiedFromRow(row)) {
               verified = true;
             }
 

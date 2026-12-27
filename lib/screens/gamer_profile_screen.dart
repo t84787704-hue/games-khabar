@@ -48,6 +48,7 @@ import 'gamer_chat_screen.dart';
 import 'profile_screen.dart';
 import 'verification_screen.dart';
 import '../services/tournament_host_service.dart';
+import '../services/verification_service.dart';
 import '../widgets/tournament_host_badge.dart';
 import 'my_hosted_tournaments_screen.dart';
 
@@ -3447,14 +3448,29 @@ class _GamerProfileScreenState extends State<GamerProfileScreen>
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                if (user.hasBlueTick) ...[
-                                  const SizedBox(width: 5),
-                                  const Icon(
-                                    Icons.verified,
-                                    color: Color(0xFF1877F2),
-                                    size: 18,
-                                  ),
-                                ],
+                                ValueListenableBuilder<int>(
+                                  valueListenable:
+                                      VerificationService.cacheVersionNotifier,
+                                  builder: (context, _, __) {
+                                    final bool isVerified = user.isOwnerUser ||
+                                        (VerificationService
+                                                .getCachedVerifiedStatus(
+                                              user.uid,
+                                            ) ??
+                                            user.hasBlueTick);
+                                    if (!isVerified) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return const Padding(
+                                      padding: EdgeInsets.only(left: 5),
+                                      child: Icon(
+                                        Icons.verified,
+                                        color: Color(0xFF1D9BF0),
+                                        size: 18,
+                                      ),
+                                    );
+                                  },
+                                ),
                                 if (TournamentHostService.isTournamentHostRole(
                                     _profileRole)) ...[
                                   const SizedBox(width: 6),
