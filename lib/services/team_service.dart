@@ -1,5 +1,6 @@
 import "dart:io";
 import "dart:async";
+import "dart:convert";
 import "package:flutter/foundation.dart";
 import "package:shared_preferences/shared_preferences.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
@@ -770,6 +771,29 @@ class TeamService {
   static final RegExp _adGateAdsMarkerRegex =
       RegExp(r'\[AD_GATE_ADS:(\d+)\]', caseSensitive: false);
 
+  static final RegExp _customBannerMarkerRegex =
+      RegExp(r'\[CUSTOM_BANNER:([^\]]*)\]', caseSensitive: false);
+
+  static final RegExp _entryFeePlayerMarkerRegex =
+      RegExp(r'\[ENTRY_FEE_PLAYER:(\d+)\]', caseSensitive: false);
+
+  static final RegExp _entryFeeTeamMarkerRegex =
+      RegExp(r'\[ENTRY_FEE_TEAM:(\d+)\]', caseSensitive: false);
+
+  /// Formats integer G-Coins counts with thousands separators (e.g. `8000` -> `8,000`).
+  static String formatCoinCount(int value) {
+    final bool isNeg = value < 0;
+    final String digits = value.abs().toString();
+    final StringBuffer out = StringBuffer();
+    for (int i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) {
+        out.write(',');
+      }
+      out.write(digits[i]);
+    }
+    return isNeg ? '-${out.toString()}' : out.toString();
+  }
+
   /// Strips internal tournament mode markers before showing rules text to users.
   static String stripInternalTournamentMarkers(String rawRules) {
     return rawRules
@@ -777,8 +801,36 @@ class TeamService {
         .replaceAll(regularModeRulesMarker, '')
         .replaceAll(_gCoinsRewardMarkerRegex, '')
         .replaceAll(_adGateAdsMarkerRegex, '')
+        .replaceAll(_customBannerMarkerRegex, '')
+        .replaceAll(_entryFeePlayerMarkerRegex, '')
+        .replaceAll(_entryFeeTeamMarkerRegex, '')
         .replaceAll(RegExp(r'\n{3,}'), '\n\n')
         .trim();
+  }
+
+  /// Parses an admin-configured custom tournament banner message from either
+  /// an optional DB column (`custom_banner_text` / `banner_text`) or the
+  /// schema-safe `[CUSTOM_BANNER:...]` marker in `rules`.
+  static String parseTournamentCustomBanner(Map<String, dynamic>? tournament) {
+    if (tournament == null) return '';
+    for (final key in const ['custom_banner_text', 'banner_text', 'custom_banner']) {
+      final direct = (tournament[key] ?? '').toString().trim();
+      if (direct.isNotEmpty) return direct;
+    }
+    final String rules = (tournament['rules'] ?? '').toString();
+    final match = _customBannerMarkerRegex.firstMatch(rules);
+    if (match == null) return '';
+    final String encoded = (match.group(1) ?? '').trim();
+    if (encoded.isEmpty) return '';
+    try {
+      final String normalized = base64Url.normalize(encoded);
+      final String decoded = utf8.decode(base64Url.decode(normalized)).trim();
+      if (decoded.isNotEmpty) return decoded;
+    } catch (_) {
+      // Fallback for plain-text marker values
+      return encoded;
+    }
+    return '';
   }
 
   static const String formatDuel1v1 = '1vs1 Duel';
@@ -1019,6 +1071,9 @@ class TeamService {
     int regularGCoinsReward = 0,
     int requiredAdsToJoin = 0,
     String? matchFormat,
+    String? customBannerText,
+    int? weeklyEntryFeePerPlayer,
+    int? weeklyEntryFeePerTeam,
   }) {
     final bool isDuel = isDuel1v1Format(matchFormat);
     final cleaned = stripInternalTournamentMarkers(rawRules);
@@ -1038,12 +1093,21 @@ class TeamService {
     }
     final int safeRequiredAds =
         isWeeklyReward ? 0 : requiredAdsToJoin.clamp(0, 10);
+    final String trimmedBanner = (customBannerText ?? '').trim();
+    final String encodedBanner = trimmedBanner.isNotEmpty
+        ? base64UrlEncode(utf8.encode(trimmedBanner))
+        : '';
     final List<String> markers = <String>[
       isWeeklyReward ? weeklyRewardRulesMarker : regularModeRulesMarker,
       if (!isWeeklyReward && regularGCoinsReward > 0)
         '[GCOINS_REWARD:$regularGCoinsReward]',
       if (!isWeeklyReward && safeRequiredAds > 0)
         '[AD_GATE_ADS:$safeRequiredAds]',
+      if (isWeeklyReward && weeklyEntryFeePerPlayer != null)
+        '[ENTRY_FEE_PLAYER:${weeklyEntryFeePerPlayer.clamp(0, 100000)}]',
+      if (isWeeklyReward && weeklyEntryFeePerTeam != null)
+        '[ENTRY_FEE_TEAM:${weeklyEntryFeePerTeam.clamp(0, 400000)}]',
+      if (encodedBanner.isNotEmpty) '[CUSTOM_BANNER:$encodedBanner]',
     ];
     return '$effectiveRules\n${markers.join(' ')}';
   }
@@ -1106,23 +1170,72 @@ class TeamService {
     return int.tryParse(match.group(0)!.replaceAll(',', '')) ?? 0;
   }
 
-  /// Total squad entry fee in G-Coins (`8000` for Weekly Reward, `0` for Regular/Daily).
-  static int parseTournamentEntryFeeTotal(Map<String, dynamic>? tournament) {
-    if (!isWeeklyRewardTournament(tournament)) return 0;
-    final int perTeam = _parseRawNumericValue(tournament?['entry_fee_per_team']);
-    if (perTeam >= weeklyRewardEntryFeePerPlayer) return perTeam;
-    final int rawFee = _parseRawNumericValue(tournament?['entry_fee']);
-    if (rawFee >= weeklyRewardEntryFeePerSquad) return rawFee;
-    return weeklyRewardEntryFeePerSquad;
+  static int _entryFeeSlotMultiplierForTournament(
+    Map<String, dynamic>? tournament,
+  ) {
+    final String fmt = resolveTournamentFormat(tournament).trim().toLowerCase();
+    if (isSinglePlayerSlotFormat(fmt) || fmt.contains('single')) return 1;
+    if (fmt.contains('duo')) return 2;
+    return maxTeamMembers;
   }
 
-  /// Per-player entry fee in G-Coins (`2000` for Weekly Reward, `0` for Regular/Daily).
+  /// Total entry fee in G-Coins configured for the tournament (`0` for Regular/Daily).
+  static int parseTournamentEntryFeeTotal(Map<String, dynamic>? tournament) {
+    if (!isWeeklyRewardTournament(tournament)) return 0;
+
+    final int slotMultiplier = _entryFeeSlotMultiplierForTournament(tournament);
+    final String rules = (tournament?['rules'] ?? '').toString();
+
+    final int perTeam = _parseRawNumericValue(tournament?['entry_fee_per_team']);
+    if (perTeam > 0) return perTeam;
+
+    final teamMarker = _entryFeeTeamMarkerRegex.firstMatch(rules);
+    if (teamMarker != null) {
+      final int? markerVal = int.tryParse(teamMarker.group(1) ?? '');
+      if (markerVal != null && markerVal >= 0) return markerVal;
+    }
+
+    final dynamic rawFeeVal = tournament?['entry_fee'];
+    final int rawFee = _parseRawNumericValue(rawFeeVal);
+    if (rawFee > 0) return rawFee;
+
+    final int perPlayer =
+        _parseRawNumericValue(tournament?['entry_fee_per_player']);
+    if (perPlayer > 0) return perPlayer * slotMultiplier;
+
+    final playerMarker = _entryFeePlayerMarkerRegex.firstMatch(rules);
+    if (playerMarker != null) {
+      final int? markerVal = int.tryParse(playerMarker.group(1) ?? '');
+      if (markerVal != null && markerVal >= 0) {
+        return markerVal * slotMultiplier;
+      }
+    }
+
+    final String rawFeeStr = (rawFeeVal ?? '').toString().trim().toLowerCase();
+    if (rawFeeStr == '0' || rawFeeStr == 'free') return 0;
+
+    return weeklyRewardEntryFeePerPlayer * slotMultiplier;
+  }
+
+  /// Per-player entry fee in G-Coins configured for the tournament (`0` for Regular/Daily).
   static int parseTournamentEntryFeePerPlayer(Map<String, dynamic>? tournament) {
     if (!isWeeklyRewardTournament(tournament)) return 0;
+
+    final String rules = (tournament?['rules'] ?? '').toString();
     final int perPlayer =
         _parseRawNumericValue(tournament?['entry_fee_per_player']);
     if (perPlayer > 0) return perPlayer;
-    return weeklyRewardEntryFeePerPlayer;
+
+    final playerMarker = _entryFeePlayerMarkerRegex.firstMatch(rules);
+    if (playerMarker != null) {
+      final int? markerVal = int.tryParse(playerMarker.group(1) ?? '');
+      if (markerVal != null && markerVal >= 0) return markerVal;
+    }
+
+    final int total = parseTournamentEntryFeeTotal(tournament);
+    final int slotMultiplier = _entryFeeSlotMultiplierForTournament(tournament);
+    if (total <= 0) return 0;
+    return (total / slotMultiplier).round();
   }
 
   /// Optional G-Coins reward configured on a Regular / Daily tournament (`0` by default).
@@ -1153,17 +1266,28 @@ class TeamService {
     bool compact = false,
   }) {
     if (isWeeklyRewardTournament(tournament)) {
-      final int perSquad = parseTournamentEntryFeeTotal(tournament);
-      final String squadStr = perSquad == 8000 ? '8,000' : '$perSquad';
+      final bool isSinglePlayer = isSoloTournament(tournament);
+      final int effectiveFee = isSinglePlayer
+          ? parseTournamentEntryFeePerPlayer(tournament)
+          : parseTournamentEntryFeeTotal(tournament);
+      if (effectiveFee <= 0) {
+        return compact ? 'Free' : 'Free (0 G-Coins)';
+      }
+      final String feeStr = formatCoinCount(effectiveFee);
+      if (isSinglePlayer) {
+        return compact
+            ? '$feeStr G-Coins (Personal Wallet)'
+            : '$feeStr G-Coins / Player (Personal Wallet)';
+      }
       return compact
-          ? '$squadStr G-Coins (Team Wallet)'
-          : '$squadStr G-Coins / Squad (Team Wallet Pool)';
+          ? '$feeStr G-Coins (Team Wallet)'
+          : '$feeStr G-Coins / Squad (Team Wallet Pool)';
     }
     return compact ? 'Free' : 'Free (0 G-Coins)';
   }
 
   /// Clean reward display text for cards, detail screens, and ceremonies.
-  /// NEVER shows 1,500 PKR / UC / Diamonds for Regular / Daily tournaments.
+  /// Never hardcodes legacy 1,500 PKR / UC / Diamonds text.
   static String getTournamentRewardDisplayLabel(
     Map<String, dynamic>? tournament, {
     bool includePoints = true,
@@ -1173,34 +1297,16 @@ class TeamService {
     final bool showTeamPoints = includePoints &&
         !isSoloTournament(tournament, formatOverride: formatOverride);
     if (isWeeklyRewardTournament(tournament)) {
-      final String game = (tournament?['game_name'] ??
-              tournament?['game'] ??
-              tournament?['title'] ??
-              'Free Fire')
-          .toString();
-      final bool isPubg = matchesGameName(game, 'PUBG Mobile');
-      final bool isFreeFire = matchesGameName(game, 'Free Fire');
-      final String cleanGame = displayGameLabel(game).trim();
-      final String currencyPool = isPubg
-          ? '660 UC'
-          : (isFreeFire
-              ? '520 Diamonds'
-              : (cleanGame.isNotEmpty ? '$cleanGame Reward' : 'Reward Pool'));
-      if (compact) {
-        return showTeamPoints
-            ? '1,500 PKR ($currencyPool) • +$tournamentWinPointsAward Pts'
-            : '1,500 PKR ($currencyPool)';
-      }
       return showTeamPoints
-          ? 'Weekly Pool: 1,500 PKR ($currencyPool) • +$tournamentWinPointsAward Pts'
-          : '1,500 PKR ($currencyPool)';
+          ? 'Direct Payout • +$tournamentWinPointsAward Pts'
+          : 'Direct Payout';
     }
 
     final int gCoins = parseRegularTournamentGCoinsReward(tournament);
     if (gCoins > 0) {
       return showTeamPoints
-          ? '+$gCoins G-Coins • +$tournamentWinPointsAward Pts'
-          : '+$gCoins G-Coins';
+          ? '+${formatCoinCount(gCoins)} G-Coins • +$tournamentWinPointsAward Pts'
+          : '+${formatCoinCount(gCoins)} G-Coins';
     }
     if (!showTeamPoints) {
       return '';
@@ -1809,6 +1915,7 @@ class TeamService {
       'entry_fee_per_team',
       'reward_g_coins',
       'required_ads_to_join',
+      'custom_banner_text',
     ];
     const List<String> mirrorCols = [
       'max_teams',

@@ -64,6 +64,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   bool _isUserRegistered = false;
   String? _myTeamId;
   String? _myTeamName;
+  List<String> _myAllTeamIds = [];
+  List<String> _registeredTeamIds = [];
+  List<String> _registeredTeamNames = [];
   String? _winnerTeamId;
   String? _winnerTeamName;
   String? _winnerTeamTag;
@@ -472,63 +475,81 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   Future<void> _resolveMyTeam() async {
     _myTeamId = null;
     _myTeamName = null;
+    _myAllTeamIds = [];
     final uid = currentUid.trim();
     if (uid.isEmpty) return;
     final uidUuid = SupabaseService.toUuid(uid);
 
+    void trackTeamId(String? rawId) {
+      final clean = (rawId ?? '').trim();
+      if (clean.isEmpty) return;
+      if (!_myAllTeamIds.any((existing) => _idsMatch(existing, clean))) {
+        _myAllTeamIds.add(clean);
+      }
+    }
+
     try {
-      final leaderTeamRes = await SupabaseService.client
+      final leaderTeamRows = await SupabaseService.client
           .from('teams')
           .select('id, name')
-          .or('leader_id.eq.$uid,leader_id.eq.$uidUuid')
-          .limit(1)
-          .maybeSingle();
+          .or('leader_id.eq.$uid,leader_id.eq.$uidUuid');
 
-      if (leaderTeamRes != null) {
-        _myTeamId = leaderTeamRes['id']?.toString();
-        _myTeamName = leaderTeamRes['name']?.toString();
-      }
-
-      if (_myTeamId == null || _myTeamId!.isEmpty) {
-        try {
-          final capRes = await SupabaseService.client
-              .from('teams')
-              .select('id, name')
-              .or('captain_id.eq.$uid,captain_id.eq.$uidUuid')
-              .limit(1)
-              .maybeSingle();
-          if (capRes != null) {
-            _myTeamId = capRes['id']?.toString();
-            _myTeamName = capRes['name']?.toString();
+      if (leaderTeamRows is List && leaderTeamRows.isNotEmpty) {
+        for (final row in leaderTeamRows) {
+          final tid = row['id']?.toString();
+          trackTeamId(tid);
+          if (_myTeamId == null || _myTeamId!.isEmpty) {
+            _myTeamId = tid;
+            _myTeamName = row['name']?.toString();
           }
-        } catch (_) {}
+        }
       }
 
-      if (_myTeamId == null || _myTeamId!.isEmpty) {
-        try {
-          final memberRes = await SupabaseService.client
-              .from('team_members')
-              .select('team_id, teams(name)')
-              .or('user_id.eq.$uid,user_id.eq.$uidUuid')
-              .limit(1)
-              .maybeSingle();
-          if (memberRes != null) {
-            _myTeamId = memberRes['team_id']?.toString();
-            _myTeamName =
-                (memberRes['teams'] as Map?)?['name']?.toString() ?? _myTeamName;
+      try {
+        final capRows = await SupabaseService.client
+            .from('teams')
+            .select('id, name')
+            .or('captain_id.eq.$uid,captain_id.eq.$uidUuid');
+        if (capRows is List && capRows.isNotEmpty) {
+          for (final row in capRows) {
+            final tid = row['id']?.toString();
+            trackTeamId(tid);
+            if (_myTeamId == null || _myTeamId!.isEmpty) {
+              _myTeamId = tid;
+              _myTeamName = row['name']?.toString();
+            }
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
 
-      if (_myTeamId == null || _myTeamId!.isEmpty) {
-        try {
-          final myTeams = await TeamService().getUserTeams(uid);
-          if (myTeams.isNotEmpty) {
-            _myTeamId = myTeams.first.id;
-            _myTeamName = myTeams.first.name;
+      try {
+        final memberRows = await SupabaseService.client
+            .from('team_members')
+            .select('team_id, teams(name)')
+            .or('user_id.eq.$uid,user_id.eq.$uidUuid');
+        if (memberRows is List && memberRows.isNotEmpty) {
+          for (final row in memberRows) {
+            final tid = row['team_id']?.toString();
+            trackTeamId(tid);
+            if (_myTeamId == null || _myTeamId!.isEmpty) {
+              _myTeamId = tid;
+              _myTeamName =
+                  (row['teams'] as Map?)?['name']?.toString() ?? _myTeamName;
+            }
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
+
+      try {
+        final myTeams = await TeamService().getUserTeams(uid);
+        for (final t in myTeams) {
+          trackTeamId(t.id);
+          if (_myTeamId == null || _myTeamId!.isEmpty) {
+            _myTeamId = t.id;
+            _myTeamName = t.name;
+          }
+        }
+      } catch (_) {}
     } catch (e) {
       debugPrint('[TournamentDetail] _resolveMyTeam error: $e');
     }
@@ -736,30 +757,57 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           .toString();
       final bool isSinglePlayerRegMode =
           TeamService.isSinglePlayerSlotFormat(activeFormat);
+      _registeredTeamIds = [];
+      _registeredTeamNames = [];
       if (isSinglePlayerRegMode) {
         _isUserRegistered = false;
       }
       if (_registrations.isNotEmpty) {
         for (final r in _registrations) {
-          final rLeader = (r['leader_id'] ?? r['user_id'] ?? '').toString();
-          final rTeam = (r['team_id'] ?? '').toString();
+          final rLeader = (r['leader_id'] ?? r['user_id'] ?? '').toString().trim();
+          final rTeam = (r['team_id'] ?? '').toString().trim();
+          final Map? tMap = r['teams'] as Map?;
+          final rTeamLeader = (tMap?['leader_id'] ?? '').toString().trim();
+          bool isMemberOfRegTeam = false;
+          if (!isSinglePlayerRegMode && rTeam.isNotEmpty) {
+            if (_myAllTeamIds.any((id) => _idsMatch(id, rTeam))) {
+              isMemberOfRegTeam = true;
+            } else {
+              final cachedRegTeam = TeamService().getCachedTeam(rTeam);
+              if (cachedRegTeam != null &&
+                  uid.isNotEmpty &&
+                  (_idsMatch(cachedRegTeam.leaderId, uid) ||
+                      cachedRegTeam.members.any((m) => _idsMatch(m, uid)))) {
+                isMemberOfRegTeam = true;
+              }
+            }
+          }
           // For 1vs1 Duel and Solo, NEVER match by team_id so 4-player squad teammates are never auto-locked.
           final bool isMyReg = isSinglePlayerRegMode
               ? (uid.isNotEmpty && _idsMatch(rLeader, uid))
-              : ((uid.isNotEmpty && _idsMatch(rLeader, uid)) ||
+              : ((uid.isNotEmpty &&
+                      (_idsMatch(rLeader, uid) || _idsMatch(rTeamLeader, uid))) ||
                   (_myTeamId != null &&
                       _myTeamId!.isNotEmpty &&
-                      _idsMatch(rTeam, _myTeamId)));
+                      _idsMatch(rTeam, _myTeamId)) ||
+                  isMemberOfRegTeam);
           if (isMyReg) {
             _isUserRegistered = true;
             if (!isSinglePlayerRegMode) {
-              if ((_myTeamId == null || _myTeamId!.isEmpty) && rTeam.isNotEmpty) {
+              if (rTeam.isNotEmpty) {
+                if (!_registeredTeamIds.any((id) => _idsMatch(id, rTeam))) {
+                  _registeredTeamIds.add(rTeam);
+                }
                 _myTeamId = rTeam;
               }
-              final tMap = r['teams'] as Map?;
               final regTeamName =
                   (tMap?['name'] ?? r['team_name'] ?? '').toString().trim();
               if (regTeamName.isNotEmpty) {
+                if (!_registeredTeamNames.any(
+                  (n) => n.toLowerCase() == regTeamName.toLowerCase(),
+                )) {
+                  _registeredTeamNames.add(regTeamName);
+                }
                 _myTeamName = regTeamName;
               }
             }
@@ -960,15 +1008,29 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       _winnerMemberIds = [];
 
       if (isApproved) {
-        String? winnerTeamId = (_tournament?['winner_team_id'] ??
-                _tournament?['proof_team_id'] ??
-                _tournament?['submitted_team_id'])
-            ?.toString()
-            .trim();
+        final String explicitWinnerTid =
+            (_tournament?['winner_team_id'] ?? '').toString().trim();
+        final String explicitWinnerTName =
+            (_tournament?['winner_team_name'] ?? '').toString().trim();
+        final String explicitWinnerUid =
+            (_tournament?['winner_user_id'] ?? '').toString().trim();
 
-        if (_tournament?['winner_team_name'] != null &&
-            _tournament!['winner_team_name'].toString().trim().isNotEmpty) {
-          _winnerTeamName = _tournament!['winner_team_name'].toString().trim();
+        if (explicitWinnerUid.isNotEmpty) {
+          _winnerLeaderId = explicitWinnerUid;
+        }
+
+        String? winnerTeamId;
+        if (explicitWinnerTid.isNotEmpty) {
+          winnerTeamId = explicitWinnerTid;
+        } else if (explicitWinnerTName.isEmpty) {
+          winnerTeamId = (_tournament?['proof_team_id'] ??
+                  _tournament?['submitted_team_id'])
+              ?.toString()
+              .trim();
+        }
+
+        if (explicitWinnerTName.isNotEmpty) {
+          _winnerTeamName = explicitWinnerTName;
         } else if (_tournament?['proof_team_name'] != null &&
             _tournament!['proof_team_name'].toString().trim().isNotEmpty) {
           _winnerTeamName = _tournament!['proof_team_name'].toString().trim();
@@ -1380,7 +1442,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             setState(() => _isRegistering = false);
             final String errMsg = (deductRes['message'] ??
                     deductRes['error'] ??
-                    'Insufficient Team Wallet G-Coins! Your squad\'s Team Wallet needs at least 8,000 G-Coins in total to join.')
+                    'Insufficient Team Wallet G-Coins! Your squad\'s Team Wallet needs at least ${TeamService.formatCoinCount(entryFeeCoins)} G-Coins in total to join.')
                 .toString();
             await showDialog(
               context: context,
@@ -1516,8 +1578,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           content: Text(
             isWeeklyReward
                 ? (effectiveSoloMatch
-                    ? 'Registered for Weekly Reward ${isDuel1v1 ? '1vs1 Duel' : 'Match'}! Entry fee deducted from Personal Wallet. 🎉'
-                    : 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet. 🎉')
+                    ? 'Registered for Weekly Reward ${isDuel1v1 ? '1vs1 Duel' : 'Match'}!${entryFeePerPlayer > 0 ? ' ${TeamService.formatCoinCount(entryFeePerPlayer)} G-Coins deducted from Personal Wallet.' : ''} 🎉'
+                    : 'Squad Registered for Weekly Reward Tournament!${entryFeeCoins > 0 ? ' ${TeamService.formatCoinCount(entryFeeCoins)} G-Coins deducted from Team Wallet.' : ''} 🎉')
                 : (isDuel1v1
                     ? 'Registered for 1vs1 Duel! (Free Entry) 🎉'
                     : (effectiveSoloMatch
@@ -1549,7 +1611,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             (deductedAmounts.isNotEmpty || deductedMemberIds.isNotEmpty)
                 ? (effectiveSoloMatch
                     ? 'Registration failed and entry fee was auto-refunded to Personal Wallet: $e'
-                    : 'Registration failed and 8,000 G-Coins were auto-refunded to Team Wallet: $e')
+                    : 'Registration failed and ${TeamService.formatCoinCount(entryFeeCoins)} G-Coins were auto-refunded to Team Wallet: $e')
                 : 'Registration Error: $e',
           ),
           backgroundColor: const Color(0xFFFF4655),
@@ -1811,6 +1873,12 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
   String _resolveLosingTeamName(String winnerDisplay) {
     final String winLower = winnerDisplay.trim().toLowerCase();
+    for (final regName in _registeredTeamNames) {
+      final clean = regName.trim();
+      if (clean.isNotEmpty && clean.toLowerCase() != winLower) {
+        return clean;
+      }
+    }
     final String myName = (_myTeamName ?? '').trim();
     if (myName.isNotEmpty && myName.toLowerCase() != winLower) {
       return myName;
@@ -1826,7 +1894,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       final String rName =
           (tMap?['name'] ?? r['team_name'] ?? '').toString().trim();
       final bool isMine = (uid.isNotEmpty && _idsMatch(rLeader, uid)) ||
-          (myTid.isNotEmpty && _idsMatch(rTid, myTid));
+          (myTid.isNotEmpty && _idsMatch(rTid, myTid)) ||
+          _myAllTeamIds.any((id) => _idsMatch(id, rTid));
       if (isMine && rName.isNotEmpty && rName.toLowerCase() != winLower) {
         return rName;
       }
@@ -1854,7 +1923,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   bool _isCurrentUserParticipant() {
     final String uid = currentUid.trim();
     if (uid.isEmpty) return false;
-    if (_isUserRegistered) return true;
+    if (_isUserRegistered ||
+        _registeredTeamIds.isNotEmpty ||
+        _registeredTeamNames.isNotEmpty) {
+      return true;
+    }
 
     final String myTid = (_myTeamId ?? '').trim();
     for (final r in _registrations) {
@@ -1868,6 +1941,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         return true;
       }
       if (myTid.isNotEmpty && _idsMatch(rTeamId, myTid)) {
+        return true;
+      }
+      if (rTeamId.isNotEmpty &&
+          _myAllTeamIds.any((id) => _idsMatch(id, rTeamId))) {
         return true;
       }
       if (rTeamId.isNotEmpty) {
@@ -1956,25 +2033,57 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     final uid = currentUid.trim();
     if (uid.isEmpty) return false;
 
-    final String winTid = (_winnerTeamId ??
-            _tournament?['winner_team_id'] ??
-            _tournament?['proof_team_id'] ??
-            _tournament?['submitted_team_id'] ??
-            '')
-        .toString()
-        .trim();
-    final String winTName = (_winnerTeamName ??
-            _tournament?['winner_team_name'] ??
-            _tournament?['proof_team_name'] ??
-            '')
-        .toString()
-        .trim()
-        .toLowerCase();
+    final String explicitWinTid =
+        (_winnerTeamId ?? _tournament?['winner_team_id'] ?? '')
+            .toString()
+            .trim();
+    final String explicitWinTName =
+        (_winnerTeamName ?? _tournament?['winner_team_name'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+
+    final String winTid = explicitWinTid.isNotEmpty
+        ? explicitWinTid
+        : (explicitWinTName.isEmpty
+            ? (_tournament?['proof_team_id'] ??
+                    _tournament?['submitted_team_id'] ??
+                    '')
+                .toString()
+                .trim()
+            : '');
+    final String winTName = explicitWinTName.isNotEmpty
+        ? explicitWinTName
+        : (_tournament?['proof_team_name'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
 
     if (winTid.isEmpty &&
         winTName.isEmpty &&
         (_winnerLeaderId == null || _winnerLeaderId!.trim().isEmpty) &&
         _winnerMemberIds.isEmpty) {
+      return false;
+    }
+
+    final bool isSinglePlayerMode = TeamService.isSinglePlayerSlotFormat(
+      TeamService.resolveTournamentFormat(_tournament),
+    );
+
+    // STRICT PARTICIPANT TEAM CHECK:
+    // When this user registered a specific squad in THIS tournament (e.g., `mtk`),
+    // they are a winner ONLY if one of their registered squads in THIS tournament
+    // matches the declared winning squad (e.g., `2team`). Otherwise they LOST.
+    if (!isSinglePlayerMode &&
+        (_registeredTeamIds.isNotEmpty || _registeredTeamNames.isNotEmpty)) {
+      final bool matchedRegById = winTid.isNotEmpty &&
+          _registeredTeamIds.any((tid) => _idsMatch(tid, winTid));
+      final bool matchedRegByName = winTName.isNotEmpty &&
+          _registeredTeamNames
+              .any((name) => name.trim().toLowerCase() == winTName);
+      if (matchedRegById || matchedRegByName) {
+        return true;
+      }
       return false;
     }
 
@@ -1994,6 +2103,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
             cachedWinTeam.members.any((m) => _idsMatch(m, uid))) {
           return true;
         }
+      }
+      if (_myAllTeamIds.any((id) => _idsMatch(id, winTid))) {
+        return true;
       }
     }
 
@@ -2719,7 +2831,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           context,
           source: 'tournament_win_proof',
           confirmationSubtitle: isRewardTournament
-              ? 'Now under admin review — Redeem / Claim Reward will unlock once approved.'
+              ? 'Now under admin review — Direct Payout will unlock once approved.'
               : 'Now under admin review (+25 Leaderboard Points on approval).',
         );
       }
@@ -3468,9 +3580,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         label: 'Entry Fee',
                                         value: entryFeeText,
                                         subValue: isWeeklyReward
-                                            ? (isSinglePlayerSlot
-                                                ? '$entryFeePerPlayer G-Coins / player (Personal Wallet)'
-                                                : '$entryFeePerPlayer G-Coins / player (4-player squad)')
+                                            ? (entryFeeCoins <= 0
+                                                ? 'Free Entry • No G-Coins deducted'
+                                                : (isSinglePlayerSlot
+                                                    ? '${TeamService.formatCoinCount(entryFeePerPlayer)} G-Coins / player (Personal Wallet)'
+                                                    : '${TeamService.formatCoinCount(entryFeePerPlayer)} G-Coins / player'))
                                             : 'Free Entry • No G-Coins deducted',
                                         isDark: isDark,
                                       ),
@@ -3488,6 +3602,74 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                   ],
                                 ),
                               ),
+
+                              // Custom Tournament Banner (when configured by Admin)
+                              if (TeamService.parseTournamentCustomBanner(
+                                      _tournament)
+                                  .isNotEmpty) ...[
+                                const SizedBox(height: 12),
+                                Builder(
+                                  builder: (context) {
+                                    final String customBannerText =
+                                        TeamService.parseTournamentCustomBanner(
+                                      _tournament,
+                                    );
+                                    final bool isBannerRtl =
+                                        TeamService.containsRtlScript(
+                                      customBannerText,
+                                    );
+                                    final Color bannerAccent = isDark
+                                        ? const Color(0xFFFFB800)
+                                        : const Color(0xFFB45309);
+                                    return Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: bannerAccent.withOpacity(0.12),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: bannerAccent.withOpacity(0.55),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Padding(
+                                            padding:
+                                                const EdgeInsets.only(top: 1),
+                                            child: Icon(
+                                              Icons.workspace_premium_rounded,
+                                              color: bannerAccent,
+                                              size: 18,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Directionality(
+                                              textDirection: isBannerRtl
+                                                  ? ui.TextDirection.rtl
+                                                  : ui.TextDirection.ltr,
+                                              child: Text(
+                                                customBannerText,
+                                                textAlign: isBannerRtl
+                                                    ? TextAlign.right
+                                                    : TextAlign.left,
+                                                style: TextStyle(
+                                                  color: bannerAccent,
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w900,
+                                                  height: 1.35,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
 
                               // Dynamic Tournament Rules Banner (hidden once completed)
                               if (!isTournamentCompleted) ...[
@@ -3770,8 +3952,12 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                                           ? 'Watch Ads to Unlock Join (${adGateProgress.clampedWatched}/$requiredAdsToJoin)'
                                                                           : (isWeeklyReward
                                                                               ? (isSinglePlayerSlot
-                                                                                  ? 'Join Weekly Reward ($entryFeePerPlayer G-Coins • Personal Wallet)'
-                                                                                  : 'Join Weekly Reward (8,000 G-Coins • Team Wallet)')
+                                                                                  ? (entryFeePerPlayer > 0
+                                                                                      ? 'Join Weekly Reward (${TeamService.formatCoinCount(entryFeePerPlayer)} G-Coins • Personal Wallet)'
+                                                                                      : 'Join Weekly Reward (Free Entry)')
+                                                                                  : (entryFeeCoins > 0
+                                                                                      ? 'Join Weekly Reward (${TeamService.formatCoinCount(entryFeeCoins)} G-Coins • Team Wallet)'
+                                                                                      : 'Join Weekly Reward (Free Entry)'))
                                                                               : (isDuel1v1
                                                                                   ? 'Join 1vs1 Duel (Free Entry)'
                                                                                   : (isSoloMatch
@@ -3986,7 +4172,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       child: Text(
                                         isUserInWinningTeam
                                             ? 'PROOF APPROVED'
-                                            : 'MATCH ENDED',
+                                            : isUserInLosingTeam
+                                                ? 'YOU LOST'
+                                                : 'MATCH ENDED',
                                         style: TextStyle(
                                           color: isUserInWinningTeam
                                               ? accentGreen
@@ -4536,15 +4724,15 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                               ),
                                               elevation: 1,
                                             ),
-                                            icon: const Text(
-                                              '💔',
-                                              style: TextStyle(fontSize: 14),
+                                            icon: const Icon(
+                                              Icons.assessment_rounded,
+                                              size: 16,
                                             ),
-                                            label: Text(
-                                              'You Lost ($losingTeamDisplay) • View Result',
-                                              style: const TextStyle(
+                                            label: const Text(
+                                              'View Result',
+                                              style: TextStyle(
                                                 fontWeight: FontWeight.w900,
-                                                fontSize: 12.5,
+                                                fontSize: 13,
                                               ),
                                             ),
                                             onPressed: () =>

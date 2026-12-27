@@ -1190,7 +1190,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           setState(() => _registeringTournamentId = null);
           final String errMsg = (deductRes['message'] ??
                   deductRes['error'] ??
-                  'Insufficient Team Wallet G-Coins! Your squad\'s Team Wallet needs at least 8,000 G-Coins in total to join.')
+                  'Insufficient Team Wallet G-Coins! Your squad\'s Team Wallet needs at least ${TeamService.formatCoinCount(entryFeeCoins)} G-Coins in total to join.')
               .toString();
           await showDialog(
             context: context,
@@ -1333,8 +1333,8 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           content: Text(
             isWeeklyReward
                 ? (effectiveSoloMatch
-                    ? 'Registered for Weekly Reward ${isDuel1v1 ? '1vs1 Duel' : 'Match'}! Entry fee deducted from Personal Wallet. 🎉'
-                    : 'Squad Registered for Weekly Reward Tournament! 8,000 G-Coins deducted from Team Wallet. 🎉')
+                    ? 'Registered for Weekly Reward ${isDuel1v1 ? '1vs1 Duel' : 'Match'}!${entryFeeCoins > 0 ? ' ${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(tournament))} G-Coins deducted from Personal Wallet.' : ''} 🎉'
+                    : 'Squad Registered for Weekly Reward Tournament!${entryFeeCoins > 0 ? ' ${TeamService.formatCoinCount(entryFeeCoins)} G-Coins deducted from Team Wallet.' : ''} 🎉')
                 : (isDuel1v1
                     ? 'Registered for 1vs1 Duel! (Free Entry) 🎉'
                     : (effectiveSoloMatch
@@ -1362,7 +1362,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
         SnackBar(
           content: Text(
             (deductedAmounts.isNotEmpty || deductedMemberIds.isNotEmpty)
-                ? 'Registration failed and 8,000 G-Coins were automatically refunded to Team Wallet: $e'
+                ? 'Registration failed and ${TeamService.formatCoinCount(entryFeeCoins)} G-Coins were automatically refunded to ${effectiveSoloMatch ? 'Personal Wallet' : 'Team Wallet'}: $e'
                 : 'Registration Error: $e',
           ),
           backgroundColor: const Color(0xFFFF4655),
@@ -1942,7 +1942,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
               ),
               child: Text(
                 isWeeklyReward
-                    ? '🏆 WEEKLY REWARD • 1,500 PKR POOL'
+                    ? '🏆 WEEKLY REWARD • DIRECT PAYOUT'
                     : 'REGULAR / DAILY • FREE ENTRY',
                 style: TextStyle(
                   color: isWeeklyReward
@@ -2051,6 +2051,64 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                 _badge(Icons.monetization_on, entryFeeBadge),
               ],
             ),
+            if (TeamService.parseTournamentCustomBanner(item).isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Builder(
+                builder: (context) {
+                  final String customBannerText =
+                      TeamService.parseTournamentCustomBanner(item);
+                  final bool isBannerRtl =
+                      TeamService.containsRtlScript(customBannerText);
+                  final Color bannerAccent = ThemeService.isDarkMode
+                      ? const Color(0xFFFFB800)
+                      : const Color(0xFFB45309);
+                  return Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: bannerAccent.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: bannerAccent.withOpacity(0.50),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.workspace_premium_rounded,
+                          size: 16,
+                          color: bannerAccent,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Directionality(
+                            textDirection: isBannerRtl
+                                ? ui.TextDirection.rtl
+                                : ui.TextDirection.ltr,
+                            child: Text(
+                              customBannerText,
+                              textAlign: isBannerRtl
+                                  ? TextAlign.right
+                                  : TextAlign.left,
+                              style: TextStyle(
+                                color: bannerAccent,
+                                fontSize: 11.8,
+                                fontWeight: FontWeight.w800,
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ],
             const SizedBox(height: 10),
             // Rule Banner: Last Team Standing + Min 2 vs Max Slots Rule
             Container(
@@ -2354,8 +2412,12 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                                                         ? 'Watch Ads to Unlock Join (${adGateProgress.clampedWatched}/$requiredAdsToJoin)'
                                                         : (isWeeklyReward
                                                             ? (isSinglePlayerSlot
-                                                                ? 'Join Weekly Reward (${TeamService.parseTournamentEntryFeePerPlayer(item)} G-Coins • Personal Wallet)'
-                                                                : 'Join Weekly Reward (8,000 G-Coins • Team Wallet)')
+                                                                ? (TeamService.parseTournamentEntryFeePerPlayer(item) > 0
+                                                                    ? 'Join Weekly Reward (${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(item))} G-Coins • Personal Wallet)'
+                                                                    : 'Join Weekly Reward (Free Entry)')
+                                                                : (entryFeeCoins > 0
+                                                                    ? 'Join Weekly Reward (${TeamService.formatCoinCount(entryFeeCoins)} G-Coins • Team Wallet)'
+                                                                    : 'Join Weekly Reward (Free Entry)'))
                                                             : (isDuel1v1
                                                                 ? 'Join 1vs1 Duel (Free Entry)'
                                                                 : (isSinglePlayerSlot

@@ -186,10 +186,12 @@ class TournamentCreateEditSheet {
         ? TournamentAdGateService.resolveRequiredAdsToJoin(existingData)
         : 0;
     final int existingWeeklyFeePerPlayer = isEdit && isWeeklyRewardMode
-        ? ((int.tryParse((existingData['entry_fee_per_player'] ?? '').toString()) ??
-                TeamService.weeklyRewardEntryFeePerPlayer)
-            .clamp(0, 100000))
+        ? TeamService.parseTournamentEntryFeePerPlayer(existingData)
+            .clamp(0, 100000)
         : TeamService.weeklyRewardEntryFeePerPlayer;
+    final String existingCustomBanner = isEdit
+        ? TeamService.parseTournamentCustomBanner(existingData)
+        : '';
 
     final titleController =
         TextEditingController(text: (existingData?['title'] ?? '').toString());
@@ -198,6 +200,9 @@ class TournamentCreateEditSheet {
     );
     final weeklyEntryFeeController = TextEditingController(
       text: '$existingWeeklyFeePerPlayer',
+    );
+    final customBannerController = TextEditingController(
+      text: existingCustomBanner,
     );
     String selectedFormat =
         (existingData?['match_format'] ?? existingData?['format'] ?? 'Squad 4v4')
@@ -375,6 +380,13 @@ class TournamentCreateEditSheet {
                               existingData,
                             )
                           : 0));
+              final int effectiveWeeklyPerPlayer =
+                  (int.tryParse(weeklyEntryFeeController.text.trim()) ??
+                          TeamService.weeklyRewardEntryFeePerPlayer)
+                      .clamp(0, 100000);
+              final int effectiveWeeklyPerTeam =
+                  effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
+              final String customBannerVal = customBannerController.text.trim();
               final String encodedRules =
                   TeamService.encodeRulesWithTournamentMode(
                 rawRules: rulesController.text.trim(),
@@ -382,13 +394,12 @@ class TournamentCreateEditSheet {
                 regularGCoinsReward: regularGCoinsVal,
                 requiredAdsToJoin: effectiveRequiredAds,
                 matchFormat: selectedFormat,
+                customBannerText: customBannerVal,
+                weeklyEntryFeePerPlayer:
+                    isWeeklyRewardMode ? effectiveWeeklyPerPlayer : null,
+                weeklyEntryFeePerTeam:
+                    isWeeklyRewardMode ? effectiveWeeklyPerTeam : null,
               );
-              final int effectiveWeeklyPerPlayer =
-                  (int.tryParse(weeklyEntryFeeController.text.trim()) ??
-                          TeamService.weeklyRewardEntryFeePerPlayer)
-                      .clamp(0, 100000);
-              final int effectiveWeeklyPerTeam =
-                  effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
 
               final payload = <String, dynamic>{
                 'title': title,
@@ -399,7 +410,7 @@ class TournamentCreateEditSheet {
                     : TeamService.tournamentModeRegular,
                 'is_weekly_reward': isWeeklyRewardMode,
                 'prize_pool': isWeeklyRewardMode
-                    ? '${TeamService.weeklyRewardPoolPkr}'
+                    ? 'Direct Payout'
                     : (regularGCoinsVal > 0 ? '$regularGCoinsVal G-Coins' : '0'),
                 'entry_fee': isWeeklyRewardMode
                     ? '$effectiveWeeklyPerTeam'
@@ -410,6 +421,7 @@ class TournamentCreateEditSheet {
                     isWeeklyRewardMode ? effectiveWeeklyPerTeam : 0,
                 'reward_g_coins': regularGCoinsVal,
                 'required_ads_to_join': effectiveRequiredAds,
+                'custom_banner_text': customBannerVal,
                 'max_slots': clampedMaxSlots,
                 'max_teams': clampedMaxSlots,
                 'map_name': selectedMap,
@@ -682,7 +694,7 @@ class TournamentCreateEditSheet {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '1,500 PKR Pool • 8,000 G-Coins/Team',
+                                  'Direct Payout • Custom Entry Fee',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 10.2,
@@ -892,12 +904,75 @@ class TournamentCreateEditSheet {
                         border:
                             Border.all(color: weeklyAccent.withOpacity(0.55)),
                       ),
-                      child: Text(
-                        'Weekly Reward Pool: 1,500 PKR • Entry: $parsedWeeklyFeePerTeam G-Coins ($parsedWeeklyFeePerPlayer/player)',
-                        style: TextStyle(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.workspace_premium_rounded,
+                                color: weeklyAccent,
+                                size: 17,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  customBannerController.text.trim().isNotEmpty
+                                      ? customBannerController.text.trim()
+                                      : 'Weekly Reward • Direct Payout${(isSoloSelected || isDuel1v1Selected) ? '' : ' • +25 Pts'}',
+                                  style: TextStyle(
+                                    color: weeklyAccent,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 11.8,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Entry Fee: ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} G-Coins total (${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player) • Format: $selectedFormat.',
+                            style: TextStyle(
+                              color: ThemeService.textPrimary,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 11.2,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: customBannerController,
+                      maxLines: 2,
+                      minLines: 1,
+                      onChanged: (_) => setModalState(() {}),
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Custom Tournament Banner Text (Optional)',
+                        hintText:
+                            'e.g., Direct Payout to Winner • Verified by Admin',
+                        prefixIcon: Icon(
+                          Icons.campaign_rounded,
                           color: weeklyAccent,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 11.5,
+                          size: 18,
+                        ),
+                        helperText:
+                            'Shown inside the tournament banner for players.',
+                        helperStyle: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
                         ),
                       ),
                     ),
@@ -917,7 +992,7 @@ class TournamentCreateEditSheet {
                         labelText: 'Entry Fee (G-Coins / Player)',
                         hintText: '2000',
                         helperText:
-                            'Squad Total: $parsedWeeklyFeePerTeam G-Coins ($parsedWeeklyFeePerPlayer/player)',
+                            '${(isSoloSelected || isDuel1v1Selected) ? 'Entry Total' : 'Squad Total'}: ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} G-Coins (${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player)',
                         helperStyle: TextStyle(
                           color: weeklyAccent,
                           fontSize: 10.5,

@@ -615,7 +615,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                     ),
                     child: Text(
                       isWeeklyReward
-                          ? 'WEEKLY REWARD • 1,500 PKR'
+                          ? 'WEEKLY REWARD • $format'
                           : 'REGULAR / DAILY • $format',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -879,10 +879,12 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
         ? TournamentAdGateService.resolveRequiredAdsToJoin(existingData)
         : 0;
     final int existingWeeklyFeePerPlayer = isEdit && isWeeklyRewardMode
-        ? ((int.tryParse((existingData['entry_fee_per_player'] ?? '').toString()) ??
-                TeamService.weeklyRewardEntryFeePerPlayer)
-            .clamp(0, 100000))
+        ? TeamService.parseTournamentEntryFeePerPlayer(existingData)
+            .clamp(0, 100000)
         : TeamService.weeklyRewardEntryFeePerPlayer;
+    final String existingCustomBanner = isEdit
+        ? TeamService.parseTournamentCustomBanner(existingData)
+        : '';
 
     final titleController = TextEditingController(text: existingData?['title'] ?? '');
     final regularGCoinsController = TextEditingController(
@@ -890,6 +892,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     );
     final weeklyEntryFeeController = TextEditingController(
       text: '$existingWeeklyFeePerPlayer',
+    );
+    final customBannerController = TextEditingController(
+      text: existingCustomBanner,
     );
     String selectedFormat =
         (existingData?['match_format'] ?? existingData?['format'] ?? 'Squad 4v4')
@@ -1039,20 +1044,25 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                     TournamentAdGateService.maxConfigurableAds,
                   );
             final String effectiveFormat = selectedFormat;
-            final String encodedRules = TeamService.encodeRulesWithTournamentMode(
-              rawRules: rulesController.text.trim(),
-              isWeeklyReward: isWeeklyRewardMode,
-              regularGCoinsReward: regularGCoinsVal,
-              requiredAdsToJoin: effectiveRequiredAds,
-              matchFormat: effectiveFormat,
-            );
-
             final int effectiveWeeklyPerPlayer =
                 (int.tryParse(weeklyEntryFeeController.text.trim()) ??
                         TeamService.weeklyRewardEntryFeePerPlayer)
                     .clamp(0, 100000);
             final int effectiveWeeklyPerTeam =
                 effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
+            final String customBannerVal = customBannerController.text.trim();
+            final String encodedRules = TeamService.encodeRulesWithTournamentMode(
+              rawRules: rulesController.text.trim(),
+              isWeeklyReward: isWeeklyRewardMode,
+              regularGCoinsReward: regularGCoinsVal,
+              requiredAdsToJoin: effectiveRequiredAds,
+              matchFormat: effectiveFormat,
+              customBannerText: customBannerVal,
+              weeklyEntryFeePerPlayer:
+                  isWeeklyRewardMode ? effectiveWeeklyPerPlayer : null,
+              weeklyEntryFeePerTeam:
+                  isWeeklyRewardMode ? effectiveWeeklyPerTeam : null,
+            );
             final payload = <String, dynamic>{
               'title': title,
               'game_name': selectedGame,
@@ -1062,7 +1072,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   : TeamService.tournamentModeRegular,
               'is_weekly_reward': isWeeklyRewardMode,
               'prize_pool': isWeeklyRewardMode
-                  ? '${TeamService.weeklyRewardPoolPkr}'
+                  ? 'Direct Payout'
                   : (regularGCoinsVal > 0 ? '$regularGCoinsVal G-Coins' : '0'),
               'entry_fee': isWeeklyRewardMode
                   ? '$effectiveWeeklyPerTeam'
@@ -1075,6 +1085,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   : 0,
               'reward_g_coins': regularGCoinsVal,
               'required_ads_to_join': effectiveRequiredAds,
+              'custom_banner_text': customBannerVal,
               'max_slots': clampedMaxSlots,
               'max_teams': clampedMaxSlots,
               'map_name': selectedMap,
@@ -1114,7 +1125,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                       isEdit
                           ? 'Tournament Updated! 🚀'
                           : (isWeeklyRewardMode
-                              ? 'Weekly Reward Tournament Published (1,500 PKR Pool)! 🏆'
+                              ? 'Weekly Reward Tournament Published! 🏆'
                               : 'Regular / Daily Tournament Published (Free Entry)! 🏆'),
                       style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w900),
                     ),
@@ -1310,7 +1321,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'All Games & Formats • 1,500 PKR Pool • 8,000 G-Coins/Team',
+                                  'All Games & Formats • Direct Payout • Custom Entry Fee',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 10.2,
@@ -1505,7 +1516,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
-                                  'Weekly Reward Pool: ${TeamService.matchesGameName(selectedGame, 'PUBG Mobile') ? '1,500 PKR (660 UC)' : (TeamService.matchesGameName(selectedGame, 'Free Fire') ? '1,500 PKR (520 Diamonds)' : '1,500 PKR ($selectedGame Reward)')}${(isSoloSelected || isDuel1v1Selected) ? '' : ' • +25 Pts'}',
+                                  customBannerController.text.trim().isNotEmpty
+                                      ? customBannerController.text.trim()
+                                      : 'Weekly Reward • Direct Payout${(isSoloSelected || isDuel1v1Selected) ? '' : ' • +25 Pts'}',
                                   style: TextStyle(
                                     color: weeklyAccent,
                                     fontWeight: FontWeight.w900,
@@ -1517,7 +1530,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Entry Fee: $parsedWeeklyFeePerTeam G-Coins total ($parsedWeeklyFeePerPlayer/player) • Format: $selectedFormat. Winners unlock Redeem / Claim Reward after Win Proof.',
+                            'Entry Fee: ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} G-Coins total (${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player) • Format: $selectedFormat.',
                             style: TextStyle(
                               color: ThemeService.textPrimary,
                               fontSize: 11.2,
@@ -1526,6 +1539,40 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: customBannerController,
+                      maxLines: 2,
+                      minLines: 1,
+                      onChanged: (_) => setModalState(() {}),
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Custom Tournament Banner Text (Optional)',
+                        hintText:
+                            'e.g., Direct Payout to Winner • Verified by Admin',
+                        prefixIcon: Icon(
+                          Icons.campaign_rounded,
+                          color: weeklyAccent,
+                          size: 18,
+                        ),
+                        helperText:
+                            'Shown inside the tournament banner for players.',
+                        helperStyle: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -1555,7 +1602,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           fontWeight: FontWeight.w800,
                         ),
                         helperText:
-                            'Squad Total: $parsedWeeklyFeePerTeam G-Coins ($parsedWeeklyFeePerPlayer/player • Default: 2,000)',
+                            '${(isSoloSelected || isDuel1v1Selected) ? 'Entry Total' : 'Squad Total'}: ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} G-Coins (${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player)',
                         helperMaxLines: 2,
                         helperStyle: TextStyle(
                           color: weeklyAccent,

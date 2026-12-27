@@ -1184,9 +1184,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     payoutCount: payoutCount,
                     unreadCount: unreadCount,
                   ),
-                  const TournamentPayoutBanner(
-                    margin: EdgeInsets.fromLTRB(14, 4, 14, 2),
-                  ),
                   Expanded(
                     child: (snapshot.connectionState ==
                                 ConnectionState.waiting &&
@@ -1198,16 +1195,40 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             ),
                           )
                         : filtered.isEmpty
-                            ? _buildEmptyState()
-                            : ListView.separated(
+                            ? SingleChildScrollView(
+                                padding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  6,
+                                  14,
+                                  24,
+                                ),
+                                child: Column(
+                                  children: [
+                                    const TournamentPayoutBanner(
+                                      margin: EdgeInsets.only(bottom: 12),
+                                    ),
+                                    _buildEmptyState(),
+                                  ],
+                                ),
+                              )
+                            : ListView.builder(
                                 padding:
-                                    const EdgeInsets.fromLTRB(14, 8, 14, 24),
-                                itemCount: filtered.length,
-                                separatorBuilder: (_, __) =>
-                                    const SizedBox(height: 8),
+                                    const EdgeInsets.fromLTRB(14, 6, 14, 24),
+                                itemCount: filtered.length + 1,
                                 itemBuilder: (context, index) {
-                                  final notif = filtered[index];
-                                  return _buildNotificationCard(notif);
+                                  if (index == 0) {
+                                    return const TournamentPayoutBanner(
+                                      margin: EdgeInsets.only(bottom: 8),
+                                    );
+                                  }
+                                  final notif = filtered[index - 1];
+                                  return Padding(
+                                    padding: EdgeInsets.only(
+                                      bottom:
+                                          index < filtered.length ? 8 : 0,
+                                    ),
+                                    child: _buildNotificationCard(notif),
+                                  );
                                 },
                               ),
                   ),
