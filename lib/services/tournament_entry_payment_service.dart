@@ -191,6 +191,8 @@ class TournamentEntryPaymentService {
 
   static const String entryPayWeekKeyPrefix = 'entry_fee_pay_';
   static const String entryPayNotePrefix = 'ENTRY_FEE_PAY_V1|';
+  static const String appSettingsTable = 'app_settings';
+  static const String adminPaymentAccountSettingKey = 'admin_payment_account';
   static const String globalConfigWeekKey = 'entry_pay_account_config_global';
   static const String globalConfigNotePrefix = 'ENTRY_PAY_CFG_V1|';
   static const String _prefsPendingKeyPrefix =
@@ -375,7 +377,8 @@ class TournamentEntryPaymentService {
     } catch (_) {}
   }
 
-  /// Fetches the global Admin Payment Account config from Supabase (with local cache).
+  /// Fetches the global Admin Payment Account config from `app_settings`
+  /// (key `'admin_payment_account'`), with SharedPreferences offline fallback.
   Future<TournamentPaymentAccountConfig> fetchGlobalPaymentAccountConfig({
     bool forceRefresh = false,
   }) async {
@@ -384,28 +387,22 @@ class TournamentEntryPaymentService {
     }
     try {
       final row = await SupabaseService.client
-          .from('reward_claims')
-          .select('id, admin_note, created_at')
-          .eq('week_key', globalConfigWeekKey)
-          .order('created_at', ascending: false)
-          .limit(1)
+          .from(appSettingsTable)
+          .select('key, value, updated_at')
+          .eq('key', adminPaymentAccountSettingKey)
           .maybeSingle();
-      if (row != null) {
-        final note = (row['admin_note'] ?? '').toString().trim();
-        if (note.startsWith(globalConfigNotePrefix)) {
-          final jsonPart = note.substring(globalConfigNotePrefix.length).trim();
-          final parsed = TournamentPaymentAccountConfig.fromJson(jsonPart);
-          if (parsed != null) {
-            _cachedGlobalConfig = parsed;
-            try {
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setString(
-                _prefsGlobalConfigKey,
-                jsonEncode(parsed.toJson()),
-              );
-            } catch (_) {}
-            return parsed;
-          }
+      if (row != null && row['value'] != null) {
+        final parsed = TournamentPaymentAccountConfig.fromJson(row['value']);
+        if (parsed != null) {
+          _cachedGlobalConfig = parsed;
+          try {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(
+              _prefsGlobalConfigKey,
+              jsonEncode(parsed.toJson()),
+            );
+          } catch (_) {}
+          return parsed;
         }
       }
     } catch (e) {
@@ -428,46 +425,28 @@ class TournamentEntryPaymentService {
     return _cachedGlobalConfig ?? const TournamentPaymentAccountConfig();
   }
 
-  /// Saves the global Admin Payment Account config in Supabase + local cache.
+  /// Saves the global Admin Payment Account config to `app_settings`
+  /// (`key = 'admin_payment_account'`, `value` jsonb, `updated_at` timestamptz)
+  /// and updates local cache.
   Future<void> saveGlobalPaymentAccountConfig(
     TournamentPaymentAccountConfig config,
   ) async {
-    final uid = SupabaseService.client.auth.currentUser?.id ?? '';
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    final notePayload = '$globalConfigNotePrefix${jsonEncode(config.toJson())}';
+    final valuePayload = <String, dynamic>{
+      'method': config.displayMethod,
+      'account_title': config.accountTitle.trim(),
+      'account_number': config.accountNumber.trim(),
+      'instructions': config.instructions.trim(),
+    };
 
-    final existing = await SupabaseService.client
-        .from('reward_claims')
-        .select('id')
-        .eq('week_key', globalConfigWeekKey)
-        .limit(1)
-        .maybeSingle();
-
-    if (existing != null && existing['id'] != null) {
-      await SupabaseService.client.from('reward_claims').update({
-        'admin_note': notePayload,
-        'reward_label':
-            'Entry Payment Account: ${config.displayMethod} (${config.accountNumber.trim()})',
-      }).eq('id', existing['id']);
-    } else {
-      await SupabaseService.client.from('reward_claims').insert({
-        'claim_code': '#ENT-CFG',
-        'user_id': uid.isNotEmpty
-            ? SupabaseService.toUuid(uid)
-            : '00000000-0000-0000-0000-000000000000',
-        'team_name': 'Admin Payment Account',
-        'week_key': globalConfigWeekKey,
-        'game_name': 'free_fire',
-        'player_uid': 'ENTRY_PAY_CONFIG',
-        'player_ign': config.displayTitle,
-        'reward_label':
-            'Entry Payment Account: ${config.displayMethod} (${config.accountNumber.trim()})',
-        'share_amount_pkr': 0,
-        'status': 'config',
-        'admin_note': notePayload,
-        'created_at': nowIso,
-      });
-    }
+    await SupabaseService.client.from(appSettingsTable).upsert(
+      {
+        'key': adminPaymentAccountSettingKey,
+        'value': valuePayload,
+        'updated_at': nowIso,
+      },
+      onConflict: 'key',
+    );
 
     _cachedGlobalConfig = config;
     try {
