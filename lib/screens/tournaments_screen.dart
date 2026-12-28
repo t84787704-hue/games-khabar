@@ -660,11 +660,13 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           String? resolvedTeamId = _myTeamId;
           try {
             final cachedTeams = TeamService().getCachedUserTeams(user.id);
-            for (final team in cachedTeams) {
-              final tid = team.id.trim();
-              if (tid.isNotEmpty) {
-                myTeamIds.add(tid);
-                resolvedTeamId ??= tid;
+            if (cachedTeams != null) {
+              for (final team in cachedTeams) {
+                final tid = team.id.trim();
+                if (tid.isNotEmpty) {
+                  myTeamIds.add(tid);
+                  resolvedTeamId ??= tid;
+                }
               }
             }
           } catch (_) {}

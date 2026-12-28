@@ -722,7 +722,7 @@ class _AdminResultSettlementScreenState
         max(0, breakdown.collectedPoolPkr - assignedPayoutsTotal);
 
     return Scaffold(
-      backgroundColor: ThemeService.background,
+      backgroundColor: ThemeService.bg,
       appBar: AppBar(
         backgroundColor: ThemeService.card,
         foregroundColor: ThemeService.textPrimary,
