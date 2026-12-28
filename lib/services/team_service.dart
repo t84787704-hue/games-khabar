@@ -1257,7 +1257,7 @@ class TeamService {
 
   static String getTournamentModeLabel(Map<String, dynamic>? tournament) {
     return isWeeklyRewardTournament(tournament)
-        ? 'Weekly Reward'
+        ? 'Reward Tournament'
         : 'Regular / Daily';
   }
 
@@ -1271,19 +1271,15 @@ class TeamService {
           ? parseTournamentEntryFeePerPlayer(tournament)
           : parseTournamentEntryFeeTotal(tournament);
       if (effectiveFee <= 0) {
-        return compact ? 'Free' : 'Free (0 G-Coins)';
+        return compact ? 'Free' : 'Free (PKR 0)';
       }
       final String feeStr = formatCoinCount(effectiveFee);
       if (isSinglePlayer) {
-        return compact
-            ? '$feeStr G-Coins (Personal Wallet)'
-            : '$feeStr G-Coins / Player (Personal Wallet)';
+        return compact ? 'PKR $feeStr' : 'PKR $feeStr / Player';
       }
-      return compact
-          ? '$feeStr G-Coins (Team Wallet)'
-          : '$feeStr G-Coins / Squad (Team Wallet Pool)';
+      return compact ? 'PKR $feeStr / Team' : 'PKR $feeStr / Squad';
     }
-    return compact ? 'Free' : 'Free (0 G-Coins)';
+    return compact ? 'Free' : 'Free (PKR 0)';
   }
 
   /// Clean reward display text for cards, detail screens, and ceremonies.

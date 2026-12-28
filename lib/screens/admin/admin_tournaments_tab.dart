@@ -615,7 +615,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                     ),
                     child: Text(
                       isWeeklyReward
-                          ? 'WEEKLY REWARD • $format'
+                          ? 'REWARD TOURNAMENT • $format'
                           : 'REGULAR / DAILY • $format',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -881,7 +881,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final int existingWeeklyFeePerPlayer = isEdit && isWeeklyRewardMode
         ? TeamService.parseTournamentEntryFeePerPlayer(existingData)
             .clamp(0, 100000)
-        : TeamService.weeklyRewardEntryFeePerPlayer;
+        : 30;
     final String existingCustomBanner = isEdit
         ? TeamService.parseTournamentCustomBanner(existingData)
         : '';
@@ -984,8 +984,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               (int.tryParse(regularGCoinsController.text.trim()) ?? 0)
                   .clamp(0, 1000000);
           final int parsedWeeklyFeePerPlayer =
-              (int.tryParse(weeklyEntryFeeController.text.trim()) ??
-                      TeamService.weeklyRewardEntryFeePerPlayer)
+              (int.tryParse(weeklyEntryFeeController.text.trim()) ?? 0)
                   .clamp(0, 100000);
           final int weeklyFeeSlotMultiplier =
               TeamService.isSinglePlayerSlotFormat(selectedFormat)
@@ -1045,8 +1044,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   );
             final String effectiveFormat = selectedFormat;
             final int effectiveWeeklyPerPlayer =
-                (int.tryParse(weeklyEntryFeeController.text.trim()) ??
-                        TeamService.weeklyRewardEntryFeePerPlayer)
+                (int.tryParse(weeklyEntryFeeController.text.trim()) ?? 0)
                     .clamp(0, 100000);
             final int effectiveWeeklyPerTeam =
                 effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
@@ -1125,7 +1123,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                       isEdit
                           ? 'Tournament Updated! 🚀'
                           : (isWeeklyRewardMode
-                              ? 'Weekly Reward Tournament Published! 🏆'
+                              ? 'Reward Tournament Published! 🏆'
                               : 'Regular / Daily Tournament Published (Free Entry)! 🏆'),
                       style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w900),
                     ),
@@ -1256,7 +1254,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Free (0 G-Coins) • Points / G-Coins Only • No PKR/UC/Diamonds',
+                                  'Free (PKR 0) • Points / G-Coins Only',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 10.2,
@@ -1308,7 +1306,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                                     const SizedBox(width: 6),
                                     Expanded(
                                       child: Text(
-                                        'Weekly Reward',
+                                        'Reward Tournament',
                                         style: TextStyle(
                                           color: ThemeService.textPrimary,
                                           fontWeight: FontWeight.w900,
@@ -1321,7 +1319,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'All Games & Formats • Direct Payout • Custom Entry Fee',
+                                  'All Games & Formats • Direct Payout • Custom PKR Fee',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 10.2,
@@ -1342,7 +1340,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                     style: TextStyle(color: ThemeService.textPrimary, fontSize: 13),
                     decoration: InputDecoration(
                       labelText: isWeeklyRewardMode
-                          ? 'Weekly Reward Tournament Title'
+                          ? 'Reward Tournament Title'
                           : 'Regular / Daily Tournament Title',
                       filled: true,
                       fillColor: ThemeService.cardSecondary,
@@ -1499,49 +1497,6 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   ),
                   const SizedBox(height: 10),
                   if (isWeeklyRewardMode) ...[
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: weeklyAccent.withOpacity(0.12),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: weeklyAccent.withOpacity(0.55)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(Icons.workspace_premium_rounded, color: weeklyAccent, size: 17),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  customBannerController.text.trim().isNotEmpty
-                                      ? customBannerController.text.trim()
-                                      : 'Weekly Reward • Direct Payout${(isSoloSelected || isDuel1v1Selected) ? '' : ' • +25 Pts'}',
-                                  style: TextStyle(
-                                    color: weeklyAccent,
-                                    fontWeight: FontWeight.w900,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Entry Fee: ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} G-Coins total (${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player) • Format: $selectedFormat.',
-                            style: TextStyle(
-                              color: ThemeService.textPrimary,
-                              fontSize: 11.2,
-                              fontWeight: FontWeight.w600,
-                              height: 1.3,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
                     TextField(
                       controller: customBannerController,
                       maxLines: 2,
@@ -1588,21 +1543,21 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                         fontWeight: FontWeight.w700,
                       ),
                       decoration: InputDecoration(
-                        labelText: 'Entry Fee (G-Coins / Player)',
-                        hintText: '2000',
+                        labelText: 'Entry Fee (PKR / Player)',
+                        hintText: '30',
                         prefixIcon: Icon(
-                          Icons.monetization_on_rounded,
+                          Icons.payments_rounded,
                           color: weeklyAccent,
                           size: 18,
                         ),
-                        suffixText: 'G-Coins',
+                        suffixText: 'PKR',
                         suffixStyle: TextStyle(
                           color: weeklyAccent,
                           fontSize: 11.5,
                           fontWeight: FontWeight.w800,
                         ),
                         helperText:
-                            '${(isSoloSelected || isDuel1v1Selected) ? 'Entry Total' : 'Squad Total'}: ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} G-Coins (${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player)',
+                            '${(isSoloSelected || isDuel1v1Selected) ? 'Entry Total' : 'Squad Total'}: PKR ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} (PKR ${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player)',
                         helperMaxLines: 2,
                         helperStyle: TextStyle(
                           color: weeklyAccent,
@@ -1654,13 +1609,13 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                               onTap: () {
                                 setModalState(() {
                                   entryFeeNotice =
-                                      'Regular / Daily tournaments are locked to Free Entry (0 G-Coins). Switch to Weekly Reward mode above to set a G-Coins entry fee.';
+                                      'Regular / Daily tournaments are locked to Free Entry (PKR 0). Switch to Reward Tournament mode above to set a PKR entry fee.';
                                 });
                                 ScaffoldMessenger.of(this.context).hideCurrentSnackBar();
                                 ScaffoldMessenger.of(this.context).showSnackBar(
                                   const SnackBar(
                                     content: Text(
-                                      'Entry Fee is fixed to Free (0 G-Coins) in Regular / Daily mode. Switch to Weekly Reward mode to configure entry fee.',
+                                      'Entry Fee is fixed to Free (PKR 0) in Regular / Daily mode. Switch to Reward Tournament mode to configure entry fee.',
                                       style: TextStyle(fontWeight: FontWeight.w700),
                                     ),
                                     behavior: SnackBarBehavior.floating,
@@ -1705,7 +1660,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      'Free (0 G-Coins)',
+                                      'Free (PKR 0)',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(

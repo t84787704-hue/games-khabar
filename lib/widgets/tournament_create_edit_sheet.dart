@@ -188,7 +188,7 @@ class TournamentCreateEditSheet {
     final int existingWeeklyFeePerPlayer = isEdit && isWeeklyRewardMode
         ? TeamService.parseTournamentEntryFeePerPlayer(existingData)
             .clamp(0, 100000)
-        : TeamService.weeklyRewardEntryFeePerPlayer;
+        : 30;
     final String existingCustomBanner = isEdit
         ? TeamService.parseTournamentCustomBanner(existingData)
         : '';
@@ -278,8 +278,7 @@ class TournamentCreateEditSheet {
               (int.tryParse(regularGCoinsController.text.trim()) ?? 0)
                   .clamp(0, 1000000);
           final int parsedWeeklyFeePerPlayer =
-              (int.tryParse(weeklyEntryFeeController.text.trim()) ??
-                      TeamService.weeklyRewardEntryFeePerPlayer)
+              (int.tryParse(weeklyEntryFeeController.text.trim()) ?? 0)
                   .clamp(0, 100000);
           final int weeklyFeeSlotMultiplier =
               TeamService.isSinglePlayerSlotFormat(selectedFormat)
@@ -381,8 +380,7 @@ class TournamentCreateEditSheet {
                             )
                           : 0));
               final int effectiveWeeklyPerPlayer =
-                  (int.tryParse(weeklyEntryFeeController.text.trim()) ??
-                          TeamService.weeklyRewardEntryFeePerPlayer)
+                  (int.tryParse(weeklyEntryFeeController.text.trim()) ?? 0)
                       .clamp(0, 100000);
               final int effectiveWeeklyPerTeam =
                   effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
@@ -458,7 +456,7 @@ class TournamentCreateEditSheet {
                       isEdit
                           ? 'Tournament updated successfully! 🚀'
                           : (isWeeklyRewardMode
-                              ? 'Weekly Reward Tournament Published! 🏆'
+                              ? 'Reward Tournament Published! 🏆'
                               : 'Tournament Published Successfully! 🏆'),
                       style: const TextStyle(
                         color: Colors.black,
@@ -629,7 +627,7 @@ class TournamentCreateEditSheet {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Free (0 G-Coins) • Points / G-Coins Only',
+                                  'Free (PKR 0) • Points / G-Coins Only',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 10.2,
@@ -681,7 +679,7 @@ class TournamentCreateEditSheet {
                                     const SizedBox(width: 6),
                                     Expanded(
                                       child: Text(
-                                        'Weekly Reward',
+                                        'Reward Tournament',
                                         style: TextStyle(
                                           color: ThemeService.textPrimary,
                                           fontWeight: FontWeight.w900,
@@ -694,7 +692,7 @@ class TournamentCreateEditSheet {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Direct Payout • Custom Entry Fee',
+                                  'Direct Payout • Custom PKR Fee',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 10.2,
@@ -716,7 +714,7 @@ class TournamentCreateEditSheet {
                         TextStyle(color: ThemeService.textPrimary, fontSize: 13),
                     decoration: InputDecoration(
                       labelText: isWeeklyRewardMode
-                          ? 'Weekly Reward Tournament Title'
+                          ? 'Reward Tournament Title'
                           : 'Regular / Daily Tournament Title',
                       filled: true,
                       fillColor: ThemeService.cardSecondary,
@@ -895,54 +893,6 @@ class TournamentCreateEditSheet {
                   ),
                   const SizedBox(height: 10),
                   if (isWeeklyRewardMode) ...[
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(11),
-                      decoration: BoxDecoration(
-                        color: weeklyAccent.withOpacity(0.12),
-                        borderRadius: BorderRadius.circular(12),
-                        border:
-                            Border.all(color: weeklyAccent.withOpacity(0.55)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.workspace_premium_rounded,
-                                color: weeklyAccent,
-                                size: 17,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  customBannerController.text.trim().isNotEmpty
-                                      ? customBannerController.text.trim()
-                                      : 'Weekly Reward • Direct Payout${(isSoloSelected || isDuel1v1Selected) ? '' : ' • +25 Pts'}',
-                                  style: TextStyle(
-                                    color: weeklyAccent,
-                                    fontWeight: FontWeight.w900,
-                                    fontSize: 11.8,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Entry Fee: ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} G-Coins total (${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player) • Format: $selectedFormat.',
-                            style: TextStyle(
-                              color: ThemeService.textPrimary,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 11.2,
-                              height: 1.3,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
                     TextField(
                       controller: customBannerController,
                       maxLines: 2,
@@ -989,10 +939,21 @@ class TournamentCreateEditSheet {
                         fontWeight: FontWeight.w700,
                       ),
                       decoration: InputDecoration(
-                        labelText: 'Entry Fee (G-Coins / Player)',
-                        hintText: '2000',
+                        labelText: 'Entry Fee (PKR / Player)',
+                        hintText: '30',
+                        prefixIcon: Icon(
+                          Icons.payments_rounded,
+                          color: weeklyAccent,
+                          size: 18,
+                        ),
+                        suffixText: 'PKR',
+                        suffixStyle: TextStyle(
+                          color: weeklyAccent,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
                         helperText:
-                            '${(isSoloSelected || isDuel1v1Selected) ? 'Entry Total' : 'Squad Total'}: ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} G-Coins (${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player)',
+                            '${(isSoloSelected || isDuel1v1Selected) ? 'Entry Total' : 'Squad Total'}: PKR ${TeamService.formatCoinCount(parsedWeeklyFeePerTeam)} (PKR ${TeamService.formatCoinCount(parsedWeeklyFeePerPlayer)}/player)',
                         helperStyle: TextStyle(
                           color: weeklyAccent,
                           fontSize: 10.5,
@@ -1048,7 +1009,7 @@ class TournamentCreateEditSheet {
                             onTap: () {
                               setModalState(() {
                                 entryFeeNotice =
-                                    'Regular / Daily tournaments are Free Entry (0 G-Coins). Switch to Weekly Reward mode above to set an entry fee.';
+                                    'Regular / Daily tournaments are Free Entry (PKR 0). Switch to Reward Tournament mode above to set a PKR entry fee.';
                               });
                             },
                             child: Container(
@@ -1078,7 +1039,7 @@ class TournamentCreateEditSheet {
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    'Free (0 G-Coins)',
+                                    'Free (PKR 0)',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(

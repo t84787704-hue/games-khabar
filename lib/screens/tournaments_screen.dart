@@ -133,9 +133,9 @@ class _TournamentsScreenState extends State<TournamentsScreen>
   String _formatEntryFeeBadge(dynamic rawFee) {
     final coins = _parseEntryFeeCoins(rawFee);
     if (coins <= 0) {
-      return 'Entry: Free (0 G-Coins)';
+      return 'Entry: Free (PKR 0)';
     }
-    return 'Entry: ${NumberFormat('#,###').format(coins)} G-Coins';
+    return 'Entry: PKR ${NumberFormat('#,###').format(coins)}';
   }
 
   String _formatPrizePoolBadge(
@@ -1333,8 +1333,8 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           content: Text(
             isWeeklyReward
                 ? (effectiveSoloMatch
-                    ? 'Registered for Weekly Reward ${isDuel1v1 ? '1vs1 Duel' : 'Match'}!${entryFeeCoins > 0 ? ' ${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(tournament))} G-Coins deducted from Personal Wallet.' : ''} 🎉'
-                    : 'Squad Registered for Weekly Reward Tournament!${entryFeeCoins > 0 ? ' ${TeamService.formatCoinCount(entryFeeCoins)} G-Coins deducted from Team Wallet.' : ''} 🎉')
+                    ? 'Registered for Reward Tournament ${isDuel1v1 ? '1vs1 Duel' : 'Match'}!${TeamService.parseTournamentEntryFeePerPlayer(tournament) > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(tournament))})' : ''} 🎉'
+                    : 'Squad Registered for Reward Tournament!${entryFeeCoins > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeeCoins)})' : ''} 🎉')
                 : (isDuel1v1
                     ? 'Registered for 1vs1 Duel! (Free Entry) 🎉'
                     : (effectiveSoloMatch
@@ -1942,7 +1942,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
               ),
               child: Text(
                 isWeeklyReward
-                    ? '🏆 WEEKLY REWARD • DIRECT PAYOUT'
+                    ? '🏆 REWARD TOURNAMENT • DIRECT PAYOUT'
                     : 'REGULAR / DAILY • FREE ENTRY',
                 style: TextStyle(
                   color: isWeeklyReward
@@ -2413,11 +2413,11 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                                                         : (isWeeklyReward
                                                             ? (isSinglePlayerSlot
                                                                 ? (TeamService.parseTournamentEntryFeePerPlayer(item) > 0
-                                                                    ? 'Join Weekly Reward (${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(item))} G-Coins • Personal Wallet)'
-                                                                    : 'Join Weekly Reward (Free Entry)')
+                                                                    ? 'Join PKR ${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(item))}'
+                                                                    : 'Join Reward Tournament (Free Entry)')
                                                                 : (entryFeeCoins > 0
-                                                                    ? 'Join Weekly Reward (${TeamService.formatCoinCount(entryFeeCoins)} G-Coins • Team Wallet)'
-                                                                    : 'Join Weekly Reward (Free Entry)'))
+                                                                    ? 'Join PKR ${TeamService.formatCoinCount(entryFeeCoins)}'
+                                                                    : 'Join Reward Tournament (Free Entry)'))
                                                             : (isDuel1v1
                                                                 ? 'Join 1vs1 Duel (Free Entry)'
                                                                 : (isSinglePlayerSlot

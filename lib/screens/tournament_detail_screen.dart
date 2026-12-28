@@ -160,9 +160,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   String _formatEntryFeeLabel(dynamic rawFee) {
     final feeCoins = _parseEntryFeeCoins(rawFee);
     if (feeCoins <= 0) {
-      return 'Free Entry (0 G-Coins)';
+      return 'Free Entry (PKR 0)';
     }
-    return '${NumberFormat('#,###').format(feeCoins)} G-Coins';
+    return 'PKR ${NumberFormat('#,###').format(feeCoins)}';
   }
 
   bool _isWithinEntryLock(DateTime? matchTime) {
@@ -1580,8 +1580,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           content: Text(
             isWeeklyReward
                 ? (effectiveSoloMatch
-                    ? 'Registered for Weekly Reward ${isDuel1v1 ? '1vs1 Duel' : 'Match'}!${entryFeePerPlayer > 0 ? ' ${TeamService.formatCoinCount(entryFeePerPlayer)} G-Coins deducted from Personal Wallet.' : ''} 🎉'
-                    : 'Squad Registered for Weekly Reward Tournament!${entryFeeCoins > 0 ? ' ${TeamService.formatCoinCount(entryFeeCoins)} G-Coins deducted from Team Wallet.' : ''} 🎉')
+                    ? 'Registered for Reward Tournament ${isDuel1v1 ? '1vs1 Duel' : 'Match'}!${entryFeePerPlayer > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeePerPlayer)})' : ''} 🎉'
+                    : 'Squad Registered for Reward Tournament!${entryFeeCoins > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeeCoins)})' : ''} 🎉')
                 : (isDuel1v1
                     ? 'Registered for 1vs1 Duel! (Free Entry) 🎉'
                     : (effectiveSoloMatch
@@ -3250,8 +3250,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         ),
                                         child: Text(
                                           entryFeeCoins <= 0
-                                              ? 'FREE ENTRY (0 G-COINS)'
-                                              : 'ENTRY: ${NumberFormat('#,###').format(entryFeeCoins)} G-COINS',
+                                              ? 'FREE ENTRY'
+                                              : 'ENTRY: PKR ${TeamService.formatCoinCount(isSinglePlayerSlot ? entryFeePerPlayer : entryFeeCoins)}',
                                           style: const TextStyle(
                                             color: Colors.white,
                                             fontWeight: FontWeight.w800,
@@ -3392,7 +3392,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                     ),
                                     child: Text(
                                       isWeeklyReward
-                                          ? '🏆 WEEKLY REWARD'
+                                          ? '🏆 REWARD TOURNAMENT'
                                           : 'REGULAR / DAILY',
                                       style: TextStyle(
                                         color: isWeeklyReward
@@ -3583,11 +3583,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         value: entryFeeText,
                                         subValue: isWeeklyReward
                                             ? (entryFeeCoins <= 0
-                                                ? 'Free Entry • No G-Coins deducted'
-                                                : (isSinglePlayerSlot
-                                                    ? '${TeamService.formatCoinCount(entryFeePerPlayer)} G-Coins / player (Personal Wallet)'
-                                                    : '${TeamService.formatCoinCount(entryFeePerPlayer)} G-Coins / player'))
-                                            : 'Free Entry • No G-Coins deducted',
+                                                ? 'Free Entry'
+                                                : 'PKR ${TeamService.formatCoinCount(entryFeePerPlayer)} / player')
+                                            : 'Free Entry',
                                         isDark: isDark,
                                       ),
                                     ),
@@ -3955,11 +3953,11 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                                           : (isWeeklyReward
                                                                               ? (isSinglePlayerSlot
                                                                                   ? (entryFeePerPlayer > 0
-                                                                                      ? 'Join Weekly Reward (${TeamService.formatCoinCount(entryFeePerPlayer)} G-Coins • Personal Wallet)'
-                                                                                      : 'Join Weekly Reward (Free Entry)')
+                                                                                      ? 'Join PKR ${TeamService.formatCoinCount(entryFeePerPlayer)}'
+                                                                                      : 'Join Reward Tournament (Free Entry)')
                                                                                   : (entryFeeCoins > 0
-                                                                                      ? 'Join Weekly Reward (${TeamService.formatCoinCount(entryFeeCoins)} G-Coins • Team Wallet)'
-                                                                                      : 'Join Weekly Reward (Free Entry)'))
+                                                                                      ? 'Join PKR ${TeamService.formatCoinCount(entryFeeCoins)}'
+                                                                                      : 'Join Reward Tournament (Free Entry)'))
                                                                               : (isDuel1v1
                                                                                   ? 'Join 1vs1 Duel (Free Entry)'
                                                                                   : (isSoloMatch
