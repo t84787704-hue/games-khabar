@@ -250,13 +250,44 @@ class _TournamentEntryPaymentSheetState
   final TextEditingController _txnController = TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
-  TournamentPaymentAccountConfig? _accountConfig;
+  List<TournamentPaymentAccountConfig> _availableAccounts = [];
+  String? _overrideMethodLower;
   bool _loadingConfig = true;
   bool _submitting = false;
   bool _copiedNumber = false;
   String _selectedMethod = 'EasyPaisa';
   File? _pickedProofFile;
   String? _errorMessage;
+
+  TournamentPaymentAccountConfig? _accountForMethod(String method) {
+    final target =
+        TournamentPaymentAccountConfig.normalizeMethodName(method).toLowerCase();
+    for (final acc in _availableAccounts) {
+      if (acc.isConfigured && acc.displayMethod.toLowerCase() == target) {
+        return acc;
+      }
+    }
+    return null;
+  }
+
+  TournamentPaymentAccountConfig? get _activeAccount =>
+      _accountForMethod(_selectedMethod);
+
+  List<String> get _methodChipOptions {
+    final List<String> ordered = [];
+    final Set<String> seen = {};
+    for (final acc in _availableAccounts) {
+      if (acc.isConfigured && seen.add(acc.displayMethod.toLowerCase())) {
+        ordered.add(acc.displayMethod);
+      }
+    }
+    for (final opt in TournamentEntryPaymentService.paymentMethodOptions) {
+      if (seen.add(opt.toLowerCase())) {
+        ordered.add(opt);
+      }
+    }
+    return ordered;
+  }
 
   @override
   void initState() {
@@ -272,24 +303,28 @@ class _TournamentEntryPaymentSheetState
 
   Future<void> _loadAccountConfig() async {
     try {
-      final cfg = await TournamentEntryPaymentService.instance
-          .resolvePaymentAccountForTournament(
+      final override = TournamentEntryPaymentService
+          .parsePaymentAccountFromTournament(widget.tournament);
+      final accounts = await TournamentEntryPaymentService.instance
+          .resolvePaymentAccountsForTournament(
         widget.tournament,
         forceRefreshGlobal: true,
       );
       if (!mounted) return;
       setState(() {
-        _accountConfig = cfg;
+        _availableAccounts = accounts;
+        _overrideMethodLower = (override != null && override.isConfigured)
+            ? override.displayMethod.toLowerCase()
+            : null;
         _loadingConfig = false;
-        if (TournamentEntryPaymentService.paymentMethodOptions
-            .contains(cfg.displayMethod)) {
-          _selectedMethod = cfg.displayMethod;
+        if (accounts.isNotEmpty) {
+          _selectedMethod = accounts.first.displayMethod;
         }
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _accountConfig = const TournamentPaymentAccountConfig();
+        _availableAccounts = const [];
         _loadingConfig = false;
       });
     }
@@ -545,14 +580,101 @@ class _TournamentEntryPaymentSheetState
                   ),
                 ],
                 const SizedBox(height: 12),
-                // Admin Payment Account Details
+                // Payment Method Selection Chips (configured methods highlighted first)
+                Row(
+                  children: [
+                    Text(
+                      'Select Payment Method',
+                      style: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (_availableAccounts.isNotEmpty) ...[
+                      const Spacer(),
+                      Text(
+                        '${_availableAccounts.length} ${_availableAccounts.length == 1 ? 'account' : 'accounts'} available',
+                        style: TextStyle(
+                          color: greenAccent,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final method in _methodChipOptions)
+                      Builder(
+                        builder: (context) {
+                          final bool isSelected = _selectedMethod == method;
+                          final bool hasAdminAccount =
+                              _accountForMethod(method) != null;
+                          return ChoiceChip(
+                            label: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (hasAdminAccount) ...[
+                                  Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 13,
+                                    color: isSelected
+                                        ? (isDark ? Colors.black : Colors.white)
+                                        : greenAccent,
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Text(
+                                  method,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: isSelected
+                                        ? (isDark ? Colors.black : Colors.white)
+                                        : ThemeService.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            selected: isSelected,
+                            selectedColor: greenAccent,
+                            backgroundColor: ThemeService.cardSecondary,
+                            side: BorderSide(
+                              color: isSelected
+                                  ? greenAccent
+                                  : (hasAdminAccount
+                                      ? greenAccent.withOpacity(0.5)
+                                      : ThemeService.border),
+                            ),
+                            onSelected: _submitting
+                                ? null
+                                : (_) => setState(() {
+                                      _selectedMethod = method;
+                                      _copiedNumber = false;
+                                    }),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                // Admin Payment Account Details for Selected Method
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: ThemeService.cardSecondary,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: ThemeService.border),
+                    border: Border.all(
+                      color: _activeAccount != null
+                          ? greenAccent.withOpacity(0.45)
+                          : ThemeService.border,
+                    ),
                   ),
                   child: _loadingConfig
                       ? const Padding(
@@ -565,8 +687,8 @@ class _TournamentEntryPaymentSheetState
                             ),
                           ),
                         )
-                      : (_accountConfig != null &&
-                              _accountConfig!.isConfigured)
+                      : (_activeAccount != null &&
+                              _activeAccount!.isConfigured)
                           ? Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -578,15 +700,20 @@ class _TournamentEntryPaymentSheetState
                                       color: greenAccent,
                                     ),
                                     const SizedBox(width: 6),
-                                    Text(
-                                      'Admin Payment Account',
-                                      style: TextStyle(
-                                        color: ThemeService.textPrimary,
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w900,
+                                    Expanded(
+                                      child: Text(
+                                        _overrideMethodLower ==
+                                                _activeAccount!.displayMethod
+                                                    .toLowerCase()
+                                            ? 'Tournament Payment Account'
+                                            : 'Admin Payment Account',
+                                        style: TextStyle(
+                                          color: ThemeService.textPrimary,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w900,
+                                        ),
                                       ),
                                     ),
-                                    const Spacer(),
                                     Container(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 8,
@@ -597,7 +724,7 @@ class _TournamentEntryPaymentSheetState
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: Text(
-                                        _accountConfig!.displayMethod,
+                                        _activeAccount!.displayMethod,
                                         style: TextStyle(
                                           color: greenAccent,
                                           fontSize: 10.5,
@@ -616,7 +743,7 @@ class _TournamentEntryPaymentSheetState
                                             CrossAxisAlignment.start,
                                         children: [
                                           Text(
-                                            _accountConfig!.displayTitle,
+                                            _activeAccount!.displayTitle,
                                             style: TextStyle(
                                               color: ThemeService.textSecondary,
                                               fontSize: 11.5,
@@ -625,7 +752,7 @@ class _TournamentEntryPaymentSheetState
                                           ),
                                           const SizedBox(height: 2),
                                           SelectableText(
-                                            _accountConfig!.accountNumber,
+                                            _activeAccount!.accountNumber,
                                             style: TextStyle(
                                               color: ThemeService.textPrimary,
                                               fontSize: 15,
@@ -652,7 +779,7 @@ class _TournamentEntryPaymentSheetState
                                             : ThemeService.textPrimary,
                                       ),
                                       onPressed: () => _copyAccountNumber(
-                                        _accountConfig!.accountNumber,
+                                        _activeAccount!.accountNumber,
                                       ),
                                       icon: Icon(
                                         _copiedNumber
@@ -670,10 +797,10 @@ class _TournamentEntryPaymentSheetState
                                     ),
                                   ],
                                 ),
-                                if (_accountConfig!.instructions.isNotEmpty) ...[
+                                if (_activeAccount!.instructions.isNotEmpty) ...[
                                   const SizedBox(height: 6),
                                   Text(
-                                    _accountConfig!.instructions,
+                                    _activeAccount!.instructions,
                                     style: TextStyle(
                                       color: ThemeService.textSecondary,
                                       fontSize: 11,
@@ -683,68 +810,86 @@ class _TournamentEntryPaymentSheetState
                                 ],
                               ],
                             )
-                          : Row(
-                              children: [
-                                Icon(
-                                  Icons.info_outline_rounded,
-                                  color: goldAccent,
-                                  size: 18,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Admin payment account is not configured yet. Please confirm account details with Admin before submitting payment proof.',
-                                    style: TextStyle(
-                                      color: ThemeService.textSecondary,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      height: 1.35,
+                          : (_availableAccounts.isNotEmpty
+                              ? Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Icon(
+                                          Icons.info_outline_rounded,
+                                          color: goldAccent,
+                                          size: 17,
+                                        ),
+                                        const SizedBox(width: 7),
+                                        Expanded(
+                                          child: Text(
+                                            'Admin has not added a $_selectedMethod account. Tap a configured method below to view account details:',
+                                            style: TextStyle(
+                                              color: ThemeService.textSecondary,
+                                              fontSize: 11.2,
+                                              fontWeight: FontWeight.w600,
+                                              height: 1.32,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Payment Method Used',
-                  style: TextStyle(
-                    color: ThemeService.textSecondary,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final method
-                        in TournamentEntryPaymentService.paymentMethodOptions)
-                      ChoiceChip(
-                        label: Text(
-                          method,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            color: _selectedMethod == method
-                                ? (isDark ? Colors.black : Colors.white)
-                                : ThemeService.textPrimary,
-                          ),
-                        ),
-                        selected: _selectedMethod == method,
-                        selectedColor: greenAccent,
-                        backgroundColor: ThemeService.cardSecondary,
-                        side: BorderSide(
-                          color: _selectedMethod == method
-                              ? greenAccent
-                              : ThemeService.border,
-                        ),
-                        onSelected: _submitting
-                            ? null
-                            : (_) => setState(() => _selectedMethod = method),
-                      ),
-                  ],
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final acc in _availableAccounts)
+                                          ActionChip(
+                                            avatar: Icon(
+                                              Icons.account_balance_wallet_rounded,
+                                              size: 14,
+                                              color: greenAccent,
+                                            ),
+                                            label: Text(
+                                              'Use ${acc.displayMethod}',
+                                              style: TextStyle(
+                                                color: ThemeService.textPrimary,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                            backgroundColor: ThemeService.card,
+                                            side: BorderSide(
+                                              color: greenAccent.withOpacity(0.55),
+                                            ),
+                                            onPressed: () => setState(() {
+                                              _selectedMethod =
+                                                  acc.displayMethod;
+                                              _copiedNumber = false;
+                                            }),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                )
+                              : Row(
+                                  children: [
+                                    Icon(
+                                      Icons.info_outline_rounded,
+                                      color: goldAccent,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Admin payment account is not configured yet. Please confirm account details with Admin before submitting payment proof.',
+                                        style: TextStyle(
+                                          color: ThemeService.textSecondary,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                )),
                 ),
                 const SizedBox(height: 10),
                 TextField(

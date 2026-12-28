@@ -11,6 +11,7 @@
 //   proof approvals in `proof_history`, or global settings).
 // ===============================================================================
 
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -1438,6 +1439,59 @@ class _MyHostedTournamentsScreenState extends State<MyHostedTournamentsScreen> {
                   ),
                 ],
               ),
+            ),
+          ],
+          if (TeamService.parseTournamentCustomBanner(item).isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Builder(
+              builder: (context) {
+                final String customBannerText =
+                    TeamService.parseTournamentCustomBanner(item);
+                final bool isBannerRtl =
+                    TeamService.containsRtlScript(customBannerText);
+                final Color bannerAccent = isDark
+                    ? const Color(0xFFFFC107)
+                    : const Color(0xFFB45309);
+                return Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: bannerAccent.withOpacity(isDark ? 0.14 : 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: bannerAccent.withOpacity(0.55)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.campaign_rounded,
+                          size: 15, color: bannerAccent),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Directionality(
+                          textDirection: isBannerRtl
+                              ? ui.TextDirection.rtl
+                              : ui.TextDirection.ltr,
+                          child: Text(
+                            customBannerText,
+                            textAlign: isBannerRtl
+                                ? TextAlign.right
+                                : TextAlign.left,
+                            style: TextStyle(
+                              color: isDark
+                                  ? const Color(0xFFFFE082)
+                                  : const Color(0xFF78350F),
+                              fontSize: isBannerRtl ? 11.8 : 11.4,
+                              fontWeight: FontWeight.w800,
+                              height: isBannerRtl ? 1.45 : 1.3,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
           ],
           const SizedBox(height: 10),

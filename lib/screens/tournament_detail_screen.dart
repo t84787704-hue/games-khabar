@@ -3135,6 +3135,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           _isUploadingProof = false;
         });
 
+        final bool isSoloTournamentMatch =
+            TeamService.isSoloTournament(_tournament);
+
         // Send "won" notification strictly to the winning team and "lost" notification
         // strictly to all other participating teams in this tournament.
         if (teamId.isNotEmpty) {
@@ -3156,6 +3159,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                   gameName: notifGame,
                   isApproved: false,
                   isWeeklyReward: isRewardTournament,
+                  isSoloMatch: isSoloTournamentMatch,
                   knownRegistrations: _registrations,
                 )
                 .catchError((_) {}),
@@ -3170,7 +3174,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           source: 'tournament_win_proof',
           confirmationSubtitle: isRewardTournament
               ? 'Now under admin review — Direct Payout will unlock once approved.'
-              : 'Now under admin review (+25 Leaderboard Points on approval).',
+              : (isSoloTournamentMatch
+                  ? 'Now under admin review — Admin will verify your Solo match result.'
+                  : 'Now under admin review (+25 Leaderboard Points on approval).'),
         );
       }
     } catch (e) {
@@ -3615,6 +3621,77 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                       height: 1.35,
                                     ),
                                   ),
+                                  if (TeamService.parseTournamentCustomBanner(
+                                          _tournament)
+                                      .isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    Builder(
+                                      builder: (context) {
+                                        final String heroBannerText =
+                                            TeamService
+                                                .parseTournamentCustomBanner(
+                                          _tournament,
+                                        );
+                                        final bool isBannerRtl =
+                                            TeamService.containsRtlScript(
+                                          heroBannerText,
+                                        );
+                                        return Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 8,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black.withOpacity(0.32),
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: const Color(0xFFFFD700)
+                                                  .withOpacity(0.65),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              const Icon(
+                                                Icons.campaign_rounded,
+                                                color: Color(0xFFFFD700),
+                                                size: 16,
+                                              ),
+                                              const SizedBox(width: 7),
+                                              Expanded(
+                                                child: Directionality(
+                                                  textDirection: isBannerRtl
+                                                      ? ui.TextDirection.rtl
+                                                      : ui.TextDirection.ltr,
+                                                  child: Text(
+                                                    heroBannerText,
+                                                    textAlign: isBannerRtl
+                                                        ? TextAlign.right
+                                                        : TextAlign.left,
+                                                    style: TextStyle(
+                                                      color: const Color(
+                                                          0xFFFFF8DC),
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      fontSize: isBannerRtl
+                                                          ? 12.2
+                                                          : 11.8,
+                                                      height: isBannerRtl
+                                                          ? 1.45
+                                                          : 1.32,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ],
                                   if (_hostProfileInfo != null &&
                                       _hostProfileInfo!.isTournamentHost) ...[
                                     const SizedBox(height: 8),

@@ -31,6 +31,12 @@ class TournamentsScreen extends StatefulWidget {
 
   const TournamentsScreen({super.key, this.gameName});
 
+  /// Clears cached tournament lists so newly created/edited tournaments
+  /// (including updated Custom Banner Text) appear immediately on browse.
+  static void invalidateCache() {
+    _TournamentsScreenState._invalidateStaticCache();
+  }
+
   @override
   State<TournamentsScreen> createState() => _TournamentsScreenState();
 }
@@ -44,6 +50,11 @@ class _TournamentsScreenState extends State<TournamentsScreen>
   static const Duration _cacheTtl = Duration(seconds: 45);
   static final Map<String, List<Map<String, dynamic>>> _cachedTournamentsByKey = {};
   static final Map<String, DateTime> _lastFetchByKey = {};
+
+  static void _invalidateStaticCache() {
+    _cachedTournamentsByKey.clear();
+    _lastFetchByKey.clear();
+  }
   static Set<String> _cachedRegisteredIds = {};
   static Set<String> _cachedLeaderRegisteredIds = {};
   static Set<String> _cachedMyTeamIds = {};
@@ -2528,30 +2539,40 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                   final bool isBannerRtl =
                       TeamService.containsRtlScript(customBannerText);
                   final Color bannerAccent = ThemeService.isDarkMode
-                      ? const Color(0xFFFFB800)
+                      ? const Color(0xFFFFC107)
                       : const Color(0xFFB45309);
                   return Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
+                      horizontal: 11,
+                      vertical: 9,
                     ),
                     decoration: BoxDecoration(
-                      color: bannerAccent.withOpacity(0.12),
+                      color: bannerAccent.withOpacity(
+                        ThemeService.isDarkMode ? 0.15 : 0.11,
+                      ),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: bannerAccent.withOpacity(0.50),
+                        color: bannerAccent.withOpacity(0.58),
+                        width: 1.15,
                       ),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          Icons.workspace_premium_rounded,
-                          size: 16,
-                          color: bannerAccent,
+                        Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: bannerAccent.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Icon(
+                            Icons.campaign_rounded,
+                            size: 15,
+                            color: bannerAccent,
+                          ),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Directionality(
                             textDirection: isBannerRtl
@@ -2563,10 +2584,12 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                                   ? TextAlign.right
                                   : TextAlign.left,
                               style: TextStyle(
-                                color: bannerAccent,
-                                fontSize: 11.8,
+                                color: ThemeService.isDarkMode
+                                    ? const Color(0xFFFFE082)
+                                    : const Color(0xFF78350F),
+                                fontSize: isBannerRtl ? 12.2 : 11.8,
                                 fontWeight: FontWeight.w800,
-                                height: 1.3,
+                                height: isBannerRtl ? 1.45 : 1.32,
                               ),
                             ),
                           ),

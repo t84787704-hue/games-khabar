@@ -1102,6 +1102,7 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
   final int feePerSlot;
   final bool isSinglePlayer;
   final bool isDark;
+  final bool cleanPlayerModal;
 
   const TournamentPrizeDistributionCard({
     super.key,
@@ -1111,6 +1112,7 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
     required this.feePerSlot,
     required this.isSinglePlayer,
     required this.isDark,
+    this.cleanPlayerModal = false,
   });
 
   @override
@@ -1162,7 +1164,9 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  'Rewards, Refunds & Pool Breakdown',
+                  cleanPlayerModal
+                      ? 'Winner Rewards & Refunds'
+                      : 'Rewards, Refunds & Pool Breakdown',
                   style: TextStyle(
                     color: textPri,
                     fontSize: 13.5,
@@ -1188,7 +1192,7 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
               ),
             ],
           ),
-          if (breakdown.collectedPoolPkr > 0) ...[
+          if (!cleanPlayerModal && breakdown.collectedPoolPkr > 0) ...[
             const SizedBox(height: 6),
             Text(
               'Pool ($safeMaxSlots $unitLabel × PKR ${TeamService.formatCoinCount(safeFee)}): PKR ${TeamService.formatCoinCount(breakdown.collectedPoolPkr)}',
@@ -1277,7 +1281,10 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
                     textPri: textPri,
                     isDark: isDark,
                   ),
-                  Divider(height: 1, color: borderCol.withOpacity(0.6)),
+                  if (i < breakdown.effectiveTopWinners.length - 1 ||
+                      breakdown.refundSlotsCount > 0 ||
+                      !cleanPlayerModal)
+                    Divider(height: 1, color: borderCol.withOpacity(0.6)),
                 ],
                 // Refund range row
                 if (breakdown.refundSlotsCount > 0) ...[
@@ -1322,7 +1329,7 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                isPercentRefund
+                                (!cleanPlayerModal && isPercentRefund)
                                     ? 'Entry-Fee Refund (${distribution.refundPercent}%)'
                                     : 'Entry-Fee Refund',
                                 style: TextStyle(
@@ -1332,7 +1339,9 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
                                 ),
                               ),
                               Text(
-                                '${breakdown.refundSlotsCount} $unitLabel • Subtotal PKR ${TeamService.formatCoinCount(breakdown.totalRefundPkr)}',
+                                cleanPlayerModal
+                                    ? '${breakdown.refundSlotsCount} $unitLabel'
+                                    : '${breakdown.refundSlotsCount} $unitLabel • Subtotal PKR ${TeamService.formatCoinCount(breakdown.totalRefundPkr)}',
                                 style: TextStyle(
                                   color: textSec,
                                   fontSize: 10.2,
@@ -1354,10 +1363,11 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  Divider(height: 1, color: borderCol.withOpacity(0.6)),
+                  if (!cleanPlayerModal)
+                    Divider(height: 1, color: borderCol.withOpacity(0.6)),
                 ],
-                // App Commission Row
-                if (breakdown.collectedPoolPkr > 0) ...[
+                // App Commission Row (hidden in clean player modal)
+                if (!cleanPlayerModal && breakdown.collectedPoolPkr > 0) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 11,
@@ -1430,44 +1440,45 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
                   ),
                   Divider(height: 1, color: borderCol),
                 ],
-                // Footer total row
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: goldAccent.withOpacity(isDark ? 0.10 : 0.08),
-                    borderRadius: const BorderRadius.vertical(
-                      bottom: Radius.circular(9),
+                // Footer total row (hidden in clean player modal)
+                if (!cleanPlayerModal)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: goldAccent.withOpacity(isDark ? 0.10 : 0.08),
+                      borderRadius: const BorderRadius.vertical(
+                        bottom: Radius.circular(9),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Total Player Payouts',
+                          style: TextStyle(
+                            color: textPri,
+                            fontSize: 11.8,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        Text(
+                          'PKR ${TeamService.formatCoinCount(breakdown.totalPlayerPayoutsPkr)}',
+                          style: TextStyle(
+                            color: breakdown.exceedsPool ? warnAccent : goldAccent,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Total Player Payouts',
-                        style: TextStyle(
-                          color: textPri,
-                          fontSize: 11.8,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                      Text(
-                        'PKR ${TeamService.formatCoinCount(breakdown.totalPlayerPayoutsPkr)}',
-                        style: TextStyle(
-                          color: breakdown.exceedsPool ? warnAccent : goldAccent,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ],
             ),
           ),
-          if (breakdown.exceedsPool) ...[
+          if (!cleanPlayerModal && breakdown.exceedsPool) ...[
             const SizedBox(height: 8),
             Container(
               width: double.infinity,
@@ -1707,38 +1718,7 @@ class TournamentPrizeBreakdownModal {
                   feePerSlot: feePerSlot,
                   isSinglePlayer: isSinglePlayer,
                   isDark: isDark,
-                ),
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: ThemeService.cardSecondary,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: ThemeService.border),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.info_outline_rounded,
-                        size: 16,
-                        color: ThemeService.textSecondary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'App Commission is calculated automatically from the remaining collected pool after Top 3 winner rewards and eligible rank entry-fee refunds are deducted.',
-                          style: TextStyle(
-                            color: ThemeService.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            height: 1.35,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                  cleanPlayerModal: true,
                 ),
                 const SizedBox(height: 14),
                 SizedBox(

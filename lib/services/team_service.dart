@@ -826,9 +826,15 @@ class TeamService {
   /// schema-safe `[CUSTOM_BANNER:...]` marker in `rules`.
   static String parseTournamentCustomBanner(Map<String, dynamic>? tournament) {
     if (tournament == null) return '';
-    for (final key in const ['custom_banner_text', 'banner_text', 'custom_banner']) {
+    for (final key in const [
+      'custom_banner_text',
+      'banner_text',
+      'custom_banner',
+      'customBannerText',
+      'bannerText',
+    ]) {
       final direct = (tournament[key] ?? '').toString().trim();
-      if (direct.isNotEmpty) return direct;
+      if (direct.isNotEmpty && direct.toLowerCase() != 'null') return direct;
     }
     final String rules = (tournament['rules'] ?? '').toString();
     final match = _customBannerMarkerRegex.firstMatch(rules);
@@ -1166,10 +1172,13 @@ class TeamService {
     }
     final int safeRequiredAds =
         isWeeklyReward ? 0 : requiredAdsToJoin.clamp(0, 10);
-    final String trimmedBanner = (customBannerText ?? '').trim();
-    final String encodedBanner = trimmedBanner.isNotEmpty
-        ? base64UrlEncode(utf8.encode(trimmedBanner))
-        : '';
+    final RegExpMatch? existingBanner =
+        _customBannerMarkerRegex.firstMatch(rawRules);
+    final String encodedBanner = customBannerText != null
+        ? (customBannerText.trim().isNotEmpty
+            ? base64UrlEncode(utf8.encode(customBannerText.trim()))
+            : '')
+        : (existingBanner?.group(1) ?? '').trim();
     final String encodedDist =
         (isWeeklyReward && prizeDistribution != null && prizeDistribution.hasConfiguredPayouts)
             ? prizeDistribution.toBase64UrlToken()
@@ -5981,25 +5990,31 @@ class TeamService {
       final String game =
           resolvedNormGame == 'pubg' ? 'PUBG Mobile' : 'Free Fire';
       final avatar = (teamRow?['logo_url'] ?? teamRow?['avatar'] ?? '').toString();
+      final bool isSoloMatch = isSoloTournament(tournRow);
       final currentWins = (teamRow?['wins'] as num?)?.toInt() ?? 0;
       final currentPoints = (teamRow?['points'] as num?)?.toInt() ?? (currentWins * 25);
       final currentLosses = (teamRow?['losses'] as num?)?.toInt() ?? 0;
       final currentDraws = (teamRow?['draws'] as num?)?.toInt() ?? 0;
 
-      // Only increment wins & points if this tournament has NOT already been awarded!
-      final int newWins = alreadyAwarded
-          ? (currentWins > 0 ? currentWins : 1)
-          : (currentWins + 1);
-      final int newPoints = alreadyAwarded
-          ? (currentPoints >= newWins * 25 ? currentPoints : newWins * 25)
-          : (currentPoints + 25); // ✅ Each tournament win gives +25 points once only
+      // Solo tournaments NEVER award team leaderboard points (+25 Pts) or team wins.
+      final int newWins = isSoloMatch
+          ? currentWins
+          : (alreadyAwarded
+              ? (currentWins > 0 ? currentWins : 1)
+              : (currentWins + 1));
+      final int newPoints = isSoloMatch
+          ? currentPoints
+          : (alreadyAwarded
+              ? (currentPoints >= newWins * 25 ? currentPoints : newWins * 25)
+              : (currentPoints + tournamentWinPointsAward));
       final int totalMatches = newWins + currentLosses + currentDraws;
       final nowIso = DateTime.now().toUtc().toIso8601String();
 
       await _markTournamentWinnerAwarded(cleanTournamentId, teamUuid);
 
-      // 2. Update teams table (only when points/wins changed)
-      if (!alreadyAwarded || newWins != currentWins || newPoints != currentPoints) {
+      // 2. Update teams table & team_rankings ONLY for Team/Squad formats (never Solo)
+      if (!isSoloMatch &&
+          (!alreadyAwarded || newWins != currentWins || newPoints != currentPoints)) {
         try {
           await SupabaseService.client.from('teams').update({
             'wins': newWins,
@@ -6034,11 +6049,13 @@ class TeamService {
         }
       }
 
-      // Update cached team entry & invalidate leaderboard caches so +25 points appear immediately
-      if (cachedTeam != null) {
-        _storeTeamCache(cachedTeam.copyWith(wins: newWins, points: newPoints, game: game));
+      // Update cached team entry & invalidate leaderboard caches for Team/Squad wins
+      if (!isSoloMatch) {
+        if (cachedTeam != null) {
+          _storeTeamCache(cachedTeam.copyWith(wins: newWins, points: newPoints, game: game));
+        }
+        invalidateWeeklyCaches();
       }
-      invalidateWeeklyCaches();
 
       // 4. Gather all team member IDs (Leader + team_members table + teams.members column + cache, capped to maxTeamMembers = 4)
       final List<String> memberIds = [];
@@ -6141,6 +6158,7 @@ class TeamService {
               gameName: game,
               isApproved: true,
               isWeeklyReward: true,
+              isSoloMatch: isSoloMatch,
               knownWinningMemberIds: memberIds,
               memberRewardLabel: memberRewardLabel,
               poolRewardLabel: poolRewardLabel,
@@ -6179,6 +6197,7 @@ class TeamService {
               gameName: game,
               isApproved: true,
               isWeeklyReward: false,
+              isSoloMatch: isSoloMatch,
               knownWinningMemberIds: memberIds,
               perMemberCoins: perMemberCoins,
             );
@@ -6273,6 +6292,124 @@ class TeamService {
     }
   }
 
+  /// Credits +1 win and +25 Team Leaderboard Points strictly for non-Solo
+  /// Team/Squad tournaments settled via Admin Result Settlement, without
+  /// touching legacy UC/Diamonds claim flows. Idempotent per tournament + team.
+  Future<void> awardTeamLeaderboardWinPointsOnly({
+    required String tournamentId,
+    required String teamId,
+    Map<String, dynamic>? tournamentRow,
+    String tournamentTitle = 'Tournament',
+    String? gameName,
+  }) async {
+    final String cleanTournamentId =
+        SupabaseService.extractTournamentIdFromKey(tournamentId).trim();
+    final String cleanTeamId = teamId.trim();
+    if (cleanTournamentId.isEmpty || cleanTeamId.isEmpty) return;
+
+    Map<String, dynamic>? tournRow = tournamentRow;
+    if (tournRow == null) {
+      try {
+        tournRow = await SupabaseService.client
+            .from('tournaments')
+            .select()
+            .eq('id', cleanTournamentId)
+            .maybeSingle();
+      } catch (_) {}
+    }
+
+    // Strictly skip team leaderboard points for Solo / single-player formats
+    if (isSoloTournament(tournRow)) return;
+
+    final String teamUuid = SupabaseService.toUuid(cleanTeamId);
+    final String tournIdLower = cleanTournamentId.toLowerCase();
+    final String teamUuidLower = teamUuid.toLowerCase();
+    final bool alreadyAwarded =
+        _awardedTournamentWinnerKeys.contains(tournIdLower) ||
+            _awardedTournamentWinnerKeys
+                .contains('$tournIdLower|$teamUuidLower');
+    if (alreadyAwarded) return;
+
+    try {
+      final teamRow = await SupabaseService.client
+          .from('teams')
+          .select()
+          .or('id.eq.$teamUuid,id.eq.$cleanTeamId')
+          .maybeSingle();
+      final cachedTeam = getCachedTeam(cleanTeamId);
+      final String teamName =
+          teamRow?['name']?.toString() ?? cachedTeam?.name ?? 'Winning Team';
+      final String leaderId = (teamRow?['leader_id'] ??
+              teamRow?['leaderId'] ??
+              cachedTeam?.leaderId ??
+              '')
+          .toString();
+      final String rawGame = (tournRow?['game_name'] ??
+              tournRow?['game'] ??
+              gameName ??
+              teamRow?['game'] ??
+              'Free Fire')
+          .toString();
+      final String normGame = normalizeGame(rawGame, allowEmpty: true);
+      final String game = normGame == 'pubg' ? 'PUBG Mobile' : 'Free Fire';
+      final String avatar =
+          (teamRow?['logo_url'] ?? teamRow?['avatar'] ?? '').toString();
+
+      final int currentWins = (teamRow?['wins'] as num?)?.toInt() ?? 0;
+      final int currentPoints =
+          (teamRow?['points'] as num?)?.toInt() ?? (currentWins * 25);
+      final int currentLosses = (teamRow?['losses'] as num?)?.toInt() ?? 0;
+      final int currentDraws = (teamRow?['draws'] as num?)?.toInt() ?? 0;
+      final int newWins = currentWins + 1;
+      final int newPoints = currentPoints + tournamentWinPointsAward;
+      final int totalMatches = newWins + currentLosses + currentDraws;
+      final String nowIso = DateTime.now().toUtc().toIso8601String();
+
+      await _markTournamentWinnerAwarded(cleanTournamentId, teamUuid);
+
+      try {
+        await SupabaseService.client.from('teams').update({
+          'wins': newWins,
+          'points': newPoints,
+        }).or('id.eq.$teamUuid,id.eq.$cleanTeamId');
+      } catch (e) {
+        debugPrint('[TeamService] settlement teams points error: $e');
+      }
+
+      try {
+        await SupabaseService.client.from('team_rankings').upsert({
+          'team_id': teamUuid,
+          'teamId': teamUuid,
+          'team_name': teamName,
+          'teamName': teamName,
+          'leader_id': leaderId,
+          'leaderId': leaderId,
+          'avatar': avatar,
+          'game': game,
+          'wins': newWins,
+          'losses': currentLosses,
+          'draws': currentDraws,
+          'total_matches': totalMatches,
+          'totalMatches': totalMatches,
+          'points': newPoints,
+          'updated_at': nowIso,
+          'updatedAt': nowIso,
+        });
+      } catch (e) {
+        debugPrint('[TeamService] settlement team_rankings note: $e');
+      }
+
+      if (cachedTeam != null) {
+        _storeTeamCache(
+          cachedTeam.copyWith(wins: newWins, points: newPoints, game: game),
+        );
+      }
+      invalidateWeeklyCaches();
+    } catch (e) {
+      debugPrint('[TeamService] awardTeamLeaderboardWinPointsOnly error: $e');
+    }
+  }
+
   static final Set<String> _sentTournamentResultNotificationKeys = <String>{};
 
   /// Sends a "won" notification strictly to the winning team's members and a
@@ -6287,6 +6424,7 @@ class TeamService {
     required String gameName,
     required bool isApproved,
     bool isWeeklyReward = false,
+    bool isSoloMatch = false,
     List<String>? knownWinningMemberIds,
     List<Map<String, dynamic>>? knownRegistrations,
     String? memberRewardLabel,
@@ -6498,13 +6636,26 @@ class TeamService {
 
     final String normalizedGame = normalizeGameKey(gameName);
 
-    // 3. Send "WON" notification ONLY to winning team members.
+    // 3. Send "WON" notification ONLY to winning team/player members.
     String winTitle;
     String winBody;
     if (isApproved) {
-      if (isWeeklyReward) {
+      if (isSoloMatch) {
+        if (isWeeklyReward) {
+          winTitle = '🏆 Reward Tournament Champion!';
+          winBody =
+              'Congratulations! You won "$cleanTitle"! Direct payout has been approved.';
+        } else {
+          winTitle = perMemberCoins > 0
+              ? '🏆 Solo Tournament Champion! (+$perMemberCoins G-Coins)'
+              : '🏆 Solo Tournament Champion!';
+          winBody = perMemberCoins > 0
+              ? 'Congratulations! You won "$cleanTitle"! +$perMemberCoins G-Coins have been awarded.'
+              : 'Congratulations! You won "$cleanTitle"!';
+        }
+      } else if (isWeeklyReward) {
         winTitle =
-            '🏆 Weekly Reward Champion! (+$tournamentWinPointsAward Pts)';
+            '🏆 Reward Tournament Champion! (+$tournamentWinPointsAward Pts)';
         winBody =
             'Your squad "$cleanWinName" won "$cleanTitle"! +$tournamentWinPointsAward Points added to Leaderboard & direct payout approved.';
       } else {
@@ -6517,8 +6668,9 @@ class TeamService {
       }
     } else {
       winTitle = '🏆 You Won! Win Proof Uploaded';
-      winBody =
-          'Your squad "$cleanWinName" won "$cleanTitle" and uploaded win proof! Now under admin review.';
+      winBody = isSoloMatch
+          ? 'You won "$cleanTitle" and uploaded win proof! Now under admin review.'
+          : 'Your squad "$cleanWinName" won "$cleanTitle" and uploaded win proof! Now under admin review.';
     }
 
     for (final uid in winnerMembers) {
@@ -6538,7 +6690,8 @@ class TeamService {
                 : tournamentModeRegular,
             'is_weekly_reward': isWeeklyReward,
             'result': 'won',
-            if (isApproved) 'points_awarded': tournamentWinPointsAward,
+            if (isApproved && !isSoloMatch)
+              'points_awarded': tournamentWinPointsAward,
             if (isApproved && isWeeklyReward && memberRewardLabel != null)
               'reward_label': memberRewardLabel,
             if (isApproved && isWeeklyReward)

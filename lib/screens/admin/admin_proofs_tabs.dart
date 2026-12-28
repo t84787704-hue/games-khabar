@@ -899,8 +899,10 @@ class _AdminProofCardState extends State<AdminProofCard> {
 
       final bool isWeeklyReward =
           TeamService.isWeeklyRewardTournament(widget.match);
+      final bool isSoloMatch =
+          TeamService.isSoloTournament(widget.match);
 
-      // 2. Award Tournament Winner (+25 points; UC/Diamonds reward claim ONLY for Weekly Reward Tournaments)
+      // 2. Award Tournament Winner (+25 points for Team/Squad only; never Solo)
       if (teamId != null && teamId.toString().isNotEmpty) {
         await TeamService().awardTournamentWinner(
           tournamentId: tournamentId,
@@ -914,9 +916,13 @@ class _AdminProofCardState extends State<AdminProofCard> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              isWeeklyReward
-                  ? 'Weekly Reward Tournament proof accepted! +25 Points & 1,500 PKR reward claim unlocked! 🎉'
-                  : 'Regular Tournament proof accepted! +25 Leaderboard Points awarded! 🎉',
+              isSoloMatch
+                  ? (isWeeklyReward
+                      ? 'Solo Reward Tournament proof accepted! Winner verified & payout unlocked! 🎉'
+                      : 'Solo Tournament proof accepted! Winner verified! 🎉')
+                  : (isWeeklyReward
+                      ? 'Reward Tournament proof accepted! +25 Points & payout unlocked! 🎉'
+                      : 'Regular Tournament proof accepted! +25 Leaderboard Points awarded! 🎉'),
             ),
             backgroundColor: const Color(0xFF00FF88),
           ),

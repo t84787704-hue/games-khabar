@@ -18,6 +18,7 @@ import '../services/theme_service.dart';
 import '../services/tournament_ad_gate_service.dart';
 import '../services/tournament_entry_payment_service.dart';
 import '../services/tournament_host_service.dart';
+import '../screens/tournaments_screen.dart';
 import 'tournament_prize_distribution_widgets.dart';
 
 class TournamentCreateEditSheet {
@@ -488,6 +489,7 @@ class TournamentCreateEditSheet {
               );
 
               didSave = true;
+              TournamentsScreen.invalidateCache();
               onSaved?.call();
               if (ctx.mounted) {
                 Navigator.pop(ctx);
@@ -670,7 +672,9 @@ class TournamentCreateEditSheet {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Free (PKR 0) • Points / G-Coins Only',
+                                  (isSoloSelected || isDuel1v1Selected)
+                                      ? 'Free (PKR 0) • Optional G-Coins'
+                                      : 'Free (PKR 0) • +25 Pts / G-Coins',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 10.2,
@@ -935,41 +939,41 @@ class TournamentCreateEditSheet {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  if (isWeeklyRewardMode) ...[
-                    TextField(
-                      controller: customBannerController,
-                      maxLines: 2,
-                      minLines: 1,
-                      onChanged: (_) => setModalState(() {}),
-                      style: TextStyle(
-                        color: ThemeService.textPrimary,
-                        fontSize: 13,
+                  TextField(
+                    controller: customBannerController,
+                    maxLines: 2,
+                    minLines: 1,
+                    onChanged: (_) => setModalState(() {}),
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'Custom Tournament Banner Text (Optional)',
+                      hintText:
+                          'e.g., Direct Payout to Winner • Verified by Admin',
+                      prefixIcon: Icon(
+                        Icons.campaign_rounded,
+                        color: isWeeklyRewardMode ? weeklyAccent : regularAccent,
+                        size: 18,
+                      ),
+                      helperText:
+                          'Shown inside the tournament card & banner for players.',
+                      helperStyle: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 10.5,
                         fontWeight: FontWeight.w600,
                       ),
-                      decoration: InputDecoration(
-                        labelText: 'Custom Tournament Banner Text (Optional)',
-                        hintText:
-                            'e.g., Direct Payout to Winner • Verified by Admin',
-                        prefixIcon: Icon(
-                          Icons.campaign_rounded,
-                          color: weeklyAccent,
-                          size: 18,
-                        ),
-                        helperText:
-                            'Shown inside the tournament banner for players.',
-                        helperStyle: TextStyle(
-                          color: ThemeService.textSecondary,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        filled: true,
-                        fillColor: ThemeService.cardSecondary,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
+                      filled: true,
+                      fillColor: ThemeService.cardSecondary,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    const SizedBox(height: 10),
+                  ),
+                  const SizedBox(height: 10),
+                  if (isWeeklyRewardMode) ...[
                     TextField(
                       controller: weeklyEntryFeeController,
                       keyboardType: TextInputType.number,

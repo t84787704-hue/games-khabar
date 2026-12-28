@@ -19,11 +19,15 @@ class AdminEntryPaymentsTab extends StatefulWidget {
 
 class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
   List<TournamentEntryPaymentRequest> _requests = [];
-  TournamentPaymentAccountConfig _accountConfig =
-      const TournamentPaymentAccountConfig();
+  List<TournamentPaymentAccountConfig> _configuredAccounts = [];
   bool _isLoading = true;
   String _selectedFilter = 'pending'; // 'pending' | 'delivered' | 'rejected' | 'all'
   final Set<String> _processingWeekKeys = <String>{};
+
+  TournamentPaymentAccountConfig get _accountConfig =>
+      _configuredAccounts.isNotEmpty
+          ? _configuredAccounts.first
+          : const TournamentPaymentAccountConfig();
 
   @override
   void initState() {
@@ -38,13 +42,14 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
     try {
       final results = await Future.wait([
         TournamentEntryPaymentService.instance
-            .fetchGlobalPaymentAccountConfig(forceRefresh: forceRefresh),
+            .fetchGlobalPaymentAccounts(forceRefresh: forceRefresh),
         TournamentEntryPaymentService.instance
             .fetchAllAdminEntryPayments(forceRefresh: forceRefresh),
       ]);
       if (mounted) {
         setState(() {
-          _accountConfig = results[0] as TournamentPaymentAccountConfig;
+          _configuredAccounts =
+              results[0] as List<TournamentPaymentAccountConfig>;
           _requests = results[1] as List<TournamentEntryPaymentRequest>;
           _isLoading = false;
         });
@@ -72,17 +77,51 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
   }
 
   Future<void> _openEditPaymentAccountDialog() async {
-    String selectedMethod = TournamentEntryPaymentService.paymentMethodOptions
-            .contains(_accountConfig.displayMethod)
-        ? _accountConfig.displayMethod
+    final Map<String, TournamentPaymentAccountConfig> draftByMethod = {};
+    for (final acc in _configuredAccounts) {
+      if (acc.isConfigured) {
+        draftByMethod[acc.displayMethod] = acc;
+      }
+    }
+
+    String selectedMethod = _configuredAccounts.isNotEmpty &&
+            TournamentEntryPaymentService.paymentMethodOptions
+                .contains(_configuredAccounts.first.displayMethod)
+        ? _configuredAccounts.first.displayMethod
         : TournamentEntryPaymentService.paymentMethodOptions.first;
+
+    final initialDraft = draftByMethod[selectedMethod];
     final titleController =
-        TextEditingController(text: _accountConfig.accountTitle);
+        TextEditingController(text: initialDraft?.accountTitle ?? '');
     final numberController =
-        TextEditingController(text: _accountConfig.accountNumber);
+        TextEditingController(text: initialDraft?.accountNumber ?? '');
     final noteController =
-        TextEditingController(text: _accountConfig.instructions);
+        TextEditingController(text: initialDraft?.instructions ?? '');
     bool isSaving = false;
+
+    void syncCurrentFieldsToDraft() {
+      final number = numberController.text.trim();
+      final title = titleController.text.trim();
+      final note = noteController.text.trim();
+      if (number.isNotEmpty) {
+        draftByMethod[selectedMethod] = TournamentPaymentAccountConfig(
+          method: selectedMethod,
+          accountTitle: title,
+          accountNumber: number,
+          instructions: note,
+        );
+      } else {
+        draftByMethod.remove(selectedMethod);
+      }
+    }
+
+    void loadMethodIntoFields(String method) {
+      selectedMethod = method;
+      final existing = draftByMethod[method];
+      titleController.text = existing?.accountTitle ?? '';
+      numberController.text = existing?.accountNumber ?? '';
+      noteController.text = existing?.instructions ?? '';
+    }
 
     final saved = await showDialog<bool>(
       context: context,
@@ -104,7 +143,7 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Entry Fee Payment Account',
+                    'Entry Fee Payment Accounts',
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 16,
@@ -120,7 +159,7 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Displayed in the Entry Fee Payment popup for all Reward Tournaments (unless overridden on a specific tournament).',
+                    'Select a method below to configure its account details. You can save multiple methods (EasyPaisa, JazzCash, SadaPay, NayaPay, Bank Transfer) and players will see them in the Entry Fee Payment popup.',
                     style: TextStyle(
                       color: ThemeService.textSecondary,
                       fontSize: 12,
@@ -129,7 +168,7 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'Payment Method',
+                    'Payment Methods',
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 12,
@@ -143,16 +182,31 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                     children: TournamentEntryPaymentService.paymentMethodOptions
                         .map((method) {
                       final selected = selectedMethod == method;
+                      final hasSaved =
+                          draftByMethod[method]?.isConfigured == true;
                       return ChoiceChip(
-                        label: Text(
-                          method,
-                          style: TextStyle(
-                            color: selected
-                                ? Colors.black
-                                : ThemeService.textPrimary,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 11.5,
-                          ),
+                        label: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (hasSaved) ...[
+                              Icon(
+                                Icons.check_circle_rounded,
+                                size: 13,
+                                color: selected ? Colors.black : accentGreen,
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                            Text(
+                              method,
+                              style: TextStyle(
+                                color: selected
+                                    ? Colors.black
+                                    : ThemeService.textPrimary,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
                         ),
                         selected: selected,
                         selectedColor: const Color(0xFF00FF88),
@@ -160,12 +214,16 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                         side: BorderSide(
                           color: selected
                               ? const Color(0xFF00FF88)
-                              : ThemeService.border,
+                              : (hasSaved
+                                  ? accentGreen.withOpacity(0.55)
+                                  : ThemeService.border),
                         ),
                         onSelected: isSaving
                             ? null
-                            : (_) => setDialogState(
-                                () => selectedMethod = method),
+                            : (_) => setDialogState(() {
+                                  syncCurrentFieldsToDraft();
+                                  loadMethodIntoFields(method);
+                                }),
                       );
                     }).toList(),
                   ),
@@ -173,13 +231,14 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                   TextField(
                     controller: titleController,
                     enabled: !isSaving,
+                    onChanged: (_) => setDialogState(syncCurrentFieldsToDraft),
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                     ),
                     decoration: InputDecoration(
-                      labelText: 'Account Title / Holder Name',
+                      labelText: '$selectedMethod Account Title',
                       hintText: 'e.g., Muhammad Ali',
                       filled: true,
                       fillColor: ThemeService.cardSecondary,
@@ -192,15 +251,22 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                   TextField(
                     controller: numberController,
                     enabled: !isSaving,
-                    keyboardType: TextInputType.phone,
+                    onChanged: (_) => setDialogState(syncCurrentFieldsToDraft),
+                    keyboardType: selectedMethod == 'Bank Transfer'
+                        ? TextInputType.text
+                        : TextInputType.phone,
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 13.5,
                       fontWeight: FontWeight.w700,
                     ),
                     decoration: InputDecoration(
-                      labelText: 'Account Number / IBAN *',
-                      hintText: 'e.g., 03XX-XXXXXXX',
+                      labelText: selectedMethod == 'Bank Transfer'
+                          ? 'Bank Account / IBAN *'
+                          : '$selectedMethod Account Number *',
+                      hintText: selectedMethod == 'Bank Transfer'
+                          ? 'e.g., PK00XXXX0000000000000000'
+                          : 'e.g., 03XX-XXXXXXX',
                       filled: true,
                       fillColor: ThemeService.cardSecondary,
                       border: OutlineInputBorder(
@@ -212,13 +278,14 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                   TextField(
                     controller: noteController,
                     enabled: !isSaving,
+                    onChanged: (_) => setDialogState(syncCurrentFieldsToDraft),
                     maxLines: 2,
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 13,
                     ),
                     decoration: InputDecoration(
-                      labelText: 'Optional Instructions',
+                      labelText: 'Optional Instructions ($selectedMethod)',
                       hintText:
                           'e.g., Send exact entry fee and upload clear screenshot',
                       filled: true,
@@ -228,6 +295,35 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                       ),
                     ),
                   ),
+                  if (numberController.text.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: isSaving
+                            ? null
+                            : () => setDialogState(() {
+                                  titleController.clear();
+                                  numberController.clear();
+                                  noteController.clear();
+                                  draftByMethod.remove(selectedMethod);
+                                }),
+                        icon: const Icon(
+                          Icons.delete_outline_rounded,
+                          size: 16,
+                          color: Color(0xFFFF4655),
+                        ),
+                        label: Text(
+                          'Remove $selectedMethod',
+                          style: const TextStyle(
+                            color: Color(0xFFFF4655),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -250,12 +346,28 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                 onPressed: isSaving
                     ? null
                     : () async {
-                        final number = numberController.text.trim();
-                        if (number.isEmpty) {
+                        syncCurrentFieldsToDraft();
+                        final List<TournamentPaymentAccountConfig> toSave = [];
+                        for (final m in TournamentEntryPaymentService
+                            .paymentMethodOptions) {
+                          final item = draftByMethod[m];
+                          if (item != null && item.isConfigured) {
+                            toSave.add(item);
+                          }
+                        }
+                        for (final entry in draftByMethod.entries) {
+                          if (!TournamentEntryPaymentService
+                                  .paymentMethodOptions
+                                  .contains(entry.key) &&
+                              entry.value.isConfigured) {
+                            toSave.add(entry.value);
+                          }
+                        }
+                        if (toSave.isEmpty) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               content: Text(
-                                'Please enter an Account Number before saving.',
+                                'Please enter at least one Account Number before saving.',
                               ),
                               backgroundColor: Color(0xFFFF4655),
                             ),
@@ -264,16 +376,10 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                         }
                         setDialogState(() => isSaving = true);
                         try {
-                          final nextConfig = TournamentPaymentAccountConfig(
-                            method: selectedMethod,
-                            accountTitle: titleController.text.trim(),
-                            accountNumber: number,
-                            instructions: noteController.text.trim(),
-                          );
                           await TournamentEntryPaymentService.instance
-                              .saveGlobalPaymentAccountConfig(nextConfig);
+                              .saveGlobalPaymentAccounts(toSave);
                           if (mounted) {
-                            setState(() => _accountConfig = nextConfig);
+                            setState(() => _configuredAccounts = toSave);
                           }
                           if (ctx.mounted) Navigator.pop(ctx, true);
                         } catch (e) {
@@ -281,7 +387,7 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                           if (mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text('Failed to save account: $e'),
+                                content: Text('Failed to save accounts: $e'),
                                 backgroundColor: const Color(0xFFFF4655),
                               ),
                             );
@@ -297,9 +403,9 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                           color: Colors.black,
                         ),
                       )
-                    : const Text(
-                        'Save Account',
-                        style: TextStyle(fontWeight: FontWeight.w900),
+                    : Text(
+                        'Save (${draftByMethod.length})',
+                        style: const TextStyle(fontWeight: FontWeight.w900),
                       ),
               ),
             ],
@@ -314,9 +420,11 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
 
     if (saved == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('✅ Admin Entry Payment Account updated!'),
-          backgroundColor: Color(0xFF00A855),
+        SnackBar(
+          content: Text(
+            '✅ Saved ${_configuredAccounts.length} Admin payment ${_configuredAccounts.length == 1 ? 'account' : 'accounts'}!',
+          ),
+          backgroundColor: const Color(0xFF00A855),
         ),
       );
     }
@@ -666,7 +774,7 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Admin Payment Account',
+                      'Admin Payment Accounts',
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontSize: 13.5,
@@ -675,8 +783,8 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                     ),
                     Text(
                       configured
-                          ? '${_accountConfig.displayMethod} • ${_accountConfig.displayTitle}'
-                          : 'Not configured yet — tap Edit to set account details',
+                          ? '${_configuredAccounts.length} ${_configuredAccounts.length == 1 ? 'method' : 'methods'} configured (${_configuredAccounts.map((a) => a.displayMethod).join(', ')})'
+                          : 'Not configured yet — tap Set Up to add account details',
                       style: TextStyle(
                         color: configured
                             ? ThemeService.textSecondary
@@ -704,57 +812,111 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
           ),
           if (configured) ...[
             const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-              decoration: BoxDecoration(
-                color: ThemeService.cardSecondary,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: ThemeService.border),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _accountConfig.accountNumber,
-                      style: TextStyle(
-                        color: ThemeService.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.4,
-                      ),
+            for (int idx = 0; idx < _configuredAccounts.length; idx++) ...[
+              Builder(
+                builder: (context) {
+                  final acc = _configuredAccounts[idx];
+                  return Container(
+                    margin: EdgeInsets.only(
+                      bottom: idx < _configuredAccounts.length - 1 ? 8 : 0,
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Copy Account Number',
-                    onPressed: () {
-                      Clipboard.setData(
-                        ClipboardData(text: _accountConfig.accountNumber),
-                      );
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Account number copied!'),
-                          duration: Duration(seconds: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ThemeService.cardSecondary,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: ThemeService.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: accent.withOpacity(0.14),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                acc.displayMethod,
+                                style: TextStyle(
+                                  color: accent,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                acc.displayTitle,
+                                style: TextStyle(
+                                  color: ThemeService.textSecondary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Copy Account Number',
+                              constraints: const BoxConstraints(
+                                minWidth: 36,
+                                minHeight: 36,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: acc.accountNumber),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      '${acc.displayMethod} number copied!',
+                                    ),
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                              icon: Icon(
+                                Icons.copy_rounded,
+                                size: 17,
+                                color: accent,
+                              ),
+                            ),
+                          ],
                         ),
-                      );
-                    },
-                    icon: Icon(
-                      Icons.copy_rounded,
-                      size: 17,
-                      color: accent,
+                        const SizedBox(height: 2),
+                        Text(
+                          acc.accountNumber,
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                        if (acc.instructions.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            acc.instructions,
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 11,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (_accountConfig.instructions.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                _accountConfig.instructions,
-                style: TextStyle(
-                  color: ThemeService.textSecondary,
-                  fontSize: 11.5,
-                  height: 1.3,
-                ),
+                  );
+                },
               ),
             ],
           ],

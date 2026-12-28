@@ -1134,8 +1134,10 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
 
       final bool isWeeklyRewardMatch =
           TeamService.isWeeklyRewardTournament(tournData);
+      final bool isSoloMatch =
+          TeamService.isSoloTournament(tournData);
 
-      // Award Tournament Winner: +1 win, +25 points to team & leaderboard;
+      // Award Tournament Winner: +1 win, +25 points to team & leaderboard (Team/Squad only; never Solo);
       // 1,500 PKR UC/Diamonds claim is unlocked ONLY for Weekly Reward Tournaments.
       if (status == 'approved' &&
           winningTeamId != null &&
@@ -1192,9 +1194,13 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
           SnackBar(
             content: Text(
               status == 'approved'
-                  ? (isWeeklyRewardMatch
-                      ? '✅ Weekly Reward Proof Approved! +25 Points & 1,500 PKR Reward Claim Unlocked!'
-                      : '✅ Regular Tournament Proof Approved! +25 Leaderboard Points Awarded!')
+                  ? (isSoloMatch
+                      ? (isWeeklyRewardMatch
+                          ? '✅ Solo Reward Proof Approved! Winner Verified & Payout Unlocked!'
+                          : '✅ Solo Tournament Proof Approved! Winner Verified!')
+                      : (isWeeklyRewardMatch
+                          ? '✅ Reward Tournament Proof Approved! +25 Points & Payout Unlocked!'
+                          : '✅ Regular Tournament Proof Approved! +25 Leaderboard Points Awarded!'))
                   : 'Proof Rejected: $cleanRejectReason',
             ),
             backgroundColor: status == 'approved'
@@ -3637,9 +3643,11 @@ class AdminUnderReviewTabState extends State<AdminUnderReviewTab> {
                             ),
                           )
                         : const Icon(Icons.verified_rounded, size: 15),
-                    label: const Text(
-                      'Approve (+25 Pts)',
-                      style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.2),
+                    label: Text(
+                      TeamService.isSoloTournament(t)
+                          ? 'Approve Win'
+                          : 'Approve (+25 Pts)',
+                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11.2),
                     ),
                   ),
                 ),

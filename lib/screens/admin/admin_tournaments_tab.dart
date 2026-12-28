@@ -14,6 +14,7 @@ import '../../services/tournament_entry_payment_service.dart';
 import '../../widgets/tournament_prize_distribution_widgets.dart';
 import 'admin_result_settlement_screen.dart';
 import '../tournament_bracket_screen.dart';
+import '../tournaments_screen.dart';
 
 class AdminTournamentsTab extends StatefulWidget {
   const AdminTournamentsTab({super.key});
@@ -200,6 +201,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
       await _runWithNetworkRetry(
         () => SupabaseService.client.from('tournaments').delete().eq('id', id),
       );
+      TournamentsScreen.invalidateCache();
       if (mounted) {
         setState(() {
           _cachedTournaments.removeWhere((t) => t['id']?.toString() == id);
@@ -757,6 +759,56 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               fontWeight: FontWeight.w600,
             ),
           ),
+          if (TeamService.parseTournamentCustomBanner(data).isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Builder(
+              builder: (context) {
+                final String customBannerText =
+                    TeamService.parseTournamentCustomBanner(data);
+                final bool isBannerRtl =
+                    TeamService.containsRtlScript(customBannerText);
+                final Color bannerAccent = isDark
+                    ? const Color(0xFFFFC107)
+                    : const Color(0xFFB45309);
+                return Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: bannerAccent.withOpacity(isDark ? 0.14 : 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: bannerAccent.withOpacity(0.55)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.campaign_rounded, size: 15, color: bannerAccent),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Directionality(
+                          textDirection: isBannerRtl
+                              ? ui.TextDirection.rtl
+                              : ui.TextDirection.ltr,
+                          child: Text(
+                            customBannerText,
+                            textAlign:
+                                isBannerRtl ? TextAlign.right : TextAlign.left,
+                            style: TextStyle(
+                              color: isDark
+                                  ? const Color(0xFFFFE082)
+                                  : const Color(0xFF78350F),
+                              fontSize: isBannerRtl ? 11.8 : 11.4,
+                              fontWeight: FontWeight.w800,
+                              height: isBannerRtl ? 1.45 : 1.3,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
           const SizedBox(height: 8),
           Container(
             width: double.infinity,
@@ -1214,6 +1266,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                 ),
               );
 
+              TournamentsScreen.invalidateCache();
               await _loadTournamentsFallback();
               if (ctx.mounted) {
                 Navigator.pop(ctx);
@@ -1356,7 +1409,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Free (PKR 0) • Points / G-Coins Only',
+                                  (isSoloSelected || isDuel1v1Selected)
+                                      ? 'Free (PKR 0) • Optional G-Coins'
+                                      : 'Free (PKR 0) • +25 Pts / G-Coins',
                                   style: TextStyle(
                                     color: ThemeService.textSecondary,
                                     fontSize: 10.2,
@@ -1598,41 +1653,41 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  if (isWeeklyRewardMode) ...[
-                    TextField(
-                      controller: customBannerController,
-                      maxLines: 2,
-                      minLines: 1,
-                      onChanged: (_) => setModalState(() {}),
-                      style: TextStyle(
-                        color: ThemeService.textPrimary,
-                        fontSize: 13,
+                  TextField(
+                    controller: customBannerController,
+                    maxLines: 2,
+                    minLines: 1,
+                    onChanged: (_) => setModalState(() {}),
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'Custom Tournament Banner Text (Optional)',
+                      hintText:
+                          'e.g., Direct Payout to Winner • Verified by Admin',
+                      prefixIcon: Icon(
+                        Icons.campaign_rounded,
+                        color: isWeeklyRewardMode ? weeklyAccent : regularAccent,
+                        size: 18,
+                      ),
+                      helperText:
+                          'Shown inside the tournament card & banner for players.',
+                      helperStyle: TextStyle(
+                        color: ThemeService.textSecondary,
+                        fontSize: 10.5,
                         fontWeight: FontWeight.w600,
                       ),
-                      decoration: InputDecoration(
-                        labelText: 'Custom Tournament Banner Text (Optional)',
-                        hintText:
-                            'e.g., Direct Payout to Winner • Verified by Admin',
-                        prefixIcon: Icon(
-                          Icons.campaign_rounded,
-                          color: weeklyAccent,
-                          size: 18,
-                        ),
-                        helperText:
-                            'Shown inside the tournament banner for players.',
-                        helperStyle: TextStyle(
-                          color: ThemeService.textSecondary,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        filled: true,
-                        fillColor: ThemeService.cardSecondary,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
+                      filled: true,
+                      fillColor: ThemeService.cardSecondary,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    const SizedBox(height: 10),
+                  ),
+                  const SizedBox(height: 10),
+                  if (isWeeklyRewardMode) ...[
                     TextField(
                       controller: weeklyEntryFeeController,
                       keyboardType: TextInputType.number,
