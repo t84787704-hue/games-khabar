@@ -1,0 +1,1211 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'notification_service.dart';
+import 'r2_storage_service.dart';
+import 'supabase_service.dart';
+import 'team_service.dart';
+
+/// Admin payment account details displayed to players inside the
+/// tournament entry-fee payment popup (configurable globally in Admin Panel
+/// or overridden per tournament).
+class TournamentPaymentAccountConfig {
+  final String method;
+  final String accountTitle;
+  final String accountNumber;
+  final String instructions;
+
+  const TournamentPaymentAccountConfig({
+    this.method = 'EasyPaisa',
+    this.accountTitle = '',
+    this.accountNumber = '',
+    this.instructions = '',
+  });
+
+  bool get isConfigured => accountNumber.trim().isNotEmpty;
+
+  String get displayMethod =>
+      method.trim().isNotEmpty ? method.trim() : 'EasyPaisa';
+
+  String get displayTitle =>
+      accountTitle.trim().isNotEmpty ? accountTitle.trim() : 'Gamers ID Admin';
+
+  Map<String, dynamic> toJson() => {
+        'm': method.trim(),
+        't': accountTitle.trim(),
+        'n': accountNumber.trim(),
+        if (instructions.trim().isNotEmpty) 'i': instructions.trim(),
+      };
+
+  static TournamentPaymentAccountConfig? fromJson(dynamic raw) {
+    if (raw == null) return null;
+    Map<String, dynamic>? map;
+    if (raw is Map) {
+      map = Map<String, dynamic>.from(raw);
+    } else if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw.trim());
+        if (decoded is Map) {
+          map = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+    if (map == null) return null;
+    final method = (map['m'] ?? map['method'] ?? 'EasyPaisa').toString().trim();
+    final title = (map['t'] ?? map['account_title'] ?? map['title'] ?? '')
+        .toString()
+        .trim();
+    final number = (map['n'] ?? map['account_number'] ?? map['number'] ?? '')
+        .toString()
+        .trim();
+    final instructions =
+        (map['i'] ?? map['instructions'] ?? map['note'] ?? '').toString().trim();
+    if (number.isEmpty && title.isEmpty && instructions.isEmpty) {
+      return null;
+    }
+    return TournamentPaymentAccountConfig(
+      method: method.isNotEmpty ? method : 'EasyPaisa',
+      accountTitle: title,
+      accountNumber: number,
+      instructions: instructions,
+    );
+  }
+
+  String toBase64UrlToken() {
+    return base64UrlEncode(utf8.encode(jsonEncode(toJson())));
+  }
+
+  static TournamentPaymentAccountConfig? fromBase64UrlToken(String token) {
+    final clean = token.trim();
+    if (clean.isEmpty) return null;
+    try {
+      final normalized = base64Url.normalize(clean);
+      final decoded = utf8.decode(base64Url.decode(normalized));
+      return fromJson(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Represents a player/squad entry-fee payment submission waiting for Admin
+/// verification before confirming tournament registration & slot count.
+class TournamentEntryPaymentRequest {
+  final String id;
+  final String requestCode;
+  final String weekKey;
+  final String tournamentId;
+  final String tournamentTitle;
+  final String gameName;
+  final String format;
+  final bool isSinglePlayerSlot;
+  final String userId;
+  final String userName;
+  final String teamId;
+  final String teamName;
+  final int amountPkr;
+  final String paymentMethod;
+  final String transactionId;
+  final String proofImageUrl;
+  final String status; // 'pending' | 'approved' | 'rejected'
+  final String rejectionReason;
+  final String reviewedBy;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+  final DateTime? reviewedAt;
+
+  const TournamentEntryPaymentRequest({
+    required this.id,
+    required this.requestCode,
+    required this.weekKey,
+    required this.tournamentId,
+    required this.tournamentTitle,
+    required this.gameName,
+    required this.format,
+    required this.isSinglePlayerSlot,
+    required this.userId,
+    required this.userName,
+    required this.teamId,
+    required this.teamName,
+    required this.amountPkr,
+    required this.paymentMethod,
+    required this.transactionId,
+    required this.proofImageUrl,
+    required this.status,
+    this.rejectionReason = '',
+    this.reviewedBy = '',
+    this.createdAt,
+    this.updatedAt,
+    this.reviewedAt,
+  });
+
+  bool get isPending => status == 'pending';
+  bool get isApproved => status == 'approved';
+  bool get isRejected => status == 'rejected';
+
+  TournamentEntryPaymentRequest copyWith({
+    String? id,
+    String? status,
+    String? rejectionReason,
+    String? reviewedBy,
+    DateTime? updatedAt,
+    DateTime? reviewedAt,
+  }) {
+    return TournamentEntryPaymentRequest(
+      id: id ?? this.id,
+      requestCode: requestCode,
+      weekKey: weekKey,
+      tournamentId: tournamentId,
+      tournamentTitle: tournamentTitle,
+      gameName: gameName,
+      format: format,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+      userId: userId,
+      userName: userName,
+      teamId: teamId,
+      teamName: teamName,
+      amountPkr: amountPkr,
+      paymentMethod: paymentMethod,
+      transactionId: transactionId,
+      proofImageUrl: proofImageUrl,
+      status: status ?? this.status,
+      rejectionReason: rejectionReason ?? this.rejectionReason,
+      reviewedBy: reviewedBy ?? this.reviewedBy,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      reviewedAt: reviewedAt ?? this.reviewedAt,
+    );
+  }
+}
+
+/// Manages Tournament Entry Fee Payment account settings, player payment proof
+/// submissions (`pending` -> `approved`/`rejected`), persistent Pending
+/// Verification state across reloads, and Admin Accept -> Registration slot
+/// confirmation.
+class TournamentEntryPaymentService {
+  TournamentEntryPaymentService._();
+  static final TournamentEntryPaymentService instance =
+      TournamentEntryPaymentService._();
+
+  static const String entryPayWeekKeyPrefix = 'entry_fee_pay_';
+  static const String entryPayNotePrefix = 'ENTRY_FEE_PAY_V1|';
+  static const String globalConfigWeekKey = 'entry_pay_account_config_global';
+  static const String globalConfigNotePrefix = 'ENTRY_PAY_CFG_V1|';
+  static const String _prefsPendingKeyPrefix =
+      'cached_pending_entry_tournaments_v1_';
+  static const String _prefsGlobalConfigKey =
+      'cached_global_entry_pay_account_v1';
+
+  static final RegExp paymentAccountMarkerRegex =
+      RegExp(r'\[PAY_ACC:([^\]]*)\]', caseSensitive: false);
+
+  static const List<String> paymentMethodOptions = [
+    'EasyPaisa',
+    'JazzCash',
+    'SadaPay',
+    'NayaPay',
+    'Bank Transfer',
+  ];
+
+  /// Cached admin queue requests for Admin Dashboard unseen badge calculation.
+  static List<TournamentEntryPaymentRequest> cachedAdminRequests = [];
+
+  /// Cached global admin payment account config.
+  static TournamentPaymentAccountConfig? _cachedGlobalConfig;
+
+  /// Session + server user entry-payment state, keyed by `tIdLower|u:uidLower`
+  /// (and for Squad also indexed by `tIdLower|t:teamIdLower`).
+  static final Map<String, TournamentEntryPaymentRequest> _userRequestByKey = {};
+  static final Set<String> _optimisticPendingKeys = {};
+  static final Map<String, String> _optimisticOriginalTournamentIds = {};
+  static String? _cachedUserScopeId;
+
+  static final ValueNotifier<int> revisionNotifier = ValueNotifier<int>(0);
+
+  static void _bumpRevision() {
+    revisionNotifier.value = revisionNotifier.value + 1;
+  }
+
+  static String _norm(String? raw) => (raw ?? '').trim().toLowerCase();
+
+  /// Returns true if a `reward_claims` row belongs to Tournament Entry Fee
+  /// Payments or Admin Payment Account Configuration (so Weekly Rewards /
+  /// Milestone Claims / Under Review / Payout tabs cleanly skip it).
+  static bool isEntryPaymentOrConfigRow(Map<String, dynamic>? row) {
+    if (row == null) return false;
+    final wk = (row['week_key'] ?? '').toString().trim().toLowerCase();
+    final note = (row['admin_note'] ?? '').toString().trim();
+    final pUid = (row['player_uid'] ?? '').toString().trim().toUpperCase();
+    final code = (row['claim_code'] ?? '').toString().trim().toUpperCase();
+    return wk.startsWith(entryPayWeekKeyPrefix) ||
+        wk == globalConfigWeekKey ||
+        note.startsWith(entryPayNotePrefix) ||
+        note.startsWith(globalConfigNotePrefix) ||
+        pUid == 'ENTRY_FEE_PAYMENT' ||
+        pUid == 'ENTRY_PAY_CONFIG' ||
+        code.startsWith('#ENT-');
+  }
+
+  /// Parses an optional per-tournament payment account override from
+  /// `tournaments.rules` (`[PAY_ACC:<base64url>]`) or a direct JSON column.
+  static TournamentPaymentAccountConfig? parsePaymentAccountFromTournament(
+    Map<String, dynamic>? tournament,
+  ) {
+    if (tournament == null) return null;
+    for (final key in const ['payment_account', 'entry_payment_account']) {
+      if (tournament[key] != null) {
+        final parsed = TournamentPaymentAccountConfig.fromJson(tournament[key]);
+        if (parsed != null && parsed.isConfigured) return parsed;
+      }
+    }
+    final String rules = (tournament['rules'] ?? '').toString();
+    final match = paymentAccountMarkerRegex.firstMatch(rules);
+    if (match != null) {
+      final token = (match.group(1) ?? '').trim();
+      final parsed = TournamentPaymentAccountConfig.fromBase64UrlToken(token);
+      if (parsed != null && parsed.isConfigured) return parsed;
+    }
+    return null;
+  }
+
+  /// Returns true when tapping Join on [tournament] should open the manual PKR
+  /// Entry Fee Payment & Admin Verification flow rather than immediate join.
+  static bool requiresEntryFeePaymentFlow(Map<String, dynamic>? tournament) {
+    if (tournament == null) return false;
+    if (!TeamService.isWeeklyRewardTournament(tournament)) return false;
+    return resolveRequiredEntryFeePkr(tournament) > 0;
+  }
+
+  /// Returns the exact PKR entry fee required for a single registration slot
+  /// (per-player for Solo/1v1 Duel, squad total for Duo/Squad).
+  static int resolveRequiredEntryFeePkr(Map<String, dynamic>? tournament) {
+    if (tournament == null) return 0;
+    final String format = TeamService.resolveTournamentFormat(tournament);
+    final bool isSinglePlayer = TeamService.isSinglePlayerSlotFormat(format);
+    if (isSinglePlayer) {
+      final perPlayer = TeamService.parseTournamentEntryFeePerPlayer(tournament);
+      if (perPlayer > 0) return perPlayer;
+      return TeamService.parseTournamentEntryFeeTotal(tournament);
+    }
+    final total = TeamService.parseTournamentEntryFeeTotal(tournament);
+    if (total > 0) return total;
+    return TeamService.parseTournamentEntryFeePerPlayer(tournament);
+  }
+
+  static String buildWeekKey(String tournamentId, String userId) {
+    return '$entryPayWeekKeyPrefix${tournamentId.trim()}_u_${userId.trim()}';
+  }
+
+  static String _userKey(String tournamentId, String userId) =>
+      '${_norm(tournamentId)}|u:${_norm(userId)}';
+
+  static String _teamKey(String tournamentId, String teamId) =>
+      '${_norm(tournamentId)}|t:${_norm(teamId)}';
+
+  /// Resets in-memory user cache when account switches or signs out.
+  static void clearUserSessionCache() {
+    _userRequestByKey.clear();
+    _optimisticPendingKeys.clear();
+    _optimisticOriginalTournamentIds.clear();
+    _cachedUserScopeId = null;
+    _bumpRevision();
+  }
+
+  static void _ensureUserScope(String userId) {
+    final cleanUid = userId.trim();
+    if (_cachedUserScopeId != null && _cachedUserScopeId != cleanUid) {
+      _userRequestByKey.clear();
+      _optimisticPendingKeys.clear();
+      _optimisticOriginalTournamentIds.clear();
+    }
+    _cachedUserScopeId = cleanUid;
+  }
+
+  /// Loads persisted pending tournament IDs for [userId] from SharedPreferences
+  /// so the "Pending Verification" button state renders immediately on cold start.
+  Future<void> hydratePendingFromPrefs(String userId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return;
+    _ensureUserScope(cleanUid);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList('$_prefsPendingKeyPrefix$cleanUid');
+      if (saved != null && saved.isNotEmpty) {
+        bool changed = false;
+        for (final entry in saved) {
+          final parts = entry.split('|');
+          final tId = parts.isNotEmpty ? parts[0].trim() : '';
+          final teamId = parts.length > 1 ? parts[1].trim() : '';
+          if (tId.isEmpty) continue;
+          final uKey = _userKey(tId, cleanUid);
+          if (_optimisticPendingKeys.add(uKey)) changed = true;
+          _optimisticOriginalTournamentIds[_norm(tId)] = tId;
+          if (teamId.isNotEmpty) {
+            final tKey = _teamKey(tId, teamId);
+            if (_optimisticPendingKeys.add(tKey)) changed = true;
+          }
+        }
+        if (changed) _bumpRevision();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistPendingToPrefs(String userId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final List<String> rows = [];
+      final Set<String> seenTIds = {};
+      for (final key in _optimisticPendingKeys) {
+        final idx = key.indexOf('|u:');
+        if (idx <= 0) continue;
+        final tNorm = key.substring(0, idx);
+        final uNorm = key.substring(idx + 3);
+        if (uNorm != _norm(cleanUid)) continue;
+        final origTId = _optimisticOriginalTournamentIds[tNorm] ?? tNorm;
+        if (!seenTIds.add(origTId)) continue;
+        final req = _userRequestByKey[key];
+        final teamId = (req?.teamId ?? '').trim();
+        rows.add(teamId.isNotEmpty ? '$origTId|$teamId' : origTId);
+      }
+      await prefs.setStringList('$_prefsPendingKeyPrefix$cleanUid', rows);
+    } catch (_) {}
+  }
+
+  /// Fetches the global Admin Payment Account config from Supabase (with local cache).
+  Future<TournamentPaymentAccountConfig> fetchGlobalPaymentAccountConfig({
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh && _cachedGlobalConfig != null) {
+      return _cachedGlobalConfig!;
+    }
+    try {
+      final row = await SupabaseService.client
+          .from('reward_claims')
+          .select('id, admin_note, created_at')
+          .eq('week_key', globalConfigWeekKey)
+          .order('created_at', ascending: false)
+          .limit(1)
+          .maybeSingle();
+      if (row != null) {
+        final note = (row['admin_note'] ?? '').toString().trim();
+        if (note.startsWith(globalConfigNotePrefix)) {
+          final jsonPart = note.substring(globalConfigNotePrefix.length).trim();
+          final parsed = TournamentPaymentAccountConfig.fromJson(jsonPart);
+          if (parsed != null) {
+            _cachedGlobalConfig = parsed;
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString(
+                _prefsGlobalConfigKey,
+                jsonEncode(parsed.toJson()),
+              );
+            } catch (_) {}
+            return parsed;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[EntryPayment] Global config fetch warning: $e');
+    }
+
+    // Fallback to SharedPreferences cache
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefsGlobalConfigKey);
+      if (raw != null && raw.trim().isNotEmpty) {
+        final parsed = TournamentPaymentAccountConfig.fromJson(raw);
+        if (parsed != null) {
+          _cachedGlobalConfig = parsed;
+          return parsed;
+        }
+      }
+    } catch (_) {}
+
+    return _cachedGlobalConfig ?? const TournamentPaymentAccountConfig();
+  }
+
+  /// Saves the global Admin Payment Account config in Supabase + local cache.
+  Future<void> saveGlobalPaymentAccountConfig(
+    TournamentPaymentAccountConfig config,
+  ) async {
+    final uid = SupabaseService.client.auth.currentUser?.id ?? '';
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final notePayload = '$globalConfigNotePrefix${jsonEncode(config.toJson())}';
+
+    final existing = await SupabaseService.client
+        .from('reward_claims')
+        .select('id')
+        .eq('week_key', globalConfigWeekKey)
+        .limit(1)
+        .maybeSingle();
+
+    if (existing != null && existing['id'] != null) {
+      await SupabaseService.client.from('reward_claims').update({
+        'admin_note': notePayload,
+        'reward_label':
+            'Entry Payment Account: ${config.displayMethod} (${config.accountNumber.trim()})',
+      }).eq('id', existing['id']);
+    } else {
+      await SupabaseService.client.from('reward_claims').insert({
+        'claim_code': '#ENT-CFG',
+        'user_id': uid.isNotEmpty
+            ? SupabaseService.toUuid(uid)
+            : '00000000-0000-0000-0000-000000000000',
+        'team_name': 'Admin Payment Account',
+        'week_key': globalConfigWeekKey,
+        'game_name': 'free_fire',
+        'player_uid': 'ENTRY_PAY_CONFIG',
+        'player_ign': config.displayTitle,
+        'reward_label':
+            'Entry Payment Account: ${config.displayMethod} (${config.accountNumber.trim()})',
+        'share_amount_pkr': 0,
+        'status': 'config',
+        'admin_note': notePayload,
+        'created_at': nowIso,
+      });
+    }
+
+    _cachedGlobalConfig = config;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefsGlobalConfigKey,
+        jsonEncode(config.toJson()),
+      );
+    } catch (_) {}
+    _bumpRevision();
+  }
+
+  /// Resolves the payment account for [tournament]: per-tournament override
+  /// takes priority, falling back to the global Admin Payment Account config.
+  Future<TournamentPaymentAccountConfig> resolvePaymentAccountForTournament(
+    Map<String, dynamic>? tournament, {
+    bool forceRefreshGlobal = false,
+  }) async {
+    final override = parsePaymentAccountFromTournament(tournament);
+    if (override != null && override.isConfigured) {
+      return override;
+    }
+    return fetchGlobalPaymentAccountConfig(forceRefresh: forceRefreshGlobal);
+  }
+
+  /// Uploads a payment proof screenshot to Cloudflare R2 (with Supabase fallback).
+  Future<String> uploadEntryPaymentProofImage({
+    required File imageFile,
+    required String userId,
+  }) async {
+    return R2StorageService().uploadImage(
+      file: imageFile,
+      userId: 'entrypay_${userId.trim()}',
+      maxDimension: 1280,
+      quality: 82,
+    );
+  }
+
+  static TournamentEntryPaymentRequest? _parseRow(Map<String, dynamic> row) {
+    if (!isEntryPaymentOrConfigRow(row)) return null;
+    final wk = (row['week_key'] ?? '').toString().trim();
+    if (wk == globalConfigWeekKey) return null;
+
+    Map<String, dynamic> meta = {};
+    final note = (row['admin_note'] ?? '').toString().trim();
+    if (note.startsWith(entryPayNotePrefix)) {
+      try {
+        final decoded =
+            jsonDecode(note.substring(entryPayNotePrefix.length).trim());
+        if (decoded is Map) {
+          meta = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+
+    String tournamentId = (meta['tournament_id'] ?? '').toString().trim();
+    if (tournamentId.isEmpty && wk.startsWith(entryPayWeekKeyPrefix)) {
+      final rest = wk.substring(entryPayWeekKeyPrefix.length);
+      final uIdx = rest.indexOf('_u_');
+      if (uIdx > 0) {
+        tournamentId = rest.substring(0, uIdx).trim();
+      }
+    }
+    if (tournamentId.isEmpty) return null;
+
+    final String userId =
+        (meta['user_id'] ?? row['user_id'] ?? '').toString().trim();
+    final String rawStatus = (meta['status'] ?? row['status'] ?? 'pending')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final String status =
+        (rawStatus == 'approved' || rawStatus == 'accepted' || rawStatus == 'paid')
+            ? 'approved'
+            : (rawStatus == 'rejected' || rawStatus == 'declined')
+                ? 'rejected'
+                : 'pending';
+
+    final int amountPkr = int.tryParse(
+          (meta['amount_pkr'] ?? row['share_amount_pkr'] ?? '0').toString(),
+        ) ??
+        0;
+
+    return TournamentEntryPaymentRequest(
+      id: (row['id'] ?? '').toString().trim(),
+      requestCode: (row['claim_code'] ?? meta['request_code'] ?? '#ENT-000000')
+          .toString()
+          .trim(),
+      weekKey: wk,
+      tournamentId: tournamentId,
+      tournamentTitle:
+          (meta['tournament_title'] ?? row['reward_label'] ?? 'Tournament')
+              .toString()
+              .replaceFirst(RegExp(r'^Entry Fee Payment:\s*', caseSensitive: false), '')
+              .trim(),
+      gameName:
+          (meta['game_name'] ?? row['game_name'] ?? 'Free Fire').toString().trim(),
+      format: (meta['format'] ?? 'Solo').toString().trim(),
+      isSinglePlayerSlot: meta['is_single_player'] == true ||
+          TeamService.isSinglePlayerSlotFormat(
+            (meta['format'] ?? '').toString(),
+          ),
+      userId: userId,
+      userName: (meta['user_name'] ?? row['player_ign'] ?? 'Player')
+          .toString()
+          .trim(),
+      teamId: (meta['team_id'] ?? row['team_id'] ?? '').toString().trim(),
+      teamName: (meta['team_name'] ?? row['team_name'] ?? '').toString().trim(),
+      amountPkr: amountPkr,
+      paymentMethod:
+          (meta['payment_method'] ?? 'EasyPaisa').toString().trim(),
+      transactionId: (meta['transaction_id'] ?? '').toString().trim(),
+      proofImageUrl: (meta['proof_image_url'] ?? '').toString().trim(),
+      status: status,
+      rejectionReason: (meta['rejection_reason'] ?? '').toString().trim(),
+      reviewedBy: (meta['reviewed_by'] ?? '').toString().trim(),
+      createdAt: DateTime.tryParse(
+        (meta['created_at'] ?? row['created_at'] ?? '').toString(),
+      ),
+      updatedAt: DateTime.tryParse(
+        (meta['updated_at'] ?? row['updated_at'] ?? '').toString(),
+      ),
+      reviewedAt: DateTime.tryParse((meta['reviewed_at'] ?? '').toString()),
+    );
+  }
+
+  static Map<String, dynamic> _buildMetaMap({
+    required String requestCode,
+    required String tournamentId,
+    required String tournamentTitle,
+    required String gameName,
+    required String format,
+    required bool isSinglePlayerSlot,
+    required String userId,
+    required String userName,
+    required String teamId,
+    required String teamName,
+    required int amountPkr,
+    required String paymentMethod,
+    required String transactionId,
+    required String proofImageUrl,
+    required String status,
+    String rejectionReason = '',
+    String reviewedBy = '',
+    required String createdAtIso,
+    required String updatedAtIso,
+    String reviewedAtIso = '',
+  }) {
+    return {
+      'request_code': requestCode,
+      'tournament_id': tournamentId,
+      'tournament_title': tournamentTitle,
+      'game_name': gameName,
+      'format': format,
+      'is_single_player': isSinglePlayerSlot,
+      'user_id': userId,
+      'user_name': userName,
+      'team_id': teamId,
+      'team_name': teamName,
+      'amount_pkr': amountPkr,
+      'payment_method': paymentMethod,
+      'transaction_id': transactionId,
+      'proof_image_url': proofImageUrl,
+      'status': status,
+      if (rejectionReason.isNotEmpty) 'rejection_reason': rejectionReason,
+      if (reviewedBy.isNotEmpty) 'reviewed_by': reviewedBy,
+      'created_at': createdAtIso,
+      'updated_at': updatedAtIso,
+      if (reviewedAtIso.isNotEmpty) 'reviewed_at': reviewedAtIso,
+    };
+  }
+
+  /// Submits a player/squad entry fee payment proof. Marks entry as
+  /// `Pending Verification` without registering the user or counting a slot.
+  Future<TournamentEntryPaymentRequest> submitEntryPayment({
+    required Map<String, dynamic> tournament,
+    required String userId,
+    required String userName,
+    String teamId = '',
+    String teamName = '',
+    required int amountPkr,
+    required String paymentMethod,
+    String transactionId = '',
+    File? proofImageFile,
+  }) async {
+    final cleanTId = (tournament['id'] ?? '').toString().trim();
+    final cleanUid = userId.trim();
+    final cleanTeamId = teamId.trim();
+    final cleanTxn = transactionId.trim();
+    if (cleanTId.isEmpty || cleanUid.isEmpty) {
+      throw Exception('Missing tournament or user information.');
+    }
+    if (cleanTxn.isEmpty && proofImageFile == null) {
+      throw Exception(
+        'Please attach a payment screenshot or enter your Transaction ID.',
+      );
+    }
+
+    _ensureUserScope(cleanUid);
+
+    String uploadedProofUrl = '';
+    if (proofImageFile != null) {
+      uploadedProofUrl = await uploadEntryPaymentProofImage(
+        imageFile: proofImageFile,
+        userId: cleanUid,
+      );
+    }
+
+    final format = TeamService.resolveTournamentFormat(tournament);
+    final bool isSinglePlayerSlot =
+        TeamService.isSinglePlayerSlotFormat(format);
+    final String tournamentTitle =
+        (tournament['title'] ?? tournament['name'] ?? 'Reward Tournament')
+            .toString()
+            .trim();
+    final String rawGame =
+        (tournament['game'] ?? tournament['game_name'] ?? 'Free Fire')
+            .toString()
+            .trim();
+    final String cleanDisplayName =
+        userName.trim().isNotEmpty ? userName.trim() : 'Player';
+    final String cleanTeamName = teamName.trim().isNotEmpty
+        ? teamName.trim()
+        : (isSinglePlayerSlot ? cleanDisplayName : 'Squad');
+    final String weekKey = buildWeekKey(cleanTId, cleanUid);
+    final String nowIso = DateTime.now().toUtc().toIso8601String();
+    final String userUuid = SupabaseService.toUuid(cleanUid);
+    final String? teamUuid = (!isSinglePlayerSlot && cleanTeamId.isNotEmpty)
+        ? SupabaseService.toUuid(cleanTeamId)
+        : null;
+
+    // Check if user already has a prior row (e.g., rejected and re-submitting)
+    Map<String, dynamic>? existing;
+    try {
+      existing = await SupabaseService.client
+          .from('reward_claims')
+          .select('id, claim_code, status, created_at')
+          .eq('week_key', weekKey)
+          .maybeSingle();
+    } catch (_) {}
+
+    final int rand = 100000 + Random().nextInt(899999);
+    final String requestCode =
+        (existing?['claim_code'] ?? '').toString().trim().isNotEmpty
+            ? existing!['claim_code'].toString().trim()
+            : '#ENT-$rand';
+    final String createdAtIso =
+        (existing?['created_at'] ?? '').toString().trim().isNotEmpty
+            ? existing!['created_at'].toString().trim()
+            : nowIso;
+
+    final meta = _buildMetaMap(
+      requestCode: requestCode,
+      tournamentId: cleanTId,
+      tournamentTitle: tournamentTitle,
+      gameName: rawGame,
+      format: format,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+      userId: cleanUid,
+      userName: cleanDisplayName,
+      teamId: isSinglePlayerSlot ? '' : cleanTeamId,
+      teamName: cleanTeamName,
+      amountPkr: amountPkr,
+      paymentMethod: paymentMethod.trim().isNotEmpty
+          ? paymentMethod.trim()
+          : 'EasyPaisa',
+      transactionId: cleanTxn,
+      proofImageUrl: uploadedProofUrl,
+      status: 'pending',
+      createdAtIso: createdAtIso,
+      updatedAtIso: nowIso,
+    );
+
+    final String adminNotePayload = '$entryPayNotePrefix${jsonEncode(meta)}';
+    String savedRowId = (existing?['id'] ?? '').toString().trim();
+
+    if (existing != null && existing['id'] != null) {
+      await SupabaseService.client.from('reward_claims').update({
+        'team_id': teamUuid,
+        'team_name': cleanTeamName,
+        'player_ign': cleanDisplayName,
+        'share_amount_pkr': amountPkr,
+        'status': 'pending',
+        'admin_note': adminNotePayload,
+      }).eq('id', existing['id']);
+    } else {
+      final inserted = await SupabaseService.client
+          .from('reward_claims')
+          .insert({
+            'claim_code': requestCode,
+            'user_id': userUuid,
+            'team_id': teamUuid,
+            'team_name': cleanTeamName,
+            'week_key': weekKey,
+            'game_name':
+                rawGame.toLowerCase().contains('pubg') ? 'pubg_mobile' : 'free_fire',
+            'player_uid': 'ENTRY_FEE_PAYMENT',
+            'player_ign': cleanDisplayName,
+            'reward_label': 'Entry Fee Payment: $tournamentTitle',
+            'share_amount_pkr': amountPkr,
+            'status': 'pending',
+            'admin_note': adminNotePayload,
+            'created_at': nowIso,
+          })
+          .select('id')
+          .maybeSingle();
+      savedRowId = (inserted?['id'] ?? requestCode).toString().trim();
+    }
+
+    final req = TournamentEntryPaymentRequest(
+      id: savedRowId,
+      requestCode: requestCode,
+      weekKey: weekKey,
+      tournamentId: cleanTId,
+      tournamentTitle: tournamentTitle,
+      gameName: rawGame,
+      format: format,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+      userId: cleanUid,
+      userName: cleanDisplayName,
+      teamId: isSinglePlayerSlot ? '' : cleanTeamId,
+      teamName: cleanTeamName,
+      amountPkr: amountPkr,
+      paymentMethod: paymentMethod.trim().isNotEmpty
+          ? paymentMethod.trim()
+          : 'EasyPaisa',
+      transactionId: cleanTxn,
+      proofImageUrl: uploadedProofUrl,
+      status: 'pending',
+      createdAt: DateTime.tryParse(createdAtIso) ?? DateTime.now().toUtc(),
+      updatedAt: DateTime.now().toUtc(),
+    );
+
+    _recordUserRequestInMemory(req, markOptimisticPending: true);
+    await _persistPendingToPrefs(cleanUid);
+    _bumpRevision();
+    return req;
+  }
+
+  static void _recordUserRequestInMemory(
+    TournamentEntryPaymentRequest req, {
+    required bool markOptimisticPending,
+  }) {
+    final uKey = _userKey(req.tournamentId, req.userId);
+    _userRequestByKey[uKey] = req;
+    _optimisticOriginalTournamentIds[_norm(req.tournamentId)] =
+        req.tournamentId;
+    if (!req.isSinglePlayerSlot && req.teamId.isNotEmpty) {
+      final tKey = _teamKey(req.tournamentId, req.teamId);
+      _userRequestByKey[tKey] = req;
+    }
+    if (req.isPending && markOptimisticPending) {
+      _optimisticPendingKeys.add(uKey);
+      if (!req.isSinglePlayerSlot && req.teamId.isNotEmpty) {
+        _optimisticPendingKeys.add(_teamKey(req.tournamentId, req.teamId));
+      }
+    } else if (!req.isPending) {
+      _optimisticPendingKeys.remove(uKey);
+      if (!req.isSinglePlayerSlot && req.teamId.isNotEmpty) {
+        _optimisticPendingKeys.remove(_teamKey(req.tournamentId, req.teamId));
+      }
+    }
+  }
+
+  /// Fetches the current user's (and their teams') entry-fee payment requests
+  /// from Supabase and reconciles with optimistic pending state.
+  Future<void> fetchUserEntryPayments({
+    required String userId,
+    Iterable<String> teamIds = const <String>[],
+  }) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) {
+      clearUserSessionCache();
+      return;
+    }
+    _ensureUserScope(cleanUid);
+    await hydratePendingFromPrefs(cleanUid);
+
+    try {
+      final userUuid = SupabaseService.toUuid(cleanUid);
+      final List<Map<String, dynamic>> rawRows = [];
+
+      final userRes = await SupabaseService.client
+          .from('reward_claims')
+          .select()
+          .eq('user_id', userUuid)
+          .like('week_key', '$entryPayWeekKeyPrefix%')
+          .order('created_at', ascending: false)
+          .limit(100);
+      if (userRes is Iterable) {
+        for (final r in userRes) {
+          if (r is Map) rawRows.add(Map<String, dynamic>.from(r));
+        }
+      }
+
+      final cleanTeamUuids = teamIds
+          .map((id) => id.trim())
+          .where((id) => id.isNotEmpty)
+          .map(SupabaseService.toUuid)
+          .toSet()
+          .toList();
+      if (cleanTeamUuids.isNotEmpty) {
+        try {
+          final teamRes = await SupabaseService.client
+              .from('reward_claims')
+              .select()
+              .inFilter('team_id', cleanTeamUuids)
+              .like('week_key', '$entryPayWeekKeyPrefix%')
+              .order('created_at', ascending: false)
+              .limit(100);
+          if (teamRes is Iterable) {
+            for (final r in teamRes) {
+              if (r is Map) rawRows.add(Map<String, dynamic>.from(r));
+            }
+          }
+        } catch (_) {}
+      }
+
+      for (final row in rawRows) {
+        final parsed = _parseRow(row);
+        if (parsed == null) continue;
+        _recordUserRequestInMemory(
+          parsed,
+          markOptimisticPending: parsed.isPending,
+        );
+      }
+
+      await _persistPendingToPrefs(cleanUid);
+      _bumpRevision();
+    } catch (e) {
+      debugPrint('[EntryPayment] fetchUserEntryPayments warning: $e');
+    }
+  }
+
+  /// Synchronously looks up a user/team entry-fee payment request for [tournamentId].
+  TournamentEntryPaymentRequest? getRequestForTournament({
+    required String tournamentId,
+    required String userId,
+    Iterable<String> teamIds = const <String>[],
+    required bool isSinglePlayerSlot,
+  }) {
+    final cleanTId = tournamentId.trim();
+    final cleanUid = userId.trim();
+    if (cleanTId.isEmpty) return null;
+    if (cleanUid.isNotEmpty) {
+      final byUser = _userRequestByKey[_userKey(cleanTId, cleanUid)];
+      if (byUser != null) return byUser;
+    }
+    if (!isSinglePlayerSlot) {
+      for (final tid in teamIds) {
+        final cleanTeam = tid.trim();
+        if (cleanTeam.isEmpty) continue;
+        final byTeam = _userRequestByKey[_teamKey(cleanTId, cleanTeam)];
+        if (byTeam != null) return byTeam;
+      }
+    }
+    return null;
+  }
+
+  /// Returns true if this tournament entry is currently Pending Verification
+  /// (derived from BOTH optimistic submission and server-fetched rows).
+  bool isPendingVerification({
+    required String tournamentId,
+    required String userId,
+    Iterable<String> teamIds = const <String>[],
+    required bool isSinglePlayerSlot,
+  }) {
+    final cleanTId = tournamentId.trim();
+    final cleanUid = userId.trim();
+    if (cleanTId.isEmpty) return false;
+    final req = getRequestForTournament(
+      tournamentId: cleanTId,
+      userId: cleanUid,
+      teamIds: teamIds,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    );
+    if (req != null) {
+      return req.isPending;
+    }
+    if (cleanUid.isNotEmpty &&
+        _optimisticPendingKeys.contains(_userKey(cleanTId, cleanUid))) {
+      return true;
+    }
+    if (!isSinglePlayerSlot) {
+      for (final tid in teamIds) {
+        if (tid.trim().isNotEmpty &&
+            _optimisticPendingKeys.contains(_teamKey(cleanTId, tid))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Fetches ALL tournament entry-fee payment requests for Admin verification.
+  Future<List<TournamentEntryPaymentRequest>> fetchAllAdminEntryPayments({
+    bool forceRefresh = true,
+  }) async {
+    if (!forceRefresh && cachedAdminRequests.isNotEmpty) {
+      return cachedAdminRequests;
+    }
+    try {
+      final res = await SupabaseService.client
+          .from('reward_claims')
+          .select()
+          .like('week_key', '$entryPayWeekKeyPrefix%')
+          .order('created_at', ascending: false)
+          .limit(200);
+      final List<TournamentEntryPaymentRequest> parsed = [];
+      if (res is Iterable) {
+        for (final row in res) {
+          if (row is Map) {
+            final item = _parseRow(Map<String, dynamic>.from(row));
+            if (item != null) parsed.add(item);
+          }
+        }
+      }
+      cachedAdminRequests = parsed;
+      _bumpRevision();
+      return parsed;
+    } catch (e) {
+      debugPrint('[EntryPayment] fetchAllAdminEntryPayments error: $e');
+      return cachedAdminRequests;
+    }
+  }
+
+  /// Admin Accept: transitions the pending entry to **Registered**, inserts the
+  /// confirmed `tournament_registrations` row, increments confirmed slot count,
+  /// updates the payment request status to `'approved'`, and notifies the user.
+  Future<void> approveEntryPayment(
+    TournamentEntryPaymentRequest request,
+  ) async {
+    final adminUid = SupabaseService.client.auth.currentUser?.id ?? 'admin';
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final tId = request.tournamentId.trim();
+    final applicantUid = request.userId.trim();
+    final applicantTeamId = request.teamId.trim();
+    if (tId.isEmpty || applicantUid.isEmpty) {
+      throw Exception('Invalid entry payment request.');
+    }
+
+    // 1. Check if already registered so Admin double-click never double-counts a slot
+    bool alreadyRegistered = false;
+    try {
+      if (request.isSinglePlayerSlot || applicantTeamId.isEmpty) {
+        final existingReg = await SupabaseService.client
+            .from('tournament_registrations')
+            .select('id')
+            .eq('tournament_id', tId)
+            .eq('leader_id', applicantUid)
+            .limit(1)
+            .maybeSingle();
+        alreadyRegistered = existingReg != null;
+      } else {
+        final existingReg = await SupabaseService.client
+            .from('tournament_registrations')
+            .select('id')
+            .eq('tournament_id', tId)
+            .eq('team_id', applicantTeamId)
+            .limit(1)
+            .maybeSingle();
+        alreadyRegistered = existingReg != null;
+      }
+    } catch (_) {}
+
+    // 2. Insert confirmed tournament_registrations row ONLY on Admin Accept
+    if (!alreadyRegistered) {
+      try {
+        if (request.isSinglePlayerSlot || applicantTeamId.isEmpty) {
+          await SupabaseService.client.from('tournament_registrations').insert({
+            'tournament_id': tId,
+            'leader_id': applicantUid,
+          });
+        } else {
+          await SupabaseService.client.from('tournament_registrations').insert({
+            'tournament_id': tId,
+            'team_id': applicantTeamId,
+            'leader_id': applicantUid,
+          });
+        }
+      } catch (e) {
+        final lower = e.toString().toLowerCase();
+        if (lower.contains('23505') || lower.contains('duplicate key')) {
+          alreadyRegistered = true;
+        } else {
+          rethrow;
+        }
+      }
+    }
+
+    // 3. Increment confirmed tournament slot count ONLY when newly confirmed
+    if (!alreadyRegistered) {
+      try {
+        await SupabaseService.client
+            .rpc('increment_tournament_teams', params: {'t_id': tId});
+      } catch (_) {
+        try {
+          final fresh = await SupabaseService.client
+              .from('tournaments')
+              .select('current_teams, joined_teams_count')
+              .eq('id', tId)
+              .maybeSingle();
+          final cur = int.tryParse(
+                (fresh?['current_teams'] ?? fresh?['joined_teams_count'] ?? '0')
+                    .toString(),
+              ) ??
+              0;
+          await SupabaseService.client.from('tournaments').update({
+            'current_teams': cur + 1,
+            'joined_teams_count': cur + 1,
+          }).eq('id', tId);
+        } catch (_) {}
+      }
+    }
+
+    // 4. Mark entry payment row as approved
+    final updatedMeta = _buildMetaMap(
+      requestCode: request.requestCode,
+      tournamentId: tId,
+      tournamentTitle: request.tournamentTitle,
+      gameName: request.gameName,
+      format: request.format,
+      isSinglePlayerSlot: request.isSinglePlayerSlot,
+      userId: applicantUid,
+      userName: request.userName,
+      teamId: applicantTeamId,
+      teamName: request.teamName,
+      amountPkr: request.amountPkr,
+      paymentMethod: request.paymentMethod,
+      transactionId: request.transactionId,
+      proofImageUrl: request.proofImageUrl,
+      status: 'approved',
+      reviewedBy: adminUid,
+      createdAtIso:
+          (request.createdAt ?? DateTime.now().toUtc()).toIso8601String(),
+      updatedAtIso: nowIso,
+      reviewedAtIso: nowIso,
+    );
+
+    await SupabaseService.client.from('reward_claims').update({
+      'status': 'approved',
+      'admin_note': '$entryPayNotePrefix${jsonEncode(updatedMeta)}',
+    }).eq('week_key', request.weekKey);
+
+    final approvedReq = request.copyWith(
+      status: 'approved',
+      reviewedBy: adminUid,
+      updatedAt: DateTime.now().toUtc(),
+      reviewedAt: DateTime.now().toUtc(),
+    );
+    _recordUserRequestInMemory(approvedReq, markOptimisticPending: false);
+    cachedAdminRequests = cachedAdminRequests
+        .map((r) => r.weekKey == request.weekKey ? approvedReq : r)
+        .toList();
+    if (_cachedUserScopeId != null && _cachedUserScopeId == applicantUid) {
+      await _persistPendingToPrefs(applicantUid);
+    }
+    _bumpRevision();
+
+    // 5. Notify the player in-app
+    try {
+      await NotificationService().createNotification(
+        userId: applicantUid,
+        title: '✅ Entry Approved! You Are Registered',
+        body:
+            'Your PKR ${TeamService.formatCoinCount(request.amountPkr)} entry payment for "${request.tournamentTitle}" was verified by Admin. Your slot is now confirmed!',
+        type: 'tournament',
+        additionalData: {'tournament_id': tId},
+      );
+    } catch (_) {}
+  }
+
+  /// Admin Reject: declines the pending entry payment, does NOT register the
+  /// user or consume a slot, and notifies the player with the reason.
+  Future<void> rejectEntryPayment(
+    TournamentEntryPaymentRequest request, {
+    String reason = '',
+  }) async {
+    final adminUid = SupabaseService.client.auth.currentUser?.id ?? 'admin';
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final cleanReason = reason.trim().isNotEmpty
+        ? reason.trim()
+        : 'Payment proof could not be verified. Please re-submit valid proof.';
+
+    final updatedMeta = _buildMetaMap(
+      requestCode: request.requestCode,
+      tournamentId: request.tournamentId,
+      tournamentTitle: request.tournamentTitle,
+      gameName: request.gameName,
+      format: request.format,
+      isSinglePlayerSlot: request.isSinglePlayerSlot,
+      userId: request.userId,
+      userName: request.userName,
+      teamId: request.teamId,
+      teamName: request.teamName,
+      amountPkr: request.amountPkr,
+      paymentMethod: request.paymentMethod,
+      transactionId: request.transactionId,
+      proofImageUrl: request.proofImageUrl,
+      status: 'rejected',
+      rejectionReason: cleanReason,
+      reviewedBy: adminUid,
+      createdAtIso:
+          (request.createdAt ?? DateTime.now().toUtc()).toIso8601String(),
+      updatedAtIso: nowIso,
+      reviewedAtIso: nowIso,
+    );
+
+    await SupabaseService.client.from('reward_claims').update({
+      'status': 'rejected',
+      'admin_note': '$entryPayNotePrefix${jsonEncode(updatedMeta)}',
+    }).eq('week_key', request.weekKey);
+
+    final rejectedReq = request.copyWith(
+      status: 'rejected',
+      rejectionReason: cleanReason,
+      reviewedBy: adminUid,
+      updatedAt: DateTime.now().toUtc(),
+      reviewedAt: DateTime.now().toUtc(),
+    );
+    _recordUserRequestInMemory(rejectedReq, markOptimisticPending: false);
+    cachedAdminRequests = cachedAdminRequests
+        .map((r) => r.weekKey == request.weekKey ? rejectedReq : r)
+        .toList();
+    if (_cachedUserScopeId != null && _cachedUserScopeId == request.userId) {
+      await _persistPendingToPrefs(request.userId);
+    }
+    _bumpRevision();
+
+    try {
+      await NotificationService().createNotification(
+        userId: request.userId,
+        title: '❌ Entry Payment Rejected',
+        body:
+            'Your entry payment for "${request.tournamentTitle}" was rejected: $cleanReason',
+        type: 'tournament',
+        additionalData: {'tournament_id': request.tournamentId},
+      );
+    } catch (_) {}
+  }
+}

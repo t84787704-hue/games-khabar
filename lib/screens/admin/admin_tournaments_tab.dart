@@ -10,6 +10,7 @@ import '../../services/supabase_service.dart';
 import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
 import '../../services/tournament_ad_gate_service.dart';
+import '../../services/tournament_entry_payment_service.dart';
 import '../../widgets/tournament_prize_distribution_widgets.dart';
 import 'admin_result_settlement_screen.dart';
 import '../tournament_bracket_screen.dart';
@@ -957,6 +958,22 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final customBannerController = TextEditingController(
       text: existingCustomBanner,
     );
+    final TournamentPaymentAccountConfig? existingPayAccount = isEdit
+        ? TournamentEntryPaymentService.parsePaymentAccountFromTournament(
+            existingData,
+          )
+        : null;
+    String selectedPayMethod = existingPayAccount != null &&
+            TournamentEntryPaymentService.paymentMethodOptions
+                .contains(existingPayAccount.displayMethod)
+        ? existingPayAccount.displayMethod
+        : TournamentEntryPaymentService.paymentMethodOptions.first;
+    final payAccountTitleController = TextEditingController(
+      text: existingPayAccount?.accountTitle ?? '',
+    );
+    final payAccountNumberController = TextEditingController(
+      text: existingPayAccount?.accountNumber ?? '',
+    );
     String selectedFormat =
         (existingData?['match_format'] ?? existingData?['format'] ?? 'Squad 4v4')
             .toString()
@@ -1122,6 +1139,15 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
             final int effectiveWeeklyPerTeam =
                 effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
             final String customBannerVal = customBannerController.text.trim();
+            final String payNumVal = payAccountNumberController.text.trim();
+            final String? paymentAccountToken =
+                isWeeklyRewardMode && payNumVal.isNotEmpty
+                    ? TournamentPaymentAccountConfig(
+                        method: selectedPayMethod,
+                        accountTitle: payAccountTitleController.text.trim(),
+                        accountNumber: payNumVal,
+                      ).toBase64UrlToken()
+                    : null;
             final String encodedRules = TeamService.encodeRulesWithTournamentMode(
               rawRules: rulesController.text.trim(),
               isWeeklyReward: isWeeklyRewardMode,
@@ -1135,6 +1161,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   isWeeklyRewardMode ? effectiveWeeklyPerTeam : null,
               prizeDistribution:
                   isWeeklyRewardMode ? configuredPrizeDistribution : null,
+              paymentAccountToken: paymentAccountToken,
             );
             final payload = <String, dynamic>{
               'title': title,
@@ -1657,6 +1684,128 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                       onChanged: (dist) {
                         configuredPrizeDistribution = dist;
                       },
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: ThemeService.cardSecondary,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: ThemeService.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.account_balance_wallet_outlined,
+                                color: weeklyAccent,
+                                size: 16,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Entry Payment Account (Optional Override)',
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            'Leave blank to use Global Admin Payment Account from Entry Payments tab.',
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<String>(
+                            value: selectedPayMethod,
+                            dropdownColor: ThemeService.card,
+                            decoration: InputDecoration(
+                              labelText: 'Payment Method',
+                              filled: true,
+                              fillColor: ThemeService.card,
+                              isDense: true,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            items: TournamentEntryPaymentService
+                                .paymentMethodOptions
+                                .map(
+                                  (m) => DropdownMenuItem<String>(
+                                    value: m,
+                                    child: Text(
+                                      m,
+                                      style: TextStyle(
+                                        color: ThemeService.textPrimary,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (val) {
+                              if (val != null) {
+                                setModalState(() => selectedPayMethod = val);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: payAccountTitleController,
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontSize: 12.5,
+                                  ),
+                                  decoration: InputDecoration(
+                                    labelText: 'Account Title',
+                                    hintText: 'Holder Name',
+                                    filled: true,
+                                    fillColor: ThemeService.card,
+                                    isDense: true,
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: payAccountNumberController,
+                                  keyboardType: TextInputType.phone,
+                                  style: TextStyle(
+                                    color: ThemeService.textPrimary,
+                                    fontSize: 12.5,
+                                  ),
+                                  decoration: InputDecoration(
+                                    labelText: 'Account Number',
+                                    hintText: '03XX-XXXXXXX',
+                                    filled: true,
+                                    fillColor: ThemeService.card,
+                                    isDense: true,
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ] else ...[
                     Row(

@@ -787,6 +787,9 @@ class TeamService {
   static final RegExp _settlementMarkerRegex =
       RegExp(r'\[SETTLEMENT:([^\]]*)\]', caseSensitive: false);
 
+  static final RegExp _paymentAccountMarkerRegex =
+      RegExp(r'\[PAY_ACC:([^\]]*)\]', caseSensitive: false);
+
   /// Formats integer G-Coins counts with thousands separators (e.g. `8000` -> `8,000`).
   static String formatCoinCount(int value) {
     final bool isNeg = value < 0;
@@ -813,6 +816,7 @@ class TeamService {
         .replaceAll(_entryFeeTeamMarkerRegex, '')
         .replaceAll(_prizeDistributionMarkerRegex, '')
         .replaceAll(_settlementMarkerRegex, '')
+        .replaceAll(_paymentAccountMarkerRegex, '')
         .replaceAll(RegExp(r'\n{3,}'), '\n\n')
         .trim();
   }
@@ -1142,6 +1146,7 @@ class TeamService {
     int? weeklyEntryFeePerPlayer,
     int? weeklyEntryFeePerTeam,
     TournamentPrizeDistribution? prizeDistribution,
+    String? paymentAccountToken,
   }) {
     final bool isDuel = isDuel1v1Format(matchFormat);
     final cleaned = stripInternalTournamentMarkers(rawRules);
@@ -1169,8 +1174,14 @@ class TeamService {
         (isWeeklyReward && prizeDistribution != null && prizeDistribution.hasConfiguredPayouts)
             ? prizeDistribution.toBase64UrlToken()
             : '';
+    final String cleanPayAcc = (paymentAccountToken ?? '').trim();
     final RegExpMatch? existingSettlement =
         _settlementMarkerRegex.firstMatch(rawRules);
+    final RegExpMatch? existingPayAcc =
+        _paymentAccountMarkerRegex.firstMatch(rawRules);
+    final String effectivePayAcc = paymentAccountToken != null
+        ? cleanPayAcc
+        : (existingPayAcc?.group(1) ?? '').trim();
     final List<String> markers = <String>[
       isWeeklyReward ? weeklyRewardRulesMarker : regularModeRulesMarker,
       if (!isWeeklyReward && regularGCoinsReward > 0)
@@ -1183,6 +1194,8 @@ class TeamService {
         '[ENTRY_FEE_TEAM:${weeklyEntryFeePerTeam.clamp(0, 400000)}]',
       if (encodedBanner.isNotEmpty) '[CUSTOM_BANNER:$encodedBanner]',
       if (encodedDist.isNotEmpty) '[PRIZE_DIST:$encodedDist]',
+      if (isWeeklyReward && effectivePayAcc.isNotEmpty)
+        '[PAY_ACC:$effectivePayAcc]',
       if (existingSettlement != null &&
           (existingSettlement.group(1) ?? '').trim().isNotEmpty)
         '[SETTLEMENT:${existingSettlement.group(1)!.trim()}]',

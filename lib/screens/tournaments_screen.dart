@@ -15,12 +15,15 @@ import '../services/network_resilience_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
 import '../services/tournament_ad_gate_service.dart';
+import '../services/tournament_entry_payment_service.dart';
 import '../services/tournament_host_service.dart';
 import '../utils/local_time_utils.dart';
 import '../widgets/native_ad_widget.dart';
 import '../widgets/tournament_ad_gate_widgets.dart';
 import '../widgets/tournament_create_edit_sheet.dart';
+import '../widgets/tournament_entry_payment_sheet.dart';
 import '../widgets/tournament_host_badge.dart';
+import '../widgets/tournament_prize_distribution_widgets.dart';
 import 'tournament_detail_screen.dart';
 
 class TournamentsScreen extends StatefulWidget {
@@ -81,6 +84,44 @@ class _TournamentsScreenState extends State<TournamentsScreen>
     if (serverMatched) return true;
     final uid = _supabase.auth.currentUser?.id ?? '';
     return TournamentDetailScreen.hasOptimisticRegistration(
+      tournamentId: cleanId,
+      userId: uid,
+      teamIds: <String>{
+        ..._myTeamIds,
+        if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+      },
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    );
+  }
+
+  bool _isTournamentPendingVerification(
+    String tournamentId, {
+    required bool isSinglePlayerSlot,
+  }) {
+    final cleanId = tournamentId.trim();
+    if (cleanId.isEmpty) return false;
+    final uid = _supabase.auth.currentUser?.id ?? '';
+    if (uid.isEmpty) return false;
+    return TournamentEntryPaymentService.instance.isPendingVerification(
+      tournamentId: cleanId,
+      userId: uid,
+      teamIds: <String>{
+        ..._myTeamIds,
+        if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+      },
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    );
+  }
+
+  TournamentEntryPaymentRequest? _getEntryPaymentRequest(
+    String tournamentId, {
+    required bool isSinglePlayerSlot,
+  }) {
+    final cleanId = tournamentId.trim();
+    if (cleanId.isEmpty) return null;
+    final uid = _supabase.auth.currentUser?.id ?? '';
+    if (uid.isEmpty) return null;
+    return TournamentEntryPaymentService.instance.getRequestForTournament(
       tournamentId: cleanId,
       userId: uid,
       teamIds: <String>{
@@ -559,6 +600,13 @@ class _TournamentsScreenState extends State<TournamentsScreen>
       _myTeamIds.clear();
       _myTeamId = null;
       TournamentDetailScreen.clearOptimisticRegistrations();
+      TournamentEntryPaymentService.clearUserSessionCache();
+    }
+    if (currentUid != null && currentUid.isNotEmpty) {
+      unawaited(
+        TournamentEntryPaymentService.instance
+            .hydratePendingFromPrefs(currentUid),
+      );
     }
     if (cached != null && cached.isNotEmpty) {
       _myTeamId = _cachedMyTeamId;
@@ -639,6 +687,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
         _registeredTournamentIds.clear();
         _leaderRegisteredTournamentIds.clear();
         TournamentDetailScreen.clearOptimisticRegistrations();
+        TournamentEntryPaymentService.clearUserSessionCache();
       } else {
         if (_cachedRegUserId != user.id) {
           _cachedRegUserId = user.id;
@@ -651,6 +700,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           _registeredTournamentIds.clear();
           _leaderRegisteredTournamentIds.clear();
           TournamentDetailScreen.clearOptimisticRegistrations();
+          TournamentEntryPaymentService.clearUserSessionCache();
         }
         try {
           final Set<String> myTeamIds = <String>{
@@ -748,6 +798,13 @@ class _TournamentsScreenState extends State<TournamentsScreen>
             ..addAll(myTeamIds);
           _cachedMyTeamIds = Set<String>.from(_myTeamIds);
           _cachedRegUserId = user.id;
+
+          try {
+            await TournamentEntryPaymentService.instance.fetchUserEntryPayments(
+              userId: user.id,
+              teamIds: myTeamIds,
+            );
+          } catch (_) {}
 
           // Build into a temporary set first so a network error never wipes known registrations
           try {
@@ -1195,6 +1252,106 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           backgroundColor: const Color(0xFFFF8A00),
         ),
       );
+      return;
+    }
+
+    if (_isTournamentPendingVerification(
+      tournamentId,
+      isSinglePlayerSlot: effectiveSoloMatch,
+    )) {
+      if (!mounted) return;
+      await TournamentEntryPaymentSheet.showPendingStatusDialog(
+        context,
+        tournament: tournament,
+        request: _getEntryPaymentRequest(
+          tournamentId,
+          isSinglePlayerSlot: effectiveSoloMatch,
+        ),
+      );
+      return;
+    }
+
+    // Paid Reward Tournament flow: open Entry Fee Payment popup and wait for
+    // Admin verification before registering or counting a slot.
+    if (TournamentEntryPaymentService.requiresEntryFeePaymentFlow(tournament)) {
+      final int requiredFeePkr =
+          TournamentEntryPaymentService.resolveRequiredEntryFeePkr(tournament);
+      String paymentTeamId = '';
+      String paymentTeamName = '';
+      if (!effectiveSoloMatch) {
+        try {
+          final matchedTeam = await TeamService().resolveUserTeamForTournament(
+            userId: user.id,
+            tournament: tournament,
+            preferredTeamId: _myTeamId,
+          );
+          if (matchedTeam != null && matchedTeam.id.trim().isNotEmpty) {
+            paymentTeamId = matchedTeam.id.trim();
+            paymentTeamName = matchedTeam.name.trim();
+            _myTeamId = paymentTeamId;
+            _cachedMyTeamId = paymentTeamId;
+            _myTeamIds.add(paymentTeamId);
+            _cachedMyTeamIds.add(paymentTeamId);
+          }
+        } catch (_) {}
+        if (paymentTeamId.isEmpty) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Row(
+                children: [
+                  Icon(Icons.warning_amber_rounded, color: Colors.white),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Aap ki koi Team nahi bani hui! Pehle "Teams" tab mein ja kar team banayein.',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+              backgroundColor: Color(0xFFFF8A00),
+              duration: Duration(seconds: 6),
+            ),
+          );
+          return;
+        }
+      }
+
+      if (!mounted) return;
+      final String displayUserName = (user.userMetadata?['username'] ??
+              user.userMetadata?['full_name'] ??
+              user.userMetadata?['name'] ??
+              user.email?.split('@').first ??
+              'Player')
+          .toString()
+          .trim();
+      final prevReq = _getEntryPaymentRequest(
+        tournamentId,
+        isSinglePlayerSlot: effectiveSoloMatch,
+      );
+      final submitted = await TournamentEntryPaymentSheet.show(
+        context,
+        tournament: tournament,
+        userId: user.id,
+        userName: displayUserName,
+        teamId: paymentTeamId,
+        teamName: paymentTeamName,
+        amountPkr: requiredFeePkr,
+        previousRejectedRequest:
+            (prevReq != null && prevReq.isRejected) ? prevReq : null,
+      );
+      if (submitted != null && mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Payment proof submitted! Status: Pending Verification.',
+            ),
+            backgroundColor: Color(0xFFFFB020),
+          ),
+        );
+      }
       return;
     }
 
@@ -2115,6 +2272,18 @@ class _TournamentsScreenState extends State<TournamentsScreen>
       tId,
       isSinglePlayerSlot: isSinglePlayerSlot,
     );
+    final bool isPendingVerification = !isRegistered &&
+        !isCompletedByProof &&
+        !isCancelled &&
+        _isTournamentPendingVerification(
+          tId,
+          isSinglePlayerSlot: isSinglePlayerSlot,
+        );
+    final TournamentEntryPaymentRequest? entryPaymentReq =
+        _getEntryPaymentRequest(
+      tId,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    );
     final isCurrentRegistering = _registeringTournamentId == tId;
     final int requiredAdsToJoin =
         TournamentAdGateService.resolveRequiredAdsToJoin(item);
@@ -2148,7 +2317,9 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                     ? const Color(0xFFFF4655).withOpacity(0.5)
                     : isRegistered
                         ? const Color(0xFF00FF88).withOpacity(0.5)
-                        : ThemeService.border,
+                        : isPendingVerification
+                            ? const Color(0xFFFFB020).withOpacity(0.55)
+                            : ThemeService.border,
             width: 1,
           ),
         ),
@@ -2176,7 +2347,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
               ),
               child: Text(
                 isWeeklyReward
-                    ? '🏆 REWARD TOURNAMENT • DIRECT PAYOUT'
+                    ? '🏆 REWARD TOURNAMENT'
                     : 'REGULAR / DAILY • FREE ENTRY',
                 style: TextStyle(
                   color: isWeeklyReward
@@ -2205,64 +2376,127 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                 if (isCompleted ||
                     isProofSubmitted ||
                     isCancelled ||
+                    isWeeklyReward ||
                     prizeBadge.isNotEmpty) ...[
                   const SizedBox(width: 8),
                   Flexible(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isCompleted
-                            ? const Color(0xFFFFD700).withOpacity(0.15)
-                            : isProofSubmitted
-                                ? const Color(0xFFFF8A00).withOpacity(0.15)
-                                : isCancelled
-                                    ? const Color(0xFFFF4655).withOpacity(0.15)
-                                    : (isWeeklyReward
-                                            ? const Color(0xFFFFD700)
-                                            : const Color(0xFF00FF88))
-                                        .withOpacity(0.15),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: isCompleted
-                              ? const Color(0xFFFFD700).withOpacity(0.4)
-                              : isProofSubmitted
-                                  ? const Color(0xFFFF8A00).withOpacity(0.45)
-                                  : isCancelled
-                                      ? const Color(0xFFFF4655).withOpacity(0.4)
-                                      : (isWeeklyReward
-                                              ? const Color(0xFFFFD700)
-                                              : const Color(0xFF00FF88))
-                                          .withOpacity(0.35),
-                        ),
-                      ),
-                      child: Text(
-                        isCompleted
-                            ? 'Completed 🏆'
-                            : isProofSubmitted
-                                ? 'Completed · Proof Submitted'
-                                : isCancelled
-                                    ? (entryFeeCoins > 0
-                                        ? 'Cancelled (Refunded)'
-                                        : 'Cancelled (< 2 Teams)')
-                                    : prizeBadge,
-                        style: TextStyle(
-                          color: isCompleted
-                              ? const Color(0xFFFFD700)
-                              : isProofSubmitted
-                                  ? const Color(0xFFFF8A00)
-                                  : isCancelled
-                                      ? const Color(0xFFFF4655)
-                                      : (isWeeklyReward
+                    child: (!isCompleted &&
+                            !isProofSubmitted &&
+                            !isCancelled &&
+                            isWeeklyReward)
+                        ? Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: () => TournamentPrizeBreakdownModal.show(
+                                context,
+                                tournament: item,
+                                formatOverride: format,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFD700)
+                                      .withOpacity(0.16),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: const Color(0xFFFFD700)
+                                        .withOpacity(0.45),
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.emoji_events_rounded,
+                                      size: 12.5,
+                                      color: ThemeService.isDarkMode
                                           ? const Color(0xFFFFD700)
-                                          : const Color(0xFF00FF88)),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ),
+                                          : const Color(0xFFB45309),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        'Prize & Refunds',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: ThemeService.isDarkMode
+                                              ? const Color(0xFFFFD700)
+                                              : const Color(0xFFB45309),
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Icon(
+                                      Icons.chevron_right_rounded,
+                                      size: 14,
+                                      color: ThemeService.isDarkMode
+                                          ? const Color(0xFFFFD700)
+                                          : const Color(0xFFB45309),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          )
+                        : Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isCompleted
+                                  ? const Color(0xFFFFD700).withOpacity(0.15)
+                                  : isProofSubmitted
+                                      ? const Color(0xFFFF8A00)
+                                          .withOpacity(0.15)
+                                      : isCancelled
+                                          ? const Color(0xFFFF4655)
+                                              .withOpacity(0.15)
+                                          : const Color(0xFF00FF88)
+                                              .withOpacity(0.15),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: isCompleted
+                                    ? const Color(0xFFFFD700).withOpacity(0.4)
+                                    : isProofSubmitted
+                                        ? const Color(0xFFFF8A00)
+                                            .withOpacity(0.45)
+                                        : isCancelled
+                                            ? const Color(0xFFFF4655)
+                                                .withOpacity(0.4)
+                                            : const Color(0xFF00FF88)
+                                                .withOpacity(0.35),
+                              ),
+                            ),
+                            child: Text(
+                              isCompleted
+                                  ? 'Completed 🏆'
+                                  : isProofSubmitted
+                                      ? 'Completed · Proof Submitted'
+                                      : isCancelled
+                                          ? (entryFeeCoins > 0
+                                              ? 'Cancelled (Refunded)'
+                                              : 'Cancelled (< 2 Teams)')
+                                          : prizeBadge,
+                              style: TextStyle(
+                                color: isCompleted
+                                    ? const Color(0xFFFFD700)
+                                    : isProofSubmitted
+                                        ? const Color(0xFFFF8A00)
+                                        : isCancelled
+                                            ? const Color(0xFFFF4655)
+                                            : const Color(0xFF00FF88),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
                   ),
                 ],
               ],
@@ -2514,171 +2748,221 @@ class _TournamentsScreenState extends State<TournamentsScreen>
             ],
             const SizedBox(height: 14),
             ValueListenableBuilder<int>(
-              valueListenable: TournamentAdGateService.revisionNotifier,
+              valueListenable: TournamentEntryPaymentService.revisionNotifier,
               builder: (context, _, __) {
-                final adGateProgress = requiredAdsToJoin > 0
-                    ? TournamentAdGateService.getCachedProgress(
-                        tournamentId: tId,
-                        requiredAds: requiredAdsToJoin,
-                      )
-                    : null;
-                final bool isAdGatePending = !isWeeklyReward &&
-                    requiredAdsToJoin > 0 &&
-                    !isRegistered &&
+                final bool livePendingVerification = !isRegistered &&
                     !isCompletedByProof &&
                     !isCancelled &&
-                    !isEntryLocked &&
-                    adGateProgress != null &&
-                    !adGateProgress.isUnlocked;
+                    _isTournamentPendingVerification(
+                      tId,
+                      isSinglePlayerSlot: isSinglePlayerSlot,
+                    );
+                final TournamentEntryPaymentRequest? liveEntryReq =
+                    _getEntryPaymentRequest(
+                          tId,
+                          isSinglePlayerSlot: isSinglePlayerSlot,
+                        ) ??
+                        entryPaymentReq;
+                final Color pendingAmber = ThemeService.isDarkMode
+                    ? const Color(0xFFFFB020)
+                    : const Color(0xFFD97706);
 
-                return SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size(double.infinity, 48),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      backgroundColor: isCompleted
-                          ? const Color(0xFFFFD700)
-                          : isProofSubmitted
-                              ? const Color(0xFFFF8A00).withOpacity(0.16)
-                              : isCancelled
-                                  ? const Color(0xFFFF4655).withOpacity(0.15)
-                                  : isRegistered
-                                      ? const Color(0xFF00FF88)
+                return ValueListenableBuilder<int>(
+                  valueListenable: TournamentAdGateService.revisionNotifier,
+                  builder: (context, _, __) {
+                    final adGateProgress = requiredAdsToJoin > 0
+                        ? TournamentAdGateService.getCachedProgress(
+                            tournamentId: tId,
+                            requiredAds: requiredAdsToJoin,
+                          )
+                        : null;
+                    final bool isAdGatePending = !isWeeklyReward &&
+                        requiredAdsToJoin > 0 &&
+                        !isRegistered &&
+                        !livePendingVerification &&
+                        !isCompletedByProof &&
+                        !isCancelled &&
+                        !isEntryLocked &&
+                        adGateProgress != null &&
+                        !adGateProgress.isUnlocked;
+
+                    return SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(double.infinity, 48),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          backgroundColor: isCompleted
+                              ? const Color(0xFFFFD700)
+                              : isProofSubmitted
+                                  ? const Color(0xFFFF8A00).withOpacity(0.16)
+                                  : isCancelled
+                                      ? const Color(0xFFFF4655)
                                           .withOpacity(0.15)
-                                      : isEntryLocked
-                                          ? ThemeService.cardSecondary
-                                          : (isAdGatePending
-                                              ? const Color(0xFF38BDF8)
-                                              : const Color(0xFF00FF88)),
-                      foregroundColor: isCompleted
-                          ? Colors.black
-                          : isProofSubmitted
-                              ? const Color(0xFFFF8A00)
-                              : isCancelled
-                                  ? const Color(0xFFFF4655)
-                                  : isRegistered
-                                      ? const Color(0xFF00FF88)
-                                      : (isEntryLocked
-                                          ? ThemeService.textSecondary
-                                          : Colors.black),
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        side: isProofSubmitted && !isCompleted
-                            ? const BorderSide(
-                                color: Color(0xFFFF8A00),
-                                width: 1.2,
-                              )
-                            : (!isCompleted && isRegistered)
+                                      : isRegistered
+                                          ? const Color(0xFF00FF88)
+                                              .withOpacity(0.15)
+                                          : livePendingVerification
+                                              ? pendingAmber.withOpacity(0.16)
+                                              : isEntryLocked
+                                                  ? ThemeService.cardSecondary
+                                                  : (isAdGatePending
+                                                      ? const Color(0xFF38BDF8)
+                                                      : const Color(
+                                                          0xFF00FF88)),
+                          foregroundColor: isCompleted
+                              ? Colors.black
+                              : isProofSubmitted
+                                  ? const Color(0xFFFF8A00)
+                                  : isCancelled
+                                      ? const Color(0xFFFF4655)
+                                      : isRegistered
+                                          ? const Color(0xFF00FF88)
+                                          : livePendingVerification
+                                              ? pendingAmber
+                                              : (isEntryLocked
+                                                  ? ThemeService.textSecondary
+                                                  : Colors.black),
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: isProofSubmitted && !isCompleted
                                 ? const BorderSide(
-                                    color: Color(0xFF00FF88),
+                                    color: Color(0xFFFF8A00),
                                     width: 1.2,
                                   )
-                                : isCancelled
+                                : (!isCompleted && isRegistered)
                                     ? const BorderSide(
-                                        color: Color(0xFFFF4655),
+                                        color: Color(0xFF00FF88),
                                         width: 1.2,
                                       )
-                                    : BorderSide.none,
-                      ),
-                    ),
-                    onPressed: isCompletedByProof
-                        ? () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => TournamentDetailScreen(
-                                  tournament: item,
-                                  isRegistered: isRegistered,
-                                  selectedGameName: widget.gameName,
-                                ),
-                              ),
-                            ).then((_) => _fetchTournaments(forceRefresh: true));
-                          }
-                        : isRegistered
+                                    : livePendingVerification
+                                        ? BorderSide(
+                                            color: pendingAmber,
+                                            width: 1.2,
+                                          )
+                                        : isCancelled
+                                            ? const BorderSide(
+                                                color: Color(0xFFFF4655),
+                                                width: 1.2,
+                                              )
+                                            : BorderSide.none,
+                          ),
+                        ),
+                        onPressed: isCompletedByProof
                             ? () {
                                 Navigator.push(
                                   context,
                                   MaterialPageRoute(
                                     builder: (_) => TournamentDetailScreen(
                                       tournament: item,
-                                      isRegistered: true,
+                                      isRegistered: isRegistered,
                                       selectedGameName: widget.gameName,
                                     ),
                                   ),
-                                ).then((_) =>
-                                    _fetchTournaments(forceRefresh: true));
+                                ).then(
+                                  (_) => _fetchTournaments(forceRefresh: true),
+                                );
                               }
-                            : (isCancelled ||
-                                    isEntryLocked ||
-                                    isCurrentRegistering)
-                                ? null
-                                : () => _registerTeam(item),
-                    child: isCurrentRegistering
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              color: Colors.black,
-                              strokeWidth: 2,
-                            ),
-                          )
-                        : Text(
-                            isCompleted
-                                ? 'View Results & Winners 👑'
-                                : isProofSubmitted
-                                    ? 'Registration Closed · View Details'
-                                    : isCancelled
-                                        ? (entryFeeCoins > 0
-                                            ? 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'} • Entry Fee Refunded)'
-                                            : 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'})')
-                                        : isRegistered
-                                            ? '✓ Registered • View Details'
-                                            : isFull
-                                                ? 'Slots Full ($currentTeams / $maxTeams)'
-                                                : isEntryWindowClosed
-                                                    ? 'Entry Locked (2–3m Before Start • Match Proceeding)'
-                                                    : isAdGatePending
-                                                        ? 'Watch Ads to Unlock Join (${adGateProgress.clampedWatched}/$requiredAdsToJoin)'
-                                                        : (isWeeklyReward
-                                                            ? (isSinglePlayerSlot
-                                                                ? (TeamService.parseTournamentEntryFeePerPlayer(item) > 0
-                                                                    ? 'Join PKR ${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(item))}'
-                                                                    : 'Join Reward Tournament (Free Entry)')
-                                                                : (entryFeeCoins > 0
-                                                                    ? 'Join PKR ${TeamService.formatCoinCount(entryFeeCoins)}'
-                                                                    : 'Join Reward Tournament (Free Entry)'))
-                                                            : (isDuel1v1
-                                                                ? 'Join 1vs1 Duel (Free Entry)'
-                                                                : (isSinglePlayerSlot
-                                                                    ? 'Register / Join Solo (Free Entry)'
-                                                                    : 'Register / Join Squad (Free Entry)'))),
-                            textAlign: TextAlign.center,
-                            softWrap: true,
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              fontSize: 12.5,
-                              height: 1.25,
-                              color: isCompleted
-                                  ? Colors.black
-                                  : isProofSubmitted
-                                      ? const Color(0xFFFF8A00)
-                                      : isCancelled
-                                          ? const Color(0xFFFF4655)
-                                          : isRegistered
-                                              ? const Color(0xFF00FF88)
-                                              : (isEntryLocked
-                                                  ? ThemeService.textSecondary
-                                                  : Colors.black),
-                            ),
-                          ),
-                  ),
+                            : isRegistered
+                                ? () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => TournamentDetailScreen(
+                                          tournament: item,
+                                          isRegistered: true,
+                                          selectedGameName: widget.gameName,
+                                        ),
+                                      ),
+                                    ).then(
+                                      (_) =>
+                                          _fetchTournaments(forceRefresh: true),
+                                    );
+                                  }
+                                : livePendingVerification
+                                    ? () => TournamentEntryPaymentSheet
+                                        .showPendingStatusDialog(
+                                          context,
+                                          tournament: item,
+                                          request: liveEntryReq,
+                                        )
+                                    : (isCancelled ||
+                                            isEntryLocked ||
+                                            isCurrentRegistering)
+                                        ? null
+                                        : () => _registerTeam(item),
+                        child: isCurrentRegistering
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  color: Colors.black,
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Text(
+                                isCompleted
+                                    ? 'View Results & Winners 👑'
+                                    : isProofSubmitted
+                                        ? 'Registration Closed · View Details'
+                                        : isCancelled
+                                            ? (entryFeeCoins > 0
+                                                ? 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'} • Entry Fee Refunded)'
+                                                : 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'})')
+                                            : isRegistered
+                                                ? '✓ Registered • View Details'
+                                                : livePendingVerification
+                                                    ? '⏳ Pending Verification'
+                                                    : isFull
+                                                        ? 'Slots Full ($currentTeams / $maxTeams)'
+                                                        : isEntryWindowClosed
+                                                            ? 'Entry Locked (2–3m Before Start • Match Proceeding)'
+                                                            : isAdGatePending
+                                                                ? 'Watch Ads to Unlock Join (${adGateProgress.clampedWatched}/$requiredAdsToJoin)'
+                                                                : (isWeeklyReward
+                                                                    ? (isSinglePlayerSlot
+                                                                        ? (TeamService.parseTournamentEntryFeePerPlayer(item) > 0
+                                                                            ? 'Join PKR ${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(item))}'
+                                                                            : 'Join Reward Tournament (Free Entry)')
+                                                                        : (entryFeeCoins > 0
+                                                                            ? 'Join PKR ${TeamService.formatCoinCount(entryFeeCoins)}'
+                                                                            : 'Join Reward Tournament (Free Entry)'))
+                                                                    : (isDuel1v1
+                                                                        ? 'Join 1vs1 Duel (Free Entry)'
+                                                                        : (isSinglePlayerSlot
+                                                                            ? 'Register / Join Solo (Free Entry)'
+                                                                            : 'Register / Join Squad (Free Entry)'))),
+                                textAlign: TextAlign.center,
+                                softWrap: true,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 12.5,
+                                  height: 1.25,
+                                  color: isCompleted
+                                      ? Colors.black
+                                      : isProofSubmitted
+                                          ? const Color(0xFFFF8A00)
+                                          : isCancelled
+                                              ? const Color(0xFFFF4655)
+                                              : isRegistered
+                                                  ? const Color(0xFF00FF88)
+                                                  : livePendingVerification
+                                                      ? pendingAmber
+                                                      : (isEntryLocked
+                                                          ? ThemeService
+                                                              .textSecondary
+                                                          : Colors.black),
+                                ),
+                              ),
+                      ),
+                    );
+                  },
                 );
               },
             ),

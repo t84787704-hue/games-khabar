@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/supabase_service.dart';
 import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
+import '../../services/tournament_entry_payment_service.dart';
 import '../../services/tournament_payout_service.dart';
 
 // Saare Tabs Imports
@@ -30,6 +31,7 @@ import 'admin_topup_logos_tab.dart';
 import 'admin_tournament_claims_tab.dart';
 import 'admin_weekly_claim_counts_tab.dart';
 import 'admin_payout_requests_tab.dart';
+import 'admin_entry_payments_tab.dart';
 
 class _AdminTabItemEntry {
   final String key;
@@ -53,14 +55,14 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
   int _currentIndex = 0;
   final Set<int> _mountedTabIndices = {0};
 
-  // Unseen count tracking for all 19 tabs
-  final Map<int, int> _unseenCounts = {for (int i = 0; i < 19; i++) i: 0};
+  // Unseen count tracking for all 20 tabs
+  final Map<int, int> _unseenCounts = {for (int i = 0; i < 20; i++) i: 0};
   final Map<int, int> _lastSeenTimestampsMs = {};
   final Map<int, Set<String>> _seenItemKeys = {
-    for (int i = 0; i < 19; i++) i: <String>{},
+    for (int i = 0; i < 20; i++) i: <String>{},
   };
   final Map<int, bool> _tabEverVisited = {
-    for (int i = 0; i < 19; i++) i: false,
+    for (int i = 0; i < 20; i++) i: false,
   };
 
   bool _prefsLoaded = false;
@@ -88,6 +90,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     const AdminProofHistoryTab(),       // 16: Proof History
     const AdminWeeklyClaimCountsTab(),  // 17: Weekly Claim Counts
     const AdminPayoutRequestsTab(),     // 18: Payout Requests (Direct Tournament Payouts)
+    const AdminEntryPaymentsTab(),      // 19: Entry Fee Payments (Pending Approval Queue)
   ];
 
   // Tabs ke naam Drawer ke liye
@@ -111,12 +114,13 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     'Proof History Logs',
     'Weekly Claim Counts',
     'Payout Requests',
+    'Entry Payments',
   ];
 
-  // Drawer display order (keeps Payout Requests & Weekly Claim Counts right beside Weekly & Milestone Rewards
-  // without shifting persisted SharedPreferences badge keys for indices 0..17)
+  // Drawer display order (keeps Entry Payments right under Tournaments and Payout Requests beside Rewards
+  // without shifting persisted SharedPreferences badge keys for indices 0..18)
   static const List<int> _drawerTabOrder = [
-    0, 1, 2, 3, 4, 5, 18, 6, 7, 17, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    0, 19, 1, 2, 3, 4, 5, 18, 6, 7, 17, 8, 9, 10, 11, 12, 13, 14, 15, 16,
   ];
 
   @override
@@ -320,6 +324,16 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
           TournamentPayoutService.fetchAllPayoutRequestsForAdmin(
             forceRefresh: force,
           ).then((_) {}).catchError((_) {}),
+        );
+      }
+
+      // 10. Tournament Entry Fee Payments (feeds Entry Payments [19])
+      if (force || TournamentEntryPaymentService.cachedAdminRequests.isEmpty) {
+        tasks.add(
+          TournamentEntryPaymentService.instance
+              .fetchAllAdminEntryPayments(forceRefresh: force)
+              .then((_) {})
+              .catchError((_) {}),
         );
       }
 
@@ -751,6 +765,22 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
           );
         }
         break;
+
+      case 19: // Entry Payments (pending tournament entry fee proofs)
+        for (final r in TournamentEntryPaymentService.cachedAdminRequests) {
+          if (!r.isPending) continue;
+          final int ts = (r.updatedAt ?? r.createdAt)
+                  ?.toUtc()
+                  .millisecondsSinceEpoch ??
+              0;
+          items.add(
+            _AdminTabItemEntry(
+              key: 'entry_pay_${r.weekKey}_${r.status}',
+              timestampMs: ts,
+            ),
+          );
+        }
+        break;
     }
 
     return items;
@@ -770,7 +800,7 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
     final bool hasVisited = _tabEverVisited[tabIndex] ?? false;
 
     // Tabs that represent actionable queues / incoming requests
-    const Set<int> requestQueueTabs = {4, 5, 6, 7, 12, 15, 18};
+    const Set<int> requestQueueTabs = {4, 5, 6, 7, 12, 15, 18, 19};
     final int cutoff24hMs = DateTime.now()
         .toUtc()
         .subtract(const Duration(hours: 24))
@@ -1087,6 +1117,8 @@ class _GamerAdminDashboardScreenState extends State<GamerAdminDashboardScreen> {
         return Icons.analytics_rounded;
       case 18:
         return Icons.payments_rounded;
+      case 19:
+        return Icons.fact_check_rounded;
       default:
         return Icons.folder_rounded;
     }

@@ -3921,8 +3921,25 @@ class SupabaseService {
   static List<Map<String, dynamic>> _deduplicateRewardClaims(
     List<Map<String, dynamic>> claims,
   ) {
-    if (claims.length <= 1) return claims;
-    final List<Map<String, dynamic>> sorted = List<Map<String, dynamic>>.from(claims);
+    final List<Map<String, dynamic>> filtered = claims.where((row) {
+      final wk = (row['week_key'] ?? '').toString().trim().toLowerCase();
+      final note = (row['admin_note'] ?? '').toString().trim();
+      final pUid = (row['player_uid'] ?? '').toString().trim().toUpperCase();
+      final code = (row['claim_code'] ?? '').toString().trim().toUpperCase();
+      if (wk.startsWith('entry_fee_pay_') ||
+          wk == 'entry_pay_account_config_global' ||
+          note.startsWith('ENTRY_FEE_PAY_V1|') ||
+          note.startsWith('ENTRY_PAY_CFG_V1|') ||
+          pUid == 'ENTRY_FEE_PAYMENT' ||
+          pUid == 'ENTRY_PAY_CONFIG' ||
+          code.startsWith('#ENT-')) {
+        return false;
+      }
+      return true;
+    }).toList();
+    if (filtered.length <= 1) return filtered;
+    final List<Map<String, dynamic>> sorted =
+        List<Map<String, dynamic>>.from(filtered);
     sorted.sort((a, b) {
       final aStatus = (a['status'] ?? 'pending').toString().trim().toLowerCase();
       final bStatus = (b['status'] ?? 'pending').toString().trim().toLowerCase();

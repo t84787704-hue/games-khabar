@@ -1580,3 +1580,195 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
     );
   }
 }
+
+/// Clean modal opened when tapping the compact "Prize & Refunds" chip on
+/// tournament cards or details, displaying Top 3 rewards, entry-fee refund
+/// ranks & amounts, and remaining App Commission rules.
+class TournamentPrizeBreakdownModal {
+  static Future<void> show(
+    BuildContext context, {
+    required Map<String, dynamic> tournament,
+    String? formatOverride,
+  }) async {
+    final bool isDark = ThemeService.isDarkMode;
+    final Color goldAccent =
+        isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309);
+    final String title =
+        (tournament['title'] ?? tournament['name'] ?? 'Reward Tournament')
+            .toString()
+            .trim();
+    final String format = TeamService.resolveTournamentFormat(
+      tournament,
+      formatOverride: formatOverride,
+    );
+    final bool isSinglePlayer = TeamService.isSinglePlayerSlotFormat(format);
+    final int maxSlots = TeamService.resolveMaxSlotsForTournament(
+      tournament,
+      formatOverride: format,
+    );
+    final int joinedSlots = int.tryParse(
+          (tournament['current_teams'] ??
+                  tournament['joined_teams_count'] ??
+                  '0')
+              .toString(),
+        ) ??
+        0;
+    final int feePerSlot = isSinglePlayer
+        ? (TeamService.parseTournamentEntryFeePerPlayer(tournament) > 0
+            ? TeamService.parseTournamentEntryFeePerPlayer(tournament)
+            : TeamService.parseTournamentEntryFeeTotal(tournament))
+        : (TeamService.parseTournamentEntryFeeTotal(tournament) > 0
+            ? TeamService.parseTournamentEntryFeeTotal(tournament)
+            : TeamService.parseTournamentEntryFeePerPlayer(tournament));
+
+    final TournamentPrizeDistribution? parsed =
+        TeamService.parseTournamentPrizeDistribution(tournament);
+    final TournamentPrizeDistribution effectiveDistribution =
+        (parsed != null && parsed.hasConfiguredPayouts)
+            ? parsed
+            : TournamentPrizeDistribution.smartDefault(
+                maxSlots: maxSlots,
+                feePerSlot: feePerSlot,
+              );
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: ThemeService.card,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: goldAccent.withOpacity(0.45), width: 1.2),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: goldAccent.withOpacity(0.16),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.emoji_events_rounded,
+                        color: goldAccent,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Prize & Refunds',
+                            style: TextStyle(
+                              color: ThemeService.textPrimary,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '$title • $format${feePerSlot > 0 ? ' • PKR ${TeamService.formatCoinCount(feePerSlot)}' : ''}',
+                            style: TextStyle(
+                              color: ThemeService.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        color: ThemeService.textSecondary,
+                      ),
+                      tooltip: 'Close',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TournamentPrizeDistributionCard(
+                  distribution: effectiveDistribution,
+                  maxSlots: maxSlots,
+                  joinedSlots: joinedSlots,
+                  feePerSlot: feePerSlot,
+                  isSinglePlayer: isSinglePlayer,
+                  isDark: isDark,
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: ThemeService.cardSecondary,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: ThemeService.border),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 16,
+                        color: ThemeService.textSecondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'App Commission is calculated automatically from the remaining collected pool after Top 3 winner rewards and eligible rank entry-fee refunds are deducted.',
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 44),
+                      backgroundColor: goldAccent,
+                      foregroundColor: isDark ? Colors.black : Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text(
+                      'Close',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
