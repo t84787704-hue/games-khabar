@@ -1272,6 +1272,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
     final isWeeklyReward = TeamService.isWeeklyRewardTournament(_tournament);
     final entryFeeCoins = TeamService.parseTournamentEntryFeeTotal(_tournament);
+    final entryFeePerPlayer =
+        TeamService.parseTournamentEntryFeePerPlayer(_tournament);
     final bool isSoloOnlyFormat = isSinglePlayerSlot;
     final effectiveSoloMatch = isWeeklyReward ? isSoloOnlyFormat : isSoloMatch;
 
