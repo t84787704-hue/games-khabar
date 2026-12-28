@@ -43,8 +43,10 @@ class _TournamentsScreenState extends State<TournamentsScreen>
   static final Map<String, DateTime> _lastFetchByKey = {};
   static Set<String> _cachedRegisteredIds = {};
   static Set<String> _cachedLeaderRegisteredIds = {};
+  static Set<String> _cachedMyTeamIds = {};
   static String? _cachedMyTeamId;
   static String? _cachedRegUserId;
+  static bool _hasRegUserIdColumn = true;
 
   late final TabController _tabController;
   final ScrollController _officialScrollController = ScrollController();
@@ -60,11 +62,34 @@ class _TournamentsScreenState extends State<TournamentsScreen>
 
   final Set<String> _registeredTournamentIds = {};
   final Set<String> _leaderRegisteredTournamentIds = {};
+  final Set<String> _myTeamIds = {};
   final Set<String> _proofSubmittedTournamentIds = {};
   final Map<String, HostProfileInfo> _hostInfoByUserId = {};
   String _currentUserRole = TournamentHostService.roleUser;
   String? _myTeamId;
   Timer? _countdownRefreshTimer;
+
+  bool _isTournamentRegistered(
+    String tournamentId, {
+    required bool isSinglePlayerSlot,
+  }) {
+    final cleanId = tournamentId.trim();
+    if (cleanId.isEmpty) return false;
+    final bool serverMatched = isSinglePlayerSlot
+        ? _leaderRegisteredTournamentIds.contains(cleanId)
+        : _registeredTournamentIds.contains(cleanId);
+    if (serverMatched) return true;
+    final uid = _supabase.auth.currentUser?.id ?? '';
+    return TournamentDetailScreen.hasOptimisticRegistration(
+      tournamentId: cleanId,
+      userId: uid,
+      teamIds: <String>{
+        ..._myTeamIds,
+        if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+      },
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    );
+  }
 
   String get _cacheKey =>
       widget.gameName != null && widget.gameName!.trim().isNotEmpty
@@ -527,19 +552,45 @@ class _TournamentsScreenState extends State<TournamentsScreen>
       _cachedRegUserId = currentUid;
       _cachedRegisteredIds = {};
       _cachedLeaderRegisteredIds = {};
+      _cachedMyTeamIds = {};
       _cachedMyTeamId = null;
       _registeredTournamentIds.clear();
       _leaderRegisteredTournamentIds.clear();
+      _myTeamIds.clear();
       _myTeamId = null;
+      TournamentDetailScreen.clearOptimisticRegistrations();
     }
     if (cached != null && cached.isNotEmpty) {
       _myTeamId = _cachedMyTeamId;
+      _myTeamIds
+        ..clear()
+        ..addAll(_cachedMyTeamIds);
+      if (_myTeamId != null && _myTeamId!.isNotEmpty) {
+        _myTeamIds.add(_myTeamId!);
+      }
+      final optimisticSoloIds = currentUid != null && currentUid.isNotEmpty
+          ? TournamentDetailScreen.optimisticTournamentIdsFor(
+              userId: currentUid,
+              teamIds: _myTeamIds,
+              isSinglePlayerSlot: true,
+            )
+          : const <String>{};
+      final optimisticSquadIds = currentUid != null && currentUid.isNotEmpty
+          ? TournamentDetailScreen.optimisticTournamentIdsFor(
+              userId: currentUid,
+              teamIds: _myTeamIds,
+              isSinglePlayerSlot: false,
+            )
+          : const <String>{};
       _registeredTournamentIds
         ..clear()
-        ..addAll(_cachedRegisteredIds);
+        ..addAll(_cachedRegisteredIds)
+        ..addAll(optimisticSoloIds)
+        ..addAll(optimisticSquadIds);
       _leaderRegisteredTournamentIds
         ..clear()
-        ..addAll(_cachedLeaderRegisteredIds);
+        ..addAll(_cachedLeaderRegisteredIds)
+        ..addAll(optimisticSoloIds);
       setState(() {
         _tournaments = List<Map<String, dynamic>>.from(cached);
         _isLoading = false;
@@ -580,20 +631,43 @@ class _TournamentsScreenState extends State<TournamentsScreen>
       if (user == null) {
         _cachedRegUserId = null;
         _cachedMyTeamId = null;
+        _cachedMyTeamIds = {};
         _cachedRegisteredIds = {};
+        _cachedLeaderRegisteredIds = {};
         _myTeamId = null;
+        _myTeamIds.clear();
         _registeredTournamentIds.clear();
+        _leaderRegisteredTournamentIds.clear();
+        TournamentDetailScreen.clearOptimisticRegistrations();
       } else {
         if (_cachedRegUserId != user.id) {
           _cachedRegUserId = user.id;
           _cachedMyTeamId = null;
+          _cachedMyTeamIds = {};
           _cachedRegisteredIds = {};
+          _cachedLeaderRegisteredIds = {};
           _myTeamId = null;
+          _myTeamIds.clear();
           _registeredTournamentIds.clear();
+          _leaderRegisteredTournamentIds.clear();
+          TournamentDetailScreen.clearOptimisticRegistrations();
         }
         try {
-          final Set<String> myTeamIds = {};
-          String? resolvedTeamId;
+          final Set<String> myTeamIds = <String>{
+            ..._myTeamIds,
+            if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+          };
+          String? resolvedTeamId = _myTeamId;
+          try {
+            final cachedTeams = TeamService().getCachedUserTeams(user.id);
+            for (final team in cachedTeams) {
+              final tid = team.id.trim();
+              if (tid.isNotEmpty) {
+                myTeamIds.add(tid);
+                resolvedTeamId ??= tid;
+              }
+            }
+          } catch (_) {}
 
           try {
             final leaderTeamsRes = await NetworkResilienceService.instance.runWithRetry(
@@ -667,6 +741,10 @@ class _TournamentsScreenState extends State<TournamentsScreen>
 
           _myTeamId = resolvedTeamId;
           _cachedMyTeamId = _myTeamId;
+          _myTeamIds
+            ..clear()
+            ..addAll(myTeamIds);
+          _cachedMyTeamIds = Set<String>.from(_myTeamIds);
           _cachedRegUserId = user.id;
 
           // Build into a temporary set first so a network error never wipes known registrations
@@ -686,11 +764,39 @@ class _TournamentsScreenState extends State<TournamentsScreen>
             if (leaderRegs is Iterable) {
               for (final r in leaderRegs) {
                 if (r is Map) {
-                  final tId = r['tournament_id']?.toString();
+                  final tId = r['tournament_id']?.toString().trim();
                   if (tId != null && tId.isNotEmpty) {
                     nextLeaderRegistered.add(tId);
                     nextRegistered.add(tId);
                   }
+                }
+              }
+            }
+
+            if (_hasRegUserIdColumn) {
+              try {
+                final userRegs = await _supabase
+                    .from('tournament_registrations')
+                    .select('tournament_id')
+                    .eq('user_id', user.id)
+                    .timeout(const Duration(seconds: 6));
+                if (userRegs is Iterable) {
+                  for (final r in userRegs) {
+                    if (r is Map) {
+                      final tId = r['tournament_id']?.toString().trim();
+                      if (tId != null && tId.isNotEmpty) {
+                        nextLeaderRegistered.add(tId);
+                        nextRegistered.add(tId);
+                      }
+                    }
+                  }
+                }
+              } catch (e) {
+                final err = e.toString().toLowerCase();
+                if (err.contains('42703') ||
+                    err.contains('column') ||
+                    err.contains('does not exist')) {
+                  _hasRegUserIdColumn = false;
                 }
               }
             }
@@ -708,7 +814,7 @@ class _TournamentsScreenState extends State<TournamentsScreen>
               if (teamRegs is Iterable) {
                 for (final r in teamRegs) {
                   if (r is Map) {
-                    final tId = r['tournament_id']?.toString();
+                    final tId = r['tournament_id']?.toString().trim();
                     if (tId != null && tId.isNotEmpty) {
                       nextRegistered.add(tId);
                     }
@@ -716,6 +822,25 @@ class _TournamentsScreenState extends State<TournamentsScreen>
                 }
               }
             }
+
+            // Union server-fetched registrations with session optimistic joins
+            // so background refreshes never revert a newly joined tournament.
+            final optimisticSoloIds =
+                TournamentDetailScreen.optimisticTournamentIdsFor(
+              userId: user.id,
+              teamIds: myTeamIds,
+              isSinglePlayerSlot: true,
+            );
+            final optimisticSquadIds =
+                TournamentDetailScreen.optimisticTournamentIdsFor(
+              userId: user.id,
+              teamIds: myTeamIds,
+              isSinglePlayerSlot: false,
+            );
+            nextLeaderRegistered.addAll(optimisticSoloIds);
+            nextRegistered
+              ..addAll(optimisticSoloIds)
+              ..addAll(optimisticSquadIds);
 
             _leaderRegisteredTournamentIds
               ..clear()
@@ -966,18 +1091,17 @@ class _TournamentsScreenState extends State<TournamentsScreen>
   }
 
   Future<void> _registerTeam(Map<String, dynamic> tournament) async {
-    final tournamentId = tournament['id']?.toString() ?? '';
+    final tournamentId = (tournament['id'] ?? '').toString().trim();
+    if (tournamentId.isEmpty || _registeringTournamentId == tournamentId) {
+      return;
+    }
 
-    final format = (tournament['game_mode'] ??
-            tournament['match_format'] ??
-            tournament['format'] ??
-            '')
-        .toString()
-        .toLowerCase();
+    final format = TeamService.resolveTournamentFormat(tournament);
     final bool isDuel1v1 = TeamService.isDuel1v1Format(format);
     final bool isSinglePlayerSlot =
         TeamService.isSinglePlayerSlotFormat(format);
-    final isSoloMatch = isSinglePlayerSlot || format.contains('single');
+    final isSoloMatch =
+        isSinglePlayerSlot || format.toLowerCase().contains('single');
 
     final maxTeams = TeamService.resolveMaxSlotsForTournament(
       tournament,
@@ -1054,13 +1178,19 @@ class _TournamentsScreenState extends State<TournamentsScreen>
       return;
     }
 
-    if (effectiveSoloMatch &&
-        _leaderRegisteredTournamentIds.contains(tournamentId)) {
+    if (_isTournamentRegistered(
+      tournamentId,
+      isSinglePlayerSlot: effectiveSoloMatch,
+    )) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('You are already registered for this match!'),
-          backgroundColor: Color(0xFFFF8A00),
+        SnackBar(
+          content: Text(
+            effectiveSoloMatch
+                ? 'You are already registered for this tournament!'
+                : 'Your squad is already registered for this tournament!',
+          ),
+          backgroundColor: const Color(0xFFFF8A00),
         ),
       );
       return;
@@ -1146,6 +1276,8 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           selectedTeamId = matchedTeam.id.trim();
           _myTeamId = selectedTeamId;
           _cachedMyTeamId = selectedTeamId;
+          _myTeamIds.add(selectedTeamId);
+          _cachedMyTeamIds.add(selectedTeamId);
         }
       } catch (e) {
         debugPrint('Team resolve error: $e');
@@ -1172,6 +1304,28 @@ class _TournamentsScreenState extends State<TournamentsScreen>
             duration: Duration(seconds: 6),
           ),
         );
+        return;
+      }
+
+      if (TournamentDetailScreen.hasOptimisticRegistration(
+        tournamentId: tournamentId,
+        userId: user.id,
+        teamIds: <String>{..._myTeamIds, selectedTeamId},
+        isSinglePlayerSlot: false,
+      )) {
+        if (mounted) {
+          setState(() {
+            _registeredTournamentIds.add(tournamentId);
+            _cachedRegisteredIds.add(tournamentId);
+            _registeringTournamentId = null;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Your squad is already registered for this tournament!'),
+              backgroundColor: Color(0xFFFF8A00),
+            ),
+          );
+        }
         return;
       }
     }
@@ -1322,23 +1476,66 @@ class _TournamentsScreenState extends State<TournamentsScreen>
         }
       } catch (_) {}
 
-      _registeredTournamentIds.add(tournamentId);
-      _cachedRegisteredIds.add(tournamentId);
-      _leaderRegisteredTournamentIds.add(tournamentId);
-      _cachedLeaderRegisteredIds.add(tournamentId);
+      final String resolvedTeamIdForCache = (selectedTeamId ?? _myTeamId ?? '').trim();
+      if (resolvedTeamIdForCache.isNotEmpty) {
+        _myTeamId = resolvedTeamIdForCache;
+        _cachedMyTeamId = resolvedTeamIdForCache;
+        _myTeamIds.add(resolvedTeamIdForCache);
+        _cachedMyTeamIds.add(resolvedTeamIdForCache);
+      }
+      TournamentDetailScreen.recordOptimisticRegistration(
+        tournamentId: tournamentId,
+        userId: user.id,
+        teamId: effectiveSoloMatch ? null : resolvedTeamIdForCache,
+        isSinglePlayerSlot: effectiveSoloMatch,
+      );
+
+      if (mounted) {
+        setState(() {
+          _registeredTournamentIds.add(tournamentId);
+          _cachedRegisteredIds.add(tournamentId);
+          if (effectiveSoloMatch) {
+            _leaderRegisteredTournamentIds.add(tournamentId);
+            _cachedLeaderRegisteredIds.add(tournamentId);
+          }
+          if (!alreadyRegisteredSquad) {
+            final updatedCount = currentTeams + 1;
+            tournament['current_teams'] = updatedCount;
+            tournament['joined_teams_count'] = updatedCount;
+            for (final row in _tournaments) {
+              if ((row['id'] ?? '').toString().trim() == tournamentId) {
+                row['current_teams'] = updatedCount;
+                row['joined_teams_count'] = updatedCount;
+              }
+            }
+          }
+        });
+      } else {
+        _registeredTournamentIds.add(tournamentId);
+        _cachedRegisteredIds.add(tournamentId);
+        if (effectiveSoloMatch) {
+          _leaderRegisteredTournamentIds.add(tournamentId);
+          _cachedLeaderRegisteredIds.add(tournamentId);
+        }
+      }
+      unawaited(_saveCachedTournamentsToDisk(_tournaments));
 
       if (!mounted) return;
+      final int soloEntryFeePerPlayer =
+          TeamService.parseTournamentEntryFeePerPlayer(tournament);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             isWeeklyReward
-                ? (effectiveSoloMatch
-                    ? 'Registered for Reward Tournament ${isDuel1v1 ? '1vs1 Duel' : 'Match'}!${TeamService.parseTournamentEntryFeePerPlayer(tournament) > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(TeamService.parseTournamentEntryFeePerPlayer(tournament))})' : ''} 🎉'
-                    : 'Squad Registered for Reward Tournament!${entryFeeCoins > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeeCoins)})' : ''} 🎉')
+                ? (isDuel1v1
+                    ? '1vs1 Duel Registered for Reward Tournament!${soloEntryFeePerPlayer > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(soloEntryFeePerPlayer)})' : ''} 🎉'
+                    : (effectiveSoloMatch
+                        ? 'Solo Registered for Reward Tournament!${soloEntryFeePerPlayer > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(soloEntryFeePerPlayer)})' : ''} 🎉'
+                        : 'Squad Registered for Reward Tournament!${entryFeeCoins > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeeCoins)})' : ''} 🎉'))
                 : (isDuel1v1
                     ? 'Registered for 1vs1 Duel! (Free Entry) 🎉'
                     : (effectiveSoloMatch
-                        ? 'Registered Successfully! (Free Entry) 🎉'
+                        ? 'Solo Registered Successfully! (Free Entry) 🎉'
                         : 'Squad Registered Successfully! (Free Entry) 🎉')),
           ),
           backgroundColor: const Color(0xFF00FF88),
@@ -1356,6 +1553,39 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           teamId: effectiveSoloMatch ? null : (selectedTeamId ?? _myTeamId),
           reason: 'Auto-refund: registration failed',
         );
+      }
+      final errLower = e.toString().toLowerCase();
+      final bool isDuplicateRegError = errLower.contains('23505') ||
+          errLower.contains('duplicate key') ||
+          errLower.contains('already registered');
+      if (isDuplicateRegError) {
+        TournamentDetailScreen.recordOptimisticRegistration(
+          tournamentId: tournamentId,
+          userId: user.id,
+          teamId: effectiveSoloMatch ? null : (selectedTeamId ?? _myTeamId),
+          isSinglePlayerSlot: effectiveSoloMatch,
+        );
+        if (mounted) {
+          setState(() {
+            _registeredTournamentIds.add(tournamentId);
+            _cachedRegisteredIds.add(tournamentId);
+            if (effectiveSoloMatch) {
+              _leaderRegisteredTournamentIds.add(tournamentId);
+              _cachedLeaderRegisteredIds.add(tournamentId);
+            }
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                effectiveSoloMatch
+                    ? 'You are already registered for this tournament!'
+                    : 'Your squad is already registered for this tournament!',
+              ),
+              backgroundColor: const Color(0xFFFF8A00),
+            ),
+          );
+        }
+        return;
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1877,10 +2107,12 @@ class _TournamentsScreenState extends State<TournamentsScreen>
     final bool isDuel1v1 = TeamService.isDuel1v1Format(format);
     final bool isSinglePlayerSlot =
         TeamService.isSinglePlayerSlotFormat(format);
+    // Derive registration state from both server-fetched sets and session optimistic joins.
     // For 1vs1 Duel & Solo, check only individual registration so 4-player teammates are never auto-locked.
-    final isRegistered = isSinglePlayerSlot
-        ? _leaderRegisteredTournamentIds.contains(tId)
-        : _registeredTournamentIds.contains(tId);
+    final isRegistered = _isTournamentRegistered(
+      tId,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    );
     final isCurrentRegistering = _registeringTournamentId == tId;
     final int requiredAdsToJoin =
         TournamentAdGateService.resolveRequiredAdsToJoin(item);

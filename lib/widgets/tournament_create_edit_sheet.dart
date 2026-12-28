@@ -11,11 +11,13 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../models/tournament_prize_distribution.dart';
 import '../services/supabase_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
 import '../services/tournament_ad_gate_service.dart';
 import '../services/tournament_host_service.dart';
+import 'tournament_prize_distribution_widgets.dart';
 
 class TournamentCreateEditSheet {
   static const List<String> gameList = [
@@ -219,6 +221,18 @@ class TournamentCreateEditSheet {
             formatOverride: selectedFormat,
           )
         : TeamService.defaultMaxSlotsForFormat(selectedFormat);
+    final int initialSlotMultiplier =
+        TeamService.isSinglePlayerSlotFormat(selectedFormat)
+            ? 1
+            : (selectedFormat.trim().toLowerCase() == 'duo' ? 2 : 4);
+    TournamentPrizeDistribution? configuredPrizeDistribution = isEdit
+        ? TeamService.parseTournamentPrizeDistribution(existingData)
+        : TournamentPrizeDistribution.smartDefault(
+            maxSlots: initialSlotsVal,
+            feePerSlot: existingWeeklyFeePerPlayer * initialSlotMultiplier,
+          );
+    final bool initialPrizeDistEnabled =
+        isEdit ? configuredPrizeDistribution != null : true;
     final slotsController = TextEditingController(text: '$initialSlotsVal');
     final rulesController = TextEditingController(
       text: TeamService.resolveTournamentDisplayRules(
@@ -397,6 +411,8 @@ class TournamentCreateEditSheet {
                     isWeeklyRewardMode ? effectiveWeeklyPerPlayer : null,
                 weeklyEntryFeePerTeam:
                     isWeeklyRewardMode ? effectiveWeeklyPerTeam : null,
+                prizeDistribution:
+                    isWeeklyRewardMode ? configuredPrizeDistribution : null,
               );
 
               final payload = <String, dynamic>{
@@ -965,6 +981,20 @@ class TournamentCreateEditSheet {
                           borderRadius: BorderRadius.circular(10),
                         ),
                       ),
+                    ),
+                    const SizedBox(height: 10),
+                    TournamentPrizeDistributionEditor(
+                      initialDistribution: configuredPrizeDistribution,
+                      initialEnabled: initialPrizeDistEnabled,
+                      maxSlots: parsedMaxSlots,
+                      feePerSlot: (isSoloSelected || isDuel1v1Selected)
+                          ? parsedWeeklyFeePerPlayer
+                          : parsedWeeklyFeePerTeam,
+                      isSinglePlayer: isSoloSelected || isDuel1v1Selected,
+                      autoSyncUntilEdited: !isEdit,
+                      onChanged: (dist) {
+                        configuredPrizeDistribution = dist;
+                      },
                     ),
                   ] else ...[
                     Row(

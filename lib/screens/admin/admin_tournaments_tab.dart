@@ -5,10 +5,13 @@
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../../models/tournament_prize_distribution.dart';
 import '../../services/supabase_service.dart';
 import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
 import '../../services/tournament_ad_gate_service.dart';
+import '../../widgets/tournament_prize_distribution_widgets.dart';
+import 'admin_result_settlement_screen.dart';
 import '../tournament_bracket_screen.dart';
 
 class AdminTournamentsTab extends StatefulWidget {
@@ -832,32 +835,90 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
           Divider(color: ThemeService.border, height: 1),
           const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              IconButton(
-                icon: Icon(Icons.account_tree_rounded, color: goldText, size: 20),
-                tooltip: 'Manage Tournament Bracket',
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => TournamentBracketScreen(
-                        tournamentId: id,
-                        tournamentTitle: title,
+              Builder(
+                builder: (_) {
+                  final bool isSettled =
+                      TeamService.parseTournamentResultSettlement(data)
+                              ?.isSettled ==
+                          true;
+                  return TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      backgroundColor: (isSettled ? greenText : goldText)
+                          .withOpacity(0.14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: BorderSide(
+                          color: (isSettled ? greenText : goldText)
+                              .withOpacity(0.45),
+                        ),
                       ),
                     ),
+                    icon: Icon(
+                      isSettled
+                          ? Icons.verified_rounded
+                          : Icons.fact_check_rounded,
+                      size: 16,
+                      color: isSettled ? greenText : goldText,
+                    ),
+                    label: Text(
+                      isSettled ? 'Settled ✓' : 'Settle Results',
+                      style: TextStyle(
+                        color: isSettled ? greenText : goldText,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    onPressed: () async {
+                      final settled = await Navigator.push<bool>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdminResultSettlementScreen(
+                            tournamentData: data,
+                          ),
+                        ),
+                      );
+                      if (settled == true && mounted) {
+                        _loadTournamentsFallback();
+                      }
+                    },
                   );
                 },
               ),
-              IconButton(
-                icon: Icon(Icons.edit_note_rounded, color: blueText, size: 20),
-                tooltip: 'Edit Tournament',
-                onPressed: () => _openCreateEditTournamentModal(existingData: data),
-              ),
-              IconButton(
-                icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFFF4655), size: 20),
-                tooltip: 'Delete Tournament',
-                onPressed: () => _confirmDeleteTournament(id, title),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: Icon(Icons.account_tree_rounded, color: goldText, size: 20),
+                    tooltip: 'Manage Tournament Bracket',
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => TournamentBracketScreen(
+                            tournamentId: id,
+                            tournamentTitle: title,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.edit_note_rounded, color: blueText, size: 20),
+                    tooltip: 'Edit Tournament',
+                    onPressed: () => _openCreateEditTournamentModal(existingData: data),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFFF4655), size: 20),
+                    tooltip: 'Delete Tournament',
+                    onPressed: () => _confirmDeleteTournament(id, title),
+                  ),
+                ],
               ),
             ],
           ),
@@ -911,6 +972,18 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
             formatOverride: selectedFormat,
           )
         : TeamService.defaultMaxSlotsForFormat(selectedFormat);
+    final int initialSlotMultiplier =
+        TeamService.isSinglePlayerSlotFormat(selectedFormat)
+            ? 1
+            : (selectedFormat.trim().toLowerCase() == 'duo' ? 2 : 4);
+    TournamentPrizeDistribution? configuredPrizeDistribution = isEdit
+        ? TeamService.parseTournamentPrizeDistribution(existingData)
+        : TournamentPrizeDistribution.smartDefault(
+            maxSlots: initialSlotsVal,
+            feePerSlot: existingWeeklyFeePerPlayer * initialSlotMultiplier,
+          );
+    final bool initialPrizeDistEnabled =
+        isEdit ? configuredPrizeDistribution != null : true;
     final slotsController = TextEditingController(text: '$initialSlotsVal');
     final rulesController = TextEditingController(
       text: TeamService.resolveTournamentDisplayRules(
@@ -1060,6 +1133,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   isWeeklyRewardMode ? effectiveWeeklyPerPlayer : null,
               weeklyEntryFeePerTeam:
                   isWeeklyRewardMode ? effectiveWeeklyPerTeam : null,
+              prizeDistribution:
+                  isWeeklyRewardMode ? configuredPrizeDistribution : null,
             );
             final payload = <String, dynamic>{
               'title': title,
@@ -1568,6 +1643,20 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                         fillColor: ThemeService.cardSecondary,
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                       ),
+                    ),
+                    const SizedBox(height: 10),
+                    TournamentPrizeDistributionEditor(
+                      initialDistribution: configuredPrizeDistribution,
+                      initialEnabled: initialPrizeDistEnabled,
+                      maxSlots: parsedMaxSlots,
+                      feePerSlot: (isSoloSelected || isDuel1v1Selected)
+                          ? parsedWeeklyFeePerPlayer
+                          : parsedWeeklyFeePerTeam,
+                      isSinglePlayer: isSoloSelected || isDuel1v1Selected,
+                      autoSyncUntilEdited: !isEdit,
+                      onChanged: (dist) {
+                        configuredPrizeDistribution = dist;
+                      },
                     ),
                   ] else ...[
                     Row(

@@ -6,6 +6,7 @@ import "package:shared_preferences/shared_preferences.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 import "../models/team_model.dart";
 import "../models/coin_wallet_model.dart";
+import "../models/tournament_prize_distribution.dart";
 import "supabase_service.dart";
 import "gamer_auth_service.dart";
 import "coin_wallet_service.dart";
@@ -780,6 +781,12 @@ class TeamService {
   static final RegExp _entryFeeTeamMarkerRegex =
       RegExp(r'\[ENTRY_FEE_TEAM:(\d+)\]', caseSensitive: false);
 
+  static final RegExp _prizeDistributionMarkerRegex =
+      RegExp(r'\[PRIZE_DIST:([^\]]*)\]', caseSensitive: false);
+
+  static final RegExp _settlementMarkerRegex =
+      RegExp(r'\[SETTLEMENT:([^\]]*)\]', caseSensitive: false);
+
   /// Formats integer G-Coins counts with thousands separators (e.g. `8000` -> `8,000`).
   static String formatCoinCount(int value) {
     final bool isNeg = value < 0;
@@ -804,6 +811,8 @@ class TeamService {
         .replaceAll(_customBannerMarkerRegex, '')
         .replaceAll(_entryFeePlayerMarkerRegex, '')
         .replaceAll(_entryFeeTeamMarkerRegex, '')
+        .replaceAll(_prizeDistributionMarkerRegex, '')
+        .replaceAll(_settlementMarkerRegex, '')
         .replaceAll(RegExp(r'\n{3,}'), '\n\n')
         .trim();
   }
@@ -831,6 +840,64 @@ class TeamService {
       return encoded;
     }
     return '';
+  }
+
+  /// Parses a configured position-wise reward & entry-fee refund distribution
+  /// from an optional `prize_distribution` field or the schema-safe
+  /// `[PRIZE_DIST:<base64url>]` marker in `rules`.
+  static TournamentPrizeDistribution? parseTournamentPrizeDistribution(
+    Map<String, dynamic>? tournament,
+  ) {
+    if (tournament == null) return null;
+    for (final key in const ['prize_distribution', 'reward_distribution']) {
+      if (tournament[key] != null) {
+        final parsed = TournamentPrizeDistribution.fromJson(tournament[key]);
+        if (parsed != null) return parsed;
+      }
+    }
+    final String rules = (tournament['rules'] ?? '').toString();
+    final match = _prizeDistributionMarkerRegex.firstMatch(rules);
+    if (match == null) return null;
+    final String token = (match.group(1) ?? '').trim();
+    if (token.isEmpty) return null;
+    return TournamentPrizeDistribution.fromBase64UrlToken(token);
+  }
+
+  /// Parses an Admin Result Settlement record from `[SETTLEMENT:<base64url>]`
+  /// inside `rules` (or an optional `result_settlement` field).
+  static TournamentResultSettlement? parseTournamentResultSettlement(
+    Map<String, dynamic>? tournament,
+  ) {
+    if (tournament == null) return null;
+    if (tournament['result_settlement'] != null) {
+      final parsed = TournamentResultSettlement.fromJson(
+        tournament['result_settlement'],
+      );
+      if (parsed != null) return parsed;
+    }
+    final String rules = (tournament['rules'] ?? '').toString();
+    final match = _settlementMarkerRegex.firstMatch(rules);
+    if (match == null) return null;
+    final String token = (match.group(1) ?? '').trim();
+    if (token.isEmpty) return null;
+    return TournamentResultSettlement.fromBase64UrlToken(token);
+  }
+
+  /// Upserts `[SETTLEMENT:<base64url>]` into [existingRules] while preserving
+  /// all other rules text and internal tournament markers intact.
+  static String upsertTournamentSettlementInRules({
+    required String existingRules,
+    required TournamentResultSettlement settlement,
+  }) {
+    final String withoutOld = existingRules
+        .replaceAll(_settlementMarkerRegex, '')
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .trim();
+    final String token = settlement.toBase64UrlToken();
+    if (withoutOld.isEmpty) {
+      return '[SETTLEMENT:$token]';
+    }
+    return '$withoutOld [SETTLEMENT:$token]';
   }
 
   static const String formatDuel1v1 = '1vs1 Duel';
@@ -1074,6 +1141,7 @@ class TeamService {
     String? customBannerText,
     int? weeklyEntryFeePerPlayer,
     int? weeklyEntryFeePerTeam,
+    TournamentPrizeDistribution? prizeDistribution,
   }) {
     final bool isDuel = isDuel1v1Format(matchFormat);
     final cleaned = stripInternalTournamentMarkers(rawRules);
@@ -1097,6 +1165,12 @@ class TeamService {
     final String encodedBanner = trimmedBanner.isNotEmpty
         ? base64UrlEncode(utf8.encode(trimmedBanner))
         : '';
+    final String encodedDist =
+        (isWeeklyReward && prizeDistribution != null && prizeDistribution.hasConfiguredPayouts)
+            ? prizeDistribution.toBase64UrlToken()
+            : '';
+    final RegExpMatch? existingSettlement =
+        _settlementMarkerRegex.firstMatch(rawRules);
     final List<String> markers = <String>[
       isWeeklyReward ? weeklyRewardRulesMarker : regularModeRulesMarker,
       if (!isWeeklyReward && regularGCoinsReward > 0)
@@ -1108,6 +1182,10 @@ class TeamService {
       if (isWeeklyReward && weeklyEntryFeePerTeam != null)
         '[ENTRY_FEE_TEAM:${weeklyEntryFeePerTeam.clamp(0, 400000)}]',
       if (encodedBanner.isNotEmpty) '[CUSTOM_BANNER:$encodedBanner]',
+      if (encodedDist.isNotEmpty) '[PRIZE_DIST:$encodedDist]',
+      if (existingSettlement != null &&
+          (existingSettlement.group(1) ?? '').trim().isNotEmpty)
+        '[SETTLEMENT:${existingSettlement.group(1)!.trim()}]',
     ];
     return '$effectiveRules\n${markers.join(' ')}';
   }

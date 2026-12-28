@@ -27,6 +27,7 @@ import '../utils/local_time_utils.dart';
 import '../widgets/tournament_ad_gate_widgets.dart';
 import '../widgets/tournament_host_badge.dart';
 import '../widgets/tournament_payout_banner.dart';
+import '../widgets/tournament_prize_distribution_widgets.dart';
 import '../widgets/win_proof_standards.dart';
 
 class TournamentDetailScreen extends StatefulWidget {
@@ -44,6 +45,106 @@ class TournamentDetailScreen extends StatefulWidget {
     this.isRegistered = false,
     this.selectedGameName,
   });
+
+  static final Set<String> _optimisticSoloRegistrationKeys = <String>{};
+  static final Set<String> _optimisticSquadRegistrationKeys = <String>{};
+  static final Map<String, String> _optimisticOriginalTournamentIds =
+      <String, String>{};
+
+  static String _normalizeRegKeyPart(String? raw) =>
+      (raw ?? '').trim().toLowerCase();
+
+  static void recordOptimisticRegistration({
+    required String tournamentId,
+    required String userId,
+    String? teamId,
+    required bool isSinglePlayerSlot,
+  }) {
+    final cleanTId = tournamentId.trim();
+    final tKey = _normalizeRegKeyPart(cleanTId);
+    final uKey = _normalizeRegKeyPart(userId);
+    final teamKey = _normalizeRegKeyPart(teamId);
+    if (tKey.isEmpty) return;
+    _optimisticOriginalTournamentIds[tKey] = cleanTId;
+    if (isSinglePlayerSlot) {
+      if (uKey.isNotEmpty) {
+        _optimisticSoloRegistrationKeys.add('$tKey|u:$uKey');
+        _optimisticSquadRegistrationKeys.add('$tKey|u:$uKey');
+      }
+    } else {
+      if (uKey.isNotEmpty) {
+        _optimisticSquadRegistrationKeys.add('$tKey|u:$uKey');
+      }
+      if (teamKey.isNotEmpty) {
+        _optimisticSquadRegistrationKeys.add('$tKey|t:$teamKey');
+      }
+    }
+  }
+
+  static bool hasOptimisticRegistration({
+    required String tournamentId,
+    required String userId,
+    Iterable<String> teamIds = const <String>[],
+    required bool isSinglePlayerSlot,
+  }) {
+    final tKey = _normalizeRegKeyPart(tournamentId);
+    final uKey = _normalizeRegKeyPart(userId);
+    if (tKey.isEmpty) return false;
+    if (isSinglePlayerSlot) {
+      return uKey.isNotEmpty &&
+          _optimisticSoloRegistrationKeys.contains('$tKey|u:$uKey');
+    }
+    if (uKey.isNotEmpty &&
+        _optimisticSquadRegistrationKeys.contains('$tKey|u:$uKey')) {
+      return true;
+    }
+    for (final tid in teamIds) {
+      final teamKey = _normalizeRegKeyPart(tid);
+      if (teamKey.isNotEmpty &&
+          _optimisticSquadRegistrationKeys.contains('$tKey|t:$teamKey')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Set<String> optimisticTournamentIdsFor({
+    required String userId,
+    Iterable<String> teamIds = const <String>[],
+    required bool isSinglePlayerSlot,
+  }) {
+    final uKey = _normalizeRegKeyPart(userId);
+    final normalizedTeams = teamIds
+        .map(_normalizeRegKeyPart)
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final result = <String>{};
+    final source = isSinglePlayerSlot
+        ? _optimisticSoloRegistrationKeys
+        : _optimisticSquadRegistrationKeys;
+    for (final entry in source) {
+      final idx = entry.indexOf('|');
+      if (idx <= 0) continue;
+      final tKey = entry.substring(0, idx);
+      final subject = entry.substring(idx + 1);
+      final resolvedId = _optimisticOriginalTournamentIds[tKey] ?? tKey;
+      if (uKey.isNotEmpty && subject == 'u:$uKey') {
+        result.add(resolvedId);
+      } else if (!isSinglePlayerSlot && subject.startsWith('t:')) {
+        final teamKey = subject.substring(2);
+        if (normalizedTeams.contains(teamKey)) {
+          result.add(resolvedId);
+        }
+      }
+    }
+    return result;
+  }
+
+  static void clearOptimisticRegistrations() {
+    _optimisticSoloRegistrationKeys.clear();
+    _optimisticSquadRegistrationKeys.clear();
+    _optimisticOriginalTournamentIds.clear();
+  }
 
   @override
   State<TournamentDetailScreen> createState() => _TournamentDetailScreenState();
@@ -246,8 +347,17 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   @override
   void initState() {
     super.initState();
-    _isUserRegistered = widget.isRegistered;
     final initData = widget.tournament ?? widget.initialData;
+    final initSinglePlayer = TeamService.isSinglePlayerSlotFormat(
+      TeamService.resolveTournamentFormat(initData),
+    );
+    _isUserRegistered = widget.isRegistered ||
+        TournamentDetailScreen.hasOptimisticRegistration(
+          tournamentId: effectiveTournamentId,
+          userId: currentUid,
+          teamIds: _myAllTeamIds,
+          isSinglePlayerSlot: initSinglePlayer,
+        );
     if (_isFullTournamentRecord(initData)) {
       _tournament = _sanitizeInitialTournamentMap(initData!);
       _isLoading = false;
@@ -276,10 +386,19 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
     if (oldId != newId) {
       _copyFeedbackTimer?.cancel();
       final initData = widget.tournament ?? widget.initialData;
+      final initSinglePlayer = TeamService.isSinglePlayerSlotFormat(
+        TeamService.resolveTournamentFormat(initData),
+      );
       setState(() {
         _copiedCredentialKey = null;
         _hostProfileInfo = null;
-        _isUserRegistered = widget.isRegistered;
+        _isUserRegistered = widget.isRegistered ||
+            TournamentDetailScreen.hasOptimisticRegistration(
+              tournamentId: newId,
+              userId: currentUid,
+              teamIds: _myAllTeamIds,
+              isSinglePlayerSlot: initSinglePlayer,
+            );
         _registrations = [];
         _winnerTeamId = null;
         _winnerTeamName = null;
@@ -669,6 +788,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       }
 
       // Load registrations with team info (bounded to max 50 slots)
+      bool loadedRegistrationsOk = false;
       try {
         List<dynamic>? regRes;
         if (tId.isNotEmpty) {
@@ -688,15 +808,13 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           }
         }
 
-        final String loadedFormat = (_tournament?['game_mode'] ??
-                _tournament?['match_format'] ??
-                _tournament?['format'] ??
-                'Squad 4v4')
-            .toString();
+        final String loadedFormat =
+            TeamService.resolveTournamentFormat(_tournament);
         final bool isSinglePlayerSlotFormat =
             TeamService.isSinglePlayerSlotFormat(loadedFormat);
 
         if (regRes is List) {
+          loadedRegistrationsOk = true;
           final List<Map<String, dynamic>> enriched = [];
           for (final r in regRes) {
             final regMap = Map<String, dynamic>.from(r);
@@ -750,18 +868,13 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
       // Check if current user or user's team is registered, and sync any team-level proof submission
       final uid = currentUid;
-      final String activeFormat = (_tournament?['game_mode'] ??
-              _tournament?['match_format'] ??
-              _tournament?['format'] ??
-              'Squad 4v4')
-          .toString();
+      final String activeFormat =
+          TeamService.resolveTournamentFormat(_tournament);
       final bool isSinglePlayerRegMode =
           TeamService.isSinglePlayerSlotFormat(activeFormat);
       _registeredTeamIds = [];
       _registeredTeamNames = [];
-      if (isSinglePlayerRegMode) {
-        _isUserRegistered = false;
-      }
+      bool serverRegistered = false;
       if (_registrations.isNotEmpty) {
         for (final r in _registrations) {
           final rLeader = (r['leader_id'] ?? r['user_id'] ?? '').toString().trim();
@@ -792,7 +905,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                       _idsMatch(rTeam, _myTeamId)) ||
                   isMemberOfRegTeam);
           if (isMyReg) {
-            _isUserRegistered = true;
+            serverRegistered = true;
             if (!isSinglePlayerRegMode) {
               if (rTeam.isNotEmpty) {
                 if (!_registeredTeamIds.any((id) => _idsMatch(id, rTeam))) {
@@ -857,6 +970,19 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           }
         }
       }
+      final bool hasOptimisticReg =
+          TournamentDetailScreen.hasOptimisticRegistration(
+        tournamentId: tId,
+        userId: uid,
+        teamIds: <String>{
+          ..._myAllTeamIds,
+          if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+        },
+        isSinglePlayerSlot: isSinglePlayerRegMode,
+      );
+      _isUserRegistered = loadedRegistrationsOk
+          ? (serverRegistered || hasOptimisticReg)
+          : (_isUserRegistered || hasOptimisticReg);
 
       // Also sync win proof submission from reward_claims ('tourn_proof_<tId>') if tournament row didn't have proof_url yet
       if (_tournament != null && tId.isNotEmpty) {
@@ -1206,14 +1332,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   Future<void> _registerForTournament() async {
     if (_tournament == null || _isRegistering) return;
 
-    final tId = effectiveTournamentId;
+    final tId = effectiveTournamentId.trim();
     if (tId.isEmpty) return;
 
-    final format = (_tournament?['game_mode'] ??
-            _tournament?['match_format'] ??
-            _tournament?['format'] ??
-            'Squad 4v4')
-        .toString();
+    final format = TeamService.resolveTournamentFormat(_tournament);
     final bool isDuel1v1 = TeamService.isDuel1v1Format(format);
     final bool isSinglePlayerSlot =
         TeamService.isSinglePlayerSlotFormat(format);
@@ -1305,17 +1427,42 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       return;
     }
 
-    if (effectiveSoloMatch &&
-        _registrations.any((r) => _idsMatch(
-              (r['leader_id'] ?? r['user_id'] ?? '').toString(),
-              uid,
-            ))) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('You are already registered for this match!'),
-          backgroundColor: Color(0xFFFF8A00),
-        ),
-      );
+    final bool hasOptimisticReg =
+        TournamentDetailScreen.hasOptimisticRegistration(
+      tournamentId: tId,
+      userId: uid,
+      teamIds: <String>{
+        ..._myAllTeamIds,
+        if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+      },
+      isSinglePlayerSlot: effectiveSoloMatch,
+    );
+    final bool alreadyInServerRegs = _registrations.any((r) {
+      final rLeader = (r['leader_id'] ?? r['user_id'] ?? '').toString().trim();
+      final rTeam = (r['team_id'] ?? '').toString().trim();
+      if (effectiveSoloMatch) {
+        return _idsMatch(rLeader, uid);
+      }
+      return _idsMatch(rLeader, uid) ||
+          (_myTeamId != null &&
+              _myTeamId!.isNotEmpty &&
+              _idsMatch(rTeam, _myTeamId)) ||
+          _myAllTeamIds.any((id) => _idsMatch(id, rTeam));
+    });
+    if (_isUserRegistered || hasOptimisticReg || alreadyInServerRegs) {
+      if (mounted) {
+        setState(() => _isUserRegistered = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              effectiveSoloMatch
+                  ? 'You are already registered for this tournament!'
+                  : 'Your squad is already registered for this tournament!',
+            ),
+            backgroundColor: const Color(0xFFFF8A00),
+          ),
+        );
+      }
       return;
     }
 
@@ -1569,23 +1716,41 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         }
       } catch (_) {}
 
+      final String resolvedTeamIdForCache = (_myTeamId ?? '').trim();
+      if (resolvedTeamIdForCache.isNotEmpty &&
+          !_myAllTeamIds.any((id) => _idsMatch(id, resolvedTeamIdForCache))) {
+        _myAllTeamIds.add(resolvedTeamIdForCache);
+      }
+      TournamentDetailScreen.recordOptimisticRegistration(
+        tournamentId: tId,
+        userId: uid,
+        teamId: effectiveSoloMatch ? null : resolvedTeamIdForCache,
+        isSinglePlayerSlot: effectiveSoloMatch,
+      );
+
       if (!mounted) return;
       setState(() {
         _isUserRegistered = true;
         _isRegistering = false;
+        if (!alreadyRegisteredSquad && _tournament != null) {
+          _tournament!['current_teams'] = nextSlot;
+          _tournament!['joined_teams_count'] = nextSlot;
+        }
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             isWeeklyReward
-                ? (effectiveSoloMatch
-                    ? 'Registered for Reward Tournament ${isDuel1v1 ? '1vs1 Duel' : 'Match'}!${entryFeePerPlayer > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeePerPlayer)})' : ''} 🎉'
-                    : 'Squad Registered for Reward Tournament!${entryFeeCoins > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeeCoins)})' : ''} 🎉')
+                ? (isDuel1v1
+                    ? '1vs1 Duel Registered for Reward Tournament!${entryFeePerPlayer > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeePerPlayer)})' : ''} 🎉'
+                    : (effectiveSoloMatch
+                        ? 'Solo Registered for Reward Tournament!${entryFeePerPlayer > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeePerPlayer)})' : ''} 🎉'
+                        : 'Squad Registered for Reward Tournament!${entryFeeCoins > 0 ? ' (Entry: PKR ${TeamService.formatCoinCount(entryFeeCoins)})' : ''} 🎉'))
                 : (isDuel1v1
                     ? 'Registered for 1vs1 Duel! (Free Entry) 🎉'
                     : (effectiveSoloMatch
-                        ? 'Registered Successfully! (Free Entry) 🎉'
+                        ? 'Solo Registered Successfully! (Free Entry) 🎉'
                         : 'Squad Registered Successfully! (Free Entry) 🎉')),
           ),
           backgroundColor: const Color(0xFF00FF88),
@@ -1604,6 +1769,34 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           teamId: effectiveSoloMatch ? null : _myTeamId,
           reason: 'Auto-refund: registration failed',
         );
+      }
+      final errLower = e.toString().toLowerCase();
+      final bool isDuplicateRegError = errLower.contains('23505') ||
+          errLower.contains('duplicate key') ||
+          errLower.contains('already registered');
+      if (isDuplicateRegError) {
+        TournamentDetailScreen.recordOptimisticRegistration(
+          tournamentId: tId,
+          userId: uid,
+          teamId: effectiveSoloMatch ? null : _myTeamId,
+          isSinglePlayerSlot: effectiveSoloMatch,
+        );
+        if (!mounted) return;
+        setState(() {
+          _isUserRegistered = true;
+          _isRegistering = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              effectiveSoloMatch
+                  ? 'You are already registered for this tournament!'
+                  : 'Your squad is already registered for this tournament!',
+            ),
+            backgroundColor: const Color(0xFFFF8A00),
+          ),
+        );
+        return;
       }
       if (!mounted) return;
       setState(() => _isRegistering = false);
@@ -3671,6 +3864,33 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                 ),
                               ],
 
+                              // Position-Wise Reward & Fee Refund Distribution Table (visible before joining)
+                              Builder(
+                                builder: (context) {
+                                  final prizeDist = TeamService
+                                      .parseTournamentPrizeDistribution(
+                                    _tournament,
+                                  );
+                                  if (prizeDist == null ||
+                                      !prizeDist.hasConfiguredPayouts) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return Padding(
+                                    padding: const EdgeInsets.only(top: 12),
+                                    child: TournamentPrizeDistributionCard(
+                                      distribution: prizeDist,
+                                      maxSlots: maxTeams,
+                                      joinedSlots: currentTeams,
+                                      feePerSlot: isSinglePlayerSlot
+                                          ? entryFeePerPlayer
+                                          : entryFeeCoins,
+                                      isSinglePlayer: isSinglePlayerSlot,
+                                      isDark: isDark,
+                                    ),
+                                  );
+                                },
+                              ),
+
                               // Dynamic Tournament Rules Banner (hidden once completed)
                               if (!isTournamentCompleted) ...[
                                 const SizedBox(height: 12),
@@ -4347,34 +4567,193 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                             ],
                                           ),
                                         ),
-                                        if (currentUid.isNotEmpty &&
-                                            _isCurrentUserInWinningTeam(true)) ...[
-                                          const SizedBox(height: 12),
-                                          TournamentPayoutBanner(
-                                            tournamentId: effectiveTournamentId,
-                                            showFallbackIfApprovedWinner: true,
-                                            fallbackTournamentTitle: title,
-                                            fallbackGameName: game,
-                                            fallbackTeamId:
-                                                (_tournament?['winner_team_id'] ??
-                                                        _tournament?['submitted_team_id'] ??
+                                        Builder(
+                                          builder: (context) {
+                                            if (currentUid.isEmpty) {
+                                              return const SizedBox.shrink();
+                                            }
+                                            final settlement = TeamService
+                                                .parseTournamentResultSettlement(
+                                              _tournament,
+                                            );
+                                            if (settlement != null &&
+                                                settlement.isSettled) {
+                                              final myPlacement = settlement
+                                                  .findPlacementForUser(
+                                                userId: currentUid,
+                                                teamIds: <String>[
+                                                  ..._registeredTeamIds,
+                                                  if ((_myTeamId ?? '')
+                                                      .trim()
+                                                      .isNotEmpty)
+                                                    _myTeamId!.trim(),
+                                                ],
+                                              );
+                                              if (myPlacement != null &&
+                                                  myPlacement.proofVerified &&
+                                                  myPlacement.totalPayoutPkr >
+                                                      0) {
+                                                final Color badgeAccent =
+                                                    myPlacement.isTopWinner
+                                                        ? (isDark
+                                                            ? const Color(
+                                                                0xFFFFD700)
+                                                            : const Color(
+                                                                0xFFB45309))
+                                                        : accentGreen;
+                                                return Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    const SizedBox(height: 12),
+                                                    Container(
+                                                      width: double.infinity,
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 11,
+                                                        vertical: 8,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: badgeAccent
+                                                            .withOpacity(0.12),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(9),
+                                                        border: Border.all(
+                                                          color: badgeAccent
+                                                              .withOpacity(0.5),
+                                                        ),
+                                                      ),
+                                                      child: Row(
+                                                        children: [
+                                                          Icon(
+                                                            myPlacement
+                                                                    .isTopWinner
+                                                                ? Icons
+                                                                    .emoji_events_rounded
+                                                                : Icons
+                                                                    .replay_circle_filled_rounded,
+                                                            color: badgeAccent,
+                                                            size: 17,
+                                                          ),
+                                                          const SizedBox(
+                                                              width: 8),
+                                                          Expanded(
+                                                            child: Text(
+                                                              'Verified Placement: ${myPlacement.displayBadge} • PKR ${TeamService.formatCoinCount(myPlacement.totalPayoutPkr)} Unlocked',
+                                                              style: TextStyle(
+                                                                color:
+                                                                    badgeAccent,
+                                                                fontSize: 11.8,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w900,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 8),
+                                                    TournamentPayoutBanner(
+                                                      tournamentId:
+                                                          effectiveTournamentId,
+                                                      showFallbackIfApprovedWinner:
+                                                          true,
+                                                      fallbackTournamentTitle:
+                                                          title,
+                                                      fallbackGameName: game,
+                                                      fallbackTeamId:
+                                                          myPlacement.teamId,
+                                                      fallbackTeamName:
+                                                          '${myPlacement.displayBadge} • ${myPlacement.teamName}',
+                                                      fallbackPrizePoolPkr:
+                                                          myPlacement
+                                                              .totalPayoutPkr,
+                                                      fallbackMemberCount:
+                                                          myPlacement
+                                                              .memberIds.length
+                                                              .clamp(1, 20),
+                                                    ),
+                                                  ],
+                                                );
+                                              }
+                                              if (_isCurrentUserParticipant()) {
+                                                return Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                          top: 10),
+                                                  child: Container(
+                                                    width: double.infinity,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 11,
+                                                      vertical: 8,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: cardSec,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              9),
+                                                      border: Border.all(
+                                                          color: borderCol),
+                                                    ),
+                                                    child: Text(
+                                                      'Match Settled • Your placement was outside the reward/refund ranks. Payout submission is unlocked only for verified winners and refundees.',
+                                                      style: TextStyle(
+                                                        color: textSec,
+                                                        fontSize: 11.2,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                );
+                                              }
+                                              return const SizedBox.shrink();
+                                            }
+
+                                            // Legacy completed tournaments without [SETTLEMENT:...]
+                                            if (!_isCurrentUserInWinningTeam(
+                                                true)) {
+                                              return const SizedBox.shrink();
+                                            }
+                                            return Padding(
+                                              padding: const EdgeInsets.only(
+                                                  top: 12),
+                                              child: TournamentPayoutBanner(
+                                                tournamentId:
+                                                    effectiveTournamentId,
+                                                showFallbackIfApprovedWinner:
+                                                    true,
+                                                fallbackTournamentTitle: title,
+                                                fallbackGameName: game,
+                                                fallbackTeamId: (_tournament?[
+                                                            'winner_team_id'] ??
+                                                        _tournament?[
+                                                            'submitted_team_id'] ??
                                                         '')
                                                     .toString(),
-                                            fallbackTeamName:
-                                                '$winnerDisplay$tagDisplay',
-                                            fallbackPrizePoolPkr:
-                                                TournamentPayoutService
-                                                    .parsePrizePoolPkr(
-                                              _tournament?['prize_pool'],
-                                              fallback: prizePool,
-                                            ),
-                                            fallbackMemberCount:
-                                                (_winnerMemberIds.isNotEmpty
-                                                        ? _winnerMemberIds.length
-                                                        : (isSinglePlayerSlot ? 1 : 4))
-                                                    .clamp(1, 20),
-                                          ),
-                                        ],
+                                                fallbackTeamName:
+                                                    '$winnerDisplay$tagDisplay',
+                                                fallbackPrizePoolPkr:
+                                                    TournamentPayoutService
+                                                        .parsePrizePoolPkr(
+                                                  _tournament?['prize_pool'],
+                                                  fallback: prizePool,
+                                                ),
+                                                fallbackMemberCount:
+                                                    (_winnerMemberIds.isNotEmpty
+                                                            ? _winnerMemberIds
+                                                                .length
+                                                            : (isSinglePlayerSlot
+                                                                ? 1
+                                                                : 4))
+                                                        .clamp(1, 20),
+                                              ),
+                                            );
+                                          },
+                                        ),
                                         if (proofUrl.isNotEmpty) ...[
                                           const SizedBox(height: 12),
                                           GestureDetector(
@@ -4494,6 +4873,150 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                         ),
                                       ],
                                     ),
+                                  ),
+                                ] else if (TeamService
+                                        .parseTournamentResultSettlement(
+                                      _tournament,
+                                    )
+                                        ?.findPlacementForUser(
+                                      userId: currentUid,
+                                      teamIds: <String>[
+                                        ..._registeredTeamIds,
+                                        if ((_myTeamId ?? '').trim().isNotEmpty)
+                                          _myTeamId!.trim(),
+                                      ],
+                                    ) !=
+                                    null) ...[
+                                  // VERIFIED SETTLED PLACEMENT (#2, #3, OR FEE REFUND)
+                                  Builder(
+                                    builder: (context) {
+                                      final placement = TeamService
+                                          .parseTournamentResultSettlement(
+                                        _tournament,
+                                      )!
+                                          .findPlacementForUser(
+                                        userId: currentUid,
+                                        teamIds: <String>[
+                                          ..._registeredTeamIds,
+                                          if ((_myTeamId ?? '')
+                                              .trim()
+                                              .isNotEmpty)
+                                            _myTeamId!.trim(),
+                                        ],
+                                      )!;
+                                      final Color accent = placement.isTopWinner
+                                          ? (isDark
+                                              ? const Color(0xFFFFD700)
+                                              : const Color(0xFFB45309))
+                                          : accentGreen;
+                                      return Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.all(14),
+                                        decoration: BoxDecoration(
+                                          color: cardSec,
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border: Border.all(
+                                            color: accent.withOpacity(0.55),
+                                            width: 1.3,
+                                          ),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Icon(
+                                                  placement.isTopWinner
+                                                      ? Icons
+                                                          .emoji_events_rounded
+                                                      : Icons
+                                                          .replay_circle_filled_rounded,
+                                                  color: accent,
+                                                  size: 20,
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Text(
+                                                    '${placement.displayBadge} • Verified',
+                                                    style: TextStyle(
+                                                      color: accent,
+                                                      fontWeight:
+                                                          FontWeight.w900,
+                                                      fontSize: 14,
+                                                    ),
+                                                  ),
+                                                ),
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 3,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: accent
+                                                        .withOpacity(0.16),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            6),
+                                                    border: Border.all(
+                                                        color: accent),
+                                                  ),
+                                                  child: Text(
+                                                    'PKR ${TeamService.formatCoinCount(placement.totalPayoutPkr)}',
+                                                    style: TextStyle(
+                                                      color: accent,
+                                                      fontWeight:
+                                                          FontWeight.w900,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              'Match Winner: $winnerDisplay$tagDisplay 🏆',
+                                              style: TextStyle(
+                                                color: textSec,
+                                                fontSize: 11.8,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              placement.isTopWinner
+                                                  ? 'Admin verified your placement! Submit your payout details below to receive PKR ${TeamService.formatCoinCount(placement.totalPayoutPkr)}.'
+                                                  : 'Admin verified your rank for an Entry-Fee Refund! Submit your payout details below to receive PKR ${TeamService.formatCoinCount(placement.totalPayoutPkr)}.',
+                                              style: TextStyle(
+                                                color: textPri,
+                                                fontSize: 11.8,
+                                                fontWeight: FontWeight.w600,
+                                                height: 1.35,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 12),
+                                            TournamentPayoutBanner(
+                                              tournamentId:
+                                                  effectiveTournamentId,
+                                              showFallbackIfApprovedWinner:
+                                                  true,
+                                              fallbackTournamentTitle: title,
+                                              fallbackGameName: game,
+                                              fallbackTeamId: placement.teamId,
+                                              fallbackTeamName:
+                                                  '${placement.displayBadge} • ${placement.teamName}',
+                                              fallbackPrizePoolPkr:
+                                                  placement.totalPayoutPkr,
+                                              fallbackMemberCount: placement
+                                                  .memberIds.length
+                                                  .clamp(1, 20),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
                                   ),
                                 ] else if (isUserInLosingTeam) ...[
                                   // LOSING TEAM BANNER: Dedicated "You Lost" Banner (Strictly for actual losing participants)
