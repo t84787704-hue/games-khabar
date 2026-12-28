@@ -109,7 +109,7 @@ class TournamentEntryPaymentRequest {
   final String paymentMethod;
   final String transactionId;
   final String proofImageUrl;
-  final String status; // 'pending' | 'approved' | 'rejected'
+  final String status; // 'pending' | 'delivered' | 'rejected'
   final String rejectionReason;
   final String reviewedBy;
   final DateTime? createdAt;
@@ -142,7 +142,7 @@ class TournamentEntryPaymentRequest {
   });
 
   bool get isPending => status == 'pending';
-  bool get isApproved => status == 'approved';
+  bool get isApproved => status == 'delivered';
   bool get isRejected => status == 'rejected';
 
   TournamentEntryPaymentRequest copyWith({
@@ -514,16 +514,20 @@ class TournamentEntryPaymentService {
 
     final String userId =
         (meta['user_id'] ?? row['user_id'] ?? '').toString().trim();
-    final String rawStatus = (meta['status'] ?? row['status'] ?? 'pending')
-        .toString()
-        .trim()
-        .toLowerCase();
-    final String status =
-        (rawStatus == 'approved' || rawStatus == 'accepted' || rawStatus == 'paid')
-            ? 'approved'
-            : (rawStatus == 'rejected' || rawStatus == 'declined')
-                ? 'rejected'
-                : 'pending';
+    final String rawDbStatus =
+        (row['status'] ?? '').toString().trim().toLowerCase();
+    final String rawMetaStatus =
+        (meta['status'] ?? '').toString().trim().toLowerCase();
+    final String rawStatus =
+        rawDbStatus.isNotEmpty ? rawDbStatus : (rawMetaStatus.isNotEmpty ? rawMetaStatus : 'pending');
+    final String status = (rawStatus == 'delivered' ||
+            rawStatus == 'approved' ||
+            rawStatus == 'accepted' ||
+            rawStatus == 'paid')
+        ? 'delivered'
+        : (rawStatus == 'rejected' || rawStatus == 'declined')
+            ? 'rejected'
+            : 'pending';
 
     final int amountPkr = int.tryParse(
           (meta['amount_pkr'] ?? row['share_amount_pkr'] ?? '0').toString(),
@@ -941,18 +945,28 @@ class TournamentEntryPaymentService {
     return false;
   }
 
-  /// Fetches ALL tournament entry-fee payment requests for Admin verification.
+  /// Fetches tournament entry-fee payment requests for Admin verification.
+  /// When [statusFilter] is provided (`'pending'`, `'delivered'`, or `'rejected'`),
+  /// queries only rows matching that exact `reward_claims.status`.
   Future<List<TournamentEntryPaymentRequest>> fetchAllAdminEntryPayments({
     bool forceRefresh = true,
+    String? statusFilter,
   }) async {
-    if (!forceRefresh && cachedAdminRequests.isNotEmpty) {
+    final cleanFilter = (statusFilter ?? '').trim().toLowerCase();
+    if (!forceRefresh && cleanFilter.isEmpty && cachedAdminRequests.isNotEmpty) {
       return cachedAdminRequests;
     }
     try {
-      final res = await SupabaseService.client
+      var query = SupabaseService.client
           .from('reward_claims')
           .select()
-          .like('week_key', '$entryPayWeekKeyPrefix%')
+          .like('week_key', '$entryPayWeekKeyPrefix%');
+      if (cleanFilter == 'pending' ||
+          cleanFilter == 'delivered' ||
+          cleanFilter == 'rejected') {
+        query = query.eq('status', cleanFilter);
+      }
+      final res = await query
           .order('created_at', ascending: false)
           .limit(200);
       final List<TournamentEntryPaymentRequest> parsed = [];
@@ -964,18 +978,26 @@ class TournamentEntryPaymentService {
           }
         }
       }
-      cachedAdminRequests = parsed;
-      _bumpRevision();
+      if (cleanFilter.isEmpty) {
+        cachedAdminRequests = parsed;
+        _bumpRevision();
+      }
       return parsed;
     } catch (e) {
       debugPrint('[EntryPayment] fetchAllAdminEntryPayments error: $e');
+      if (cleanFilter.isNotEmpty) {
+        return cachedAdminRequests
+            .where((r) => r.status == cleanFilter)
+            .toList();
+      }
       return cachedAdminRequests;
     }
   }
 
   /// Admin Accept: transitions the pending entry to **Registered**, inserts the
   /// confirmed `tournament_registrations` row, increments confirmed slot count,
-  /// updates the payment request status to `'approved'`, and notifies the user.
+  /// updates the payment request status to `'delivered'` (matching
+  /// `reward_claims_status_check`), and notifies the user.
   Future<void> approveEntryPayment(
     TournamentEntryPaymentRequest request,
   ) async {
@@ -1062,7 +1084,7 @@ class TournamentEntryPaymentService {
       }
     }
 
-    // 4. Mark entry payment row as approved
+    // 4. Mark entry payment row as delivered (matches reward_claims_status_check)
     final updatedMeta = _buildMetaMap(
       requestCode: request.requestCode,
       tournamentId: tId,
@@ -1078,7 +1100,7 @@ class TournamentEntryPaymentService {
       paymentMethod: request.paymentMethod,
       transactionId: request.transactionId,
       proofImageUrl: request.proofImageUrl,
-      status: 'approved',
+      status: 'delivered',
       reviewedBy: adminUid,
       createdAtIso:
           (request.createdAt ?? DateTime.now().toUtc()).toIso8601String(),
@@ -1087,12 +1109,12 @@ class TournamentEntryPaymentService {
     );
 
     await SupabaseService.client.from('reward_claims').update({
-      'status': 'approved',
+      'status': 'delivered',
       'admin_note': '$entryPayNotePrefix${jsonEncode(updatedMeta)}',
     }).eq('week_key', request.weekKey);
 
     final approvedReq = request.copyWith(
-      status: 'approved',
+      status: 'delivered',
       reviewedBy: adminUid,
       updatedAt: DateTime.now().toUtc(),
       reviewedAt: DateTime.now().toUtc(),

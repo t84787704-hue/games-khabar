@@ -22,7 +22,7 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
   TournamentPaymentAccountConfig _accountConfig =
       const TournamentPaymentAccountConfig();
   bool _isLoading = true;
-  String _selectedFilter = 'pending'; // 'pending' | 'approved' | 'rejected' | 'all'
+  String _selectedFilter = 'pending'; // 'pending' | 'delivered' | 'rejected' | 'all'
   final Set<String> _processingWeekKeys = <String>{};
 
   @override
@@ -476,7 +476,7 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
           _requests = _requests
               .map((r) => r.weekKey == req.weekKey
                   ? r.copyWith(
-                      status: 'approved',
+                      status: 'delivered',
                       reviewedAt: DateTime.now().toUtc(),
                     )
                   : r)
@@ -766,7 +766,7 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
   Widget _buildFilterBar() {
     final filters = <Map<String, String>>[
       {'key': 'pending', 'label': 'Pending'},
-      {'key': 'approved', 'label': 'Approved'},
+      {'key': 'delivered', 'label': 'Approved'},
       {'key': 'rejected', 'label': 'Rejected'},
       {'key': 'all', 'label': 'All'},
     ];
