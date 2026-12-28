@@ -546,7 +546,7 @@ class TournamentEntryPaymentService {
           .select('value')
           .eq('key', adminPaymentAccountSettingKey)
           .maybeSingle();
-      if (res is Map) {
+      if (res != null) {
         row = Map<String, dynamic>.from(res);
       }
     } catch (e) {
@@ -557,7 +557,7 @@ class TournamentEntryPaymentService {
             .select()
             .eq('key', adminPaymentAccountSettingKey)
             .maybeSingle();
-        if (fallbackRes is Map) {
+        if (fallbackRes != null) {
           row = Map<String, dynamic>.from(fallbackRes);
         }
       } catch (e2) {
