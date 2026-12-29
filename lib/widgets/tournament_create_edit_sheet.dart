@@ -208,6 +208,8 @@ class TournamentCreateEditSheet {
     final customBannerController = TextEditingController(
       text: existingCustomBanner,
     );
+    bool customBannerDirty = false;
+    bool didHydrateCustomBanner = false;
     final TournamentPaymentAccountConfig? existingPayAccount = isEdit
         ? TournamentEntryPaymentService.parsePaymentAccountFromTournament(
             existingData,
@@ -296,6 +298,27 @@ class TournamentCreateEditSheet {
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (modalContext, setModalState) {
+          if (isEdit && !didHydrateCustomBanner) {
+            didHydrateCustomBanner = true;
+            final String editId = (existingData['id'] ?? '').toString().trim();
+            if (editId.isNotEmpty) {
+              SupabaseService.client
+                  .from('tournaments')
+                  .select()
+                  .eq('id', editId)
+                  .maybeSingle()
+                  .then((fresh) {
+                if (fresh == null || customBannerDirty || !ctx.mounted) return;
+                final freshBanner = TeamService.parseTournamentCustomBanner(
+                  Map<String, dynamic>.from(fresh),
+                );
+                if (freshBanner.isNotEmpty &&
+                    freshBanner != customBannerController.text.trim()) {
+                  customBannerController.text = freshBanner;
+                }
+              }).catchError((_) {});
+            }
+          }
           final bool isDuel1v1Selected =
               TeamService.isDuel1v1Format(selectedFormat);
           final bool isSoloSelected =
@@ -488,12 +511,34 @@ class TournamentCreateEditSheet {
                 payload['joined_teams_count'] = 0;
               }
 
-              await TeamService.insertOrUpdateTournamentSafely(
+              final savedRow = await TeamService.insertOrUpdateTournamentSafely(
                 payload: payload,
                 existingId: isEdit ? existingData['id']?.toString() : null,
                 enforceCreatedByUserId:
                     (isEdit && enforceOwnership) ? uid : null,
               );
+
+              final String savedId = (savedRow?['id'] ??
+                      (isEdit ? existingData['id'] : null) ??
+                      '')
+                  .toString()
+                  .trim();
+              if (savedId.isNotEmpty) {
+                final mergedSaved = <String, dynamic>{
+                  if (isEdit) ...existingData,
+                  ...payload,
+                  if (savedRow != null) ...savedRow,
+                  'id': savedId,
+                  'rules': encodedRules,
+                  'custom_banner_text': customBannerVal,
+                };
+                final globalIdx = SupabaseService.cachedTournaments.indexWhere(
+                  (t) => (t['id'] ?? '').toString().trim() == savedId,
+                );
+                if (globalIdx >= 0) {
+                  SupabaseService.cachedTournaments[globalIdx] = mergedSaved;
+                }
+              }
 
               didSave = true;
               TournamentsScreen.invalidateCache();
@@ -950,7 +995,9 @@ class TournamentCreateEditSheet {
                     controller: customBannerController,
                     maxLines: 2,
                     minLines: 1,
-                    onChanged: (_) => setModalState(() {}),
+                    onChanged: (_) {
+                      customBannerDirty = true;
+                    },
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 13,

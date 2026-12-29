@@ -49,12 +49,22 @@ class PrizeWinnerTier {
       };
 
   factory PrizeWinnerTier.fromJson(Map<String, dynamic> json) {
-    final int r = _parseInt(json['r'] ?? json['rank'], fallback: 1).clamp(1, 500);
+    final int r = _parseInt(
+      json['r'] ?? json['rank'] ?? json['position'] ?? json['place'],
+      fallback: 1,
+    ).clamp(1, 500);
     final int a = _parseInt(
-      json['a'] ?? json['amount_pkr'] ?? json['amount'],
+      json['a'] ??
+          json['amount_pkr'] ??
+          json['amountPkr'] ??
+          json['amount'] ??
+          json['prize'] ??
+          json['reward'] ??
+          json['pkr'],
       fallback: 0,
     ).clamp(0, 10000000);
-    final String l = (json['l'] ?? json['label'] ?? '').toString().trim();
+    final String l =
+        (json['l'] ?? json['label'] ?? json['title'] ?? '').toString().trim();
     return PrizeWinnerTier(rank: r, amountPkr: a, label: l);
   }
 }
@@ -300,12 +310,14 @@ class TournamentPrizeDistribution {
       if (t.rank > maxWinnerRank) maxWinnerRank = t.rank;
     }
 
+    // Respect Admin's saved manual refund amount whenever > 0; only fall back
+    // to entry fee per slot if refundAmountPkr was not explicitly set.
     final int effectiveRefundFee =
         (!refundMatchesEntryFee && refundAmountPkr > 0)
             ? refundAmountPkr
             : (refundMatchesEntryFee && safeFee > 0)
                 ? safeFee
-                : (refundAmountPkr > 0 ? refundAmountPkr : 0);
+                : (refundAmountPkr > 0 ? refundAmountPkr : safeFee);
 
     int effStart = refundStartRank > 0
         ? refundStartRank
@@ -321,19 +333,33 @@ class TournamentPrizeDistribution {
 
     if (refundEnabled && effectiveRefundFee > 0) {
       final int availableAfterStart = max(0, safePlayers - effStart + 1);
+      final int explicitCount = refundCount > 0
+          ? refundCount
+          : (refundEndRank >= effStart ? (refundEndRank - effStart + 1) : 0);
       if (refundMode == refundModePercent) {
         final int pct = refundPercent.clamp(0, 100);
-        effRefundSlots =
-            ((availableAfterStart * pct) / 100).floor().clamp(0, availableAfterStart);
-        effEnd = effRefundSlots > 0 ? effStart + effRefundSlots - 1 : 0;
-      } else {
-        final int requestedCount = refundCount > 0
-            ? refundCount
-            : (refundEndRank >= effStart ? (refundEndRank - effStart + 1) : 0);
-        if (requestedCount > 0) {
-          final int rawEnd = effStart + requestedCount - 1;
+        if (pct > 0) {
+          effRefundSlots = ((availableAfterStart * pct) / 100)
+              .floor()
+              .clamp(0, availableAfterStart);
+          effEnd = effRefundSlots > 0 ? effStart + effRefundSlots - 1 : 0;
+        } else if (explicitCount > 0) {
+          final int rawEnd = effStart + explicitCount - 1;
           exceedsSlots = rawEnd > safePlayers;
-          effRefundSlots = requestedCount.clamp(0, availableAfterStart);
+          effRefundSlots = explicitCount.clamp(0, availableAfterStart);
+          effEnd = effRefundSlots > 0 ? effStart + effRefundSlots - 1 : 0;
+        }
+      } else {
+        if (explicitCount > 0) {
+          final int rawEnd = effStart + explicitCount - 1;
+          exceedsSlots = rawEnd > safePlayers;
+          effRefundSlots = explicitCount.clamp(0, availableAfterStart);
+          effEnd = effRefundSlots > 0 ? effStart + effRefundSlots - 1 : 0;
+        } else if (refundPercent > 0) {
+          final int pct = refundPercent.clamp(0, 100);
+          effRefundSlots = ((availableAfterStart * pct) / 100)
+              .floor()
+              .clamp(0, availableAfterStart);
           effEnd = effRefundSlots > 0 ? effStart + effRefundSlots - 1 : 0;
         }
       }
@@ -490,65 +516,168 @@ class TournamentPrizeDistribution {
     } else if (raw is Map) {
       map = Map<String, dynamic>.from(raw);
     } else if (raw is String && raw.trim().isNotEmpty) {
+      final trimmed = raw.trim();
       try {
-        final decoded = jsonDecode(raw.trim());
+        dynamic decoded = jsonDecode(trimmed);
+        // Handle double-encoded JSON strings from JSONB/text columns
+        if (decoded is String && decoded.trim().isNotEmpty) {
+          decoded = jsonDecode(decoded.trim());
+        }
         if (decoded is Map) {
           map = Map<String, dynamic>.from(decoded);
         }
       } catch (_) {
-        return fromBase64UrlToken(raw.trim());
+        return fromBase64UrlToken(trimmed);
       }
     }
     if (map == null) return null;
 
-    final rawWinners = map['tw'] ?? map['top_winners'];
+    final rawWinners = map['tw'] ??
+        map['top_winners'] ??
+        map['topWinners'] ??
+        map['winners'] ??
+        map['top_3_winners'] ??
+        map['top3'] ??
+        map['prizes'] ??
+        map['rewards'];
     final List<PrizeWinnerTier> winners = [];
     if (rawWinners is List) {
-      for (final item in rawWinners) {
+      for (int i = 0; i < rawWinners.length; i++) {
+        final item = rawWinners[i];
         if (item is Map) {
           winners.add(
             PrizeWinnerTier.fromJson(Map<String, dynamic>.from(item)),
           );
+        } else {
+          final amt = _parseInt(item);
+          if (amt > 0) {
+            winners.add(PrizeWinnerTier(rank: i + 1, amountPkr: amt));
+          }
         }
       }
+    } else if (rawWinners is Map) {
+      rawWinners.forEach((k, v) {
+        final rank = _parseInt(k);
+        final amt = _parseInt(v);
+        if (rank > 0 && amt > 0) {
+          winners.add(PrizeWinnerTier(rank: rank, amountPkr: amt));
+        }
+      });
+    }
+    if (winners.isEmpty) {
+      final int p1 = _parseInt(
+        map['first_prize'] ??
+            map['rank_1_prize'] ??
+            map['prize_1'] ??
+            map['top_1_prize'] ??
+            map['winner_1_prize'] ??
+            map['first'] ??
+            map['1'],
+      );
+      final int p2 = _parseInt(
+        map['second_prize'] ??
+            map['rank_2_prize'] ??
+            map['prize_2'] ??
+            map['top_2_prize'] ??
+            map['winner_2_prize'] ??
+            map['second'] ??
+            map['2'],
+      );
+      final int p3 = _parseInt(
+        map['third_prize'] ??
+            map['rank_3_prize'] ??
+            map['prize_3'] ??
+            map['top_3_prize'] ??
+            map['winner_3_prize'] ??
+            map['third'] ??
+            map['3'],
+      );
+      if (p1 > 0) winners.add(PrizeWinnerTier(rank: 1, amountPkr: p1));
+      if (p2 > 0) winners.add(PrizeWinnerTier(rank: 2, amountPkr: p2));
+      if (p3 > 0) winners.add(PrizeWinnerTier(rank: 3, amountPkr: p3));
     }
     winners.sort((a, b) => a.rank.compareTo(b.rank));
 
-    final bool refundEnabled =
-        map['re'] == true || map['refund_enabled'] == true;
     final int version = _parseInt(map['v'], fallback: 1);
     final int refundStart = _parseInt(
-      map['rs'] ?? map['refund_start_rank'],
+      map['rs'] ??
+          map['refund_start_rank'] ??
+          map['refundStartRank'] ??
+          map['refund_from'],
       fallback: winners.isNotEmpty ? winners.last.rank + 1 : 4,
     ).clamp(1, 500);
     final int refundEnd = _parseInt(
-      map['rx'] ?? map['refund_end_rank'],
+      map['rx'] ??
+          map['refund_end_rank'] ??
+          map['refundEndRank'] ??
+          map['refund_to'],
       fallback: 0,
     ).clamp(0, 500);
     final int refundAmount = _parseInt(
-      map['ra'] ?? map['refund_amount_pkr'],
+      map['ra'] ??
+          map['refund_amount_pkr'] ??
+          map['refundAmountPkr'] ??
+          map['refund_amount'] ??
+          map['refundAmount'] ??
+          map['refund_pkr'],
       fallback: 0,
     ).clamp(0, 1000000);
 
-    final String rawMode = (map['rm'] ?? map['refund_mode'] ?? '').toString().trim().toLowerCase();
-    final String mode = rawMode == refundModePercent
-        ? refundModePercent
-        : (rawMode == refundModeCount
-            ? refundModeCount
-            : (version >= 2 ? refundModePercent : refundModeCount));
-
-    final int refundPct = _parseInt(
-      map['rp'] ?? map['refund_percent'],
-      fallback: 50,
-    ).clamp(0, 100);
+    final String rawMode = (map['rm'] ??
+            map['refund_mode'] ??
+            map['refundMode'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
     final int legacyCount =
         refundEnd >= refundStart ? (refundEnd - refundStart + 1) : 0;
     final int refundCnt = _parseInt(
-      map['rc'] ?? map['refund_count'],
+      map['rc'] ??
+          map['refund_count'] ??
+          map['refundCount'] ??
+          map['refund_slots'] ??
+          map['refundSlots'],
       fallback: legacyCount,
     ).clamp(0, 500);
-    final bool matchesEntryFee = map.containsKey('rf')
-        ? map['rf'] == true
+
+    final String mode = (rawMode == refundModePercent || rawMode == 'percentage')
+        ? refundModePercent
+        : ((rawMode == refundModeCount ||
+                rawMode == 'fixed' ||
+                rawMode == 'ranks' ||
+                rawMode == 'range')
+            ? refundModeCount
+            : (refundCnt > 0 && !map.containsKey('rp') && !map.containsKey('refund_percent')
+                ? refundModeCount
+                : (version >= 2 ? refundModePercent : refundModeCount)));
+
+    final int refundPct = _parseInt(
+      map['rp'] ?? map['refund_percent'] ?? map['refundPercent'],
+      fallback: 50,
+    ).clamp(0, 100);
+
+    final bool hasExplicitRefundFlag = map.containsKey('re') ||
+        map.containsKey('refund_enabled') ||
+        map.containsKey('refundEnabled');
+    final bool refundEnabled = hasExplicitRefundFlag
+        ? _parseBool(
+            map['re'] ?? map['refund_enabled'] ?? map['refundEnabled'],
+          )
+        : (refundAmount > 0 &&
+            (refundCnt > 0 ||
+                refundEnd >= refundStart ||
+                (mode == refundModePercent && refundPct > 0)));
+
+    final bool hasExplicitMatchFee = map.containsKey('rf') ||
+        map.containsKey('refund_matches_entry_fee') ||
+        map.containsKey('refundMatchesEntryFee');
+    final bool matchesEntryFee = hasExplicitMatchFee
+        ? _parseBool(
+            map['rf'] ??
+                map['refund_matches_entry_fee'] ??
+                map['refundMatchesEntryFee'],
+          )
         : (refundAmount <= 0);
 
     final dist = TournamentPrizeDistribution(
@@ -566,8 +695,17 @@ class TournamentPrizeDistribution {
   }
 
   static TournamentPrizeDistribution? fromBase64UrlToken(String token) {
-    final clean = token.trim();
+    final clean = token.replaceAll(RegExp(r'\s+'), '').trim();
     if (clean.isEmpty) return null;
+    // Support raw JSON if stored directly inside marker
+    if (clean.startsWith('{') && clean.endsWith('}')) {
+      try {
+        final decoded = jsonDecode(clean);
+        if (decoded is Map) {
+          return fromJson(Map<String, dynamic>.from(decoded));
+        }
+      } catch (_) {}
+    }
     try {
       final normalized = base64Url.normalize(clean);
       final jsonStr = utf8.decode(base64Url.decode(normalized));
@@ -575,7 +713,16 @@ class TournamentPrizeDistribution {
       if (decoded is Map) {
         return fromJson(Map<String, dynamic>.from(decoded));
       }
-    } catch (_) {}
+    } catch (_) {
+      try {
+        final normalized = base64.normalize(clean);
+        final jsonStr = utf8.decode(base64.decode(normalized));
+        final decoded = jsonDecode(jsonStr);
+        if (decoded is Map) {
+          return fromJson(Map<String, dynamic>.from(decoded));
+        }
+      } catch (_) {}
+    }
     return null;
   }
 }
@@ -796,5 +943,28 @@ int _parseInt(dynamic raw, {int fallback = 0}) {
   if (raw is int) return raw;
   if (raw is num) return raw.toInt();
   final str = raw.toString().trim().replaceAll(',', '');
-  return int.tryParse(str) ?? fallback;
+  if (str.isEmpty) return fallback;
+  final direct = int.tryParse(str);
+  if (direct != null) return direct;
+  final asDouble = double.tryParse(str);
+  if (asDouble != null) return asDouble.toInt();
+  final match = RegExp(r'-?\d+').firstMatch(str);
+  if (match != null) {
+    return int.tryParse(match.group(0)!) ?? fallback;
+  }
+  return fallback;
+}
+
+bool _parseBool(dynamic raw, {bool fallback = false}) {
+  if (raw == null) return fallback;
+  if (raw is bool) return raw;
+  if (raw is num) return raw != 0;
+  final lower = raw.toString().trim().toLowerCase();
+  if (lower == 'true' || lower == '1' || lower == 'yes' || lower == 'on') {
+    return true;
+  }
+  if (lower == 'false' || lower == '0' || lower == 'no' || lower == 'off') {
+    return false;
+  }
+  return fallback;
 }

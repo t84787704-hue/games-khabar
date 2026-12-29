@@ -838,47 +838,137 @@ class TeamService {
       final direct = (tournament[key] ?? '').toString().trim();
       if (direct.isNotEmpty && direct.toLowerCase() != 'null') return direct;
     }
+
+    // Check `[CUSTOM_BANNER:...]` markers in `rules` (latest valid match wins)
     final String rules = (tournament['rules'] ?? '').toString();
-    final match = _customBannerMarkerRegex.firstMatch(rules);
-    if (match == null) return '';
-    final String encoded = (match.group(1) ?? '').replaceAll(RegExp(r'\s+'), '').trim();
-    if (encoded.isEmpty) return '';
-    try {
-      final String normalized = base64Url.normalize(encoded);
-      final String decoded = utf8.decode(base64Url.decode(normalized)).trim();
-      if (decoded.isNotEmpty) return decoded;
-    } catch (_) {
-      // Fallback for plain-text marker values
-      final rawPlain = (match.group(1) ?? '').trim();
-      if (rawPlain.isNotEmpty) return rawPlain;
+    if (rules.isNotEmpty) {
+      final matches = _customBannerMarkerRegex.allMatches(rules).toList();
+      for (int i = matches.length - 1; i >= 0; i--) {
+        final String rawVal = (matches[i].group(1) ?? '').trim();
+        final String encoded = rawVal.replaceAll(RegExp(r'\s+'), '').trim();
+        if (encoded.isEmpty) continue;
+        try {
+          final String normalized = base64Url.normalize(encoded);
+          final String decoded =
+              utf8.decode(base64Url.decode(normalized)).trim();
+          if (decoded.isNotEmpty) return decoded;
+        } catch (_) {
+          try {
+            final String normalized = base64.normalize(encoded);
+            final String decoded =
+                utf8.decode(base64.decode(normalized)).trim();
+            if (decoded.isNotEmpty) return decoded;
+          } catch (_) {
+            if (rawVal.isNotEmpty) return rawVal;
+          }
+        }
+      }
+    }
+
+    // Optional nested metadata/config/settings containers
+    for (final containerKey in const ['metadata', 'settings', 'config']) {
+      final rawContainer = tournament[containerKey];
+      if (rawContainer == null) continue;
+      Map<String, dynamic>? nested;
+      if (rawContainer is Map) {
+        nested = Map<String, dynamic>.from(rawContainer);
+      } else if (rawContainer is String && rawContainer.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(rawContainer.trim());
+          if (decoded is Map) nested = Map<String, dynamic>.from(decoded);
+        } catch (_) {}
+      }
+      if (nested != null) {
+        for (final key in const [
+          'custom_banner_text',
+          'banner_text',
+          'custom_banner',
+          'customBannerText',
+          'bannerText',
+        ]) {
+          final val = (nested[key] ?? '').toString().trim();
+          if (val.isNotEmpty && val.toLowerCase() != 'null') return val;
+        }
+      }
     }
     return '';
   }
 
   /// Parses a configured position-wise reward & entry-fee refund distribution
   /// from an optional `prize_distribution` field, the schema-safe
-  /// `[PRIZE_DIST:<base64url>]` marker in `rules`, or explicit Top-3 columns.
+  /// `[PRIZE_DIST:<base64url>]` marker in `rules`, or explicit Top-3 & refund columns.
   static TournamentPrizeDistribution? parseTournamentPrizeDistribution(
     Map<String, dynamic>? tournament,
   ) {
     if (tournament == null) return null;
-    for (final key in const ['prize_distribution', 'reward_distribution']) {
+
+    // 1. Direct JSON/Map/String fields on the tournament record
+    for (final key in const [
+      'prize_distribution',
+      'reward_distribution',
+      'prizeDistribution',
+      'rewardDistribution',
+      'payout_distribution',
+      'payout_config',
+      'prize_config',
+      'prize_breakdown',
+    ]) {
       if (tournament[key] != null) {
         final parsed = TournamentPrizeDistribution.fromJson(tournament[key]);
         if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
       }
     }
-    final String rules = (tournament['rules'] ?? '').toString();
-    final match = _prizeDistributionMarkerRegex.firstMatch(rules);
-    if (match != null) {
-      final String token = (match.group(1) ?? '').replaceAll(RegExp(r'\s+'), '').trim();
-      if (token.isNotEmpty) {
-        final parsed = TournamentPrizeDistribution.fromBase64UrlToken(token);
-        if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
+
+    // 2. Schema-safe `[PRIZE_DIST:<base64url>]` marker in `rules` (or `description`)
+    //    Inspect matches in reverse so the most recently appended valid token wins.
+    for (final textKey in const ['rules', 'description']) {
+      final String rawText = (tournament[textKey] ?? '').toString();
+      if (rawText.isEmpty) continue;
+      final matches = _prizeDistributionMarkerRegex.allMatches(rawText).toList();
+      for (int i = matches.length - 1; i >= 0; i--) {
+        final String token =
+            (matches[i].group(1) ?? '').replaceAll(RegExp(r'\s+'), '').trim();
+        if (token.isNotEmpty) {
+          final parsed = TournamentPrizeDistribution.fromBase64UrlToken(token);
+          if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
+        }
       }
     }
 
-    // Fallback: explicit Top 3 reward columns if present on the tournament row
+    // 3. Optional nested metadata/config/settings JSON objects
+    for (final containerKey in const ['metadata', 'settings', 'config', 'extra']) {
+      final rawContainer = tournament[containerKey];
+      if (rawContainer == null) continue;
+      Map<String, dynamic>? nested;
+      if (rawContainer is Map) {
+        nested = Map<String, dynamic>.from(rawContainer);
+      } else if (rawContainer is String && rawContainer.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(rawContainer.trim());
+          if (decoded is Map) nested = Map<String, dynamic>.from(decoded);
+        } catch (_) {}
+      }
+      if (nested != null) {
+        for (final key in const [
+          'prize_distribution',
+          'reward_distribution',
+          'prizeDistribution',
+          'payout_config',
+          'prize_config',
+        ]) {
+          if (nested[key] != null) {
+            final parsed = TournamentPrizeDistribution.fromJson(nested[key]);
+            if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
+          }
+        }
+        final directNested = TournamentPrizeDistribution.fromJson(nested);
+        if (directNested != null && directNested.hasConfiguredPayouts) {
+          return directNested;
+        }
+      }
+    }
+
+    // 4. Explicit flat Top-3 winner & refund columns if present on the tournament row
     int parseCol(List<String> keys) {
       for (final k in keys) {
         final raw = tournament[k];
@@ -892,20 +982,103 @@ class TeamService {
       return 0;
     }
 
-    final int p1 = parseCol(const ['first_prize', 'rank_1_prize', 'prize_1', 'top_1_prize']);
-    final int p2 = parseCol(const ['second_prize', 'rank_2_prize', 'prize_2', 'top_2_prize']);
-    final int p3 = parseCol(const ['third_prize', 'rank_3_prize', 'prize_3', 'top_3_prize']);
-    if (p1 > 0 || p2 > 0 || p3 > 0) {
+    final int p1 = parseCol(const [
+      'first_prize',
+      'rank_1_prize',
+      'prize_1',
+      'top_1_prize',
+      'winner_1_prize',
+      'first_place_prize',
+      'first_prize_pkr',
+    ]);
+    final int p2 = parseCol(const [
+      'second_prize',
+      'rank_2_prize',
+      'prize_2',
+      'top_2_prize',
+      'winner_2_prize',
+      'second_place_prize',
+      'second_prize_pkr',
+    ]);
+    final int p3 = parseCol(const [
+      'third_prize',
+      'rank_3_prize',
+      'prize_3',
+      'top_3_prize',
+      'winner_3_prize',
+      'third_place_prize',
+      'third_prize_pkr',
+    ]);
+
+    final int refundAmtCol = parseCol(const [
+      'refund_amount_pkr',
+      'refund_amount',
+      'refundAmountPkr',
+      'refundAmount',
+    ]);
+    final int refundCntCol = parseCol(const [
+      'refund_count',
+      'refund_slots',
+      'refundCount',
+      'refundSlots',
+    ]);
+    final int refundPctCol = parseCol(const [
+      'refund_percent',
+      'refundPercent',
+    ]);
+    final int refundStartCol = parseCol(const [
+      'refund_start_rank',
+      'refundStartRank',
+      'refund_from',
+    ]);
+    final int refundEndCol = parseCol(const [
+      'refund_end_rank',
+      'refundEndRank',
+      'refund_to',
+    ]);
+    final dynamic rawRefundEnabled =
+        tournament['refund_enabled'] ?? tournament['refundEnabled'];
+    final bool hasRefundCols = (rawRefundEnabled == true ||
+            rawRefundEnabled?.toString().trim().toLowerCase() == 'true') ||
+        (refundCntCol > 0 || refundEndCol > 0 || (refundPctCol > 0 && refundAmtCol > 0));
+
+    if (p1 > 0 || p2 > 0 || p3 > 0 || hasRefundCols) {
       final tiers = <PrizeWinnerTier>[
         if (p1 > 0) PrizeWinnerTier(rank: 1, amountPkr: p1),
         if (p2 > 0) PrizeWinnerTier(rank: 2, amountPkr: p2),
         if (p3 > 0) PrizeWinnerTier(rank: 3, amountPkr: p3),
       ];
-      return TournamentPrizeDistribution(
+      final int startRank = refundStartCol > 0
+          ? refundStartCol
+          : (tiers.isNotEmpty ? tiers.last.rank + 1 : 4);
+      final String rawRefundMode = (tournament['refund_mode'] ??
+              tournament['refundMode'] ??
+              '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final String resolvedMode = rawRefundMode ==
+              TournamentPrizeDistribution.refundModePercent
+          ? TournamentPrizeDistribution.refundModePercent
+          : ((refundCntCol > 0 || refundEndCol >= startRank)
+              ? TournamentPrizeDistribution.refundModeCount
+              : (refundPctCol > 0
+                  ? TournamentPrizeDistribution.refundModePercent
+                  : TournamentPrizeDistribution.refundModeCount));
+      final dist = TournamentPrizeDistribution(
         topWinners: tiers,
-        refundEnabled: false,
-        refundStartRank: tiers.last.rank + 1,
+        refundEnabled: hasRefundCols,
+        refundMode: resolvedMode,
+        refundPercent: refundPctCol.clamp(0, 100),
+        refundCount: refundCntCol > 0
+            ? refundCntCol
+            : (refundEndCol >= startRank ? (refundEndCol - startRank + 1) : 0),
+        refundStartRank: startRank,
+        refundEndRank: refundEndCol,
+        refundAmountPkr: refundAmtCol,
+        refundMatchesEntryFee: refundAmtCol <= 0,
       );
+      if (dist.hasConfiguredPayouts) return dist;
     }
     return null;
   }
@@ -1209,8 +1382,11 @@ class TeamService {
     }
     final int safeRequiredAds =
         isWeeklyReward ? 0 : requiredAdsToJoin.clamp(0, 10);
-    final RegExpMatch? existingBanner =
-        _customBannerMarkerRegex.firstMatch(rawRules);
+    final List<RegExpMatch> existingBannerMatches =
+        _customBannerMarkerRegex.allMatches(rawRules).toList();
+    final RegExpMatch? existingBanner = existingBannerMatches.isNotEmpty
+        ? existingBannerMatches.last
+        : null;
     final String encodedBanner = customBannerText != null
         ? (customBannerText.trim().isNotEmpty
             ? base64UrlEncode(utf8.encode(customBannerText.trim()))
@@ -2088,7 +2264,8 @@ class TeamService {
     }
 
     final workingPayload = Map<String, dynamic>.from(payload);
-    for (int attempt = 0; attempt < 4; attempt++) {
+    final int maxAttempts = optionalCols.length + mirrorCols.length + 2;
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         return await runWrite(workingPayload);
       } catch (e) {
@@ -2103,13 +2280,28 @@ class TeamService {
             errLower.contains('pgrst204') ||
             errLower.contains('column') ||
             errLower.contains('schema cache');
-        if (!isMissingColumn || attempt == 3) {
+        if (!isMissingColumn || attempt >= maxAttempts - 1) {
           rethrow;
         }
         bool removedAny = false;
+        // Strip ONLY the exact column(s) reported missing by Postgres/PostgREST
+        // so existing columns like `custom_banner_text` are never silently dropped.
         for (final col in [...optionalCols, ...mirrorCols]) {
           if (workingPayload.containsKey(col) && errLower.contains(col)) {
             workingPayload.remove(col);
+            removedAny = true;
+          }
+        }
+        if (!removedAny) {
+          final colMatch = RegExp(
+            r'''(?:column\s+['"]?|could not find the\s+['"])([a-z0-9_]+)['"]?''',
+          ).firstMatch(errLower);
+          final String? reportedCol = colMatch?.group(1);
+          if (reportedCol != null &&
+              reportedCol != 'rules' &&
+              reportedCol != 'title' &&
+              workingPayload.containsKey(reportedCol)) {
+            workingPayload.remove(reportedCol);
             removedAny = true;
           }
         }

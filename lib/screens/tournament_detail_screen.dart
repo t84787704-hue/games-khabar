@@ -798,7 +798,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen>
           _tournament ?? widget.tournament ?? widget.initialData,
         );
         _tournament = Map<String, dynamic>.from(res);
-        if (TeamService.parseTournamentCustomBanner(_tournament).isEmpty &&
+        final bool freshHasRules =
+            (_tournament!['rules'] ?? '').toString().trim().isNotEmpty;
+        if (!freshHasRules &&
+            TeamService.parseTournamentCustomBanner(_tournament).isEmpty &&
             priorBanner.isNotEmpty) {
           _tournament!['custom_banner_text'] = priorBanner;
         }
@@ -3726,17 +3729,31 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen>
                                       height: 1.35,
                                     ),
                                   ),
-                                  if (TeamService.parseTournamentCustomBanner(
-                                          _tournament)
-                                      .isNotEmpty) ...[
+                                  if ((TeamService.parseTournamentCustomBanner(
+                                              _tournament)
+                                          .isNotEmpty ||
+                                      (_tournament == null &&
+                                          TeamService.parseTournamentCustomBanner(
+                                                  widget.tournament ??
+                                                      widget.initialData)
+                                              .isNotEmpty))) ...[
                                     const SizedBox(height: 10),
                                     Builder(
                                       builder: (context) {
                                         final String heroBannerText =
                                             TeamService
-                                                .parseTournamentCustomBanner(
-                                          _tournament,
-                                        );
+                                                    .parseTournamentCustomBanner(
+                                                  _tournament,
+                                                ).isNotEmpty
+                                                ? TeamService
+                                                    .parseTournamentCustomBanner(
+                                                    _tournament,
+                                                  )
+                                                : TeamService
+                                                    .parseTournamentCustomBanner(
+                                                    widget.tournament ??
+                                                        widget.initialData,
+                                                  );
                                         final bool isBannerRtl =
                                             TeamService.containsRtlScript(
                                           heroBannerText,

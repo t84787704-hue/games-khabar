@@ -28,6 +28,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
   String _searchQuery = '';
   String _gameFilter = 'All';
   List<Map<String, dynamic>> _cachedTournaments = [];
+  final Map<String, Map<String, dynamic>> _savedOverridesById = {};
   bool _isLoadingFallback = false;
   String? _streamErrorNote;
 
@@ -339,7 +340,24 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   );
                 }
 
-                final list = snapshot.data ?? _cachedTournaments;
+                final rawList = snapshot.data ?? _cachedTournaments;
+                final list = rawList.map((row) {
+                  final rowId = (row['id'] ?? '').toString().trim();
+                  final override =
+                      rowId.isNotEmpty ? _savedOverridesById[rowId] : null;
+                  if (override == null) return row;
+                  final rowUpdated =
+                      DateTime.tryParse((row['updated_at'] ?? '').toString());
+                  final overrideUpdated = DateTime.tryParse(
+                    (override['updated_at'] ?? '').toString(),
+                  );
+                  if (overrideUpdated != null &&
+                      (rowUpdated == null ||
+                          rowUpdated.isBefore(overrideUpdated))) {
+                    return <String, dynamic>{...row, ...override};
+                  }
+                  return row;
+                }).toList();
 
                 var filtered = list.where((item) {
                   final game = (item['game_name'] ?? '').toString();
@@ -1010,6 +1028,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     final customBannerController = TextEditingController(
       text: existingCustomBanner,
     );
+    bool customBannerDirty = false;
+    bool didHydrateCustomBanner = false;
     final TournamentPaymentAccountConfig? existingPayAccount = isEdit
         ? TournamentEntryPaymentService.parsePaymentAccountFromTournament(
             existingData,
@@ -1100,6 +1120,27 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
+          if (isEdit && !didHydrateCustomBanner) {
+            didHydrateCustomBanner = true;
+            final String editId = (existingData['id'] ?? '').toString().trim();
+            if (editId.isNotEmpty) {
+              SupabaseService.client
+                  .from('tournaments')
+                  .select()
+                  .eq('id', editId)
+                  .maybeSingle()
+                  .then((fresh) {
+                if (fresh == null || customBannerDirty || !ctx.mounted) return;
+                final freshBanner = TeamService.parseTournamentCustomBanner(
+                  Map<String, dynamic>.from(fresh),
+                );
+                if (freshBanner.isNotEmpty &&
+                    freshBanner != customBannerController.text.trim()) {
+                  customBannerController.text = freshBanner;
+                }
+              }).catchError((_) {});
+            }
+          }
           final List<String> availableGames = _gameList;
           if (!availableGames.contains(selectedGame)) {
             selectedGame = availableGames.first;
@@ -1266,12 +1307,43 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                 payload['created_at'] = DateTime.now().toUtc().toIso8601String();
                 payload['joined_teams_count'] = 0;
               }
-              await _runWithNetworkRetry(
+              final savedRow = await _runWithNetworkRetry(
                 () => TeamService.insertOrUpdateTournamentSafely(
                   payload: payload,
                   existingId: isEdit ? existingData['id']?.toString() : null,
                 ),
               );
+
+              final String savedId = (savedRow?['id'] ??
+                      (isEdit ? existingData['id'] : null) ??
+                      '')
+                  .toString()
+                  .trim();
+              if (savedId.isNotEmpty) {
+                final mergedSaved = <String, dynamic>{
+                  if (isEdit) ...existingData,
+                  ...payload,
+                  if (savedRow != null) ...savedRow,
+                  'id': savedId,
+                  'rules': encodedRules,
+                  'custom_banner_text': customBannerVal,
+                };
+                _savedOverridesById[savedId] = mergedSaved;
+                final idx = _cachedTournaments.indexWhere(
+                  (t) => (t['id'] ?? '').toString().trim() == savedId,
+                );
+                if (idx >= 0) {
+                  _cachedTournaments[idx] = mergedSaved;
+                } else {
+                  _cachedTournaments.insert(0, mergedSaved);
+                }
+                final globalIdx = SupabaseService.cachedTournaments.indexWhere(
+                  (t) => (t['id'] ?? '').toString().trim() == savedId,
+                );
+                if (globalIdx >= 0) {
+                  SupabaseService.cachedTournaments[globalIdx] = mergedSaved;
+                }
+              }
 
               TournamentsScreen.invalidateCache();
               await _loadTournamentsFallback();
@@ -1664,7 +1736,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                     controller: customBannerController,
                     maxLines: 2,
                     minLines: 1,
-                    onChanged: (_) => setModalState(() {}),
+                    onChanged: (_) {
+                      customBannerDirty = true;
+                    },
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 13,

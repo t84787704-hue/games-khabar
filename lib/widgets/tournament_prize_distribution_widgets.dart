@@ -1764,6 +1764,27 @@ class TournamentPrizeBreakdownModal {
 
     final String tournamentId = (tournament['id'] ?? '').toString().trim();
     Map<String, dynamic> liveTournament = Map<String, dynamic>.from(tournament);
+    // If the passed map is a lightweight summary missing rules/prize_distribution,
+    // immediately seed missing fields from SupabaseService.cachedTournaments.
+    if (tournamentId.isNotEmpty &&
+        TeamService.parseTournamentPrizeDistribution(liveTournament) == null) {
+      for (final cached in SupabaseService.cachedTournaments) {
+        if ((cached['id'] ?? '').toString().trim() == tournamentId) {
+          final merged = Map<String, dynamic>.from(cached)
+            ..addAll(liveTournament);
+          if ((merged['rules'] ?? '').toString().trim().isEmpty &&
+              (cached['rules'] ?? '').toString().trim().isNotEmpty) {
+            merged['rules'] = cached['rules'];
+          }
+          if (merged['prize_distribution'] == null &&
+              cached['prize_distribution'] != null) {
+            merged['prize_distribution'] = cached['prize_distribution'];
+          }
+          liveTournament = merged;
+          break;
+        }
+      }
+    }
     bool didTriggerRefresh = false;
 
     await showDialog<void>(
@@ -1781,8 +1802,27 @@ class TournamentPrizeBreakdownModal {
                   .maybeSingle()
                   .then((fresh) {
                 if (fresh == null || !dialogCtx.mounted) return;
+                final freshMap = Map<String, dynamic>.from(fresh);
+                final prevDist =
+                    TeamService.parseTournamentPrizeDistribution(liveTournament);
+                final freshDist =
+                    TeamService.parseTournamentPrizeDistribution(freshMap);
+                final merged = Map<String, dynamic>.from(liveTournament)
+                  ..addAll(freshMap);
+                // Never overwrite a valid saved distribution with an empty/partial payload
+                if (freshDist == null && prevDist != null) {
+                  if (liveTournament['prize_distribution'] != null) {
+                    merged['prize_distribution'] =
+                        liveTournament['prize_distribution'];
+                  }
+                  if ((liveTournament['rules'] ?? '')
+                      .toString()
+                      .contains('[PRIZE_DIST:')) {
+                    merged['rules'] = liveTournament['rules'];
+                  }
+                }
                 setDialogState(() {
-                  liveTournament = Map<String, dynamic>.from(fresh);
+                  liveTournament = merged;
                 });
               }).catchError((_) {});
             }
@@ -1817,16 +1857,25 @@ class TournamentPrizeBreakdownModal {
 
             final TournamentPrizeDistribution? parsed =
                 TeamService.parseTournamentPrizeDistribution(liveTournament);
-            // Render the Admin's saved custom Top 3 rewards directly from the
-            // tournament record (both Solo & Squad). Never override or hardcode
-            // #1 (300), #2 (200), #3 (100) when custom rewards exist or are unset.
+            final bool isRewardTournament =
+                TeamService.isWeeklyRewardTournament(liveTournament);
+            // Always prefer the tournament's actual saved Top 3 winner rewards
+            // and refund configuration (never overriding saved values with
+            // 300/200/100 and never blanking saved values to 0). Only fall back
+            // to dynamic smartDefault for legacy Reward tournaments that have
+            // no persisted distribution yet, matching Edit Tournament & Settlement.
             final TournamentPrizeDistribution effectiveDistribution =
                 (parsed != null && parsed.hasConfiguredPayouts)
                     ? parsed
-                    : const TournamentPrizeDistribution(
-                        topWinners: <PrizeWinnerTier>[],
-                        refundEnabled: false,
-                      );
+                    : (isRewardTournament && feePerSlot > 0
+                        ? TournamentPrizeDistribution.smartDefault(
+                            maxSlots: maxSlots,
+                            feePerSlot: feePerSlot,
+                          )
+                        : const TournamentPrizeDistribution(
+                            topWinners: <PrizeWinnerTier>[],
+                            refundEnabled: false,
+                          ));
 
             final DynamicPoolBreakdown breakdown =
                 effectiveDistribution.evaluateForParticipants(
@@ -1834,16 +1883,30 @@ class TournamentPrizeBreakdownModal {
               entryFeePerSlot: feePerSlot,
             );
 
-            int highestPaidRank = 0;
-            for (final t in breakdown.effectiveTopWinners) {
-              if (t.rank > highestPaidRank) highestPaidRank = t.rank;
+            int winnerCount = 0;
+            int refundCount = 0;
+            int firstRefundRank = 0;
+            int lastRefundRank = 0;
+            int noRefundCount = 0;
+            int firstNoRefundRank = 0;
+            int lastNoRefundRank = 0;
+            for (int r = 1; r <= maxSlots; r++) {
+              final payout = breakdown.payoutForRank(r);
+              if (payout != null && payout.category == 'top_winner') {
+                winnerCount++;
+              } else if (payout != null && payout.category == 'fee_refund') {
+                refundCount++;
+                if (firstRefundRank == 0) firstRefundRank = r;
+                lastRefundRank = r;
+              } else {
+                noRefundCount++;
+                if (firstNoRefundRank == 0) firstNoRefundRank = r;
+                lastNoRefundRank = r;
+              }
             }
-            if (breakdown.refundSlotsCount > 0 &&
-                breakdown.refundEndRank > highestPaidRank) {
-              highestPaidRank = breakdown.refundEndRank;
-            }
-            final int noRefundStartRank = highestPaidRank + 1;
-            final bool hasNoRefundRanks = noRefundStartRank <= maxSlots;
+            final bool hasNoRefundRanks = noRefundCount > 0;
+            final bool isContiguousNoRefund = hasNoRefundRanks &&
+                (lastNoRefundRank - firstNoRefundRank + 1) == noRefundCount;
 
             return Dialog(
           backgroundColor: ThemeService.card,
@@ -1918,30 +1981,30 @@ class TournamentPrizeBreakdownModal {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  // Compact legend chips (no percentages, no App Commission, no totals)
+                  // Compact legend chips matching actual rank payouts
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      if (breakdown.effectiveTopWinners.isNotEmpty)
+                      if (winnerCount > 0)
                         _buildLegendPill(
-                          label:
-                              'Top ${breakdown.effectiveTopWinners.length} Winners',
+                          label: 'Top $winnerCount Winners',
                           color: goldAccent,
                         ),
-                      if (breakdown.refundSlotsCount > 0)
+                      if (refundCount > 0)
                         _buildLegendPill(
-                          label: breakdown.refundStartRank ==
-                                  breakdown.refundEndRank
-                              ? '#${breakdown.refundStartRank} Refund (PKR ${TeamService.formatCoinCount(breakdown.refundAmountPerSlotPkr)})'
-                              : '#${breakdown.refundStartRank}–#${breakdown.refundEndRank} Refund (PKR ${TeamService.formatCoinCount(breakdown.refundAmountPerSlotPkr)})',
+                          label: firstRefundRank == lastRefundRank
+                              ? '#$firstRefundRank Refund (PKR ${TeamService.formatCoinCount(breakdown.refundAmountPerSlotPkr)})'
+                              : '#$firstRefundRank–#$lastRefundRank Refund (PKR ${TeamService.formatCoinCount(breakdown.refundAmountPerSlotPkr)})',
                           color: greenAccent,
                         ),
                       if (hasNoRefundRanks)
                         _buildLegendPill(
-                          label: noRefundStartRank == maxSlots
-                              ? '#$maxSlots No Refund'
-                              : '#$noRefundStartRank–#$maxSlots No Refund',
+                          label: isContiguousNoRefund
+                              ? (firstNoRefundRank == lastNoRefundRank
+                                  ? '#$firstNoRefundRank No Refund'
+                                  : '#$firstNoRefundRank–#$lastNoRefundRank No Refund')
+                              : '$noRefundCount Ranks No Refund',
                           color: textSec,
                         ),
                     ],
