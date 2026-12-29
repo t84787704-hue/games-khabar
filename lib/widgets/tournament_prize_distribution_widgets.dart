@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/tournament_prize_distribution.dart';
+import '../services/supabase_service.dart';
 import '../services/team_service.dart';
 import '../services/theme_service.dart';
 
@@ -28,7 +29,7 @@ class TournamentPrizeDistributionEditor extends StatefulWidget {
 
   @override
   State<TournamentPrizeDistributionEditor> createState() =>
-      _TournamentPrizeDistributionEditorState();
+      TournamentPrizeDistributionEditorState();
 }
 
 class _WinnerRowControllers {
@@ -47,7 +48,7 @@ class _WinnerRowControllers {
   }
 }
 
-class _TournamentPrizeDistributionEditorState
+class TournamentPrizeDistributionEditorState
     extends State<TournamentPrizeDistributionEditor> {
   late bool _enabled;
   late bool _refundEnabled;
@@ -62,11 +63,22 @@ class _TournamentPrizeDistributionEditorState
   late TextEditingController _refundCountController;
   late TextEditingController _refundAmountController;
 
+  /// Returns the live configured distribution directly from the editor's
+  /// controllers so saving ALWAYS persists Admin's exact custom Top 3 & refunds.
+  TournamentPrizeDistribution? get currentDistribution {
+    if (!_enabled) return null;
+    final dist = _buildCurrentDistribution();
+    return dist.hasConfiguredPayouts ? dist : null;
+  }
+
   @override
   void initState() {
     super.initState();
     _enabled = widget.initialEnabled;
-    _refundManuallyEdited = widget.initialDistribution != null;
+    final bool hasSavedInitial = widget.initialDistribution != null &&
+        widget.initialDistribution!.hasConfiguredPayouts;
+    _userCustomized = hasSavedInitial;
+    _refundManuallyEdited = hasSavedInitial;
     final TournamentPrizeDistribution seed = widget.initialDistribution ??
         TournamentPrizeDistribution.smartDefault(
           maxSlots: widget.maxSlots,
@@ -74,9 +86,9 @@ class _TournamentPrizeDistributionEditorState
         );
 
     if (seed.topWinners.isEmpty) {
-      _winnerRows.add(_WinnerRowControllers(rank: 1, amount: 300));
-      _winnerRows.add(_WinnerRowControllers(rank: 2, amount: 200));
-      _winnerRows.add(_WinnerRowControllers(rank: 3, amount: 100));
+      _winnerRows.add(_WinnerRowControllers(rank: 1, amount: 0));
+      _winnerRows.add(_WinnerRowControllers(rank: 2, amount: 0));
+      _winnerRows.add(_WinnerRowControllers(rank: 3, amount: 0));
     } else {
       for (final tier in seed.topWinners) {
         _winnerRows.add(
@@ -102,23 +114,32 @@ class _TournamentPrizeDistributionEditorState
       text:
           '${seed.refundAmountPkr > 0 ? seed.refundAmountPkr : (widget.feePerSlot > 0 ? widget.feePerSlot : 30)}',
     );
+
+    if (_enabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _emitChanged(markCustomized: false);
+      });
+    }
   }
 
   @override
   void didUpdateWidget(covariant TournamentPrizeDistributionEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Never silently overwrite Admin's custom Top 3 winner rewards when
+    // maxSlots, entryFee, or format (Solo/Squad) changes. Only pre-fill the
+    // refund amount if Admin hasn't customized anything yet.
     if (widget.autoSyncUntilEdited &&
         !_userCustomized &&
         !_refundManuallyEdited &&
         _enabled &&
-        (oldWidget.maxSlots != widget.maxSlots ||
-            oldWidget.feePerSlot != widget.feePerSlot)) {
-      final refreshed = TournamentPrizeDistribution.smartDefault(
-        maxSlots: widget.maxSlots,
-        feePerSlot: widget.feePerSlot,
-      );
-      _applyDistributionToControllers(refreshed);
-      widget.onChanged(refreshed.hasConfiguredPayouts ? refreshed : null);
+        oldWidget.feePerSlot != widget.feePerSlot &&
+        widget.feePerSlot > 0) {
+      _refundAmountController.text = '${widget.feePerSlot}';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _emitChanged(markCustomized: false);
+      });
     }
   }
 
@@ -1741,59 +1762,90 @@ class TournamentPrizeBreakdownModal {
     final Color cardSec = ThemeService.cardSecondary;
     final Color borderCol = ThemeService.border;
 
-    final String title =
-        (tournament['title'] ?? tournament['name'] ?? 'Reward Tournament')
-            .toString()
-            .trim();
-    final String format = TeamService.resolveTournamentFormat(
-      tournament,
-      formatOverride: formatOverride,
-    );
-    final bool isSinglePlayer = TeamService.isSinglePlayerSlotFormat(format);
-    final int maxSlots = TeamService.resolveMaxSlotsForTournament(
-      tournament,
-      formatOverride: format,
-    ).clamp(2, 500);
-    final int feePerSlot = isSinglePlayer
-        ? (TeamService.parseTournamentEntryFeePerPlayer(tournament) > 0
-            ? TeamService.parseTournamentEntryFeePerPlayer(tournament)
-            : TeamService.parseTournamentEntryFeeTotal(tournament))
-        : (TeamService.parseTournamentEntryFeeTotal(tournament) > 0
-            ? TeamService.parseTournamentEntryFeeTotal(tournament)
-            : TeamService.parseTournamentEntryFeePerPlayer(tournament));
-
-    final TournamentPrizeDistribution? parsed =
-        TeamService.parseTournamentPrizeDistribution(tournament);
-    final TournamentPrizeDistribution effectiveDistribution =
-        (parsed != null && parsed.hasConfiguredPayouts)
-            ? parsed
-            : TournamentPrizeDistribution.smartDefault(
-                maxSlots: maxSlots,
-                feePerSlot: feePerSlot,
-              );
-
-    final DynamicPoolBreakdown breakdown =
-        effectiveDistribution.evaluateForParticipants(
-      participantCount: maxSlots,
-      entryFeePerSlot: feePerSlot,
-    );
-
-    int highestPaidRank = 0;
-    for (final t in breakdown.effectiveTopWinners) {
-      if (t.rank > highestPaidRank) highestPaidRank = t.rank;
-    }
-    if (breakdown.refundSlotsCount > 0 &&
-        breakdown.refundEndRank > highestPaidRank) {
-      highestPaidRank = breakdown.refundEndRank;
-    }
-    final int noRefundStartRank = highestPaidRank + 1;
-    final bool hasNoRefundRanks = noRefundStartRank <= maxSlots;
+    final String tournamentId = (tournament['id'] ?? '').toString().trim();
+    Map<String, dynamic> liveTournament = Map<String, dynamic>.from(tournament);
+    bool didTriggerRefresh = false;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) {
         final double maxDialogHeight = MediaQuery.of(ctx).size.height * 0.80;
-        return Dialog(
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) {
+            if (!didTriggerRefresh && tournamentId.isNotEmpty) {
+              didTriggerRefresh = true;
+              SupabaseService.client
+                  .from('tournaments')
+                  .select()
+                  .eq('id', tournamentId)
+                  .maybeSingle()
+                  .then((fresh) {
+                if (fresh == null || !dialogCtx.mounted) return;
+                setDialogState(() {
+                  liveTournament = Map<String, dynamic>.from(fresh);
+                });
+              }).catchError((_) {});
+            }
+
+            final String title = (liveTournament['title'] ??
+                    liveTournament['name'] ??
+                    'Reward Tournament')
+                .toString()
+                .trim();
+            final String format = TeamService.resolveTournamentFormat(
+              liveTournament,
+              formatOverride: formatOverride,
+            );
+            final bool isSinglePlayer =
+                TeamService.isSinglePlayerSlotFormat(format);
+            final int maxSlots = TeamService.resolveMaxSlotsForTournament(
+              liveTournament,
+              formatOverride: format,
+            ).clamp(2, 500);
+            final int feePerSlot = isSinglePlayer
+                ? (TeamService.parseTournamentEntryFeePerPlayer(liveTournament) >
+                        0
+                    ? TeamService.parseTournamentEntryFeePerPlayer(
+                        liveTournament,
+                      )
+                    : TeamService.parseTournamentEntryFeeTotal(liveTournament))
+                : (TeamService.parseTournamentEntryFeeTotal(liveTournament) > 0
+                    ? TeamService.parseTournamentEntryFeeTotal(liveTournament)
+                    : TeamService.parseTournamentEntryFeePerPlayer(
+                        liveTournament,
+                      ));
+
+            final TournamentPrizeDistribution? parsed =
+                TeamService.parseTournamentPrizeDistribution(liveTournament);
+            // Render the Admin's saved custom Top 3 rewards directly from the
+            // tournament record (both Solo & Squad). Never override or hardcode
+            // #1 (300), #2 (200), #3 (100) when custom rewards exist or are unset.
+            final TournamentPrizeDistribution effectiveDistribution =
+                (parsed != null && parsed.hasConfiguredPayouts)
+                    ? parsed
+                    : const TournamentPrizeDistribution(
+                        topWinners: <PrizeWinnerTier>[],
+                        refundEnabled: false,
+                      );
+
+            final DynamicPoolBreakdown breakdown =
+                effectiveDistribution.evaluateForParticipants(
+              participantCount: maxSlots,
+              entryFeePerSlot: feePerSlot,
+            );
+
+            int highestPaidRank = 0;
+            for (final t in breakdown.effectiveTopWinners) {
+              if (t.rank > highestPaidRank) highestPaidRank = t.rank;
+            }
+            if (breakdown.refundSlotsCount > 0 &&
+                breakdown.refundEndRank > highestPaidRank) {
+              highestPaidRank = breakdown.refundEndRank;
+            }
+            final int noRefundStartRank = highestPaidRank + 1;
+            final bool hasNoRefundRanks = noRefundStartRank <= maxSlots;
+
+            return Dialog(
           backgroundColor: ThemeService.card,
           insetPadding: const EdgeInsets.symmetric(
             horizontal: 16,
@@ -2138,6 +2190,8 @@ class TournamentPrizeBreakdownModal {
               ),
             ),
           ),
+        );
+          },
         );
       },
     );

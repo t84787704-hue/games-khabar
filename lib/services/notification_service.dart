@@ -20,6 +20,8 @@ import 'live_stream_service.dart';
 import 'supabase_store_service.dart';
 import 'supabase_service.dart';
 import 'gamer_auth_service.dart';
+import 'team_service.dart';
+import 'tournament_entry_payment_service.dart';
 import '../screens/news_detail_screen.dart';
 import '../screens/notifications_screen.dart';
 import '../screens/coin_wallet_screen.dart';
@@ -3827,7 +3829,17 @@ class NotificationService {
         type.contains('tournament_win') ||
         type.contains('tournament_champion') ||
         type == 'leaderboard_points';
+    final bool isEntryApprovedNotif = data['entry_approved'] == true ||
+        data['entry_approved']?.toString().toLowerCase() == 'true' ||
+        data['is_registered'] == true ||
+        data['is_registered']?.toString().toLowerCase() == 'true' ||
+        lowerTitle.contains('entry approved') ||
+        lowerTitle.contains('you are registered') ||
+        lowerTitle.contains('registration confirmed') ||
+        lowerBody.contains('slot is now confirmed');
+    final String notifTeamId = (data['team_id'] ?? '').toString().trim();
     final bool isTournamentNotif = isLeaderboardPointsWin ||
+        isEntryApprovedNotif ||
         type.contains('tournament') ||
         tournamentId.isNotEmpty ||
         lowerTitle.contains('tournament');
@@ -3839,6 +3851,8 @@ class NotificationService {
             tournamentId,
             openLeaderboardIfEndedOrUnavailable: isLeaderboardPointsWin,
             fallbackGame: (data['game_name'] ?? data['game'])?.toString(),
+            initialIsRegistered: isEntryApprovedNotif,
+            teamIdHint: notifTeamId,
           ),
         );
       } else if (isLeaderboardPointsWin) {
@@ -3950,6 +3964,8 @@ class NotificationService {
     String tournamentId, {
     bool openLeaderboardIfEndedOrUnavailable = false,
     String? fallbackGame,
+    bool initialIsRegistered = false,
+    String? teamIdHint,
   }) async {
     final cleanId = tournamentId.trim();
     if (cleanId.isEmpty) return;
@@ -3999,13 +4015,58 @@ class NotificationService {
     }
 
     if (tournamentMap != null) {
+      final String currentUid =
+          SupabaseService.client.auth.currentUser?.id.trim() ?? '';
+      final String cleanTeamHint = (teamIdHint ?? '').trim();
+      final bool isSinglePlayerSlot = TeamService.isSinglePlayerSlotFormat(
+        TeamService.resolveTournamentFormat(tournamentMap),
+      );
+      bool resolvedRegistered = initialIsRegistered;
+      if (!resolvedRegistered && currentUid.isNotEmpty) {
+        resolvedRegistered = TournamentDetailScreen.hasOptimisticRegistration(
+              tournamentId: cleanId,
+              userId: currentUid,
+              teamIds: cleanTeamHint.isNotEmpty ? [cleanTeamHint] : const [],
+              isSinglePlayerSlot: isSinglePlayerSlot,
+            ) ||
+            TournamentEntryPaymentService.instance.isEntryApprovedForTournament(
+              tournamentId: cleanId,
+              userId: currentUid,
+              teamIds: cleanTeamHint.isNotEmpty ? [cleanTeamHint] : const [],
+              isSinglePlayerSlot: isSinglePlayerSlot,
+            );
+        if (!resolvedRegistered) {
+          resolvedRegistered = await TournamentEntryPaymentService.instance
+              .checkApprovedEntryOnServer(
+            tournamentId: cleanId,
+            userId: currentUid,
+            teamIds: cleanTeamHint.isNotEmpty ? [cleanTeamHint] : const [],
+            isSinglePlayerSlot: isSinglePlayerSlot,
+          );
+        }
+      }
+      if (resolvedRegistered && currentUid.isNotEmpty) {
+        TournamentDetailScreen.recordOptimisticRegistration(
+          tournamentId: cleanId,
+          userId: currentUid,
+          teamId: cleanTeamHint.isNotEmpty ? cleanTeamHint : null,
+          isSinglePlayerSlot: isSinglePlayerSlot,
+        );
+        TournamentEntryPaymentService.instance
+            .markOptimisticApprovedForTournament(
+          tournamentId: cleanId,
+          userId: currentUid,
+          teamIds: cleanTeamHint.isNotEmpty ? [cleanTeamHint] : const [],
+          isSinglePlayerSlot: isSinglePlayerSlot,
+        );
+      }
       navigator.push(
         MaterialPageRoute(
           builder: (_) => TournamentDetailScreen(
             tournamentId: cleanId,
             tournament: tournamentMap,
             initialData: tournamentMap,
-            isRegistered: false,
+            isRegistered: resolvedRegistered,
           ),
         ),
       );

@@ -832,6 +832,8 @@ class TeamService {
       'custom_banner',
       'customBannerText',
       'bannerText',
+      'banner_message',
+      'tournament_banner',
     ]) {
       final direct = (tournament[key] ?? '').toString().trim();
       if (direct.isNotEmpty && direct.toLowerCase() != 'null') return direct;
@@ -839,7 +841,7 @@ class TeamService {
     final String rules = (tournament['rules'] ?? '').toString();
     final match = _customBannerMarkerRegex.firstMatch(rules);
     if (match == null) return '';
-    final String encoded = (match.group(1) ?? '').trim();
+    final String encoded = (match.group(1) ?? '').replaceAll(RegExp(r'\s+'), '').trim();
     if (encoded.isEmpty) return '';
     try {
       final String normalized = base64Url.normalize(encoded);
@@ -847,14 +849,15 @@ class TeamService {
       if (decoded.isNotEmpty) return decoded;
     } catch (_) {
       // Fallback for plain-text marker values
-      return encoded;
+      final rawPlain = (match.group(1) ?? '').trim();
+      if (rawPlain.isNotEmpty) return rawPlain;
     }
     return '';
   }
 
   /// Parses a configured position-wise reward & entry-fee refund distribution
-  /// from an optional `prize_distribution` field or the schema-safe
-  /// `[PRIZE_DIST:<base64url>]` marker in `rules`.
+  /// from an optional `prize_distribution` field, the schema-safe
+  /// `[PRIZE_DIST:<base64url>]` marker in `rules`, or explicit Top-3 columns.
   static TournamentPrizeDistribution? parseTournamentPrizeDistribution(
     Map<String, dynamic>? tournament,
   ) {
@@ -862,15 +865,49 @@ class TeamService {
     for (final key in const ['prize_distribution', 'reward_distribution']) {
       if (tournament[key] != null) {
         final parsed = TournamentPrizeDistribution.fromJson(tournament[key]);
-        if (parsed != null) return parsed;
+        if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
       }
     }
     final String rules = (tournament['rules'] ?? '').toString();
     final match = _prizeDistributionMarkerRegex.firstMatch(rules);
-    if (match == null) return null;
-    final String token = (match.group(1) ?? '').trim();
-    if (token.isEmpty) return null;
-    return TournamentPrizeDistribution.fromBase64UrlToken(token);
+    if (match != null) {
+      final String token = (match.group(1) ?? '').replaceAll(RegExp(r'\s+'), '').trim();
+      if (token.isNotEmpty) {
+        final parsed = TournamentPrizeDistribution.fromBase64UrlToken(token);
+        if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
+      }
+    }
+
+    // Fallback: explicit Top 3 reward columns if present on the tournament row
+    int parseCol(List<String> keys) {
+      for (final k in keys) {
+        final raw = tournament[k];
+        if (raw == null) continue;
+        if (raw is int && raw > 0) return raw;
+        if (raw is num && raw > 0) return raw.toInt();
+        final digits = raw.toString().replaceAll(RegExp(r'[^0-9]'), '');
+        final val = int.tryParse(digits) ?? 0;
+        if (val > 0) return val;
+      }
+      return 0;
+    }
+
+    final int p1 = parseCol(const ['first_prize', 'rank_1_prize', 'prize_1', 'top_1_prize']);
+    final int p2 = parseCol(const ['second_prize', 'rank_2_prize', 'prize_2', 'top_2_prize']);
+    final int p3 = parseCol(const ['third_prize', 'rank_3_prize', 'prize_3', 'top_3_prize']);
+    if (p1 > 0 || p2 > 0 || p3 > 0) {
+      final tiers = <PrizeWinnerTier>[
+        if (p1 > 0) PrizeWinnerTier(rank: 1, amountPkr: p1),
+        if (p2 > 0) PrizeWinnerTier(rank: 2, amountPkr: p2),
+        if (p3 > 0) PrizeWinnerTier(rank: 3, amountPkr: p3),
+      ];
+      return TournamentPrizeDistribution(
+        topWinners: tiers,
+        refundEnabled: false,
+        refundStartRank: tiers.last.rank + 1,
+      );
+    }
+    return null;
   }
 
   /// Parses an Admin Result Settlement record from `[SETTLEMENT:<base64url>]`
@@ -2012,6 +2049,7 @@ class TeamService {
       'reward_g_coins',
       'required_ads_to_join',
       'custom_banner_text',
+      'prize_distribution',
     ];
     const List<String> mirrorCols = [
       'max_teams',

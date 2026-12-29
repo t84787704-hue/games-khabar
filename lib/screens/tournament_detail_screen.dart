@@ -152,7 +152,8 @@ class TournamentDetailScreen extends StatefulWidget {
   State<TournamentDetailScreen> createState() => _TournamentDetailScreenState();
 }
 
-class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
+class _TournamentDetailScreenState extends State<TournamentDetailScreen>
+    with WidgetsBindingObserver {
   // Timeline windows (minutes)
   static const int kRoomShareLeadMinutes = 15; // 10–15 minutes before match start
   static const int kEntryLockLeadMinutes = 3; // 2–3 minutes before custom room start
@@ -165,6 +166,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   bool _isUploadingProof = false;
   bool _isRegistering = false;
   bool _isUserRegistered = false;
+  bool _isResolvingRegistration = false;
   String? _myTeamId;
   String? _myTeamName;
   List<String> _myAllTeamIds = [];
@@ -349,6 +351,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    TournamentEntryPaymentService.revisionNotifier
+        .addListener(_onEntryPaymentRevisionChanged);
     final initData = widget.tournament ?? widget.initialData;
     final initSinglePlayer = TeamService.isSinglePlayerSlotFormat(
       TeamService.resolveTournamentFormat(initData),
@@ -359,7 +364,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           userId: currentUid,
           teamIds: _myAllTeamIds,
           isSinglePlayerSlot: initSinglePlayer,
+        ) ||
+        TournamentEntryPaymentService.instance.isEntryApprovedForTournament(
+          tournamentId: effectiveTournamentId,
+          userId: currentUid,
+          teamIds: _myAllTeamIds,
+          isSinglePlayerSlot: initSinglePlayer,
         );
+    _isResolvingRegistration = !_isUserRegistered && currentUid.trim().isNotEmpty;
     if (_isFullTournamentRecord(initData)) {
       _tournament = _sanitizeInitialTournamentMap(initData!);
       _isLoading = false;
@@ -373,6 +385,42 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         setState(() {});
       }
     });
+  }
+
+  void _onEntryPaymentRevisionChanged() {
+    if (!mounted) return;
+    final tId = effectiveTournamentId.trim();
+    if (tId.isEmpty) return;
+    final isSinglePlayer = TeamService.isSinglePlayerSlotFormat(
+      TeamService.resolveTournamentFormat(
+        _tournament ?? widget.tournament ?? widget.initialData,
+      ),
+    );
+    final teamIdSet = <String>{
+      ..._myAllTeamIds,
+      if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+    };
+    final bool nowApproved =
+        TournamentEntryPaymentService.instance.isEntryApprovedForTournament(
+      tournamentId: tId,
+      userId: currentUid,
+      teamIds: teamIdSet,
+      isSinglePlayerSlot: isSinglePlayer,
+    );
+    if (nowApproved && !_isUserRegistered) {
+      setState(() {
+        _isUserRegistered = true;
+        _isResolvingRegistration = false;
+      });
+      unawaited(_loadTournamentData());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(_loadTournamentData());
+    }
   }
 
   @override
@@ -400,7 +448,15 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               userId: currentUid,
               teamIds: _myAllTeamIds,
               isSinglePlayerSlot: initSinglePlayer,
+            ) ||
+            TournamentEntryPaymentService.instance.isEntryApprovedForTournament(
+              tournamentId: newId,
+              userId: currentUid,
+              teamIds: _myAllTeamIds,
+              isSinglePlayerSlot: initSinglePlayer,
             );
+        _isResolvingRegistration =
+            !_isUserRegistered && currentUid.trim().isNotEmpty;
         _registrations = [];
         _winnerTeamId = null;
         _winnerTeamName = null;
@@ -423,6 +479,9 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    TournamentEntryPaymentService.revisionNotifier
+        .removeListener(_onEntryPaymentRevisionChanged);
     _clockTickTimer?.cancel();
     _copyFeedbackTimer?.cancel();
     super.dispose();
@@ -735,7 +794,14 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       }
 
       if (res != null) {
+        final String priorBanner = TeamService.parseTournamentCustomBanner(
+          _tournament ?? widget.tournament ?? widget.initialData,
+        );
         _tournament = Map<String, dynamic>.from(res);
+        if (TeamService.parseTournamentCustomBanner(_tournament).isEmpty &&
+            priorBanner.isNotEmpty) {
+          _tournament!['custom_banner_text'] = priorBanner;
+        }
         _isTournamentUnavailable = false;
         tId = _tournament!['id']?.toString() ?? tId;
         final int detailRequiredAds =
@@ -754,7 +820,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         _tournament = null;
         _isTournamentUnavailable = true;
         if (mounted) {
-          setState(() => _isLoading = false);
+          setState(() {
+            _isLoading = false;
+            _isResolvingRegistration = false;
+          });
           ScaffoldMessenger.of(context)
             ..hideCurrentSnackBar()
             ..showSnackBar(
@@ -984,19 +1053,47 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           }
         }
       }
+      final Set<String> allMyTeamIdSet = <String>{
+        ..._myAllTeamIds,
+        if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+      };
       final bool hasOptimisticReg =
           TournamentDetailScreen.hasOptimisticRegistration(
         tournamentId: tId,
         userId: uid,
-        teamIds: <String>{
-          ..._myAllTeamIds,
-          if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
-        },
+        teamIds: allMyTeamIdSet,
         isSinglePlayerSlot: isSinglePlayerRegMode,
       );
+      bool hasApprovedEntryPayment =
+          TournamentEntryPaymentService.instance.isEntryApprovedForTournament(
+        tournamentId: tId,
+        userId: uid,
+        teamIds: allMyTeamIdSet,
+        isSinglePlayerSlot: isSinglePlayerRegMode,
+      );
+      if (!serverRegistered && !hasApprovedEntryPayment && uid.isNotEmpty && tId.isNotEmpty) {
+        hasApprovedEntryPayment = await TournamentEntryPaymentService.instance
+            .checkApprovedEntryOnServer(
+          tournamentId: tId,
+          userId: uid,
+          teamIds: allMyTeamIdSet,
+          isSinglePlayerSlot: isSinglePlayerRegMode,
+        );
+      }
+      if ((serverRegistered || hasApprovedEntryPayment) &&
+          uid.isNotEmpty &&
+          tId.isNotEmpty) {
+        TournamentDetailScreen.recordOptimisticRegistration(
+          tournamentId: tId,
+          userId: uid,
+          teamId: _myTeamId,
+          isSinglePlayerSlot: isSinglePlayerRegMode,
+        );
+      }
       _isUserRegistered = loadedRegistrationsOk
-          ? (serverRegistered || hasOptimisticReg)
-          : (_isUserRegistered || hasOptimisticReg);
+          ? (serverRegistered || hasOptimisticReg || hasApprovedEntryPayment)
+          : (_isUserRegistered || hasOptimisticReg || hasApprovedEntryPayment);
+      _isResolvingRegistration = false;
 
       // Also sync win proof submission from reward_claims ('tourn_proof_<tId>') if tournament row didn't have proof_url yet
       if (_tournament != null && tId.isNotEmpty) {
@@ -1308,7 +1405,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       }
 
       if (mounted) {
-        setState(() => _isLoading = false);
+        setState(() {
+          _isLoading = false;
+          _isResolvingRegistration = false;
+        });
         final String resolvedWinnerName = (_winnerTeamName ??
                 _tournament?['winner_team_name']?.toString() ??
                 _tournament?['proof_team_name']?.toString() ??
@@ -1339,7 +1439,12 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       }
     } catch (e) {
       debugPrint('[TournamentDetail] Error: $e');
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isResolvingRegistration = false;
+        });
+      }
     }
   }
 
@@ -3705,6 +3810,105 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                             ],
                           ),
                         ),
+                        // Prominent Custom Tournament Banner Card (both Reward & Regular/Daily)
+                        Builder(
+                          builder: (context) {
+                            final String savedBannerText =
+                                TeamService.parseTournamentCustomBanner(
+                                          _tournament,
+                                        ).isNotEmpty
+                                    ? TeamService.parseTournamentCustomBanner(
+                                        _tournament,
+                                      )
+                                    : TeamService.parseTournamentCustomBanner(
+                                        widget.tournament ?? widget.initialData,
+                                      );
+                            if (savedBannerText.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            final bool isBannerRtl =
+                                TeamService.containsRtlScript(savedBannerText);
+                            final Color bannerAccent = isWeeklyReward
+                                ? (isDark
+                                    ? const Color(0xFFFFC107)
+                                    : const Color(0xFFB45309))
+                                : (isDark
+                                    ? const Color(0xFF00FF88)
+                                    : const Color(0xFF047857));
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(13),
+                                decoration: BoxDecoration(
+                                  color: bannerAccent.withOpacity(
+                                    isDark ? 0.14 : 0.10,
+                                  ),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: bannerAccent.withOpacity(0.55),
+                                    width: 1.2,
+                                  ),
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(6),
+                                      decoration: BoxDecoration(
+                                        color: bannerAccent.withOpacity(0.18),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Icon(
+                                        Icons.campaign_rounded,
+                                        color: bannerAccent,
+                                        size: 18,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'TOURNAMENT NOTICE & NOTES',
+                                            style: TextStyle(
+                                              color: bannerAccent,
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: 0.6,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 5),
+                                          Directionality(
+                                            textDirection: isBannerRtl
+                                                ? ui.TextDirection.rtl
+                                                : ui.TextDirection.ltr,
+                                            child: Text(
+                                              savedBannerText,
+                                              textAlign: isBannerRtl
+                                                  ? TextAlign.right
+                                                  : TextAlign.left,
+                                              style: TextStyle(
+                                                color: textPri,
+                                                fontSize:
+                                                    isBannerRtl ? 13.2 : 12.8,
+                                                fontWeight: FontWeight.w800,
+                                                height:
+                                                    isBannerRtl ? 1.5 : 1.38,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                         const SizedBox(height: 14),
 
                         // 2. Info Card (Status chip, Prize Pool G-Coins badge, 4-Grid, Rules, and Registration CTA)
@@ -4046,86 +4250,6 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                 ),
                               ),
 
-                              // Custom Tournament Banner (when configured by Admin)
-                              if (TeamService.parseTournamentCustomBanner(
-                                      _tournament)
-                                  .isNotEmpty) ...[
-                                const SizedBox(height: 12),
-                                Builder(
-                                  builder: (context) {
-                                    final String customBannerText =
-                                        TeamService.parseTournamentCustomBanner(
-                                      _tournament,
-                                    );
-                                    final bool isBannerRtl =
-                                        TeamService.containsRtlScript(
-                                      customBannerText,
-                                    );
-                                    final Color bannerAccent = isDark
-                                        ? const Color(0xFFFFB800)
-                                        : const Color(0xFFB45309);
-                                    return Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: bannerAccent.withOpacity(0.12),
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: bannerAccent.withOpacity(0.55),
-                                        ),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Icon(
-                                                Icons.campaign_rounded,
-                                                color: bannerAccent,
-                                                size: 17,
-                                              ),
-                                              const SizedBox(width: 6),
-                                              Text(
-                                                'TOURNAMENT NOTICE & NOTES',
-                                                style: TextStyle(
-                                                  color: bannerAccent,
-                                                  fontSize: 10.5,
-                                                  fontWeight: FontWeight.w900,
-                                                  letterSpacing: 0.6,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 6),
-                                          Directionality(
-                                            textDirection: isBannerRtl
-                                                ? ui.TextDirection.rtl
-                                                : ui.TextDirection.ltr,
-                                            child: Text(
-                                              customBannerText,
-                                              textAlign: isBannerRtl
-                                                  ? TextAlign.right
-                                                  : TextAlign.left,
-                                              style: TextStyle(
-                                                color: isDark
-                                                    ? const Color(0xFFFFF3C4)
-                                                    : const Color(0xFF78350F),
-                                                fontSize:
-                                                    isBannerRtl ? 13 : 12.5,
-                                                fontWeight: FontWeight.w800,
-                                                height:
-                                                    isBannerRtl ? 1.5 : 1.38,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ],
-
                               // Position-Wise Reward & Fee Refund Distribution Table (visible before joining)
                               Builder(
                                 builder: (context) {
@@ -4295,8 +4419,25 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                               _myTeamId!.isNotEmpty)
                                             _myTeamId!,
                                         };
+                                        final bool isApprovedEntryLive =
+                                            TournamentEntryPaymentService
+                                                .instance
+                                                .isEntryApprovedForTournament(
+                                          tournamentId: detailTId,
+                                          userId: currentUid,
+                                          teamIds: payTeamIds,
+                                          isSinglePlayerSlot:
+                                              isSinglePlayerSlot,
+                                        );
+                                        final bool effectiveIsRegistered =
+                                            _isUserRegistered ||
+                                                isApprovedEntryLive;
+                                        final bool isCheckingRegStatus =
+                                            !effectiveIsRegistered &&
+                                                _isResolvingRegistration;
                                         final bool isPendingEntryVerification =
-                                            !_isUserRegistered &&
+                                            !effectiveIsRegistered &&
+                                                !isCheckingRegStatus &&
                                                 TournamentEntryPaymentService
                                                     .instance
                                                     .isPendingVerification(
@@ -4327,7 +4468,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                             final bool isAdGatePending =
                                                 !isWeeklyReward &&
                                                     requiredAdsToJoin > 0 &&
-                                                    !_isUserRegistered &&
+                                                    !effectiveIsRegistered &&
+                                                    !isCheckingRegStatus &&
                                                     isRegistrationOpen &&
                                                     adGateProgress != null &&
                                                     !adGateProgress.isUnlocked;
@@ -4338,7 +4480,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                               children: [
                                                 if (!isWeeklyReward &&
                                                     requiredAdsToJoin > 0 &&
-                                                    !_isUserRegistered &&
+                                                    !effectiveIsRegistered &&
+                                                    !isCheckingRegStatus &&
                                                     !isCancelledUnder2) ...[
                                                   const SizedBox(height: 12),
                                                   TournamentAdGateCardProgress(
@@ -4368,39 +4511,44 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                         vertical: 12,
                                                       ),
                                                       backgroundColor:
-                                                          _isUserRegistered
+                                                          effectiveIsRegistered
                                                               ? accentGreen
                                                                   .withOpacity(
                                                                       0.16)
-                                                              : isPendingEntryVerification
-                                                                  ? pendingAmber
-                                                                      .withOpacity(
-                                                                          0.16)
-                                                                  : isCancelledUnder2
-                                                                      ? const Color(
-                                                                              0xFFFF4655)
+                                                              : isCheckingRegStatus
+                                                                  ? cardSec
+                                                                  : isPendingEntryVerification
+                                                                      ? pendingAmber
                                                                           .withOpacity(
-                                                                              0.15)
-                                                                      : isRegistrationOpen
-                                                                          ? (isAdGatePending
-                                                                              ? const Color(0xFF38BDF8)
-                                                                              : const Color(0xFF00FF88))
-                                                                          : cardSec,
+                                                                              0.16)
+                                                                      : isCancelledUnder2
+                                                                          ? const Color(
+                                                                                  0xFFFF4655)
+                                                                              .withOpacity(
+                                                                                  0.15)
+                                                                          : isRegistrationOpen
+                                                                              ? (isAdGatePending
+                                                                                  ? const Color(0xFF38BDF8)
+                                                                                  : const Color(0xFF00FF88))
+                                                                              : cardSec,
                                                       foregroundColor:
-                                                          _isUserRegistered
+                                                          effectiveIsRegistered
                                                               ? accentGreen
-                                                              : isPendingEntryVerification
-                                                                  ? pendingAmber
-                                                                  : isCancelledUnder2
-                                                                      ? const Color(
-                                                                          0xFFFF4655)
-                                                                      : isRegistrationOpen
-                                                                          ? Colors
-                                                                              .black
-                                                                          : textSec,
+                                                              : isCheckingRegStatus
+                                                                  ? textSec
+                                                                  : isPendingEntryVerification
+                                                                      ? pendingAmber
+                                                                      : isCancelledUnder2
+                                                                          ? const Color(
+                                                                              0xFFFF4655)
+                                                                          : isRegistrationOpen
+                                                                              ? Colors
+                                                                                  .black
+                                                                              : textSec,
                                                       elevation:
                                                           isRegistrationOpen &&
-                                                                  !_isUserRegistered &&
+                                                                  !effectiveIsRegistered &&
+                                                                  !isCheckingRegStatus &&
                                                                   !isPendingEntryVerification
                                                               ? 2
                                                               : 0,
@@ -4409,7 +4557,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                         borderRadius:
                                                             BorderRadius
                                                                 .circular(12),
-                                                        side: _isUserRegistered
+                                                        side: effectiveIsRegistered
                                                             ? BorderSide(
                                                                 color:
                                                                     accentGreen,
@@ -4433,50 +4581,56 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                       ),
                                                     ),
                                                     onPressed:
-                                                        isPendingEntryVerification
-                                                            ? () {
-                                                                if (_tournament ==
-                                                                    null) {
-                                                                  return;
-                                                                }
-                                                                final req = TournamentEntryPaymentService
-                                                                    .instance
-                                                                    .getRequestForTournament(
-                                                                  tournamentId:
-                                                                      detailTId,
-                                                                  userId:
-                                                                      currentUid,
-                                                                  teamIds:
-                                                                      payTeamIds,
-                                                                  isSinglePlayerSlot:
-                                                                      isSinglePlayerSlot,
-                                                                );
-                                                                TournamentEntryPaymentSheet
-                                                                    .showPendingStatusDialog(
-                                                                  context,
-                                                                  tournament:
-                                                                      _tournament!,
-                                                                  request: req,
-                                                                );
-                                                              }
-                                                            : (_isUserRegistered ||
-                                                                    !isRegistrationOpen ||
-                                                                    _isRegistering)
-                                                                ? null
-                                                                : _registerForTournament,
-                                                    icon: _isRegistering
-                                                        ? const SizedBox(
+                                                        isCheckingRegStatus
+                                                            ? null
+                                                            : isPendingEntryVerification
+                                                                ? () {
+                                                                    if (_tournament ==
+                                                                        null) {
+                                                                      return;
+                                                                    }
+                                                                    final req = TournamentEntryPaymentService
+                                                                        .instance
+                                                                        .getRequestForTournament(
+                                                                      tournamentId:
+                                                                          detailTId,
+                                                                      userId:
+                                                                          currentUid,
+                                                                      teamIds:
+                                                                          payTeamIds,
+                                                                      isSinglePlayerSlot:
+                                                                          isSinglePlayerSlot,
+                                                                    );
+                                                                    TournamentEntryPaymentSheet
+                                                                        .showPendingStatusDialog(
+                                                                      context,
+                                                                      tournament:
+                                                                          _tournament!,
+                                                                      request:
+                                                                          req,
+                                                                    );
+                                                                  }
+                                                                : (effectiveIsRegistered ||
+                                                                        !isRegistrationOpen ||
+                                                                        _isRegistering)
+                                                                    ? null
+                                                                    : _registerForTournament,
+                                                    icon: (_isRegistering ||
+                                                            isCheckingRegStatus)
+                                                        ? SizedBox(
                                                             width: 18,
                                                             height: 18,
                                                             child:
                                                                 CircularProgressIndicator(
-                                                              color:
-                                                                  Colors.black,
+                                                              color: isCheckingRegStatus
+                                                                  ? accentGreen
+                                                                  : Colors
+                                                                      .black,
                                                               strokeWidth: 2.2,
                                                             ),
                                                           )
                                                         : Icon(
-                                                            _isUserRegistered
+                                                            effectiveIsRegistered
                                                                 ? Icons
                                                                     .verified_rounded
                                                                 : isPendingEntryVerification
@@ -4497,31 +4651,33 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                           ? (isSoloMatch
                                                               ? 'Registering...'
                                                               : 'Registering Squad...')
-                                                          : _isUserRegistered
+                                                          : effectiveIsRegistered
                                                               ? (isDuel1v1
                                                                   ? '✓ You Are Registered for This 1vs1 Duel'
                                                                   : (isSoloMatch
                                                                       ? '✓ You Are Registered for This Match'
                                                                       : '✓ Squad Registered for This Tournament'))
-                                                              : isPendingEntryVerification
-                                                                  ? '⏳ Pending Verification'
-                                                                  : isCancelledUnder2
-                                                                      ? (entryFeeCoins > 0
-                                                                          ? 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'} • Entry Fee Refunded)'
-                                                                          : 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'})')
-                                                                      : isSlotsFull
-                                                                          ? 'Slots Full ($currentTeams / $maxTeams)'
-                                                                          : isEntryWindowClosed
-                                                                              ? 'Entry Locked (2–3m Before Start)'
-                                                                              : isAdGatePending
-                                                                                  ? 'Watch Ads to Unlock Join (${adGateProgress.clampedWatched}/$requiredAdsToJoin)'
-                                                                                  : (isWeeklyReward
-                                                                                      ? (isSinglePlayerSlot
-                                                                                          ? (entryFeePerPlayer > 0 ? 'Join PKR ${TeamService.formatCoinCount(entryFeePerPlayer)}' : 'Join Reward Tournament (Free Entry)')
-                                                                                          : (entryFeeCoins > 0 ? 'Join PKR ${TeamService.formatCoinCount(entryFeeCoins)}' : 'Join Reward Tournament (Free Entry)'))
-                                                                                      : (isDuel1v1
-                                                                                          ? 'Join 1vs1 Duel (Free Entry)'
-                                                                                          : (isSoloMatch ? 'Register / Join Match (Free Entry)' : 'Register / Join Squad (Free Entry)'))),
+                                                              : isCheckingRegStatus
+                                                                  ? 'Checking Registration...'
+                                                                  : isPendingEntryVerification
+                                                                      ? '⏳ Pending Verification'
+                                                                      : isCancelledUnder2
+                                                                          ? (entryFeeCoins > 0
+                                                                              ? 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'} • Entry Fee Refunded)'
+                                                                              : 'Cancelled (< 2 ${isSinglePlayerSlot ? 'Players' : 'Teams'})')
+                                                                          : isSlotsFull
+                                                                              ? 'Slots Full ($currentTeams / $maxTeams)'
+                                                                              : isEntryWindowClosed
+                                                                                  ? 'Entry Locked (2–3m Before Start)'
+                                                                                  : isAdGatePending
+                                                                                      ? 'Watch Ads to Unlock Join (${adGateProgress.clampedWatched}/$requiredAdsToJoin)'
+                                                                                      : (isWeeklyReward
+                                                                                          ? (isSinglePlayerSlot
+                                                                                              ? (entryFeePerPlayer > 0 ? 'Join PKR ${TeamService.formatCoinCount(entryFeePerPlayer)}' : 'Join Reward Tournament (Free Entry)')
+                                                                                              : (entryFeeCoins > 0 ? 'Join PKR ${TeamService.formatCoinCount(entryFeeCoins)}' : 'Join Reward Tournament (Free Entry)'))
+                                                                                          : (isDuel1v1
+                                                                                              ? 'Join 1vs1 Duel (Free Entry)'
+                                                                                              : (isSoloMatch ? 'Register / Join Match (Free Entry)' : 'Register / Join Squad (Free Entry)'))),
                                                       textAlign:
                                                           TextAlign.center,
                                                       softWrap: true,
@@ -4533,17 +4689,19 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                                             FontWeight.w900,
                                                         fontSize: 13,
                                                         height: 1.25,
-                                                        color: _isUserRegistered
+                                                        color: effectiveIsRegistered
                                                             ? accentGreen
-                                                            : isPendingEntryVerification
-                                                                ? pendingAmber
-                                                                : isCancelledUnder2
-                                                                    ? const Color(
-                                                                        0xFFFF4655)
-                                                                    : isRegistrationOpen
-                                                                        ? Colors
-                                                                            .black
-                                                                        : textSec,
+                                                            : isCheckingRegStatus
+                                                                ? textSec
+                                                                : isPendingEntryVerification
+                                                                    ? pendingAmber
+                                                                    : isCancelledUnder2
+                                                                        ? const Color(
+                                                                            0xFFFF4655)
+                                                                        : isRegistrationOpen
+                                                                            ? Colors
+                                                                                .black
+                                                                            : textSec,
                                                       ),
                                                     ),
                                                   ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -1315,6 +1316,151 @@ class TournamentEntryPaymentService {
     return false;
   }
 
+  /// Synchronously returns true if this user/team already has an Admin-approved
+  /// (`status == 'delivered'`) entry payment request cached for [tournamentId].
+  bool isEntryApprovedForTournament({
+    required String tournamentId,
+    required String userId,
+    Iterable<String> teamIds = const <String>[],
+    required bool isSinglePlayerSlot,
+  }) {
+    final cleanTId = tournamentId.trim();
+    final cleanUid = userId.trim();
+    if (cleanTId.isEmpty) return false;
+    final req = getRequestForTournament(
+      tournamentId: cleanTId,
+      userId: cleanUid,
+      teamIds: teamIds,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    );
+    return req != null && req.isApproved;
+  }
+
+  /// Clears any stale optimistic pending state for [tournamentId] once an
+  /// Entry Approved notification or server confirmation arrives.
+  void markOptimisticApprovedForTournament({
+    required String tournamentId,
+    required String userId,
+    Iterable<String> teamIds = const <String>[],
+    required bool isSinglePlayerSlot,
+  }) {
+    final cleanTId = tournamentId.trim();
+    final cleanUid = userId.trim();
+    if (cleanTId.isEmpty) return;
+    bool changed = false;
+    if (cleanUid.isNotEmpty) {
+      final uKey = _userKey(cleanTId, cleanUid);
+      if (_optimisticPendingKeys.remove(uKey)) {
+        changed = true;
+      }
+      final existing = _userRequestByKey[uKey];
+      if (existing != null && !existing.isApproved) {
+        _userRequestByKey[uKey] = existing.copyWith(status: 'delivered');
+        changed = true;
+      }
+    }
+    if (!isSinglePlayerSlot) {
+      for (final tid in teamIds) {
+        final cleanTeam = tid.trim();
+        if (cleanTeam.isEmpty) continue;
+        final tKey = _teamKey(cleanTId, cleanTeam);
+        if (_optimisticPendingKeys.remove(tKey)) {
+          changed = true;
+        }
+        final existing = _userRequestByKey[tKey];
+        if (existing != null && !existing.isApproved) {
+          _userRequestByKey[tKey] = existing.copyWith(status: 'delivered');
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      if (cleanUid.isNotEmpty) {
+        unawaited(_persistPendingToPrefs(cleanUid));
+      }
+      _bumpRevision();
+    }
+  }
+
+  /// Direct server lookup to confirm whether the user (or any of their teams)
+  /// has an Admin-approved (`status == 'delivered'`) entry-fee payment row in
+  /// `reward_claims` for [tournamentId].
+  Future<bool> checkApprovedEntryOnServer({
+    required String tournamentId,
+    required String userId,
+    Iterable<String> teamIds = const <String>[],
+    required bool isSinglePlayerSlot,
+  }) async {
+    final cleanTId = tournamentId.trim();
+    final cleanUid = userId.trim();
+    if (cleanTId.isEmpty || cleanUid.isEmpty) return false;
+    if (isEntryApprovedForTournament(
+      tournamentId: cleanTId,
+      userId: cleanUid,
+      teamIds: teamIds,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    )) {
+      return true;
+    }
+    try {
+      final String weekKey = buildWeekKey(cleanTId, cleanUid);
+      final row = await SupabaseService.client
+          .from('reward_claims')
+          .select()
+          .eq('week_key', weekKey)
+          .maybeSingle();
+      if (row != null) {
+        final parsed = _parseRow(Map<String, dynamic>.from(row));
+        if (parsed != null) {
+          _recordUserRequestInMemory(
+            parsed,
+            markOptimisticPending: parsed.isPending,
+          );
+          if (parsed.isApproved) {
+            _bumpRevision();
+            return true;
+          }
+        }
+      }
+
+      if (!isSinglePlayerSlot) {
+        final cleanTeamUuids = teamIds
+            .map((id) => id.trim())
+            .where((id) => id.isNotEmpty)
+            .map(SupabaseService.toUuid)
+            .toSet()
+            .toList();
+        if (cleanTeamUuids.isNotEmpty) {
+          final teamRows = await SupabaseService.client
+              .from('reward_claims')
+              .select()
+              .inFilter('team_id', cleanTeamUuids)
+              .like('week_key', '$entryPayWeekKeyPrefix${cleanTId}_%')
+              .eq('status', 'delivered')
+              .limit(10);
+          if (teamRows is Iterable) {
+            for (final r in teamRows) {
+              if (r is Map) {
+                final parsed = _parseRow(Map<String, dynamic>.from(r));
+                if (parsed != null && parsed.isApproved) {
+                  _recordUserRequestInMemory(
+                    parsed,
+                    markOptimisticPending: false,
+                  );
+                  _bumpRevision();
+                  return true;
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[EntryPayment] checkApprovedEntryOnServer warning: $e');
+    }
+    return false;
+  }
+
   /// Fetches tournament entry-fee payment requests for Admin verification.
   /// When [statusFilter] is provided (`'pending'`, `'delivered'`, or `'rejected'`),
   /// queries only rows matching that exact `reward_claims.status`.
@@ -1506,7 +1652,12 @@ class TournamentEntryPaymentService {
         body:
             'Your PKR ${TeamService.formatCoinCount(request.amountPkr)} entry payment for "${request.tournamentTitle}" was verified by Admin. Your slot is now confirmed!',
         type: 'tournament',
-        additionalData: {'tournament_id': tId},
+        additionalData: {
+          'tournament_id': tId,
+          'entry_approved': true,
+          'is_registered': true,
+          if (!isSinglePlayer && teamId.isNotEmpty) 'team_id': teamId,
+        },
       );
     } catch (_) {}
   }

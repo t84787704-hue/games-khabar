@@ -50,10 +50,23 @@ class _TournamentsScreenState extends State<TournamentsScreen>
   static const Duration _cacheTtl = Duration(seconds: 45);
   static final Map<String, List<Map<String, dynamic>>> _cachedTournamentsByKey = {};
   static final Map<String, DateTime> _lastFetchByKey = {};
+  static int _cacheEpoch = 0;
 
   static void _invalidateStaticCache() {
+    _cacheEpoch++;
     _cachedTournamentsByKey.clear();
     _lastFetchByKey.clear();
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final keys = prefs.getKeys().where(
+              (k) => k.startsWith('cached_tournaments_v3_'),
+            );
+        for (final k in keys.toList()) {
+          await prefs.remove(k);
+        }
+      } catch (_) {}
+    }());
   }
   static Set<String> _cachedRegisteredIds = {};
   static Set<String> _cachedLeaderRegisteredIds = {};
@@ -94,13 +107,22 @@ class _TournamentsScreenState extends State<TournamentsScreen>
         : _registeredTournamentIds.contains(cleanId);
     if (serverMatched) return true;
     final uid = _supabase.auth.currentUser?.id ?? '';
+    final teamIdSet = <String>{
+      ..._myTeamIds,
+      if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
+    };
+    if (TournamentEntryPaymentService.instance.isEntryApprovedForTournament(
+      tournamentId: cleanId,
+      userId: uid,
+      teamIds: teamIdSet,
+      isSinglePlayerSlot: isSinglePlayerSlot,
+    )) {
+      return true;
+    }
     return TournamentDetailScreen.hasOptimisticRegistration(
       tournamentId: cleanId,
       userId: uid,
-      teamIds: <String>{
-        ..._myTeamIds,
-        if (_myTeamId != null && _myTeamId!.isNotEmpty) _myTeamId!,
-      },
+      teamIds: teamIdSet,
       isSinglePlayerSlot: isSinglePlayerSlot,
     );
   }
@@ -553,8 +575,9 @@ class _TournamentsScreenState extends State<TournamentsScreen>
           await prefs.remove(legacyKey);
         }
       }
+      final int epochBeforeLoad = _cacheEpoch;
       final raw = prefs.getString('cached_tournaments_v3_$_cacheKey');
-      if (raw != null && raw.isNotEmpty) {
+      if (epochBeforeLoad == _cacheEpoch && raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is List && decoded.isNotEmpty) {
           final parsed = decoded

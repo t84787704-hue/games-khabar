@@ -1052,7 +1052,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
             feePerSlot: existingWeeklyFeePerPlayer * initialSlotMultiplier,
           );
     final bool initialPrizeDistEnabled =
-        isEdit ? configuredPrizeDistribution != null : true;
+        isEdit ? (configuredPrizeDistribution != null || isWeeklyRewardMode) : true;
+    final prizeEditorKey = GlobalKey<TournamentPrizeDistributionEditorState>();
     final slotsController = TextEditingController(text: '$initialSlotsVal');
     final rulesController = TextEditingController(
       text: TeamService.resolveTournamentDisplayRules(
@@ -1200,6 +1201,11 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                         accountNumber: payNumVal,
                       ).toBase64UrlToken()
                     : '';
+            final TournamentPrizeDistribution? effectivePrizeDistribution =
+                isWeeklyRewardMode
+                    ? (prizeEditorKey.currentState?.currentDistribution ??
+                        configuredPrizeDistribution)
+                    : null;
             final String encodedRules = TeamService.encodeRulesWithTournamentMode(
               rawRules: rulesController.text.trim(),
               isWeeklyReward: isWeeklyRewardMode,
@@ -1211,8 +1217,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   isWeeklyRewardMode ? effectiveWeeklyPerPlayer : null,
               weeklyEntryFeePerTeam:
                   isWeeklyRewardMode ? effectiveWeeklyPerTeam : null,
-              prizeDistribution:
-                  isWeeklyRewardMode ? configuredPrizeDistribution : null,
+              prizeDistribution: effectivePrizeDistribution,
               paymentAccountToken: paymentAccountToken,
             );
             final payload = <String, dynamic>{
@@ -1238,6 +1243,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               'reward_g_coins': regularGCoinsVal,
               'required_ads_to_join': effectiveRequiredAds,
               'custom_banner_text': customBannerVal,
+              if (effectivePrizeDistribution != null)
+                'prize_distribution': effectivePrizeDistribution.toJson(),
               'max_slots': clampedMaxSlots,
               'max_teams': clampedMaxSlots,
               'map_name': selectedMap,
@@ -1728,6 +1735,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                     ),
                     const SizedBox(height: 10),
                     TournamentPrizeDistributionEditor(
+                      key: prizeEditorKey,
                       initialDistribution: configuredPrizeDistribution,
                       initialEnabled: initialPrizeDistEnabled,
                       maxSlots: parsedMaxSlots,

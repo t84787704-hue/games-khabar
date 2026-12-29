@@ -17,6 +17,8 @@ import '../services/dm_group_chat_service.dart';
 import '../services/live_stream_service.dart';
 import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
+import '../services/team_service.dart';
+import '../services/tournament_entry_payment_service.dart';
 import '../services/tournament_payout_service.dart';
 import '../widgets/gamer_avatar.dart';
 import '../widgets/payout_receipt_preview_dialog.dart';
@@ -2783,6 +2785,82 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       return;
     }
 
+    final String notifLowerTitle = notif.title.toLowerCase();
+    final String notifLowerBody = notif.body.toLowerCase();
+    final Map<String, dynamic> notifMeta = notif.data ?? const {};
+    final bool isEntryApprovedNotif = notifMeta['entry_approved'] == true ||
+        notifMeta['is_registered'] == true ||
+        notifLowerTitle.contains('entry approved') ||
+        notifLowerTitle.contains('you are registered') ||
+        notifLowerTitle.contains('registration confirmed') ||
+        notifLowerBody.contains('entry payment') &&
+            notifLowerBody.contains('confirmed') ||
+        notifLowerBody.contains('slot is now confirmed');
+    final String notifTeamId =
+        (notifMeta['team_id'] ?? '').toString().trim();
+    final String resolvedFormat =
+        TeamService.resolveTournamentFormat(tournamentMap);
+    final bool isSinglePlayerSlot =
+        TeamService.isSinglePlayerSlotFormat(resolvedFormat);
+    final String currentUid =
+        SupabaseService.client.auth.currentUser?.id.trim() ?? '';
+
+    bool resolvedIsRegistered = isEntryApprovedNotif;
+    if (!resolvedIsRegistered && currentUid.isNotEmpty && tId.isNotEmpty) {
+      resolvedIsRegistered = TournamentDetailScreen.hasOptimisticRegistration(
+            tournamentId: tId,
+            userId: currentUid,
+            teamIds: notifTeamId.isNotEmpty ? [notifTeamId] : const [],
+            isSinglePlayerSlot: isSinglePlayerSlot,
+          ) ||
+          TournamentEntryPaymentService.instance.isEntryApprovedForTournament(
+            tournamentId: tId,
+            userId: currentUid,
+            teamIds: notifTeamId.isNotEmpty ? [notifTeamId] : const [],
+            isSinglePlayerSlot: isSinglePlayerSlot,
+          );
+      if (!resolvedIsRegistered) {
+        resolvedIsRegistered = await TournamentEntryPaymentService.instance
+            .checkApprovedEntryOnServer(
+          tournamentId: tId,
+          userId: currentUid,
+          teamIds: notifTeamId.isNotEmpty ? [notifTeamId] : const [],
+          isSinglePlayerSlot: isSinglePlayerSlot,
+        );
+      }
+      if (!resolvedIsRegistered) {
+        try {
+          final uidUuid = SupabaseService.toUuid(currentUid);
+          final regRows = await SupabaseService.client
+              .from('tournament_registrations')
+              .select('id')
+              .eq('tournament_id', tId)
+              .or('leader_id.eq.$currentUid,leader_id.eq.$uidUuid,user_id.eq.$currentUid,user_id.eq.$uidUuid')
+              .limit(1);
+          if (regRows is List && regRows.isNotEmpty) {
+            resolvedIsRegistered = true;
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (resolvedIsRegistered && currentUid.isNotEmpty && tId.isNotEmpty) {
+      TournamentDetailScreen.recordOptimisticRegistration(
+        tournamentId: tId,
+        userId: currentUid,
+        teamId: notifTeamId.isNotEmpty ? notifTeamId : null,
+        isSinglePlayerSlot: isSinglePlayerSlot,
+      );
+      TournamentEntryPaymentService.instance
+          .markOptimisticApprovedForTournament(
+        tournamentId: tId,
+        userId: currentUid,
+        teamIds: notifTeamId.isNotEmpty ? [notifTeamId] : const [],
+        isSinglePlayerSlot: isSinglePlayerSlot,
+      );
+    }
+
+    if (!mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -2790,7 +2868,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           tournamentId: tId,
           tournament: tournamentMap,
           initialData: tournamentMap,
-          isRegistered: false,
+          isRegistered: resolvedIsRegistered,
         ),
       ),
     );
