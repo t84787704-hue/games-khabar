@@ -116,9 +116,14 @@ class TournamentPaymentAccountConfig {
       'n',
       'account_number',
       'accountNumber',
+      'account_num',
       'number',
       'account_no',
       'accountNo',
+      'wallet_number',
+      'walletNumber',
+      'bank_account',
+      'bankAccount',
       'phone',
       'mobile',
       'iban',
@@ -184,6 +189,12 @@ class TournamentPaymentAccountConfig {
       }
       if (node is Map) {
         final map = Map<String, dynamic>.from(node);
+        // 0. Unwrap nested wrapper objects (`value`, `data`, `config`, `payload`)
+        for (final wrapperKey in const ['value', 'data', 'config', 'payload']) {
+          if (map[wrapperKey] != null) {
+            collectFromNode(map[wrapperKey], keyHint: keyHint);
+          }
+        }
         // 1. Explicit nested collections (`accounts`, `methods`, `payment_accounts`)
         for (final containerKey in const [
           'accounts',
@@ -199,17 +210,53 @@ class TournamentPaymentAccountConfig {
               }
             } else if (nested is Map) {
               nested.forEach((k, v) {
-                addIfConfigured(
-                  fromJson(v, fallbackMethod: k.toString()),
-                );
+                if (v is String && v.trim().isNotEmpty) {
+                  addIfConfigured(
+                    TournamentPaymentAccountConfig(
+                      method: normalizeMethodName(k.toString()),
+                      accountNumber: v.trim(),
+                    ),
+                  );
+                } else {
+                  addIfConfigured(
+                    fromJson(v, fallbackMethod: k.toString()),
+                  );
+                }
               });
             }
           }
         }
         // 2. Direct method-keyed map entries (e.g., {"easypaisa": {...}, "jazzcash": {...}})
         map.forEach((k, v) {
+          final kStr = k.toString();
+          final kLower = kStr.toLowerCase();
+          if (kLower == 'value' ||
+              kLower == 'data' ||
+              kLower == 'config' ||
+              kLower == 'payload' ||
+              kLower == 'accounts' ||
+              kLower == 'methods' ||
+              kLower == 'payment_accounts' ||
+              kLower == 'paymentaccounts') {
+            return;
+          }
           if (v is Map) {
-            addIfConfigured(fromJson(v, fallbackMethod: k.toString()));
+            addIfConfigured(fromJson(v, fallbackMethod: kStr));
+          } else if (v is String && v.trim().isNotEmpty) {
+            final compact = kLower.replaceAll(RegExp(r'[\s_\-]+'), '');
+            final isKnownMethodKey = compact.contains('easypaisa') ||
+                compact.contains('jazzcash') ||
+                compact.contains('sadapay') ||
+                compact.contains('nayapay') ||
+                compact.contains('bank');
+            if (isKnownMethodKey) {
+              addIfConfigured(
+                TournamentPaymentAccountConfig(
+                  method: normalizeMethodName(kStr),
+                  accountNumber: v.trim(),
+                ),
+              );
+            }
           }
         });
         // 3. Flat single-account fields at this level
@@ -528,6 +575,11 @@ class TournamentEntryPaymentService {
     } catch (_) {}
   }
 
+  /// Synchronous snapshot of cached global Admin payment accounts (if already
+  /// loaded in this session), used to avoid loading flashes in popups/forms.
+  List<TournamentPaymentAccountConfig> get cachedGlobalAccounts =>
+      List<TournamentPaymentAccountConfig>.from(_cachedGlobalAccounts);
+
   /// Fetches ALL configured global Admin Payment Accounts from `app_settings`
   /// (key `'admin_payment_account'`), supporting single-account and
   /// multi-method payloads (`EasyPaisa`, `JazzCash`, `SadaPay`, `NayaPay`,
@@ -565,6 +617,22 @@ class TournamentEntryPaymentService {
       }
     }
 
+    // Secondary lookup if exact eq/maybeSingle returned null (e.g., whitespace/case)
+    if (row == null || row['value'] == null) {
+      try {
+        final List<dynamic> listRes = await SupabaseService.client
+            .from(appSettingsTable)
+            .select('key, value')
+            .ilike('key', adminPaymentAccountSettingKey)
+            .limit(1);
+        if (listRes.isNotEmpty && listRes.first is Map) {
+          row = Map<String, dynamic>.from(listRes.first as Map);
+        }
+      } catch (e3) {
+        debugPrint('[EntryPayment] app_settings ilike fallback warning: $e3');
+      }
+    }
+
     if (row != null && row['value'] != null) {
       final parsedList =
           TournamentPaymentAccountConfig.parseAccountsFromJson(row['value']);
@@ -585,6 +653,33 @@ class TournamentEntryPaymentService {
         return List<TournamentPaymentAccountConfig>.from(parsedList);
       }
     }
+
+    // Read-only legacy fallback in case an older global config still sits in
+    // reward_claims before being re-saved into app_settings.
+    try {
+      final legacyRow = await SupabaseService.client
+          .from('reward_claims')
+          .select('payment_method, account_title, account_number, admin_note')
+          .eq('week_key', globalConfigWeekKey)
+          .order('created_at', ascending: false)
+          .limit(1)
+          .maybeSingle();
+      if (legacyRow != null) {
+        final legacyMap = Map<String, dynamic>.from(legacyRow);
+        final legacyList =
+            TournamentPaymentAccountConfig.parseAccountsFromJson({
+          'method': legacyMap['payment_method'],
+          'account_title': legacyMap['account_title'],
+          'account_number': legacyMap['account_number'],
+          'instructions': legacyMap['admin_note'],
+        });
+        if (legacyList.isNotEmpty) {
+          _cachedGlobalAccounts = legacyList;
+          _cachedGlobalConfig = legacyList.first;
+          return List<TournamentPaymentAccountConfig>.from(legacyList);
+        }
+      }
+    } catch (_) {}
 
     // Fallback to SharedPreferences cache
     try {

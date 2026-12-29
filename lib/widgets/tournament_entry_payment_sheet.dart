@@ -292,7 +292,32 @@ class _TournamentEntryPaymentSheetState
   @override
   void initState() {
     super.initState();
+    _seedInitialCachedAccounts();
     _loadAccountConfig();
+  }
+
+  void _seedInitialCachedAccounts() {
+    final override = TournamentEntryPaymentService
+        .parsePaymentAccountFromTournament(widget.tournament);
+    final cachedGlobal =
+        TournamentEntryPaymentService.instance.cachedGlobalAccounts;
+    final List<TournamentPaymentAccountConfig> initial = [];
+    final Set<String> seen = {};
+    if (override != null && override.isConfigured) {
+      initial.add(override);
+      seen.add(override.displayMethod.toLowerCase());
+      _overrideMethodLower = override.displayMethod.toLowerCase();
+    }
+    for (final acc in cachedGlobal) {
+      if (acc.isConfigured && seen.add(acc.displayMethod.toLowerCase())) {
+        initial.add(acc);
+      }
+    }
+    if (initial.isNotEmpty) {
+      _availableAccounts = initial;
+      _selectedMethod = initial.first.displayMethod;
+      _loadingConfig = false;
+    }
   }
 
   @override
@@ -301,7 +326,10 @@ class _TournamentEntryPaymentSheetState
     super.dispose();
   }
 
-  Future<void> _loadAccountConfig() async {
+  Future<void> _loadAccountConfig({bool showSpinner = false}) async {
+    if (showSpinner && mounted) {
+      setState(() => _loadingConfig = true);
+    }
     try {
       final override = TournamentEntryPaymentService
           .parsePaymentAccountFromTournament(widget.tournament);
@@ -312,19 +340,20 @@ class _TournamentEntryPaymentSheetState
       );
       if (!mounted) return;
       setState(() {
-        _availableAccounts = accounts;
+        if (accounts.isNotEmpty) {
+          _availableAccounts = accounts;
+        }
         _overrideMethodLower = (override != null && override.isConfigured)
             ? override.displayMethod.toLowerCase()
             : null;
         _loadingConfig = false;
-        if (accounts.isNotEmpty) {
-          _selectedMethod = accounts.first.displayMethod;
+        if (_availableAccounts.isNotEmpty && _activeAccount == null) {
+          _selectedMethod = _availableAccounts.first.displayMethod;
         }
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _availableAccounts = const [];
         _loadingConfig = false;
       });
     }
@@ -879,13 +908,26 @@ class _TournamentEntryPaymentSheetState
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        'Admin payment account is not configured yet. Please confirm account details with Admin before submitting payment proof.',
+                                        'Admin payment account is not configured yet. Tap Refresh or confirm account details with Admin before submitting payment proof.',
                                         style: TextStyle(
                                           color: ThemeService.textSecondary,
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w600,
                                           height: 1.35,
                                         ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Refresh payment accounts',
+                                      onPressed: _submitting
+                                          ? null
+                                          : () => _loadAccountConfig(
+                                                showSpinner: true,
+                                              ),
+                                      icon: Icon(
+                                        Icons.refresh_rounded,
+                                        color: goldAccent,
+                                        size: 20,
                                       ),
                                     ),
                                   ],

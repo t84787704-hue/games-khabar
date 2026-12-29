@@ -418,14 +418,14 @@ class TournamentCreateEditSheet {
                   effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
               final String customBannerVal = customBannerController.text.trim();
               final String payNumVal = payAccountNumberController.text.trim();
-              final String? paymentAccountToken =
+              final String paymentAccountToken =
                   isWeeklyRewardMode && payNumVal.isNotEmpty
                       ? TournamentPaymentAccountConfig(
                           method: selectedPayMethod,
                           accountTitle: payAccountTitleController.text.trim(),
                           accountNumber: payNumVal,
                         ).toBase64UrlToken()
-                      : null;
+                      : '';
               final String encodedRules =
                   TeamService.encodeRulesWithTournamentMode(
                 rawRules: rulesController.text.trim(),
@@ -1056,11 +1056,42 @@ class TournamentCreateEditSheet {
                                   ),
                                 ),
                               ),
+                              if (payAccountNumberController.text
+                                      .trim()
+                                      .isNotEmpty ||
+                                  payAccountTitleController.text
+                                      .trim()
+                                      .isNotEmpty)
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 2,
+                                    ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () {
+                                    setModalState(() {
+                                      payAccountTitleController.clear();
+                                      payAccountNumberController.clear();
+                                    });
+                                  },
+                                  child: const Text(
+                                    'Clear Override',
+                                    style: TextStyle(
+                                      color: Color(0xFFFF4655),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            'Leave blank to use Global Admin Payment Account from Entry Payments tab.',
+                            'Optional: Leave blank to automatically use your Global Admin Payment Account(s) from Entry Payments across all tournaments.',
                             style: TextStyle(
                               color: ThemeService.textSecondary,
                               fontSize: 10.5,

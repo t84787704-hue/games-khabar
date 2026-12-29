@@ -54,6 +54,7 @@ class _TournamentPrizeDistributionEditorState
   late String _refundMode;
   late bool _refundMatchesEntryFee;
   bool _userCustomized = false;
+  bool _refundManuallyEdited = false;
   int? _previewPlayerCountOverride;
 
   final List<_WinnerRowControllers> _winnerRows = [];
@@ -65,6 +66,7 @@ class _TournamentPrizeDistributionEditorState
   void initState() {
     super.initState();
     _enabled = widget.initialEnabled;
+    _refundManuallyEdited = widget.initialDistribution != null;
     final TournamentPrizeDistribution seed = widget.initialDistribution ??
         TournamentPrizeDistribution.smartDefault(
           maxSlots: widget.maxSlots,
@@ -85,7 +87,8 @@ class _TournamentPrizeDistributionEditorState
 
     _refundEnabled = seed.refundEnabled;
     _refundMode = seed.refundMode;
-    _refundMatchesEntryFee = seed.refundMatchesEntryFee;
+    // Never lock the refund field — always keep it manually editable.
+    _refundMatchesEntryFee = false;
     _refundPercentController = TextEditingController(
       text: '${seed.refundPercent.clamp(0, 100)}',
     );
@@ -97,19 +100,16 @@ class _TournamentPrizeDistributionEditorState
     _refundCountController = TextEditingController(text: '$initialCount');
     _refundAmountController = TextEditingController(
       text:
-          '${seed.refundAmountPkr > 0 ? seed.refundAmountPkr : (widget.feePerSlot > 0 ? widget.feePerSlot : 50)}',
+          '${seed.refundAmountPkr > 0 ? seed.refundAmountPkr : (widget.feePerSlot > 0 ? widget.feePerSlot : 30)}',
     );
   }
 
   @override
   void didUpdateWidget(covariant TournamentPrizeDistributionEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.feePerSlot != widget.feePerSlot && _refundMatchesEntryFee) {
-      _refundAmountController.text =
-          '${widget.feePerSlot > 0 ? widget.feePerSlot : 0}';
-    }
     if (widget.autoSyncUntilEdited &&
         !_userCustomized &&
+        !_refundManuallyEdited &&
         _enabled &&
         (oldWidget.maxSlots != widget.maxSlots ||
             oldWidget.feePerSlot != widget.feePerSlot)) {
@@ -152,9 +152,8 @@ class _TournamentPrizeDistributionEditorState
         (int.tryParse(_refundPercentController.text.trim()) ?? 0).clamp(0, 100);
     final int refundCnt =
         (int.tryParse(_refundCountController.text.trim()) ?? 0).clamp(0, 500);
-    final int refundAmt = _refundMatchesEntryFee
-        ? widget.feePerSlot.clamp(0, 1000000)
-        : (int.tryParse(_refundAmountController.text.trim()) ?? 0)
+    final int refundAmt =
+        (int.tryParse(_refundAmountController.text.trim()) ?? 0)
             .clamp(0, 1000000);
     final int computedEnd =
         (_refundMode == TournamentPrizeDistribution.refundModeCount &&
@@ -171,7 +170,7 @@ class _TournamentPrizeDistributionEditorState
       refundStartRank: startRank,
       refundEndRank: computedEnd,
       refundAmountPkr: refundAmt,
-      refundMatchesEntryFee: _refundMatchesEntryFee,
+      refundMatchesEntryFee: false,
     );
   }
 
@@ -200,16 +199,19 @@ class _TournamentPrizeDistributionEditorState
     }
     _refundEnabled = dist.refundEnabled;
     _refundMode = dist.refundMode;
-    _refundMatchesEntryFee = dist.refundMatchesEntryFee;
+    _refundMatchesEntryFee = false;
     _refundPercentController.text = '${dist.refundPercent.clamp(0, 100)}';
     _refundCountController.text = '${dist.refundCount.clamp(0, 500)}';
-    _refundAmountController.text =
-        '${dist.refundMatchesEntryFee ? widget.feePerSlot : dist.refundAmountPkr}';
+    if (!_refundManuallyEdited || _refundAmountController.text.trim().isEmpty) {
+      _refundAmountController.text =
+          '${dist.refundAmountPkr > 0 ? dist.refundAmountPkr : widget.feePerSlot}';
+    }
   }
 
   void _applySmartPreset() {
     setState(() {
       _enabled = true;
+      _refundManuallyEdited = false;
       final preset = TournamentPrizeDistribution.smartDefault(
         maxSlots: _previewPlayerCountOverride ?? widget.maxSlots,
         feePerSlot: widget.feePerSlot,
@@ -230,8 +232,9 @@ class _TournamentPrizeDistributionEditorState
       _refundEnabled = fitted.refundEnabled;
       _refundPercentController.text = '${fitted.refundPercent}';
       _refundCountController.text = '${fitted.refundCount}';
-      _refundAmountController.text =
-          '${fitted.refundMatchesEntryFee ? widget.feePerSlot : fitted.refundAmountPkr}';
+      if (_refundAmountController.text.trim().isEmpty) {
+        _refundAmountController.text = '${fitted.refundAmountPkr}';
+      }
     });
     _emitChanged();
   }
@@ -742,23 +745,22 @@ class _TournamentPrizeDistributionEditorState
                         Expanded(
                           child: TextField(
                             controller: _refundAmountController,
-                            readOnly: _refundMatchesEntryFee,
+                            readOnly: false,
                             keyboardType: TextInputType.number,
                             onChanged: (_) {
+                              _refundManuallyEdited = true;
+                              _refundMatchesEntryFee = false;
                               setState(() {});
                               _emitChanged();
                             },
                             style: TextStyle(
-                              color: _refundMatchesEntryFee
-                                  ? ThemeService.textSecondary
-                                  : ThemeService.textPrimary,
+                              color: ThemeService.textPrimary,
                               fontSize: 12,
                               fontWeight: FontWeight.w800,
                             ),
                             decoration: InputDecoration(
-                              labelText: _refundMatchesEntryFee
-                                  ? 'Refund (= Entry Fee)'
-                                  : 'Custom Refund',
+                              labelText: 'Refund Amount',
+                              hintText: '$safeFee',
                               suffixText: 'PKR',
                               suffixStyle: TextStyle(
                                 color: greenAccent,
@@ -825,51 +827,54 @@ class _TournamentPrizeDistributionEditorState
                             ),
                         ],
                       ),
-                    const SizedBox(height: 4),
-                    InkWell(
-                      onTap: () {
-                        setState(() {
-                          _refundMatchesEntryFee = !_refundMatchesEntryFee;
-                          if (_refundMatchesEntryFee) {
-                            _refundAmountController.text = '$safeFee';
-                          }
-                        });
-                        _emitChanged();
-                      },
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: Checkbox(
-                              value: _refundMatchesEntryFee,
-                              activeColor: greenAccent,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              onChanged: (val) {
-                                setState(() {
-                                  _refundMatchesEntryFee = val ?? true;
-                                  if (_refundMatchesEntryFee) {
-                                    _refundAmountController.text = '$safeFee';
-                                  }
-                                });
-                                _emitChanged();
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              'Match configured Entry Fee (PKR ${TeamService.formatCoinCount(safeFee)} each)',
-                              style: TextStyle(
-                                color: ThemeService.textSecondary,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (safeFee > 0)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () {
+                              setState(() {
+                                _refundManuallyEdited = true;
+                                _refundMatchesEntryFee = false;
+                                _refundAmountController.text = '$safeFee';
+                              });
+                              _emitChanged();
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: greenAccent.withOpacity(0.12),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: greenAccent.withOpacity(0.45),
+                                ),
+                              ),
+                              child: Text(
+                                'Use Entry Fee (PKR ${TeamService.formatCoinCount(safeFee)})',
+                                style: TextStyle(
+                                  color: greenAccent,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                ),
                               ),
                             ),
                           ),
-                        ],
-                      ),
+                        Text(
+                          'Manual PKR amount (editable anytime)',
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ],
@@ -1103,6 +1108,7 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
   final bool isSinglePlayer;
   final bool isDark;
   final bool cleanPlayerModal;
+  final VoidCallback? onViewAllRanks;
 
   const TournamentPrizeDistributionCard({
     super.key,
@@ -1113,6 +1119,7 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
     required this.isSinglePlayer,
     required this.isDark,
     this.cleanPlayerModal = false,
+    this.onViewAllRanks,
   });
 
   @override
@@ -1440,6 +1447,103 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
                   ),
                   Divider(height: 1, color: borderCol),
                 ],
+                // Remaining No-Refund ranks summary row in clean player view
+                if (cleanPlayerModal) ...[
+                  Builder(
+                    builder: (context) {
+                      int highestPaidRank = 0;
+                      for (final t in breakdown.effectiveTopWinners) {
+                        if (t.rank > highestPaidRank) highestPaidRank = t.rank;
+                      }
+                      if (breakdown.refundSlotsCount > 0 &&
+                          breakdown.refundEndRank > highestPaidRank) {
+                        highestPaidRank = breakdown.refundEndRank;
+                      }
+                      final int noRefundStart = highestPaidRank + 1;
+                      if (noRefundStart > safeMaxSlots) {
+                        return const SizedBox.shrink();
+                      }
+                      final int noRefundCount =
+                          safeMaxSlots - noRefundStart + 1;
+                      return Column(
+                        children: [
+                          Divider(height: 1, color: borderCol.withOpacity(0.6)),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11,
+                              vertical: 9,
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 78,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: borderCol.withOpacity(0.25),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                        color: borderCol,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      noRefundStart == safeMaxSlots
+                                          ? '#$noRefundStart'
+                                          : '#$noRefundStart–#$safeMaxSlots',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: textSec,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'No Refund',
+                                        style: TextStyle(
+                                          color: textSec,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      Text(
+                                        '$noRefundCount $unitLabel',
+                                        style: TextStyle(
+                                          color: textSec.withOpacity(0.85),
+                                          fontSize: 10.2,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'PKR 0',
+                                  style: TextStyle(
+                                    color: textSec,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
                 // Footer total row (hidden in clean player modal)
                 if (!cleanPlayerModal)
                   Container(
@@ -1478,6 +1582,31 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
               ],
             ),
           ),
+          if (onViewAllRanks != null) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 40),
+                  side: BorderSide(color: goldAccent.withOpacity(0.6)),
+                  foregroundColor: goldAccent,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                onPressed: onViewAllRanks,
+                icon: const Icon(Icons.format_list_numbered_rounded, size: 17),
+                label: Text(
+                  'View Full Rank Breakdown (#1–#$safeMaxSlots)',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ),
+          ],
           if (!cleanPlayerModal && breakdown.exceedsPool) ...[
             const SizedBox(height: 8),
             Container(
@@ -1593,8 +1722,9 @@ class TournamentPrizeDistributionCard extends StatelessWidget {
 }
 
 /// Clean modal opened when tapping the compact "Prize & Refunds" chip on
-/// tournament cards or details, displaying Top 3 rewards, entry-fee refund
-/// ranks & amounts, and remaining App Commission rules.
+/// tournament cards or details, displaying a full scrollable rank-by-rank list
+/// from #1 up to Max Slots (Top 3 winner prizes, entry-fee refund ranks, and
+/// explicit PKR 0 / No Refund for all remaining ranks).
 class TournamentPrizeBreakdownModal {
   static Future<void> show(
     BuildContext context, {
@@ -1604,6 +1734,13 @@ class TournamentPrizeBreakdownModal {
     final bool isDark = ThemeService.isDarkMode;
     final Color goldAccent =
         isDark ? const Color(0xFFFFD700) : const Color(0xFFB45309);
+    final Color greenAccent =
+        isDark ? const Color(0xFF00FF88) : const Color(0xFF047857);
+    final Color textPri = ThemeService.textPrimary;
+    final Color textSec = ThemeService.textSecondary;
+    final Color cardSec = ThemeService.cardSecondary;
+    final Color borderCol = ThemeService.border;
+
     final String title =
         (tournament['title'] ?? tournament['name'] ?? 'Reward Tournament')
             .toString()
@@ -1616,14 +1753,7 @@ class TournamentPrizeBreakdownModal {
     final int maxSlots = TeamService.resolveMaxSlotsForTournament(
       tournament,
       formatOverride: format,
-    );
-    final int joinedSlots = int.tryParse(
-          (tournament['current_teams'] ??
-                  tournament['joined_teams_count'] ??
-                  '0')
-              .toString(),
-        ) ??
-        0;
+    ).clamp(2, 500);
     final int feePerSlot = isSinglePlayer
         ? (TeamService.parseTournamentEntryFeePerPlayer(tournament) > 0
             ? TeamService.parseTournamentEntryFeePerPlayer(tournament)
@@ -1642,110 +1772,394 @@ class TournamentPrizeBreakdownModal {
                 feePerSlot: feePerSlot,
               );
 
+    final DynamicPoolBreakdown breakdown =
+        effectiveDistribution.evaluateForParticipants(
+      participantCount: maxSlots,
+      entryFeePerSlot: feePerSlot,
+    );
+
+    int highestPaidRank = 0;
+    for (final t in breakdown.effectiveTopWinners) {
+      if (t.rank > highestPaidRank) highestPaidRank = t.rank;
+    }
+    if (breakdown.refundSlotsCount > 0 &&
+        breakdown.refundEndRank > highestPaidRank) {
+      highestPaidRank = breakdown.refundEndRank;
+    }
+    final int noRefundStartRank = highestPaidRank + 1;
+    final bool hasNoRefundRanks = noRefundStartRank <= maxSlots;
+
     await showDialog<void>(
       context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: ThemeService.card,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: goldAccent.withOpacity(0.45), width: 1.2),
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
+      builder: (ctx) {
+        final double maxDialogHeight = MediaQuery.of(ctx).size.height * 0.80;
+        return Dialog(
+          backgroundColor: ThemeService.card,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 20,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: goldAccent.withOpacity(0.45), width: 1.2),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 460,
+              maxHeight: maxDialogHeight,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: goldAccent.withOpacity(0.16),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          Icons.emoji_events_rounded,
+                          color: goldAccent,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Prize & Refunds',
+                              style: TextStyle(
+                                color: textPri,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '$title • $format${feePerSlot > 0 ? ' • PKR ${TeamService.formatCoinCount(feePerSlot)}' : ''}',
+                              style: TextStyle(
+                                color: textSec,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          color: textSec,
+                        ),
+                        tooltip: 'Close',
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  // Compact legend chips (no percentages, no App Commission, no totals)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (breakdown.effectiveTopWinners.isNotEmpty)
+                        _buildLegendPill(
+                          label:
+                              'Top ${breakdown.effectiveTopWinners.length} Winners',
+                          color: goldAccent,
+                        ),
+                      if (breakdown.refundSlotsCount > 0)
+                        _buildLegendPill(
+                          label: breakdown.refundStartRank ==
+                                  breakdown.refundEndRank
+                              ? '#${breakdown.refundStartRank} Refund (PKR ${TeamService.formatCoinCount(breakdown.refundAmountPerSlotPkr)})'
+                              : '#${breakdown.refundStartRank}–#${breakdown.refundEndRank} Refund (PKR ${TeamService.formatCoinCount(breakdown.refundAmountPerSlotPkr)})',
+                          color: greenAccent,
+                        ),
+                      if (hasNoRefundRanks)
+                        _buildLegendPill(
+                          label: noRefundStartRank == maxSlots
+                              ? '#$maxSlots No Refund'
+                              : '#$noRefundStartRank–#$maxSlots No Refund',
+                          color: textSec,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  // Full scrollable Rank #1 .. #MaxSlots table
+                  Flexible(
+                    child: Container(
                       decoration: BoxDecoration(
-                        color: goldAccent.withOpacity(0.16),
-                        borderRadius: BorderRadius.circular(10),
+                        color: cardSec,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: borderCol),
                       ),
-                      child: Icon(
-                        Icons.emoji_events_rounded,
-                        color: goldAccent,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            'Prize & Refunds',
-                            style: TextStyle(
-                              color: ThemeService.textPrimary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w900,
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: (isDark ? Colors.white : Colors.black)
+                                  .withOpacity(0.05),
+                              borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(11),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 68,
+                                  child: Text(
+                                    'RANK',
+                                    style: TextStyle(
+                                      color: textSec,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    'REWARD / STATUS',
+                                    style: TextStyle(
+                                      color: textSec,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  'PKR',
+                                  style: TextStyle(
+                                    color: textSec,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '$title • $format${feePerSlot > 0 ? ' • PKR ${TeamService.formatCoinCount(feePerSlot)}' : ''}',
-                            style: TextStyle(
-                              color: ThemeService.textSecondary,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
+                          Divider(height: 1, color: borderCol),
+                          Flexible(
+                            child: Scrollbar(
+                              thumbVisibility: true,
+                              child: ListView.separated(
+                                shrinkWrap: true,
+                                padding: EdgeInsets.zero,
+                                itemCount: maxSlots,
+                                separatorBuilder: (_, __) => Divider(
+                                  height: 1,
+                                  color: borderCol.withOpacity(0.55),
+                                ),
+                                itemBuilder: (_, index) {
+                                  final int rank = index + 1;
+                                  final payout = breakdown.payoutForRank(rank);
+                                  final bool isWinner =
+                                      payout != null &&
+                                          payout.category == 'top_winner';
+                                  final bool isRefund =
+                                      payout != null &&
+                                          payout.category == 'fee_refund';
+
+                                  Color badgeColor;
+                                  String badgeText;
+                                  String statusLabel;
+                                  String amountLabel;
+                                  Color amountColor;
+
+                                  if (isWinner) {
+                                    switch (rank) {
+                                      case 1:
+                                        badgeColor = goldAccent;
+                                        badgeText = '🥇 #1';
+                                        break;
+                                      case 2:
+                                        badgeColor = isDark
+                                            ? const Color(0xFFE2E8F0)
+                                            : const Color(0xFF475569);
+                                        badgeText = '🥈 #2';
+                                        break;
+                                      case 3:
+                                        badgeColor = isDark
+                                            ? const Color(0xFFFFB074)
+                                            : const Color(0xFF9A3412);
+                                        badgeText = '🥉 #3';
+                                        break;
+                                      default:
+                                        badgeColor = isDark
+                                            ? const Color(0xFF38BDF8)
+                                            : const Color(0xFF0369A1);
+                                        badgeText = '#$rank';
+                                        break;
+                                    }
+                                    statusLabel = payout.label;
+                                    amountLabel =
+                                        'PKR ${TeamService.formatCoinCount(payout.amountPkr)}';
+                                    amountColor =
+                                        rank == 1 ? goldAccent : textPri;
+                                  } else if (isRefund) {
+                                    badgeColor = greenAccent;
+                                    badgeText = '#$rank';
+                                    statusLabel = 'Entry-Fee Refund';
+                                    amountLabel =
+                                        'PKR ${TeamService.formatCoinCount(payout.amountPkr)}';
+                                    amountColor = greenAccent;
+                                  } else {
+                                    badgeColor = textSec;
+                                    badgeText = '#$rank';
+                                    statusLabel = 'No Refund';
+                                    amountLabel = 'PKR 0';
+                                    amountColor = textSec;
+                                  }
+
+                                  return Container(
+                                    color: isWinner
+                                        ? badgeColor.withOpacity(
+                                            isDark ? 0.07 : 0.05,
+                                          )
+                                        : Colors.transparent,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8.5,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        SizedBox(
+                                          width: 68,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: isWinner || isRefund
+                                                  ? badgeColor.withOpacity(0.14)
+                                                  : borderCol.withOpacity(0.22),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: isWinner || isRefund
+                                                    ? badgeColor
+                                                        .withOpacity(0.45)
+                                                    : borderCol,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              badgeText,
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                color: badgeColor,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            statusLabel,
+                                            style: TextStyle(
+                                              color: isWinner || isRefund
+                                                  ? textPri
+                                                  : textSec,
+                                              fontSize: 12,
+                                              fontWeight: isWinner
+                                                  ? FontWeight.w900
+                                                  : (isRefund
+                                                      ? FontWeight.w800
+                                                      : FontWeight.w600),
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          amountLabel,
+                                          style: TextStyle(
+                                            color: amountColor,
+                                            fontSize: isWinner ? 12.5 : 12,
+                                            fontWeight: isWinner || isRefund
+                                                ? FontWeight.w900
+                                                : FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ],
                       ),
                     ),
-                    IconButton(
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 44),
+                        backgroundColor: goldAccent,
+                        foregroundColor: isDark ? Colors.black : Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
                       onPressed: () => Navigator.pop(ctx),
-                      icon: Icon(
-                        Icons.close_rounded,
-                        color: ThemeService.textSecondary,
-                      ),
-                      tooltip: 'Close',
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                TournamentPrizeDistributionCard(
-                  distribution: effectiveDistribution,
-                  maxSlots: maxSlots,
-                  joinedSlots: joinedSlots,
-                  feePerSlot: feePerSlot,
-                  isSinglePlayer: isSinglePlayer,
-                  isDark: isDark,
-                  cleanPlayerModal: true,
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size(double.infinity, 44),
-                      backgroundColor: goldAccent,
-                      foregroundColor: isDark ? Colors.black : Colors.white,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text(
-                      'Close',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 13,
+                      child: const Text(
+                        'Close',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 13,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
+        );
+      },
+    );
+  }
+
+  static Widget _buildLegendPill({
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withOpacity(0.45)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w800,
         ),
       ),
     );

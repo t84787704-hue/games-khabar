@@ -4074,36 +4074,48 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                           color: bannerAccent.withOpacity(0.55),
                                         ),
                                       ),
-                                      child: Row(
+                                      child: Column(
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          Padding(
-                                            padding:
-                                                const EdgeInsets.only(top: 1),
-                                            child: Icon(
-                                              Icons.workspace_premium_rounded,
-                                              color: bannerAccent,
-                                              size: 18,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Directionality(
-                                              textDirection: isBannerRtl
-                                                  ? ui.TextDirection.rtl
-                                                  : ui.TextDirection.ltr,
-                                              child: Text(
-                                                customBannerText,
-                                                textAlign: isBannerRtl
-                                                    ? TextAlign.right
-                                                    : TextAlign.left,
+                                          Row(
+                                            children: [
+                                              Icon(
+                                                Icons.campaign_rounded,
+                                                color: bannerAccent,
+                                                size: 17,
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                'TOURNAMENT NOTICE & NOTES',
                                                 style: TextStyle(
                                                   color: bannerAccent,
-                                                  fontSize: 12.5,
+                                                  fontSize: 10.5,
                                                   fontWeight: FontWeight.w900,
-                                                  height: 1.35,
+                                                  letterSpacing: 0.6,
                                                 ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Directionality(
+                                            textDirection: isBannerRtl
+                                                ? ui.TextDirection.rtl
+                                                : ui.TextDirection.ltr,
+                                            child: Text(
+                                              customBannerText,
+                                              textAlign: isBannerRtl
+                                                  ? TextAlign.right
+                                                  : TextAlign.left,
+                                              style: TextStyle(
+                                                color: isDark
+                                                    ? const Color(0xFFFFF3C4)
+                                                    : const Color(0xFF78350F),
+                                                fontSize:
+                                                    isBannerRtl ? 13 : 12.5,
+                                                fontWeight: FontWeight.w800,
+                                                height:
+                                                    isBannerRtl ? 1.5 : 1.38,
                                               ),
                                             ),
                                           ),
@@ -4136,6 +4148,15 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                                           : entryFeeCoins,
                                       isSinglePlayer: isSinglePlayerSlot,
                                       isDark: isDark,
+                                      cleanPlayerModal: true,
+                                      onViewAllRanks: _tournament != null
+                                          ? () => TournamentPrizeBreakdownModal
+                                                  .show(
+                                                context,
+                                                tournament: _tournament!,
+                                                formatOverride: mode,
+                                              )
+                                          : null,
                                     ),
                                   );
                                 },

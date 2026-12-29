@@ -161,7 +161,7 @@ class TournamentPrizeDistribution {
     this.refundStartRank = 4,
     this.refundEndRank = 0,
     this.refundAmountPkr = 0,
-    this.refundMatchesEntryFee = true,
+    this.refundMatchesEntryFee = false,
   });
 
   /// Creates a dynamic smart default for ANY slot count (5, 10, 20, 50+)
@@ -193,7 +193,7 @@ class TournamentPrizeDistribution {
         refundStartRank: 2,
         refundEndRank: 0,
         refundAmountPkr: safeFee,
-        refundMatchesEntryFee: true,
+        refundMatchesEntryFee: false,
       );
     }
 
@@ -246,7 +246,7 @@ class TournamentPrizeDistribution {
       refundStartRank: startRank,
       refundEndRank: endRank,
       refundAmountPkr: safeFee,
-      refundMatchesEntryFee: true,
+      refundMatchesEntryFee: false,
     );
   }
 
@@ -301,9 +301,11 @@ class TournamentPrizeDistribution {
     }
 
     final int effectiveRefundFee =
-        (refundMatchesEntryFee && safeFee > 0)
-            ? safeFee
-            : (refundAmountPkr > 0 ? refundAmountPkr : safeFee);
+        (!refundMatchesEntryFee && refundAmountPkr > 0)
+            ? refundAmountPkr
+            : (refundMatchesEntryFee && safeFee > 0)
+                ? safeFee
+                : (refundAmountPkr > 0 ? refundAmountPkr : 0);
 
     int effStart = refundStartRank > 0
         ? refundStartRank
@@ -391,9 +393,11 @@ class TournamentPrizeDistribution {
     final int collectedPool = safeSlots * safeFee;
     final int startRank = (highestTopWinnerRank + 1).clamp(1, safeSlots + 1);
     final int effectiveRefund =
-        (refundMatchesEntryFee && safeFee > 0)
-            ? safeFee
-            : (refundAmountPkr > 0 ? refundAmountPkr : (safeFee > 0 ? safeFee : 50));
+        (!refundMatchesEntryFee && refundAmountPkr > 0)
+            ? refundAmountPkr
+            : (refundMatchesEntryFee && safeFee > 0)
+                ? safeFee
+                : (refundAmountPkr > 0 ? refundAmountPkr : (safeFee > 0 ? safeFee : 50));
 
     final int commissionReserve =
         ((collectedPool * targetCommissionPercent.clamp(0, 50)) / 100).floor();
