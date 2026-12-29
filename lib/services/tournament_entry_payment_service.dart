@@ -1656,7 +1656,8 @@ class TournamentEntryPaymentService {
           'tournament_id': tId,
           'entry_approved': true,
           'is_registered': true,
-          if (!isSinglePlayer && teamId.isNotEmpty) 'team_id': teamId,
+          if (!request.isSinglePlayerSlot && applicantTeamId.isNotEmpty)
+            'team_id': applicantTeamId,
         },
       );
     } catch (_) {}

@@ -2805,16 +2805,19 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final String currentUid =
         SupabaseService.client.auth.currentUser?.id.trim() ?? '';
 
+    final String resolvedTId =
+        (tId ?? tournamentMap['id']?.toString() ?? '').trim();
+
     bool resolvedIsRegistered = isEntryApprovedNotif;
-    if (!resolvedIsRegistered && currentUid.isNotEmpty && tId.isNotEmpty) {
+    if (!resolvedIsRegistered && currentUid.isNotEmpty && resolvedTId.isNotEmpty) {
       resolvedIsRegistered = TournamentDetailScreen.hasOptimisticRegistration(
-            tournamentId: tId,
+            tournamentId: resolvedTId,
             userId: currentUid,
             teamIds: notifTeamId.isNotEmpty ? [notifTeamId] : const [],
             isSinglePlayerSlot: isSinglePlayerSlot,
           ) ||
           TournamentEntryPaymentService.instance.isEntryApprovedForTournament(
-            tournamentId: tId,
+            tournamentId: resolvedTId,
             userId: currentUid,
             teamIds: notifTeamId.isNotEmpty ? [notifTeamId] : const [],
             isSinglePlayerSlot: isSinglePlayerSlot,
@@ -2822,7 +2825,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       if (!resolvedIsRegistered) {
         resolvedIsRegistered = await TournamentEntryPaymentService.instance
             .checkApprovedEntryOnServer(
-          tournamentId: tId,
+          tournamentId: resolvedTId,
           userId: currentUid,
           teamIds: notifTeamId.isNotEmpty ? [notifTeamId] : const [],
           isSinglePlayerSlot: isSinglePlayerSlot,
@@ -2834,7 +2837,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           final regRows = await SupabaseService.client
               .from('tournament_registrations')
               .select('id')
-              .eq('tournament_id', tId)
+              .eq('tournament_id', resolvedTId)
               .or('leader_id.eq.$currentUid,leader_id.eq.$uidUuid,user_id.eq.$currentUid,user_id.eq.$uidUuid')
               .limit(1);
           if (regRows is List && regRows.isNotEmpty) {
@@ -2844,16 +2847,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       }
     }
 
-    if (resolvedIsRegistered && currentUid.isNotEmpty && tId.isNotEmpty) {
+    if (resolvedIsRegistered && currentUid.isNotEmpty && resolvedTId.isNotEmpty) {
       TournamentDetailScreen.recordOptimisticRegistration(
-        tournamentId: tId,
+        tournamentId: resolvedTId,
         userId: currentUid,
         teamId: notifTeamId.isNotEmpty ? notifTeamId : null,
         isSinglePlayerSlot: isSinglePlayerSlot,
       );
       TournamentEntryPaymentService.instance
           .markOptimisticApprovedForTournament(
-        tournamentId: tId,
+        tournamentId: resolvedTId,
         userId: currentUid,
         teamIds: notifTeamId.isNotEmpty ? [notifTeamId] : const [],
         isSinglePlayerSlot: isSinglePlayerSlot,
@@ -2865,7 +2868,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => TournamentDetailScreen(
-          tournamentId: tId,
+          tournamentId: resolvedTId.isNotEmpty ? resolvedTId : tId,
           tournament: tournamentMap,
           initialData: tournamentMap,
           isRegistered: resolvedIsRegistered,
