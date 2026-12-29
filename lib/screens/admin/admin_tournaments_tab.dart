@@ -1136,9 +1136,15 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   final freshBanner = TeamService.parseTournamentCustomBanner(
                     freshMap,
                   );
-                  if (freshBanner.isNotEmpty &&
+                  if ((freshMap.containsKey('custom_banner_text') ||
+                          freshBanner.isNotEmpty) &&
                       freshBanner != customBannerController.text.trim()) {
-                    customBannerController.text = freshBanner;
+                    customBannerController.value = TextEditingValue(
+                      text: freshBanner,
+                      selection: TextSelection.collapsed(
+                        offset: freshBanner.length,
+                      ),
+                    );
                   }
                 }
                 if (configuredPrizeDistribution == null ||
@@ -1266,7 +1272,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               regularGCoinsReward: regularGCoinsVal,
               requiredAdsToJoin: effectiveRequiredAds,
               matchFormat: effectiveFormat,
-              customBannerText: customBannerVal,
+              customBannerText: '',
               weeklyEntryFeePerPlayer:
                   isWeeklyRewardMode ? effectiveWeeklyPerPlayer : null,
               weeklyEntryFeePerTeam:
@@ -1274,6 +1280,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               prizeDistribution: effectivePrizeDistribution,
               paymentAccountToken: paymentAccountToken,
             );
+            final String? customBannerColumnVal =
+                customBannerVal.isEmpty ? null : customBannerVal;
             final payload = <String, dynamic>{
               'title': title,
               'game_name': selectedGame,
@@ -1296,7 +1304,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   : 0,
               'reward_g_coins': regularGCoinsVal,
               'required_ads_to_join': effectiveRequiredAds,
-              'custom_banner_text': customBannerVal,
+              'custom_banner_text': customBannerColumnVal,
               if (effectivePrizeDistribution != null)
                 'prize_distribution': effectivePrizeDistribution.toJson(),
               'max_slots': clampedMaxSlots,
@@ -1343,7 +1351,7 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   if (savedRow != null) ...savedRow,
                   'id': savedId,
                   'rules': encodedRules,
-                  'custom_banner_text': customBannerVal,
+                  'custom_banner_text': customBannerColumnVal,
                   if (effectivePrizeDistribution != null)
                     'prize_distribution': effectivePrizeDistribution.toJson(),
                 };

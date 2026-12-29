@@ -821,25 +821,25 @@ class TeamService {
         .trim();
   }
 
-  /// Parses an admin-configured custom tournament banner message from either
-  /// an optional DB column (`custom_banner_text` / `banner_text`) or the
-  /// schema-safe `[CUSTOM_BANNER:...]` marker in `rules`.
+  /// Parses the custom tournament banner text from the `custom_banner_text`
+  /// column on `public.tournaments` (with legacy fallback to `[CUSTOM_BANNER:...]`
+  /// in `rules` only when `custom_banner_text` is absent/null on older rows).
   static String parseTournamentCustomBanner(Map<String, dynamic>? tournament) {
     if (tournament == null) return '';
-    for (final key in const [
-      'custom_banner_text',
-      'banner_text',
-      'custom_banner',
-      'customBannerText',
-      'bannerText',
-      'banner_message',
-      'tournament_banner',
-    ]) {
-      final direct = (tournament[key] ?? '').toString().trim();
-      if (direct.isNotEmpty && direct.toLowerCase() != 'null') return direct;
+    if (tournament.containsKey('custom_banner_text')) {
+      final rawPrimary = tournament['custom_banner_text'];
+      if (rawPrimary != null) {
+        final direct = rawPrimary.toString().trim();
+        if (direct.isNotEmpty && direct.toLowerCase() != 'null') {
+          return direct;
+        }
+        if (rawPrimary is String && direct.isEmpty) {
+          return '';
+        }
+      }
     }
 
-    // Check `[CUSTOM_BANNER:...]` markers in `rules` (latest valid match wins)
+    // Legacy fallback: check `[CUSTOM_BANNER:...]` markers in `rules` for pre-migration rows
     final String rules = (tournament['rules'] ?? '').toString();
     if (rules.isNotEmpty) {
       final matches = _customBannerMarkerRegex.allMatches(rules).toList();
@@ -861,33 +861,6 @@ class TeamService {
           } catch (_) {
             if (rawVal.isNotEmpty) return rawVal;
           }
-        }
-      }
-    }
-
-    // Optional nested metadata/config/settings containers
-    for (final containerKey in const ['metadata', 'settings', 'config']) {
-      final rawContainer = tournament[containerKey];
-      if (rawContainer == null) continue;
-      Map<String, dynamic>? nested;
-      if (rawContainer is Map) {
-        nested = Map<String, dynamic>.from(rawContainer);
-      } else if (rawContainer is String && rawContainer.trim().startsWith('{')) {
-        try {
-          final decoded = jsonDecode(rawContainer.trim());
-          if (decoded is Map) nested = Map<String, dynamic>.from(decoded);
-        } catch (_) {}
-      }
-      if (nested != null) {
-        for (final key in const [
-          'custom_banner_text',
-          'banner_text',
-          'custom_banner',
-          'customBannerText',
-          'bannerText',
-        ]) {
-          final val = (nested[key] ?? '').toString().trim();
-          if (val.isNotEmpty && val.toLowerCase() != 'null') return val;
         }
       }
     }
@@ -2319,7 +2292,6 @@ class TeamService {
       'entry_fee_per_team',
       'reward_g_coins',
       'required_ads_to_join',
-      'custom_banner_text',
       'prize_distribution',
     ];
     const List<String> mirrorCols = [
@@ -2395,6 +2367,7 @@ class TeamService {
           if (reportedCol != null &&
               reportedCol != 'rules' &&
               reportedCol != 'title' &&
+              reportedCol != 'custom_banner_text' &&
               workingPayload.containsKey(reportedCol)) {
             workingPayload.remove(reportedCol);
             removedAny = true;

@@ -314,9 +314,15 @@ class TournamentCreateEditSheet {
                   final freshBanner = TeamService.parseTournamentCustomBanner(
                     freshMap,
                   );
-                  if (freshBanner.isNotEmpty &&
+                  if ((freshMap.containsKey('custom_banner_text') ||
+                          freshBanner.isNotEmpty) &&
                       freshBanner != customBannerController.text.trim()) {
-                    customBannerController.text = freshBanner;
+                    customBannerController.value = TextEditingValue(
+                      text: freshBanner,
+                      selection: TextSelection.collapsed(
+                        offset: freshBanner.length,
+                      ),
+                    );
                   }
                 }
                 if (configuredPrizeDistribution == null ||
@@ -475,7 +481,7 @@ class TournamentCreateEditSheet {
                 regularGCoinsReward: regularGCoinsVal,
                 requiredAdsToJoin: effectiveRequiredAds,
                 matchFormat: selectedFormat,
-                customBannerText: customBannerVal,
+                customBannerText: '',
                 weeklyEntryFeePerPlayer:
                     isWeeklyRewardMode ? effectiveWeeklyPerPlayer : null,
                 weeklyEntryFeePerTeam:
@@ -484,6 +490,8 @@ class TournamentCreateEditSheet {
                 paymentAccountToken: paymentAccountToken,
               );
 
+              final String? customBannerColumnVal =
+                  customBannerVal.isEmpty ? null : customBannerVal;
               final payload = <String, dynamic>{
                 'title': title,
                 'game_name': selectedGame,
@@ -504,7 +512,7 @@ class TournamentCreateEditSheet {
                     isWeeklyRewardMode ? effectiveWeeklyPerTeam : 0,
                 'reward_g_coins': regularGCoinsVal,
                 'required_ads_to_join': effectiveRequiredAds,
-                'custom_banner_text': customBannerVal,
+                'custom_banner_text': customBannerColumnVal,
                 if (effectivePrizeDistribution != null)
                   'prize_distribution': effectivePrizeDistribution.toJson(),
                 'max_slots': clampedMaxSlots,
@@ -547,7 +555,7 @@ class TournamentCreateEditSheet {
                   if (savedRow != null) ...savedRow,
                   'id': savedId,
                   'rules': encodedRules,
-                  'custom_banner_text': customBannerVal,
+                  'custom_banner_text': customBannerColumnVal,
                   if (effectivePrizeDistribution != null)
                     'prize_distribution': effectivePrizeDistribution.toJson(),
                 };
