@@ -894,6 +894,31 @@ class TeamService {
     return '';
   }
 
+  static final Map<String, TournamentPrizeDistribution>
+      _savedPrizeDistributionByTournamentId =
+      <String, TournamentPrizeDistribution>{};
+
+  static void cacheSavedPrizeDistribution(
+    String tournamentId,
+    TournamentPrizeDistribution? dist,
+  ) {
+    final cleanId = tournamentId.trim();
+    if (cleanId.isEmpty) return;
+    if (dist != null && dist.hasConfiguredPayouts) {
+      _savedPrizeDistributionByTournamentId[cleanId] = dist;
+    } else {
+      _savedPrizeDistributionByTournamentId.remove(cleanId);
+    }
+  }
+
+  static TournamentPrizeDistribution? getCachedSavedPrizeDistribution(
+    String tournamentId,
+  ) {
+    final cleanId = tournamentId.trim();
+    if (cleanId.isEmpty) return null;
+    return _savedPrizeDistributionByTournamentId[cleanId];
+  }
+
   /// Parses a configured position-wise reward & entry-fee refund distribution
   /// from an optional `prize_distribution` field, the schema-safe
   /// `[PRIZE_DIST:<base64url>]` marker in `rules`, or explicit Top-3 & refund columns.
@@ -902,6 +927,7 @@ class TeamService {
   ) {
     if (tournament == null) return null;
 
+    TournamentPrizeDistribution? directParsed;
     // 1. Direct JSON/Map/String fields on the tournament record
     for (final key in const [
       'prize_distribution',
@@ -915,10 +941,14 @@ class TeamService {
     ]) {
       if (tournament[key] != null) {
         final parsed = TournamentPrizeDistribution.fromJson(tournament[key]);
-        if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
+        if (parsed != null && parsed.hasConfiguredPayouts) {
+          directParsed = parsed;
+          break;
+        }
       }
     }
 
+    TournamentPrizeDistribution? rulesParsed;
     // 2. Schema-safe `[PRIZE_DIST:<base64url>]` marker in `rules` (or `description`)
     //    Inspect matches in reverse so the most recently appended valid token wins.
     for (final textKey in const ['rules', 'description']) {
@@ -930,11 +960,16 @@ class TeamService {
             (matches[i].group(1) ?? '').replaceAll(RegExp(r'\s+'), '').trim();
         if (token.isNotEmpty) {
           final parsed = TournamentPrizeDistribution.fromBase64UrlToken(token);
-          if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
+          if (parsed != null && parsed.hasConfiguredPayouts) {
+            rulesParsed = parsed;
+            break;
+          }
         }
       }
+      if (rulesParsed != null) break;
     }
 
+    TournamentPrizeDistribution? nestedParsed;
     // 3. Optional nested metadata/config/settings JSON objects
     for (final containerKey in const ['metadata', 'settings', 'config', 'extra']) {
       final rawContainer = tournament[containerKey];
@@ -958,14 +993,20 @@ class TeamService {
         ]) {
           if (nested[key] != null) {
             final parsed = TournamentPrizeDistribution.fromJson(nested[key]);
-            if (parsed != null && parsed.hasConfiguredPayouts) return parsed;
+            if (parsed != null && parsed.hasConfiguredPayouts) {
+              nestedParsed = parsed;
+              break;
+            }
           }
         }
-        final directNested = TournamentPrizeDistribution.fromJson(nested);
-        if (directNested != null && directNested.hasConfiguredPayouts) {
-          return directNested;
+        if (nestedParsed == null) {
+          final directNested = TournamentPrizeDistribution.fromJson(nested);
+          if (directNested != null && directNested.hasConfiguredPayouts) {
+            nestedParsed = directNested;
+          }
         }
       }
+      if (nestedParsed != null) break;
     }
 
     // 4. Explicit flat Top-3 winner & refund columns if present on the tournament row
@@ -985,6 +1026,7 @@ class TeamService {
     final int p1 = parseCol(const [
       'first_prize',
       'rank_1_prize',
+      'rank1_prize',
       'prize_1',
       'top_1_prize',
       'winner_1_prize',
@@ -994,6 +1036,7 @@ class TeamService {
     final int p2 = parseCol(const [
       'second_prize',
       'rank_2_prize',
+      'rank2_prize',
       'prize_2',
       'top_2_prize',
       'winner_2_prize',
@@ -1003,6 +1046,7 @@ class TeamService {
     final int p3 = parseCol(const [
       'third_prize',
       'rank_3_prize',
+      'rank3_prize',
       'prize_3',
       'top_3_prize',
       'winner_3_prize',
@@ -1042,6 +1086,7 @@ class TeamService {
             rawRefundEnabled?.toString().trim().toLowerCase() == 'true') ||
         (refundCntCol > 0 || refundEndCol > 0 || (refundPctCol > 0 && refundAmtCol > 0));
 
+    TournamentPrizeDistribution? flatParsed;
     if (p1 > 0 || p2 > 0 || p3 > 0 || hasRefundCols) {
       final tiers = <PrizeWinnerTier>[
         if (p1 > 0) PrizeWinnerTier(rank: 1, amountPkr: p1),
@@ -1078,7 +1123,57 @@ class TeamService {
         refundAmountPkr: refundAmtCol,
         refundMatchesEntryFee: refundAmtCol <= 0,
       );
-      if (dist.hasConfiguredPayouts) return dist;
+      if (dist.hasConfiguredPayouts) {
+        flatParsed = dist;
+      }
+    }
+
+    // Prefer the authoritative saved source that includes configured Top Winners
+    // (rules `[PRIZE_DIST:...]` is always written on Create/Edit even if optional
+    // DB columns are absent or hold stale values).
+    final TournamentPrizeDistribution? primary =
+        (rulesParsed != null && rulesParsed.activeTopWinners.isNotEmpty)
+            ? rulesParsed
+            : (directParsed != null && directParsed.activeTopWinners.isNotEmpty)
+                ? directParsed
+                : (nestedParsed != null &&
+                        nestedParsed.activeTopWinners.isNotEmpty)
+                    ? nestedParsed
+                    : (flatParsed != null &&
+                            flatParsed.activeTopWinners.isNotEmpty)
+                        ? flatParsed
+                        : (rulesParsed ??
+                            directParsed ??
+                            nestedParsed ??
+                            flatParsed);
+
+    if (primary != null) {
+      if (primary.activeTopWinners.isNotEmpty) {
+        return primary;
+      }
+      // If primary had refunds configured without Top Winners, preserve any
+      // saved Top Winners from secondary fields on the same tournament record.
+      final List<PrizeWinnerTier> fallbackWinners =
+          rulesParsed?.activeTopWinners.isNotEmpty == true
+              ? rulesParsed!.activeTopWinners
+              : (directParsed?.activeTopWinners.isNotEmpty == true
+                  ? directParsed!.activeTopWinners
+                  : (nestedParsed?.activeTopWinners.isNotEmpty == true
+                      ? nestedParsed!.activeTopWinners
+                      : (flatParsed?.activeTopWinners ??
+                          const <PrizeWinnerTier>[])));
+      if (fallbackWinners.isNotEmpty) {
+        return primary.copyWith(topWinners: fallbackWinners);
+      }
+      return primary;
+    }
+
+    final String tid = (tournament['id'] ?? '').toString().trim();
+    if (tid.isNotEmpty) {
+      final cached = _savedPrizeDistributionByTournamentId[tid];
+      if (cached != null && cached.hasConfiguredPayouts) {
+        return cached;
+      }
     }
     return null;
   }

@@ -71,6 +71,20 @@ class TournamentPrizeDistributionEditorState
     return dist.hasConfiguredPayouts ? dist : null;
   }
 
+  /// Hydrates the editor from a freshly loaded saved distribution if Admin has
+  /// not yet manually edited the fields, preventing stale smartDefault 300/200/100
+  /// seeds from overwriting saved Top 3 rewards on Edit.
+  void hydrateFromSaved(TournamentPrizeDistribution dist) {
+    if (!mounted || _userCustomized || !dist.hasConfiguredPayouts) return;
+    setState(() {
+      _enabled = true;
+      _userCustomized = true;
+      _refundManuallyEdited = dist.refundAmountPkr > 0;
+      _applyDistributionToControllers(dist);
+    });
+    _emitChanged(markCustomized: false);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -159,10 +173,12 @@ class TournamentPrizeDistributionEditorState
     int maxRank = 0;
     for (int i = 0; i < _winnerRows.length; i++) {
       final int rank =
-          (int.tryParse(_winnerRows[i].rankController.text.trim()) ?? (i + 1))
+          (int.tryParse(_winnerRows[i].rankController.text.replaceAll(RegExp(r'[^0-9]'), '')) ??
+                  (i + 1))
               .clamp(1, 500);
       final int amount =
-          (int.tryParse(_winnerRows[i].amountController.text.trim()) ?? 0)
+          (int.tryParse(_winnerRows[i].amountController.text.replaceAll(RegExp(r'[^0-9]'), '')) ??
+                  0)
               .clamp(0, 10000000);
       tiers.add(PrizeWinnerTier(rank: rank, amountPkr: amount));
       if (rank > maxRank) maxRank = rank;
@@ -1764,17 +1780,23 @@ class TournamentPrizeBreakdownModal {
 
     final String tournamentId = (tournament['id'] ?? '').toString().trim();
     Map<String, dynamic> liveTournament = Map<String, dynamic>.from(tournament);
-    // If the passed map is a lightweight summary missing rules/prize_distribution,
-    // immediately seed missing fields from SupabaseService.cachedTournaments.
+    // If the passed map is missing saved Top 3 / prize_distribution markers,
+    // immediately seed missing prize fields from SupabaseService.cachedTournaments.
+    final TournamentPrizeDistribution? initialParsed =
+        TeamService.parseTournamentPrizeDistribution(liveTournament);
     if (tournamentId.isNotEmpty &&
-        TeamService.parseTournamentPrizeDistribution(liveTournament) == null) {
+        (initialParsed == null || initialParsed.activeTopWinners.isEmpty)) {
       for (final cached in SupabaseService.cachedTournaments) {
         if ((cached['id'] ?? '').toString().trim() == tournamentId) {
           final merged = Map<String, dynamic>.from(cached)
             ..addAll(liveTournament);
-          if ((merged['rules'] ?? '').toString().trim().isEmpty &&
-              (cached['rules'] ?? '').toString().trim().isNotEmpty) {
-            merged['rules'] = cached['rules'];
+          final String cachedRules = (cached['rules'] ?? '').toString();
+          final String liveRules = (liveTournament['rules'] ?? '').toString();
+          if (!liveRules.contains('[PRIZE_DIST:') &&
+              cachedRules.contains('[PRIZE_DIST:')) {
+            merged['rules'] = cachedRules;
+          } else if (liveRules.trim().isEmpty && cachedRules.trim().isNotEmpty) {
+            merged['rules'] = cachedRules;
           }
           if (merged['prize_distribution'] == null &&
               cached['prize_distribution'] != null) {
@@ -1809,8 +1831,13 @@ class TournamentPrizeBreakdownModal {
                     TeamService.parseTournamentPrizeDistribution(freshMap);
                 final merged = Map<String, dynamic>.from(liveTournament)
                   ..addAll(freshMap);
-                // Never overwrite a valid saved distribution with an empty/partial payload
-                if (freshDist == null && prevDist != null) {
+                final bool prevHasWinners =
+                    prevDist != null && prevDist.activeTopWinners.isNotEmpty;
+                final bool freshHasWinners =
+                    freshDist != null && freshDist.activeTopWinners.isNotEmpty;
+                // Never overwrite a valid saved distribution/Top 3 with an empty/partial payload
+                if ((freshDist == null && prevDist != null) ||
+                    (!freshHasWinners && prevHasWinners)) {
                   if (liveTournament['prize_distribution'] != null) {
                     merged['prize_distribution'] =
                         liveTournament['prize_distribution'];
@@ -1857,16 +1884,28 @@ class TournamentPrizeBreakdownModal {
 
             final TournamentPrizeDistribution? parsed =
                 TeamService.parseTournamentPrizeDistribution(liveTournament);
+            final TournamentPrizeDistribution? cachedSaved =
+                tournamentId.isNotEmpty
+                    ? TeamService.getCachedSavedPrizeDistribution(tournamentId)
+                    : null;
+            final TournamentPrizeDistribution? savedDist =
+                (parsed != null && parsed.activeTopWinners.isNotEmpty)
+                    ? parsed
+                    : (cachedSaved != null &&
+                            cachedSaved.activeTopWinners.isNotEmpty)
+                        ? (parsed != null
+                            ? parsed.copyWith(
+                                topWinners: cachedSaved.activeTopWinners,
+                              )
+                            : cachedSaved)
+                        : (parsed ?? cachedSaved);
             final bool isRewardTournament =
                 TeamService.isWeeklyRewardTournament(liveTournament);
-            // Always prefer the tournament's actual saved Top 3 winner rewards
-            // and refund configuration (never overriding saved values with
-            // 300/200/100 and never blanking saved values to 0). Only fall back
-            // to dynamic smartDefault for legacy Reward tournaments that have
-            // no persisted distribution yet, matching Edit Tournament & Settlement.
+            // Always use the tournament's saved Top 3 winner rewards first;
+            // only fall back to smartDefault when saved fields are genuinely null/absent.
             final TournamentPrizeDistribution effectiveDistribution =
-                (parsed != null && parsed.hasConfiguredPayouts)
-                    ? parsed
+                (savedDist != null && savedDist.hasConfiguredPayouts)
+                    ? savedDist
                     : (isRewardTournament && feePerSlot > 0
                         ? TournamentPrizeDistribution.smartDefault(
                             maxSlots: maxSlots,

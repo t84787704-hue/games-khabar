@@ -1130,13 +1130,26 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   .eq('id', editId)
                   .maybeSingle()
                   .then((fresh) {
-                if (fresh == null || customBannerDirty || !ctx.mounted) return;
-                final freshBanner = TeamService.parseTournamentCustomBanner(
-                  Map<String, dynamic>.from(fresh),
-                );
-                if (freshBanner.isNotEmpty &&
-                    freshBanner != customBannerController.text.trim()) {
-                  customBannerController.text = freshBanner;
+                if (fresh == null || !ctx.mounted) return;
+                final freshMap = Map<String, dynamic>.from(fresh);
+                if (!customBannerDirty) {
+                  final freshBanner = TeamService.parseTournamentCustomBanner(
+                    freshMap,
+                  );
+                  if (freshBanner.isNotEmpty &&
+                      freshBanner != customBannerController.text.trim()) {
+                    customBannerController.text = freshBanner;
+                  }
+                }
+                if (configuredPrizeDistribution == null ||
+                    configuredPrizeDistribution!.activeTopWinners.isEmpty) {
+                  final freshDist =
+                      TeamService.parseTournamentPrizeDistribution(freshMap);
+                  if (freshDist != null &&
+                      freshDist.activeTopWinners.isNotEmpty) {
+                    configuredPrizeDistribution = freshDist;
+                    prizeEditorKey.currentState?.hydrateFromSaved(freshDist);
+                  }
                 }
               }).catchError((_) {});
             }
@@ -1320,6 +1333,10 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   .toString()
                   .trim();
               if (savedId.isNotEmpty) {
+                TeamService.cacheSavedPrizeDistribution(
+                  savedId,
+                  effectivePrizeDistribution,
+                );
                 final mergedSaved = <String, dynamic>{
                   if (isEdit) ...existingData,
                   ...payload,
@@ -1327,6 +1344,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   'id': savedId,
                   'rules': encodedRules,
                   'custom_banner_text': customBannerVal,
+                  if (effectivePrizeDistribution != null)
+                    'prize_distribution': effectivePrizeDistribution.toJson(),
                 };
                 _savedOverridesById[savedId] = mergedSaved;
                 final idx = _cachedTournaments.indexWhere(
@@ -1342,6 +1361,8 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                 );
                 if (globalIdx >= 0) {
                   SupabaseService.cachedTournaments[globalIdx] = mergedSaved;
+                } else {
+                  SupabaseService.cachedTournaments.insert(0, mergedSaved);
                 }
               }
 

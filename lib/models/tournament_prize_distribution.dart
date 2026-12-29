@@ -532,7 +532,7 @@ class TournamentPrizeDistribution {
     }
     if (map == null) return null;
 
-    final rawWinners = map['tw'] ??
+    dynamic rawWinners = map['tw'] ??
         map['top_winners'] ??
         map['topWinners'] ??
         map['winners'] ??
@@ -540,6 +540,11 @@ class TournamentPrizeDistribution {
         map['top3'] ??
         map['prizes'] ??
         map['rewards'];
+    if (rawWinners is String && rawWinners.trim().isNotEmpty) {
+      try {
+        rawWinners = jsonDecode(rawWinners.trim());
+      } catch (_) {}
+    }
     final List<PrizeWinnerTier> winners = [];
     if (rawWinners is List) {
       for (int i = 0; i < rawWinners.length; i++) {
@@ -567,28 +572,37 @@ class TournamentPrizeDistribution {
     if (winners.isEmpty) {
       final int p1 = _parseInt(
         map['first_prize'] ??
+            map['first_prize_pkr'] ??
             map['rank_1_prize'] ??
+            map['rank1_prize'] ??
             map['prize_1'] ??
             map['top_1_prize'] ??
             map['winner_1_prize'] ??
+            map['winner1'] ??
             map['first'] ??
             map['1'],
       );
       final int p2 = _parseInt(
         map['second_prize'] ??
+            map['second_prize_pkr'] ??
             map['rank_2_prize'] ??
+            map['rank2_prize'] ??
             map['prize_2'] ??
             map['top_2_prize'] ??
             map['winner_2_prize'] ??
+            map['winner2'] ??
             map['second'] ??
             map['2'],
       );
       final int p3 = _parseInt(
         map['third_prize'] ??
+            map['third_prize_pkr'] ??
             map['rank_3_prize'] ??
+            map['rank3_prize'] ??
             map['prize_3'] ??
             map['top_3_prize'] ??
             map['winner_3_prize'] ??
+            map['winner3'] ??
             map['third'] ??
             map['3'],
       );

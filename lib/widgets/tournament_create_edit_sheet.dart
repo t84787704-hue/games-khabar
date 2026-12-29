@@ -308,13 +308,26 @@ class TournamentCreateEditSheet {
                   .eq('id', editId)
                   .maybeSingle()
                   .then((fresh) {
-                if (fresh == null || customBannerDirty || !ctx.mounted) return;
-                final freshBanner = TeamService.parseTournamentCustomBanner(
-                  Map<String, dynamic>.from(fresh),
-                );
-                if (freshBanner.isNotEmpty &&
-                    freshBanner != customBannerController.text.trim()) {
-                  customBannerController.text = freshBanner;
+                if (fresh == null || !ctx.mounted) return;
+                final freshMap = Map<String, dynamic>.from(fresh);
+                if (!customBannerDirty) {
+                  final freshBanner = TeamService.parseTournamentCustomBanner(
+                    freshMap,
+                  );
+                  if (freshBanner.isNotEmpty &&
+                      freshBanner != customBannerController.text.trim()) {
+                    customBannerController.text = freshBanner;
+                  }
+                }
+                if (configuredPrizeDistribution == null ||
+                    configuredPrizeDistribution!.activeTopWinners.isEmpty) {
+                  final freshDist =
+                      TeamService.parseTournamentPrizeDistribution(freshMap);
+                  if (freshDist != null &&
+                      freshDist.activeTopWinners.isNotEmpty) {
+                    configuredPrizeDistribution = freshDist;
+                    prizeEditorKey.currentState?.hydrateFromSaved(freshDist);
+                  }
                 }
               }).catchError((_) {});
             }
@@ -524,6 +537,10 @@ class TournamentCreateEditSheet {
                   .toString()
                   .trim();
               if (savedId.isNotEmpty) {
+                TeamService.cacheSavedPrizeDistribution(
+                  savedId,
+                  effectivePrizeDistribution,
+                );
                 final mergedSaved = <String, dynamic>{
                   if (isEdit) ...existingData,
                   ...payload,
@@ -531,12 +548,16 @@ class TournamentCreateEditSheet {
                   'id': savedId,
                   'rules': encodedRules,
                   'custom_banner_text': customBannerVal,
+                  if (effectivePrizeDistribution != null)
+                    'prize_distribution': effectivePrizeDistribution.toJson(),
                 };
                 final globalIdx = SupabaseService.cachedTournaments.indexWhere(
                   (t) => (t['id'] ?? '').toString().trim() == savedId,
                 );
                 if (globalIdx >= 0) {
                   SupabaseService.cachedTournaments[globalIdx] = mergedSaved;
+                } else {
+                  SupabaseService.cachedTournaments.insert(0, mergedSaved);
                 }
               }
 
