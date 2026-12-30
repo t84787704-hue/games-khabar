@@ -340,9 +340,7 @@ class _TournamentEntryPaymentSheetState
       );
       if (!mounted) return;
       setState(() {
-        if (accounts.isNotEmpty) {
-          _availableAccounts = accounts;
-        }
+        _availableAccounts = accounts;
         _overrideMethodLower = (override != null && override.isConfigured)
             ? override.displayMethod.toLowerCase()
             : null;
@@ -771,6 +769,18 @@ class _TournamentEntryPaymentSheetState
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
+                                          if (_activeAccount!
+                                              .bankName.isNotEmpty) ...[
+                                            Text(
+                                              'Bank: ${_activeAccount!.bankName}',
+                                              style: TextStyle(
+                                                color: greenAccent,
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                          ],
                                           Text(
                                             _activeAccount!.displayTitle,
                                             style: TextStyle(

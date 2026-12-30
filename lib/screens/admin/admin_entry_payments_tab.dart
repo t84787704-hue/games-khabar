@@ -21,8 +21,22 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
   List<TournamentEntryPaymentRequest> _requests = [];
   List<TournamentPaymentAccountConfig> _configuredAccounts = [];
   bool _isLoading = true;
+  bool _setupExpanded = false;
+  bool _isSavingAccounts = false;
+  String _selectedSetupMethod =
+      TournamentEntryPaymentService.paymentMethodOptions.first;
   String _selectedFilter = 'pending'; // 'pending' | 'delivered' | 'rejected' | 'all'
   final Set<String> _processingWeekKeys = <String>{};
+
+  late final Map<String, TextEditingController> _titleControllers = {
+    for (final m in TournamentEntryPaymentService.paymentMethodOptions)
+      m: TextEditingController(),
+  };
+  late final Map<String, TextEditingController> _numberControllers = {
+    for (final m in TournamentEntryPaymentService.paymentMethodOptions)
+      m: TextEditingController(),
+  };
+  final TextEditingController _bankNameController = TextEditingController();
 
   TournamentPaymentAccountConfig get _accountConfig =>
       _configuredAccounts.isNotEmpty
@@ -33,6 +47,32 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
   void initState() {
     super.initState();
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    for (final c in _titleControllers.values) {
+      c.dispose();
+    }
+    for (final c in _numberControllers.values) {
+      c.dispose();
+    }
+    _bankNameController.dispose();
+    super.dispose();
+  }
+
+  void _syncSetupControllersFromAccounts(
+    List<TournamentPaymentAccountConfig> accounts,
+  ) {
+    final Map<String, TournamentPaymentAccountConfig> byMethod = {
+      for (final acc in accounts) acc.displayMethod: acc,
+    };
+    for (final m in TournamentEntryPaymentService.paymentMethodOptions) {
+      final acc = byMethod[m];
+      _titleControllers[m]?.text = acc?.accountTitle ?? '';
+      _numberControllers[m]?.text = acc?.accountNumber ?? '';
+    }
+    _bankNameController.text = byMethod['Bank Transfer']?.bankName ?? '';
   }
 
   Future<void> _loadData({bool forceRefresh = true}) async {
@@ -47,9 +87,16 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
             .fetchAllAdminEntryPayments(forceRefresh: forceRefresh),
       ]);
       if (mounted) {
+        final loadedAccounts =
+            results[0] as List<TournamentPaymentAccountConfig>;
+        if (!_isSavingAccounts) {
+          _syncSetupControllersFromAccounts(loadedAccounts);
+        }
         setState(() {
-          _configuredAccounts =
-              results[0] as List<TournamentPaymentAccountConfig>;
+          _configuredAccounts = loadedAccounts;
+          if (loadedAccounts.isEmpty) {
+            _setupExpanded = true;
+          }
           _requests = results[1] as List<TournamentEntryPaymentRequest>;
           _isLoading = false;
         });
@@ -76,355 +123,55 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
     return DateFormat('dd MMM yyyy • hh:mm a').format(dt.toLocal());
   }
 
-  Future<void> _openEditPaymentAccountDialog() async {
-    final Map<String, TournamentPaymentAccountConfig> draftByMethod = {};
-    for (final acc in _configuredAccounts) {
-      if (acc.isConfigured) {
-        draftByMethod[acc.displayMethod] = acc;
-      }
-    }
-
-    String selectedMethod = _configuredAccounts.isNotEmpty &&
-            TournamentEntryPaymentService.paymentMethodOptions
-                .contains(_configuredAccounts.first.displayMethod)
-        ? _configuredAccounts.first.displayMethod
-        : TournamentEntryPaymentService.paymentMethodOptions.first;
-
-    final initialDraft = draftByMethod[selectedMethod];
-    final titleController =
-        TextEditingController(text: initialDraft?.accountTitle ?? '');
-    final numberController =
-        TextEditingController(text: initialDraft?.accountNumber ?? '');
-    final noteController =
-        TextEditingController(text: initialDraft?.instructions ?? '');
-    bool isSaving = false;
-
-    void syncCurrentFieldsToDraft() {
-      final number = numberController.text.trim();
-      final title = titleController.text.trim();
-      final note = noteController.text.trim();
+  Future<void> _savePaymentAccountsSetup() async {
+    if (_isSavingAccounts) return;
+    final List<TournamentPaymentAccountConfig> toSave = [];
+    for (final method in TournamentEntryPaymentService.paymentMethodOptions) {
+      final title = _titleControllers[method]?.text.trim() ?? '';
+      final number = _numberControllers[method]?.text.trim() ?? '';
+      final bankName =
+          method == 'Bank Transfer' ? _bankNameController.text.trim() : '';
       if (number.isNotEmpty) {
-        draftByMethod[selectedMethod] = TournamentPaymentAccountConfig(
-          method: selectedMethod,
-          accountTitle: title,
-          accountNumber: number,
-          instructions: note,
+        toSave.add(
+          TournamentPaymentAccountConfig(
+            method: method,
+            accountTitle: title,
+            accountNumber: number,
+            bankName: bankName,
+          ),
         );
-      } else {
-        draftByMethod.remove(selectedMethod);
       }
     }
 
-    void loadMethodIntoFields(String method) {
-      selectedMethod = method;
-      final existing = draftByMethod[method];
-      titleController.text = existing?.accountTitle ?? '';
-      numberController.text = existing?.accountNumber ?? '';
-      noteController.text = existing?.instructions ?? '';
-    }
-
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final isDark = ThemeService.isDarkMode;
-          final accentGreen =
-              isDark ? const Color(0xFF00FF88) : const Color(0xFF00A855);
-          return AlertDialog(
-            backgroundColor: ThemeService.card,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: BorderSide(color: ThemeService.border),
-            ),
-            title: Row(
-              children: [
-                Icon(Icons.account_balance_wallet_rounded,
-                    color: accentGreen, size: 22),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Entry Fee Payment Accounts',
-                    style: TextStyle(
-                      color: ThemeService.textPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Select a method below to configure its account details. You can save multiple methods (EasyPaisa, JazzCash, SadaPay, NayaPay, Bank Transfer) and players will see them in the Entry Fee Payment popup.',
-                    style: TextStyle(
-                      color: ThemeService.textSecondary,
-                      fontSize: 12,
-                      height: 1.35,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Payment Methods',
-                    style: TextStyle(
-                      color: ThemeService.textPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: TournamentEntryPaymentService.paymentMethodOptions
-                        .map((method) {
-                      final selected = selectedMethod == method;
-                      final hasSaved =
-                          draftByMethod[method]?.isConfigured == true;
-                      return ChoiceChip(
-                        label: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (hasSaved) ...[
-                              Icon(
-                                Icons.check_circle_rounded,
-                                size: 13,
-                                color: selected ? Colors.black : accentGreen,
-                              ),
-                              const SizedBox(width: 4),
-                            ],
-                            Text(
-                              method,
-                              style: TextStyle(
-                                color: selected
-                                    ? Colors.black
-                                    : ThemeService.textPrimary,
-                                fontWeight: FontWeight.w800,
-                                fontSize: 11.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                        selected: selected,
-                        selectedColor: const Color(0xFF00FF88),
-                        backgroundColor: ThemeService.cardSecondary,
-                        side: BorderSide(
-                          color: selected
-                              ? const Color(0xFF00FF88)
-                              : (hasSaved
-                                  ? accentGreen.withOpacity(0.55)
-                                  : ThemeService.border),
-                        ),
-                        onSelected: isSaving
-                            ? null
-                            : (_) => setDialogState(() {
-                                  syncCurrentFieldsToDraft();
-                                  loadMethodIntoFields(method);
-                                }),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: titleController,
-                    enabled: !isSaving,
-                    onChanged: (_) => setDialogState(syncCurrentFieldsToDraft),
-                    style: TextStyle(
-                      color: ThemeService.textPrimary,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    decoration: InputDecoration(
-                      labelText: '$selectedMethod Account Title',
-                      hintText: 'e.g., Muhammad Ali',
-                      filled: true,
-                      fillColor: ThemeService.cardSecondary,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: numberController,
-                    enabled: !isSaving,
-                    onChanged: (_) => setDialogState(syncCurrentFieldsToDraft),
-                    keyboardType: selectedMethod == 'Bank Transfer'
-                        ? TextInputType.text
-                        : TextInputType.phone,
-                    style: TextStyle(
-                      color: ThemeService.textPrimary,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                    decoration: InputDecoration(
-                      labelText: selectedMethod == 'Bank Transfer'
-                          ? 'Bank Account / IBAN *'
-                          : '$selectedMethod Account Number *',
-                      hintText: selectedMethod == 'Bank Transfer'
-                          ? 'e.g., PK00XXXX0000000000000000'
-                          : 'e.g., 03XX-XXXXXXX',
-                      filled: true,
-                      fillColor: ThemeService.cardSecondary,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: noteController,
-                    enabled: !isSaving,
-                    onChanged: (_) => setDialogState(syncCurrentFieldsToDraft),
-                    maxLines: 2,
-                    style: TextStyle(
-                      color: ThemeService.textPrimary,
-                      fontSize: 13,
-                    ),
-                    decoration: InputDecoration(
-                      labelText: 'Optional Instructions ($selectedMethod)',
-                      hintText:
-                          'e.g., Send exact entry fee and upload clear screenshot',
-                      filled: true,
-                      fillColor: ThemeService.cardSecondary,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-                  if (numberController.text.trim().isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton.icon(
-                        onPressed: isSaving
-                            ? null
-                            : () => setDialogState(() {
-                                  titleController.clear();
-                                  numberController.clear();
-                                  noteController.clear();
-                                  draftByMethod.remove(selectedMethod);
-                                }),
-                        icon: const Icon(
-                          Icons.delete_outline_rounded,
-                          size: 16,
-                          color: Color(0xFFFF4655),
-                        ),
-                        label: Text(
-                          'Remove $selectedMethod',
-                          style: const TextStyle(
-                            color: Color(0xFFFF4655),
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: isSaving ? null : () => Navigator.pop(ctx, false),
-                child: Text(
-                  'Cancel',
-                  style: TextStyle(color: ThemeService.textSecondary),
-                ),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF00FF88),
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                onPressed: isSaving
-                    ? null
-                    : () async {
-                        syncCurrentFieldsToDraft();
-                        final List<TournamentPaymentAccountConfig> toSave = [];
-                        for (final m in TournamentEntryPaymentService
-                            .paymentMethodOptions) {
-                          final item = draftByMethod[m];
-                          if (item != null && item.isConfigured) {
-                            toSave.add(item);
-                          }
-                        }
-                        for (final entry in draftByMethod.entries) {
-                          if (!TournamentEntryPaymentService
-                                  .paymentMethodOptions
-                                  .contains(entry.key) &&
-                              entry.value.isConfigured) {
-                            toSave.add(entry.value);
-                          }
-                        }
-                        if (toSave.isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Please enter at least one Account Number before saving.',
-                              ),
-                              backgroundColor: Color(0xFFFF4655),
-                            ),
-                          );
-                          return;
-                        }
-                        setDialogState(() => isSaving = true);
-                        try {
-                          await TournamentEntryPaymentService.instance
-                              .saveGlobalPaymentAccounts(toSave);
-                          if (mounted) {
-                            setState(() => _configuredAccounts = toSave);
-                          }
-                          if (ctx.mounted) Navigator.pop(ctx, true);
-                        } catch (e) {
-                          setDialogState(() => isSaving = false);
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Failed to save accounts: $e'),
-                                backgroundColor: const Color(0xFFFF4655),
-                              ),
-                            );
-                          }
-                        }
-                      },
-                child: isSaving
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.black,
-                        ),
-                      )
-                    : Text(
-                        'Save (${draftByMethod.length})',
-                        style: const TextStyle(fontWeight: FontWeight.w900),
-                      ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-
-    titleController.dispose();
-    numberController.dispose();
-    noteController.dispose();
-
-    if (saved == true && mounted) {
+    setState(() => _isSavingAccounts = true);
+    try {
+      await TournamentEntryPaymentService.instance
+          .saveGlobalPaymentAccounts(toSave);
+      if (!mounted) return;
+      setState(() {
+        _configuredAccounts = toSave;
+        _isSavingAccounts = false;
+        if (toSave.isNotEmpty) {
+          _setupExpanded = false;
+        }
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '✅ Saved ${_configuredAccounts.length} Admin payment ${_configuredAccounts.length == 1 ? 'account' : 'accounts'}!',
+            toSave.isEmpty
+                ? 'Payment accounts cleared.'
+                : 'Payment accounts saved (${toSave.map((a) => a.displayMethod).join(', ')})!',
           ),
           backgroundColor: const Color(0xFF00A855),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSavingAccounts = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to save payment accounts: $e'),
+          backgroundColor: const Color(0xFFFF4655),
         ),
       );
     }
@@ -742,6 +489,13 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
     final accent = configured
         ? (isDark ? const Color(0xFF00FF88) : const Color(0xFF00A855))
         : (isDark ? const Color(0xFFFFB020) : const Color(0xFFD97706));
+    final activeTitleCtrl = _titleControllers[_selectedSetupMethod]!;
+    final activeNumberCtrl = _numberControllers[_selectedSetupMethod]!;
+    final bool isBankSelected = _selectedSetupMethod == 'Bank Transfer';
+    final int draftConfiguredCount = TournamentEntryPaymentService
+        .paymentMethodOptions
+        .where((m) => (_numberControllers[m]?.text.trim() ?? '').isNotEmpty)
+        .length;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(14, 12, 14, 8),
@@ -774,17 +528,17 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Admin Payment Accounts',
+                      'Payment Accounts Setup',
                       style: TextStyle(
                         color: ThemeService.textPrimary,
-                        fontSize: 13.5,
+                        fontSize: 14,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
                     Text(
                       configured
-                          ? '${_configuredAccounts.length} ${_configuredAccounts.length == 1 ? 'method' : 'methods'} configured (${_configuredAccounts.map((a) => a.displayMethod).join(', ')})'
-                          : 'Not configured yet — tap Set Up to add account details',
+                          ? '${_configuredAccounts.length} ${_configuredAccounts.length == 1 ? 'method' : 'methods'} saved (${_configuredAccounts.map((a) => a.displayMethod).join(', ')})'
+                          : 'Configure EasyPaisa, JazzCash, SadaPay, NayaPay or Bank Transfer below',
                       style: TextStyle(
                         color: configured
                             ? ThemeService.textSecondary
@@ -797,10 +551,18 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                 ),
               ),
               TextButton.icon(
-                onPressed: _openEditPaymentAccountDialog,
-                icon: Icon(Icons.edit_rounded, size: 15, color: accent),
+                onPressed: _isSavingAccounts
+                    ? null
+                    : () => setState(() => _setupExpanded = !_setupExpanded),
+                icon: Icon(
+                  _setupExpanded
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.edit_rounded,
+                  size: 17,
+                  color: accent,
+                ),
                 label: Text(
-                  configured ? 'Edit' : 'Set Up',
+                  _setupExpanded ? 'Hide' : (configured ? 'Edit' : 'Set Up'),
                   style: TextStyle(
                     color: accent,
                     fontSize: 12,
@@ -810,7 +572,190 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
               ),
             ],
           ),
-          if (configured) ...[
+          if (_setupExpanded) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: TournamentEntryPaymentService.paymentMethodOptions
+                  .map((method) {
+                final bool selected = _selectedSetupMethod == method;
+                final bool hasNumber =
+                    (_numberControllers[method]?.text.trim() ?? '').isNotEmpty;
+                return ChoiceChip(
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (hasNumber) ...[
+                        Icon(
+                          Icons.check_circle_rounded,
+                          size: 13,
+                          color: selected ? Colors.black : accent,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        method,
+                        style: TextStyle(
+                          color: selected
+                              ? Colors.black
+                              : ThemeService.textPrimary,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                  selected: selected,
+                  selectedColor: const Color(0xFF00FF88),
+                  backgroundColor: ThemeService.cardSecondary,
+                  side: BorderSide(
+                    color: selected
+                        ? const Color(0xFF00FF88)
+                        : (hasNumber
+                            ? accent.withOpacity(0.55)
+                            : ThemeService.border),
+                  ),
+                  onSelected: _isSavingAccounts
+                      ? null
+                      : (_) => setState(() => _selectedSetupMethod = method),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+            if (isBankSelected) ...[
+              TextField(
+                controller: _bankNameController,
+                enabled: !_isSavingAccounts,
+                onChanged: (_) => setState(() {}),
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+                decoration: InputDecoration(
+                  labelText: 'Bank Name',
+                  hintText: 'e.g., HBL, Meezan Bank, UBL',
+                  filled: true,
+                  fillColor: ThemeService.cardSecondary,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            TextField(
+              controller: activeTitleCtrl,
+              enabled: !_isSavingAccounts,
+              onChanged: (_) => setState(() {}),
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+              decoration: InputDecoration(
+                labelText: '$_selectedSetupMethod Account Title',
+                hintText: 'e.g., Muhammad Ali',
+                filled: true,
+                fillColor: ThemeService.cardSecondary,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: activeNumberCtrl,
+              enabled: !_isSavingAccounts,
+              onChanged: (_) => setState(() {}),
+              keyboardType:
+                  isBankSelected ? TextInputType.text : TextInputType.phone,
+              style: TextStyle(
+                color: ThemeService.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+              decoration: InputDecoration(
+                labelText: isBankSelected
+                    ? 'Bank Account Number / IBAN'
+                    : '$_selectedSetupMethod Account Number',
+                hintText: isBankSelected
+                    ? 'e.g., PK00XXXX0000000000000000'
+                    : 'e.g., 03XX-XXXXXXX',
+                filled: true,
+                fillColor: ThemeService.cardSecondary,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (activeTitleCtrl.text.trim().isNotEmpty ||
+                    activeNumberCtrl.text.trim().isNotEmpty ||
+                    (isBankSelected &&
+                        _bankNameController.text.trim().isNotEmpty))
+                  TextButton.icon(
+                    onPressed: _isSavingAccounts
+                        ? null
+                        : () => setState(() {
+                              activeTitleCtrl.clear();
+                              activeNumberCtrl.clear();
+                              if (isBankSelected) {
+                                _bankNameController.clear();
+                              }
+                            }),
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 16,
+                      color: Color(0xFFFF4655),
+                    ),
+                    label: Text(
+                      'Clear $_selectedSetupMethod',
+                      style: const TextStyle(
+                        color: Color(0xFFFF4655),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                const Spacer(),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF00FF88),
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 11,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed:
+                      _isSavingAccounts ? null : _savePaymentAccountsSetup,
+                  icon: _isSavingAccounts
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.black,
+                          ),
+                        )
+                      : const Icon(Icons.save_rounded, size: 17),
+                  label: Text(
+                    draftConfiguredCount > 0
+                        ? 'Save Accounts ($draftConfiguredCount)'
+                        : 'Save Accounts',
+                    style: const TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ],
+            ),
+          ] else if (configured) ...[
             const SizedBox(height: 10),
             for (int idx = 0; idx < _configuredAccounts.length; idx++) ...[
               Builder(
@@ -844,7 +789,9 @@ class _AdminEntryPaymentsTabState extends State<AdminEntryPaymentsTab> {
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: Text(
-                                acc.displayMethod,
+                                acc.bankName.isNotEmpty
+                                    ? '${acc.displayMethod} • ${acc.bankName}'
+                                    : acc.displayMethod,
                                 style: TextStyle(
                                   color: accent,
                                   fontSize: 10.5,
