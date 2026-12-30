@@ -251,7 +251,9 @@ class _TournamentEntryPaymentSheetState
   final ImagePicker _picker = ImagePicker();
 
   List<TournamentPaymentAccountConfig> _availableAccounts = [];
+  TournamentPaymentAccountConfig? _tournamentOverrideAccount;
   String? _overrideMethodLower;
+  String? _debugFetchSummary;
   bool _loadingConfig = true;
   bool _submitting = false;
   bool _copiedNumber = false;
@@ -262,6 +264,14 @@ class _TournamentEntryPaymentSheetState
   TournamentPaymentAccountConfig? _accountForMethod(String method) {
     final target =
         TournamentPaymentAccountConfig.normalizeMethodName(method).toLowerCase();
+    // 1. Check tournament override fields FIRST for the selected payment method
+    final override = _tournamentOverrideAccount;
+    if (override != null &&
+        override.isConfigured &&
+        override.displayMethod.toLowerCase() == target) {
+      return override;
+    }
+    // 2. Fall back to global admin payment accounts
     for (final acc in _availableAccounts) {
       if (acc.isConfigured && acc.displayMethod.toLowerCase() == target) {
         return acc;
@@ -276,6 +286,11 @@ class _TournamentEntryPaymentSheetState
   List<String> get _methodChipOptions {
     final List<String> ordered = [];
     final Set<String> seen = {};
+    if (_tournamentOverrideAccount != null &&
+        _tournamentOverrideAccount!.isConfigured &&
+        seen.add(_tournamentOverrideAccount!.displayMethod.toLowerCase())) {
+      ordered.add(_tournamentOverrideAccount!.displayMethod);
+    }
     for (final acc in _availableAccounts) {
       if (acc.isConfigured && seen.add(acc.displayMethod.toLowerCase())) {
         ordered.add(acc.displayMethod);
@@ -304,6 +319,7 @@ class _TournamentEntryPaymentSheetState
     final List<TournamentPaymentAccountConfig> initial = [];
     final Set<String> seen = {};
     if (override != null && override.isConfigured) {
+      _tournamentOverrideAccount = override;
       initial.add(override);
       seen.add(override.displayMethod.toLowerCase());
       _overrideMethodLower = override.displayMethod.toLowerCase();
@@ -330,28 +346,84 @@ class _TournamentEntryPaymentSheetState
     if (showSpinner && mounted) {
       setState(() => _loadingConfig = true);
     }
+    final String tId = (widget.tournament['id'] ?? '').toString().trim();
+    TournamentPaymentAccountConfig? resolvedOverride =
+        TournamentEntryPaymentService.parsePaymentAccountFromTournament(
+      widget.tournament,
+    );
+    Map<String, dynamic>? fetchedTournamentRow;
+    String? tournamentFetchError;
+    String? globalFetchError;
+    List<TournamentPaymentAccountConfig> globalAccounts = const [];
+
     try {
-      final override = TournamentEntryPaymentService
-          .parsePaymentAccountFromTournament(widget.tournament);
-      final accounts = await TournamentEntryPaymentService.instance
-          .resolvePaymentAccountsForTournament(
-        widget.tournament,
-        forceRefreshGlobal: true,
-      );
+      if (tId.isNotEmpty) {
+        final live = await TournamentEntryPaymentService.instance
+            .fetchTournamentPaymentOverride(tId);
+        fetchedTournamentRow = live.rawRow;
+        tournamentFetchError = live.error;
+        if (live.account != null && live.account!.isConfigured) {
+          resolvedOverride = live.account;
+        }
+      }
+
+      try {
+        globalAccounts = await TournamentEntryPaymentService.instance
+            .fetchGlobalPaymentAccounts(forceRefresh: true);
+      } catch (e) {
+        globalFetchError = e.toString();
+        debugPrint('[EntryPaymentModal] global accounts fetch error: $e');
+      }
+
+      final List<TournamentPaymentAccountConfig> merged = [];
+      final Set<String> seen = {};
+      if (resolvedOverride != null && resolvedOverride.isConfigured) {
+        merged.add(resolvedOverride);
+        seen.add(resolvedOverride.displayMethod.toLowerCase());
+      }
+      for (final acc in globalAccounts) {
+        if (acc.isConfigured && seen.add(acc.displayMethod.toLowerCase())) {
+          merged.add(acc);
+        }
+      }
+
+      final rawMethod = fetchedTournamentRow?['payment_method'] ??
+          widget.tournament['payment_method'];
+      final rawTitle = fetchedTournamentRow?['payment_account_title'] ??
+          widget.tournament['payment_account_title'];
+      final rawNumber = fetchedTournamentRow?['payment_account_number'] ??
+          widget.tournament['payment_account_number'];
+      final summary =
+          'id=${tId.isEmpty ? 'empty' : tId} | '
+          'payment_method=$rawMethod | '
+          'payment_account_title=$rawTitle | '
+          'payment_account_number=$rawNumber | '
+          'global_accounts=${globalAccounts.length}'
+          '${tournamentFetchError != null ? ' | t_err=$tournamentFetchError' : ''}'
+          '${globalFetchError != null ? ' | g_err=$globalFetchError' : ''}';
+      debugPrint('[EntryPaymentModal] resolved accounts=${merged.length} ($summary)');
+
       if (!mounted) return;
       setState(() {
-        _availableAccounts = accounts;
-        _overrideMethodLower = (override != null && override.isConfigured)
-            ? override.displayMethod.toLowerCase()
-            : null;
+        _tournamentOverrideAccount =
+            (resolvedOverride != null && resolvedOverride.isConfigured)
+                ? resolvedOverride
+                : null;
+        _availableAccounts = merged;
+        _overrideMethodLower = _tournamentOverrideAccount?.displayMethod
+            .toLowerCase();
+        _debugFetchSummary = summary;
         _loadingConfig = false;
         if (_availableAccounts.isNotEmpty && _activeAccount == null) {
           _selectedMethod = _availableAccounts.first.displayMethod;
         }
       });
-    } catch (_) {
+    } catch (e) {
+      final errSummary = 'id=$tId | error=$e';
+      debugPrint('[EntryPaymentModal] _loadAccountConfig error: $errSummary');
       if (!mounted) return;
       setState(() {
+        _debugFetchSummary = errSummary;
         _loadingConfig = false;
       });
     }
@@ -908,38 +980,56 @@ class _TournamentEntryPaymentSheetState
                                     ),
                                   ],
                                 )
-                              : Row(
+                              : Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Icon(
-                                      Icons.info_outline_rounded,
-                                      color: goldAccent,
-                                      size: 18,
+                                    Row(
+                                      children: [
+                                        Icon(
+                                          Icons.info_outline_rounded,
+                                          color: goldAccent,
+                                          size: 18,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Admin payment account is not configured yet. Tap Refresh or confirm account details with Admin before submitting payment proof.',
+                                            style: TextStyle(
+                                              color: ThemeService.textSecondary,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              height: 1.35,
+                                            ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Refresh payment accounts',
+                                          onPressed: _submitting
+                                              ? null
+                                              : () => _loadAccountConfig(
+                                                    showSpinner: true,
+                                                  ),
+                                          icon: Icon(
+                                            Icons.refresh_rounded,
+                                            color: goldAccent,
+                                            size: 20,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        'Admin payment account is not configured yet. Tap Refresh or confirm account details with Admin before submitting payment proof.',
+                                    if (_debugFetchSummary != null &&
+                                        _debugFetchSummary!.isNotEmpty) ...[
+                                      const SizedBox(height: 6),
+                                      SelectableText(
+                                        'Debug: $_debugFetchSummary',
                                         style: TextStyle(
-                                          color: ThemeService.textSecondary,
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w600,
-                                          height: 1.35,
+                                          color: ThemeService.textSecondary
+                                              .withOpacity(0.8),
+                                          fontSize: 10,
+                                          fontFamily: 'monospace',
                                         ),
                                       ),
-                                    ),
-                                    IconButton(
-                                      tooltip: 'Refresh payment accounts',
-                                      onPressed: _submitting
-                                          ? null
-                                          : () => _loadAccountConfig(
-                                                showSpinner: true,
-                                              ),
-                                      icon: Icon(
-                                        Icons.refresh_rounded,
-                                        color: goldAccent,
-                                        size: 20,
-                                      ),
-                                    ),
+                                    ],
                                   ],
                                 )),
                 ),

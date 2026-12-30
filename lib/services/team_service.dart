@@ -2368,6 +2368,9 @@ class TeamService {
               reportedCol != 'rules' &&
               reportedCol != 'title' &&
               reportedCol != 'custom_banner_text' &&
+              reportedCol != 'payment_method' &&
+              reportedCol != 'payment_account_title' &&
+              reportedCol != 'payment_account_number' &&
               workingPayload.containsKey(reportedCol)) {
             workingPayload.remove(reportedCol);
             removedAny = true;

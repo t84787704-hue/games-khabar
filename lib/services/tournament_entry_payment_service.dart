@@ -149,6 +149,7 @@ class TournamentPaymentAccountConfig {
       rawMethod.isNotEmpty ? rawMethod : (fallbackMethod ?? 'EasyPaisa'),
     );
     final title = _firstNonEmptyString(map, const [
+      'payment_account_title',
       't',
       'account_title',
       'accountTitle',
@@ -160,6 +161,7 @@ class TournamentPaymentAccountConfig {
       'name',
     ]);
     final number = _firstNonEmptyString(map, const [
+      'payment_account_number',
       'n',
       'account_number',
       'accountNumber',
@@ -507,18 +509,49 @@ class TournamentEntryPaymentService {
         code.startsWith('#ENT-');
   }
 
-  /// Parses an optional per-tournament payment account override from
-  /// `tournaments.rules` (`[PAY_ACC:<base64url>]`) or a direct JSON column.
+  /// Parses an optional per-tournament payment account override from direct
+  /// `public.tournaments` columns (`payment_method`, `payment_account_title`,
+  /// `payment_account_number`), a JSON column (`payment_account` /
+  /// `entry_payment_account`), or `[PAY_ACC:<base64url>]` in `tournaments.rules`.
   static TournamentPaymentAccountConfig? parsePaymentAccountFromTournament(
     Map<String, dynamic>? tournament,
   ) {
     if (tournament == null) return null;
+
+    String cleanField(String key) {
+      final raw = tournament[key];
+      if (raw == null) return '';
+      final s = raw.toString().trim();
+      return s.toLowerCase() == 'null' ? '' : s;
+    }
+
+    // 1. Direct flat columns on `public.tournaments` (highest priority)
+    final String colNumber = cleanField('payment_account_number');
+    if (colNumber.isNotEmpty) {
+      final String colMethod = cleanField('payment_method');
+      final String colTitle = cleanField('payment_account_title');
+      final String colBank = cleanField('payment_bank_name');
+      final String colInstructions = cleanField('payment_instructions');
+      return TournamentPaymentAccountConfig(
+        method: TournamentPaymentAccountConfig.normalizeMethodName(
+          colMethod.isNotEmpty ? colMethod : 'EasyPaisa',
+        ),
+        accountTitle: colTitle,
+        accountNumber: colNumber,
+        bankName: colBank,
+        instructions: colInstructions,
+      );
+    }
+
+    // 2. Direct JSON column if present
     for (final key in const ['payment_account', 'entry_payment_account']) {
       if (tournament[key] != null) {
         final parsed = TournamentPaymentAccountConfig.fromJson(tournament[key]);
         if (parsed != null && parsed.isConfigured) return parsed;
       }
     }
+
+    // 3. Legacy `[PAY_ACC:...]` marker inside `rules`
     final String rules = (tournament['rules'] ?? '').toString();
     final match = paymentAccountMarkerRegex.firstMatch(rules);
     if (match != null) {
@@ -527,6 +560,55 @@ class TournamentEntryPaymentService {
       if (parsed != null && parsed.isConfigured) return parsed;
     }
     return null;
+  }
+
+  /// Fetches fresh per-tournament payment override columns directly from
+  /// `public.tournaments` (`payment_method`, `payment_account_title`,
+  /// `payment_account_number`, `rules`) so the Entry Fee Payment modal never
+  /// misses DB values due to stale list caches or partial selects.
+  Future<({
+    TournamentPaymentAccountConfig? account,
+    Map<String, dynamic>? rawRow,
+    String? error,
+  })> fetchTournamentPaymentOverride(String tournamentId) async {
+    final cleanId = tournamentId.trim();
+    if (cleanId.isEmpty) {
+      return (account: null, rawRow: null, error: 'Missing tournament id');
+    }
+    try {
+      final res = await SupabaseService.client
+          .from('tournaments')
+          .select(
+            'id, payment_method, payment_account_title, payment_account_number, rules',
+          )
+          .eq('id', cleanId)
+          .maybeSingle();
+      if (res == null) {
+        debugPrint(
+          '[EntryPayment] tournaments lookup returned null for id=$cleanId',
+        );
+        return (
+          account: null,
+          rawRow: null,
+          error: 'No tournament row returned for id=$cleanId',
+        );
+      }
+      final row = Map<String, dynamic>.from(res);
+      final parsed = parsePaymentAccountFromTournament(row);
+      debugPrint(
+        '[EntryPayment] tournament($cleanId) payment cols => '
+        'payment_method=${row['payment_method']}, '
+        'payment_account_title=${row['payment_account_title']}, '
+        'payment_account_number=${row['payment_account_number']}, '
+        'parsed=${parsed?.displayMethod ?? 'none'}:${parsed?.accountNumber ?? ''}',
+      );
+      return (account: parsed, rawRow: row, error: null);
+    } catch (e) {
+      debugPrint(
+        '[EntryPayment] tournaments payment columns fetch error (id=$cleanId): $e',
+      );
+      return (account: null, rawRow: null, error: e.toString());
+    }
   }
 
   /// Returns true when tapping Join on [tournament] should open the manual PKR
@@ -844,15 +926,25 @@ class TournamentEntryPaymentService {
     await saveGlobalPaymentAccounts(merged);
   }
 
-  /// Resolves ALL available payment accounts for [tournament]: any per-tournament
-  /// `[PAY_ACC:...]` override is placed first (and takes priority for its method),
-  /// merged with all globally configured Admin accounts from `app_settings`.
+  /// Resolves ALL available payment accounts for [tournament]: per-tournament
+  /// columns (`payment_method`, `payment_account_title`, `payment_account_number`)
+  /// or `[PAY_ACC:...]` override are checked FIRST (including a fresh DB lookup
+  /// when [forceRefreshGlobal] is true), then merged with global Admin accounts
+  /// from `public.app_settings`.
   Future<List<TournamentPaymentAccountConfig>>
       resolvePaymentAccountsForTournament(
     Map<String, dynamic>? tournament, {
     bool forceRefreshGlobal = false,
   }) async {
-    final override = parsePaymentAccountFromTournament(tournament);
+    TournamentPaymentAccountConfig? override =
+        parsePaymentAccountFromTournament(tournament);
+    final String tId = (tournament?['id'] ?? '').toString().trim();
+    if (tId.isNotEmpty && (forceRefreshGlobal || override == null)) {
+      final live = await fetchTournamentPaymentOverride(tId);
+      if (live.account != null && live.account!.isConfigured) {
+        override = live.account;
+      }
+    }
     final globalList =
         await fetchGlobalPaymentAccounts(forceRefresh: forceRefreshGlobal);
     final List<TournamentPaymentAccountConfig> result = [];

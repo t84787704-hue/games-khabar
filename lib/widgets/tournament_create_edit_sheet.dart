@@ -325,6 +325,23 @@ class TournamentCreateEditSheet {
                     );
                   }
                 }
+                final freshPayAccount = TournamentEntryPaymentService
+                    .parsePaymentAccountFromTournament(freshMap);
+                if (freshPayAccount != null &&
+                    freshPayAccount.isConfigured &&
+                    payAccountNumberController.text.trim().isEmpty &&
+                    payAccountTitleController.text.trim().isEmpty) {
+                  setModalState(() {
+                    if (TournamentEntryPaymentService.paymentMethodOptions
+                        .contains(freshPayAccount.displayMethod)) {
+                      selectedPayMethod = freshPayAccount.displayMethod;
+                    }
+                    payAccountTitleController.text =
+                        freshPayAccount.accountTitle;
+                    payAccountNumberController.text =
+                        freshPayAccount.accountNumber;
+                  });
+                }
                 if (configuredPrizeDistribution == null ||
                     configuredPrizeDistribution!.activeTopWinners.isEmpty) {
                   final freshDist =
@@ -460,15 +477,17 @@ class TournamentCreateEditSheet {
               final int effectiveWeeklyPerTeam =
                   effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
               final String customBannerVal = customBannerController.text.trim();
+              final String payTitleVal = payAccountTitleController.text.trim();
               final String payNumVal = payAccountNumberController.text.trim();
-              final String paymentAccountToken =
-                  isWeeklyRewardMode && payNumVal.isNotEmpty
-                      ? TournamentPaymentAccountConfig(
-                          method: selectedPayMethod,
-                          accountTitle: payAccountTitleController.text.trim(),
-                          accountNumber: payNumVal,
-                        ).toBase64UrlToken()
-                      : '';
+              final bool hasPerTournamentPay =
+                  isWeeklyRewardMode && payNumVal.isNotEmpty;
+              final String paymentAccountToken = hasPerTournamentPay
+                  ? TournamentPaymentAccountConfig(
+                      method: selectedPayMethod,
+                      accountTitle: payTitleVal,
+                      accountNumber: payNumVal,
+                    ).toBase64UrlToken()
+                  : '';
               final TournamentPrizeDistribution? effectivePrizeDistribution =
                   isWeeklyRewardMode
                       ? (prizeEditorKey.currentState?.currentDistribution ??
@@ -492,6 +511,14 @@ class TournamentCreateEditSheet {
 
               final String? customBannerColumnVal =
                   customBannerVal.isEmpty ? null : customBannerVal;
+              final String? payMethodColVal =
+                  hasPerTournamentPay ? selectedPayMethod : null;
+              final String? payTitleColVal =
+                  hasPerTournamentPay && payTitleVal.isNotEmpty
+                      ? payTitleVal
+                      : null;
+              final String? payNumberColVal =
+                  hasPerTournamentPay ? payNumVal : null;
               final payload = <String, dynamic>{
                 'title': title,
                 'game_name': selectedGame,
@@ -513,6 +540,9 @@ class TournamentCreateEditSheet {
                 'reward_g_coins': regularGCoinsVal,
                 'required_ads_to_join': effectiveRequiredAds,
                 'custom_banner_text': customBannerColumnVal,
+                'payment_method': payMethodColVal,
+                'payment_account_title': payTitleColVal,
+                'payment_account_number': payNumberColVal,
                 if (effectivePrizeDistribution != null)
                   'prize_distribution': effectivePrizeDistribution.toJson(),
                 'max_slots': clampedMaxSlots,
@@ -556,6 +586,9 @@ class TournamentCreateEditSheet {
                   'id': savedId,
                   'rules': encodedRules,
                   'custom_banner_text': customBannerColumnVal,
+                  'payment_method': payMethodColVal,
+                  'payment_account_title': payTitleColVal,
+                  'payment_account_number': payNumberColVal,
                   if (effectivePrizeDistribution != null)
                     'prize_distribution': effectivePrizeDistribution.toJson(),
                 };
