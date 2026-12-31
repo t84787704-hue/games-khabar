@@ -160,7 +160,11 @@ class TournamentCreateEditSheet {
     }
 
     final bool isAdminAccount = await TournamentHostService.instance
-        .isCurrentUserAdmin(forceRefresh: false);
+        .isCurrentUserAdmin(forceRefresh: true);
+    final bool isHostAccountOnly = !isAdminAccount;
+    List<TournamentPaymentAccountConfig> officialAccounts =
+        TournamentEntryPaymentService.instance.cachedGlobalAccounts;
+    bool isLoadingOfficialAccounts = isHostAccountOnly && officialAccounts.isEmpty;
 
     if (!context.mounted) return false;
 
@@ -210,11 +214,13 @@ class TournamentCreateEditSheet {
     );
     bool customBannerDirty = false;
     bool didHydrateCustomBanner = false;
-    final TournamentPaymentAccountConfig? existingPayAccount = isEdit
-        ? TournamentEntryPaymentService.parsePaymentAccountFromTournament(
-            existingData,
-          )
-        : null;
+    bool didFetchOfficialAccounts = false;
+    final TournamentPaymentAccountConfig? existingPayAccount =
+        (isEdit && isAdminAccount)
+            ? TournamentEntryPaymentService.parsePaymentAccountFromTournament(
+                existingData,
+              )
+            : null;
     String selectedPayMethod = existingPayAccount != null &&
             TournamentEntryPaymentService.paymentMethodOptions
                 .contains(existingPayAccount.displayMethod)
@@ -298,6 +304,23 @@ class TournamentCreateEditSheet {
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (modalContext, setModalState) {
+          if (isHostAccountOnly && !didFetchOfficialAccounts) {
+            didFetchOfficialAccounts = true;
+            TournamentEntryPaymentService.instance
+                .fetchGlobalPaymentAccounts(forceRefresh: true)
+                .then((fetched) {
+              if (!ctx.mounted) return;
+              setModalState(() {
+                officialAccounts = fetched;
+                isLoadingOfficialAccounts = false;
+              });
+            }).catchError((_) {
+              if (!ctx.mounted) return;
+              setModalState(() {
+                isLoadingOfficialAccounts = false;
+              });
+            });
+          }
           if (isEdit && !didHydrateCustomBanner) {
             didHydrateCustomBanner = true;
             final String editId = (existingData['id'] ?? '').toString().trim();
@@ -325,22 +348,24 @@ class TournamentCreateEditSheet {
                     );
                   }
                 }
-                final freshPayAccount = TournamentEntryPaymentService
-                    .parsePaymentAccountFromTournament(freshMap);
-                if (freshPayAccount != null &&
-                    freshPayAccount.isConfigured &&
-                    payAccountNumberController.text.trim().isEmpty &&
-                    payAccountTitleController.text.trim().isEmpty) {
-                  setModalState(() {
-                    if (TournamentEntryPaymentService.paymentMethodOptions
-                        .contains(freshPayAccount.displayMethod)) {
-                      selectedPayMethod = freshPayAccount.displayMethod;
-                    }
-                    payAccountTitleController.text =
-                        freshPayAccount.accountTitle;
-                    payAccountNumberController.text =
-                        freshPayAccount.accountNumber;
-                  });
+                if (isAdminAccount) {
+                  final freshPayAccount = TournamentEntryPaymentService
+                      .parsePaymentAccountFromTournament(freshMap);
+                  if (freshPayAccount != null &&
+                      freshPayAccount.isConfigured &&
+                      payAccountNumberController.text.trim().isEmpty &&
+                      payAccountTitleController.text.trim().isEmpty) {
+                    setModalState(() {
+                      if (TournamentEntryPaymentService.paymentMethodOptions
+                          .contains(freshPayAccount.displayMethod)) {
+                        selectedPayMethod = freshPayAccount.displayMethod;
+                      }
+                      payAccountTitleController.text =
+                          freshPayAccount.accountTitle;
+                      payAccountNumberController.text =
+                          freshPayAccount.accountNumber;
+                    });
+                  }
                 }
                 if (configuredPrizeDistribution == null ||
                     configuredPrizeDistribution!.activeTopWinners.isEmpty) {
@@ -477,17 +502,34 @@ class TournamentCreateEditSheet {
               final int effectiveWeeklyPerTeam =
                   effectiveWeeklyPerPlayer * weeklyFeeSlotMultiplier;
               final String customBannerVal = customBannerController.text.trim();
-              final String payTitleVal = payAccountTitleController.text.trim();
-              final String payNumVal = payAccountNumberController.text.trim();
+              final TournamentPaymentAccountConfig? officialPrimaryAccount =
+                  officialAccounts.isNotEmpty
+                      ? officialAccounts.first
+                      : (TournamentEntryPaymentService
+                              .instance.cachedGlobalAccounts.isNotEmpty
+                          ? TournamentEntryPaymentService
+                              .instance.cachedGlobalAccounts.first
+                          : null);
+              final String payTitleVal = isHostAccountOnly
+                  ? (officialPrimaryAccount?.accountTitle.trim() ?? '')
+                  : payAccountTitleController.text.trim();
+              final String payNumVal = isHostAccountOnly
+                  ? (officialPrimaryAccount?.accountNumber.trim() ?? '')
+                  : payAccountNumberController.text.trim();
+              final String resolvedPayMethod = isHostAccountOnly
+                  ? (officialPrimaryAccount?.displayMethod ?? 'EasyPaisa')
+                  : selectedPayMethod;
               final bool hasPerTournamentPay =
                   isWeeklyRewardMode && payNumVal.isNotEmpty;
-              final String paymentAccountToken = hasPerTournamentPay
-                  ? TournamentPaymentAccountConfig(
-                      method: selectedPayMethod,
-                      accountTitle: payTitleVal,
-                      accountNumber: payNumVal,
-                    ).toBase64UrlToken()
-                  : '';
+              // Never allow HOST accounts to embed custom [PAY_ACC:...] tokens
+              final String paymentAccountToken =
+                  (!isHostAccountOnly && hasPerTournamentPay)
+                      ? TournamentPaymentAccountConfig(
+                          method: resolvedPayMethod,
+                          accountTitle: payTitleVal,
+                          accountNumber: payNumVal,
+                        ).toBase64UrlToken()
+                      : '';
               final TournamentPrizeDistribution? effectivePrizeDistribution =
                   isWeeklyRewardMode
                       ? (prizeEditorKey.currentState?.currentDistribution ??
@@ -512,7 +554,7 @@ class TournamentCreateEditSheet {
               final String? customBannerColumnVal =
                   customBannerVal.isEmpty ? null : customBannerVal;
               final String? payMethodColVal =
-                  hasPerTournamentPay ? selectedPayMethod : null;
+                  hasPerTournamentPay ? resolvedPayMethod : null;
               final String? payTitleColVal =
                   hasPerTournamentPay && payTitleVal.isNotEmpty
                       ? payTitleVal
@@ -558,6 +600,7 @@ class TournamentCreateEditSheet {
 
               if (!isEdit) {
                 payload['created_by'] = uid;
+                payload['host_id'] = uid;
                 payload['created_at'] = DateTime.now().toUtc().toIso8601String();
                 payload['joined_teams_count'] = 0;
               }
@@ -586,9 +629,12 @@ class TournamentCreateEditSheet {
                   'id': savedId,
                   'rules': encodedRules,
                   'custom_banner_text': customBannerColumnVal,
-                  'payment_method': payMethodColVal,
-                  'payment_account_title': payTitleColVal,
-                  'payment_account_number': payNumberColVal,
+                  'payment_method':
+                      savedRow?['payment_method'] ?? payMethodColVal,
+                  'payment_account_title':
+                      savedRow?['payment_account_title'] ?? payTitleColVal,
+                  'payment_account_number':
+                      savedRow?['payment_account_number'] ?? payNumberColVal,
                   if (effectivePrizeDistribution != null)
                     'prize_distribution': effectivePrizeDistribution.toJson(),
                 };
@@ -1145,27 +1191,174 @@ class TournamentCreateEditSheet {
                       },
                     ),
                     const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: ThemeService.cardSecondary,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: ThemeService.border),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.account_balance_wallet_outlined,
-                                color: weeklyAccent,
-                                size: 16,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
+                    if (isHostAccountOnly)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: ThemeService.cardSecondary,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: weeklyAccent.withOpacity(0.55),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.lock_rounded,
+                                  color: weeklyAccent,
+                                  size: 16,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Gamers ID Official Payment Account',
+                                    style: TextStyle(
+                                      color: ThemeService.textPrimary,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: weeklyAccent.withOpacity(0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    'LOCKED',
+                                    style: TextStyle(
+                                      color: weeklyAccent,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.4,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            if (isLoadingOfficialAccounts)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: weeklyAccent,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'Loading official payment account...',
+                                      style: TextStyle(
+                                        color: ThemeService.textSecondary,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else if (officialAccounts.isNotEmpty)
+                              Column(
+                                children: officialAccounts.map((acc) {
+                                  return Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(bottom: 6),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: ThemeService.card,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: ThemeService.border,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: weeklyAccent.withOpacity(0.14),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            acc.bankName.isNotEmpty
+                                                ? '${acc.displayMethod} • ${acc.bankName}'
+                                                : acc.displayMethod,
+                                            style: TextStyle(
+                                              color: weeklyAccent,
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w900,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                acc.displayTitle,
+                                                style: TextStyle(
+                                                  color:
+                                                      ThemeService.textSecondary,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              Text(
+                                                acc.accountNumber,
+                                                style: TextStyle(
+                                                  color:
+                                                      ThemeService.textPrimary,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w900,
+                                                  fontFamily: 'monospace',
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
+                              )
+                            else
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: ThemeService.card,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: ThemeService.border,
+                                  ),
+                                ),
                                 child: Text(
-                                  'Entry Payment Account (Optional Override)',
+                                  'Gamers ID Official Account (Managed by Admin)',
                                   style: TextStyle(
                                     color: ThemeService.textPrimary,
                                     fontSize: 12,
@@ -1173,130 +1366,172 @@ class TournamentCreateEditSheet {
                                   ),
                                 ),
                               ),
-                              if (payAccountNumberController.text
-                                      .trim()
-                                      .isNotEmpty ||
-                                  payAccountTitleController.text
-                                      .trim()
-                                      .isNotEmpty)
-                                TextButton(
-                                  style: TextButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 2,
-                                    ),
-                                    minimumSize: Size.zero,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                  ),
-                                  onPressed: () {
-                                    setModalState(() {
-                                      payAccountTitleController.clear();
-                                      payAccountNumberController.clear();
-                                    });
-                                  },
-                                  child: const Text(
-                                    'Clear Override',
+                            const SizedBox(height: 6),
+                            Text(
+                              'All entry fees are collected by Gamers ID Official Account. Host commissions/rewards are settled after the match.',
+                              style: TextStyle(
+                                color: ThemeService.textSecondary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: ThemeService.cardSecondary,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: ThemeService.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.account_balance_wallet_outlined,
+                                  color: weeklyAccent,
+                                  size: 16,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Entry Payment Account (Optional Override)',
                                     style: TextStyle(
-                                      color: Color(0xFFFF4655),
-                                      fontSize: 11,
+                                      color: ThemeService.textPrimary,
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w800,
                                     ),
                                   ),
                                 ),
-                            ],
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            'Optional: Leave blank to automatically use your Global Admin Payment Account(s) from Entry Payments across all tournaments.',
-                            style: TextStyle(
-                              color: ThemeService.textSecondary,
-                              fontSize: 10.5,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          DropdownButtonFormField<String>(
-                            value: selectedPayMethod,
-                            dropdownColor: ThemeService.card,
-                            decoration: InputDecoration(
-                              labelText: 'Payment Method',
-                              filled: true,
-                              fillColor: ThemeService.card,
-                              isDense: true,
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            items: TournamentEntryPaymentService
-                                .paymentMethodOptions
-                                .map(
-                                  (m) => DropdownMenuItem<String>(
-                                    value: m,
-                                    child: Text(
-                                      m,
+                                if (payAccountNumberController.text
+                                        .trim()
+                                        .isNotEmpty ||
+                                    payAccountTitleController.text
+                                        .trim()
+                                        .isNotEmpty)
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    onPressed: () {
+                                      setModalState(() {
+                                        payAccountTitleController.clear();
+                                        payAccountNumberController.clear();
+                                      });
+                                    },
+                                    child: const Text(
+                                      'Clear Override',
                                       style: TextStyle(
-                                        color: ThemeService.textPrimary,
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w700,
+                                        color: Color(0xFFFF4655),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
                                       ),
                                     ),
                                   ),
-                                )
-                                .toList(),
-                            onChanged: (val) {
-                              if (val != null) {
-                                setModalState(() => selectedPayMethod = val);
-                              }
-                            },
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: payAccountTitleController,
-                                  style: TextStyle(
-                                    color: ThemeService.textPrimary,
-                                    fontSize: 12.5,
-                                  ),
-                                  decoration: InputDecoration(
-                                    labelText: 'Account Title',
-                                    hintText: 'Holder Name',
-                                    filled: true,
-                                    fillColor: ThemeService.card,
-                                    isDense: true,
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(8),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              'Optional: Leave blank to automatically use your Global Admin Payment Account(s) from Entry Payments across all tournaments.',
+                              style: TextStyle(
+                                color: ThemeService.textSecondary,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            DropdownButtonFormField<String>(
+                              value: selectedPayMethod,
+                              dropdownColor: ThemeService.card,
+                              decoration: InputDecoration(
+                                labelText: 'Payment Method',
+                                filled: true,
+                                fillColor: ThemeService.card,
+                                isDense: true,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              items: TournamentEntryPaymentService
+                                  .paymentMethodOptions
+                                  .map(
+                                    (m) => DropdownMenuItem<String>(
+                                      value: m,
+                                      child: Text(
+                                        m,
+                                        style: TextStyle(
+                                          color: ThemeService.textPrimary,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null) {
+                                  setModalState(() => selectedPayMethod = val);
+                                }
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: payAccountTitleController,
+                                    style: TextStyle(
+                                      color: ThemeService.textPrimary,
+                                      fontSize: 12.5,
+                                    ),
+                                    decoration: InputDecoration(
+                                      labelText: 'Account Title',
+                                      hintText: 'Holder Name',
+                                      filled: true,
+                                      fillColor: ThemeService.card,
+                                      isDense: true,
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: TextField(
-                                  controller: payAccountNumberController,
-                                  keyboardType: TextInputType.phone,
-                                  style: TextStyle(
-                                    color: ThemeService.textPrimary,
-                                    fontSize: 12.5,
-                                  ),
-                                  decoration: InputDecoration(
-                                    labelText: 'Account Number',
-                                    hintText: '03XX-XXXXXXX',
-                                    filled: true,
-                                    fillColor: ThemeService.card,
-                                    isDense: true,
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(8),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: payAccountNumberController,
+                                    keyboardType: TextInputType.phone,
+                                    style: TextStyle(
+                                      color: ThemeService.textPrimary,
+                                      fontSize: 12.5,
+                                    ),
+                                    decoration: InputDecoration(
+                                      labelText: 'Account Number',
+                                      hintText: '03XX-XXXXXXX',
+                                      filled: true,
+                                      fillColor: ThemeService.card,
+                                      isDense: true,
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
                   ] else ...[
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,

@@ -2293,6 +2293,7 @@ class TeamService {
       'reward_g_coins',
       'required_ads_to_join',
       'prize_distribution',
+      'host_id',
     ];
     const List<String> mirrorCols = [
       'max_teams',
