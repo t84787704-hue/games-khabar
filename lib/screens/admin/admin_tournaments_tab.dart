@@ -4,6 +4,7 @@
 
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../models/tournament_prize_distribution.dart';
 import '../../services/supabase_service.dart';
@@ -11,6 +12,7 @@ import '../../services/team_service.dart';
 import '../../services/theme_service.dart';
 import '../../services/tournament_ad_gate_service.dart';
 import '../../services/tournament_entry_payment_service.dart';
+import '../../services/tournament_host_service.dart';
 import '../../widgets/tournament_prize_distribution_widgets.dart';
 import 'admin_result_settlement_screen.dart';
 import '../tournament_bracket_screen.dart';
@@ -27,10 +29,16 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   String _gameFilter = 'All';
+  String _sourceFilter = 'All'; // 'All' | 'Official' | 'Hosted'
   List<Map<String, dynamic>> _cachedTournaments = [];
   final Map<String, Map<String, dynamic>> _savedOverridesById = {};
+  final Map<String, HostProfileInfo> _hostInfoByUserId = {};
+  final Set<String> _requestedHostInfoIds = {};
   bool _isLoadingFallback = false;
   String? _streamErrorNote;
+
+  String get _currentAdminUid =>
+      SupabaseService.client.auth.currentUser?.id.trim() ?? '';
 
   final List<String> _gameList = [
     'Free Fire',
@@ -117,6 +125,144 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     throw lastError ?? Exception('Request failed');
   }
 
+  Set<String> _extractCreatorIds(Iterable<Map<String, dynamic>> items) {
+    final ids = <String>{};
+    for (final t in items) {
+      for (final key in const ['host_id', 'hosted_by', 'created_by']) {
+        final raw = (t[key] ?? '').toString().trim();
+        if (raw.isNotEmpty && raw.toLowerCase() != 'null') {
+          ids.add(raw);
+        }
+      }
+    }
+    return ids;
+  }
+
+  void _scheduleHostInfoHydration(List<Map<String, dynamic>> items) {
+    final missing = _extractCreatorIds(items)
+        .where(
+          (id) =>
+              !_hostInfoByUserId.containsKey(id) &&
+              !_requestedHostInfoIds.contains(id),
+        )
+        .toList();
+    if (missing.isEmpty) return;
+    _requestedHostInfoIds.addAll(missing);
+    Future.microtask(() async {
+      try {
+        final fetched = await TournamentHostService.instance
+            .fetchHostInfoByUserIds(missing);
+        if (mounted && fetched.isNotEmpty) {
+          setState(() {
+            _hostInfoByUserId.addAll(fetched);
+          });
+        }
+      } catch (_) {}
+    });
+  }
+
+  HostProfileInfo? _resolveHostProfile(Map<String, dynamic> item) {
+    for (final key in const ['host_id', 'hosted_by', 'created_by']) {
+      final raw = (item[key] ?? '').toString().trim();
+      if (raw.isNotEmpty && _hostInfoByUserId.containsKey(raw)) {
+        return _hostInfoByUserId[raw];
+      }
+    }
+    return null;
+  }
+
+  /// Determines whether a tournament is a community `Hosted` tournament (true)
+  /// or a `Gamers ID Official` tournament (false), with safe fallbacks when
+  /// columns are null or missing on legacy rows.
+  bool _isHostedTournament(Map<String, dynamic> item) {
+    if (item['is_official'] == true) return false;
+
+    for (final key in const [
+      'created_by_role',
+      'creator_role',
+      'host_type',
+      'source_type',
+    ]) {
+      final val = (item[key] ?? '').toString().trim().toLowerCase();
+      if (val.isEmpty || val == 'null') continue;
+      if (val == TournamentHostService.roleAdmin ||
+          val == 'super_admin' ||
+          val == 'superadmin' ||
+          val == 'owner' ||
+          val == 'official' ||
+          val == 'gamers_id_official') {
+        return false;
+      }
+      if (val == TournamentHostService.roleTournamentHost ||
+          val == 'host' ||
+          val == 'hosted' ||
+          val == 'community') {
+        return true;
+      }
+    }
+
+    final HostProfileInfo? hostInfo = _resolveHostProfile(item);
+    if (hostInfo != null) {
+      if (hostInfo.isTournamentHost) return true;
+      if (hostInfo.isAdmin) return false;
+    }
+
+    final String createdBy = (item['created_by'] ?? '').toString().trim();
+    final String hostId = (item['host_id'] ?? '').toString().trim();
+    final String hostedBy = (item['hosted_by'] ?? '').toString().trim();
+
+    if (_currentAdminUid.isNotEmpty &&
+        (createdBy == _currentAdminUid ||
+            (hostId.isNotEmpty && hostId == _currentAdminUid))) {
+      return false;
+    }
+
+    if (hostedBy.isNotEmpty && hostedBy.toLowerCase() != 'null') {
+      return true;
+    }
+
+    if (hostId.isNotEmpty && hostId.toLowerCase() != 'null') {
+      if (createdBy.isEmpty || hostId != createdBy || hostInfo == null) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  ({String displayName, String hostId}) _resolveHostMeta(
+    Map<String, dynamic> item,
+  ) {
+    final HostProfileInfo? hostInfo = _resolveHostProfile(item);
+    String name = (hostInfo?.displayName ?? '').trim();
+    if (name.isEmpty) {
+      for (final key in const [
+        'host_name',
+        'host_username',
+        'creator_name',
+        'created_by_name',
+      ]) {
+        final v = (item[key] ?? '').toString().trim();
+        if (v.isNotEmpty && v.toLowerCase() != 'null') {
+          name = v;
+          break;
+        }
+      }
+    }
+    String hostId = '';
+    for (final key in const ['host_id', 'hosted_by', 'created_by']) {
+      final v = (item[key] ?? '').toString().trim();
+      if (v.isNotEmpty && v.toLowerCase() != 'null') {
+        hostId = v;
+        break;
+      }
+    }
+    return (
+      displayName: name.isNotEmpty ? name : 'Tournament Host',
+      hostId: hostId,
+    );
+  }
+
   Future<void> _loadTournamentsFallback() async {
     if (_isLoadingFallback) return;
     _isLoadingFallback = true;
@@ -127,13 +273,26 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
             .select()
             .order('created_at', ascending: false),
       );
+      final parsedRows = List<Map<String, dynamic>>.from(
+        rows.map((e) => Map<String, dynamic>.from(e)),
+      );
+      _requestedHostInfoIds.clear();
       if (mounted) {
         setState(() {
-          _cachedTournaments = List<Map<String, dynamic>>.from(
-            rows.map((e) => Map<String, dynamic>.from(e)),
-          );
+          _cachedTournaments = parsedRows;
           _streamErrorNote = null;
         });
+      }
+      final ids = _extractCreatorIds(parsedRows);
+      if (ids.isNotEmpty) {
+        _requestedHostInfoIds.addAll(ids);
+        final fetched = await TournamentHostService.instance
+            .fetchHostInfoByUserIds(ids, forceRefresh: true);
+        if (mounted && fetched.isNotEmpty) {
+          setState(() {
+            _hostInfoByUserId.addAll(fetched);
+          });
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -359,11 +518,14 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   return row;
                 }).toList();
 
-                var filtered = list.where((item) {
+                _scheduleHostInfoHydration(list);
+
+                final baseFiltered = list.where((item) {
                   final game = (item['game_name'] ?? '').toString();
                   final title = (item['title'] ?? '').toString().toLowerCase();
 
-                  if (_gameFilter != 'All' && !game.toLowerCase().contains(_gameFilter.toLowerCase())) {
+                  if (_gameFilter != 'All' &&
+                      !game.toLowerCase().contains(_gameFilter.toLowerCase())) {
                     return false;
                   }
                   if (_searchQuery.isNotEmpty && !title.contains(_searchQuery)) {
@@ -372,75 +534,252 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                   return true;
                 }).toList();
 
-                if (filtered.isEmpty) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(32),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(20),
-                            decoration: BoxDecoration(
-                              color: ThemeService.card,
-                              shape: BoxShape.circle,
-                              border: Border.all(color: ThemeService.border),
-                            ),
-                            child: Icon(
-                              Icons.emoji_events_outlined,
-                              color: isDark ? const Color(0xFFFFD700) : const Color(0xFFD97706),
-                              size: 48,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            _streamErrorNote != null ? 'Connection Interrupted' : 'No Tournaments Found',
-                            style: TextStyle(color: ThemeService.textPrimary, fontSize: 16, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            _streamErrorNote ??
-                                'Tap the "Create Tournament" button below to launch a new match!',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: ThemeService.textSecondary, fontSize: 12),
-                          ),
-                          if (_streamErrorNote != null) ...[
-                            const SizedBox(height: 12),
-                            ElevatedButton.icon(
-                              onPressed: _loadTournamentsFallback,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF00FF88),
-                                foregroundColor: Colors.black,
-                              ),
-                              icon: const Icon(Icons.refresh_rounded, size: 16, color: Colors.black),
-                              label: const Text(
-                                'Retry Connection',
-                                style: TextStyle(fontWeight: FontWeight.w900),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  );
+                int officialCount = 0;
+                int hostedCount = 0;
+                for (final item in baseFiltered) {
+                  if (_isHostedTournament(item)) {
+                    hostedCount++;
+                  } else {
+                    officialCount++;
+                  }
                 }
 
-                return RefreshIndicator(
-                  color: const Color(0xFF00FF88),
-                  onRefresh: _loadTournamentsFallback,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 80),
-                    itemCount: filtered.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 12),
-                    itemBuilder: (context, index) {
-                      return _buildTournamentCard(filtered[index]);
-                    },
-                  ),
+                final filtered = baseFiltered.where((item) {
+                  if (_sourceFilter == 'Official') {
+                    return !_isHostedTournament(item);
+                  }
+                  if (_sourceFilter == 'Hosted') {
+                    return _isHostedTournament(item);
+                  }
+                  return true;
+                }).toList();
+
+                return Column(
+                  children: [
+                    _buildSourceFilterBar(
+                      isDark: isDark,
+                      allCount: baseFiltered.length,
+                      officialCount: officialCount,
+                      hostedCount: hostedCount,
+                    ),
+                    Expanded(
+                      child: filtered.isEmpty
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(32),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(20),
+                                      decoration: BoxDecoration(
+                                        color: ThemeService.card,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: ThemeService.border,
+                                        ),
+                                      ),
+                                      child: Icon(
+                                        _sourceFilter == 'Hosted'
+                                            ? Icons.shield_outlined
+                                            : Icons.emoji_events_outlined,
+                                        color: _sourceFilter == 'Hosted'
+                                            ? const Color(0xFFA855F7)
+                                            : (isDark
+                                                ? const Color(0xFFFFD700)
+                                                : const Color(0xFFD97706)),
+                                        size: 48,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    Text(
+                                      _streamErrorNote != null
+                                          ? 'Connection Interrupted'
+                                          : (_sourceFilter == 'Official'
+                                              ? 'No Official Tournaments Found'
+                                              : _sourceFilter == 'Hosted'
+                                                  ? 'No Hosted Tournaments Found'
+                                                  : 'No Tournaments Found'),
+                                      style: TextStyle(
+                                        color: ThemeService.textPrimary,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      _streamErrorNote ??
+                                          (_sourceFilter == 'Hosted'
+                                              ? 'Community-hosted tournaments matching your filters will appear here.'
+                                              : 'Tap the "Create Tournament" button below to launch a new match!'),
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: ThemeService.textSecondary,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    if (_streamErrorNote != null) ...[
+                                      const SizedBox(height: 12),
+                                      ElevatedButton.icon(
+                                        onPressed: _loadTournamentsFallback,
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor:
+                                              const Color(0xFF00FF88),
+                                          foregroundColor: Colors.black,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.refresh_rounded,
+                                          size: 16,
+                                          color: Colors.black,
+                                        ),
+                                        label: const Text(
+                                          'Retry Connection',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            )
+                          : RefreshIndicator(
+                              color: const Color(0xFF00FF88),
+                              onRefresh: _loadTournamentsFallback,
+                              child: ListView.separated(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 8, 16, 80),
+                                itemCount: filtered.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(height: 12),
+                                itemBuilder: (context, index) {
+                                  return _buildTournamentCard(filtered[index]);
+                                },
+                              ),
+                            ),
+                    ),
+                  ],
                 );
               },
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildSourceFilterBar({
+    required bool isDark,
+    required int allCount,
+    required int officialCount,
+    required int hostedCount,
+  }) {
+    final Color officialAccent =
+        isDark ? const Color(0xFF00FF88) : const Color(0xFF047857);
+    const Color hostedAccent = Color(0xFFA855F7);
+
+    Widget buildSegment({
+      required String keyValue,
+      required String label,
+      required int count,
+      required Color accent,
+      IconData? icon,
+    }) {
+      final bool selected = _sourceFilter == keyValue;
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(9),
+          onTap: () {
+            if (_sourceFilter != keyValue) {
+              setState(() => _sourceFilter = keyValue);
+            }
+          },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            decoration: BoxDecoration(
+              color: selected ? ThemeService.card : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+              border: selected
+                  ? Border.all(color: accent.withOpacity(0.5))
+                  : null,
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(isDark ? 0.25 : 0.06),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(
+                    icon,
+                    size: 13.5,
+                    color: selected ? accent : accent.withOpacity(0.75),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Flexible(
+                  child: Text(
+                    '$label ($count)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: selected
+                          ? ThemeService.textPrimary
+                          : ThemeService.textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: ThemeService.cardSecondary,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: ThemeService.border),
+        ),
+        child: Row(
+          children: [
+            buildSegment(
+              keyValue: 'All',
+              label: 'All',
+              count: allCount,
+              accent: officialAccent,
+            ),
+            buildSegment(
+              keyValue: 'Official',
+              label: 'Official',
+              count: officialCount,
+              accent: officialAccent,
+              icon: Icons.verified_rounded,
+            ),
+            buildSegment(
+              keyValue: 'Hosted',
+              label: 'Hosted',
+              count: hostedCount,
+              accent: hostedAccent,
+              icon: Icons.shield_rounded,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -579,6 +918,11 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
         TeamService.getTournamentEntryFeeDisplayLabel(data, compact: true);
     final int requiredAdsToJoin =
         TournamentAdGateService.resolveRequiredAdsToJoin(data);
+    final bool isHosted = _isHostedTournament(data);
+    final hostMeta = isHosted ? _resolveHostMeta(data) : null;
+    final String shortHostId = (hostMeta != null && hostMeta.hostId.length > 10)
+        ? '${hostMeta.hostId.substring(0, 8)}…'
+        : (hostMeta?.hostId ?? '');
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -590,7 +934,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               ? const Color(0xFFFF4655).withOpacity(0.5)
               : isWeeklyReward
                   ? const Color(0xFFFFB800).withOpacity(0.55)
-                  : ThemeService.border,
+                  : isHosted
+                      ? const Color(0xFFA855F7).withOpacity(0.45)
+                      : ThemeService.border,
         ),
       ),
       child: Column(
@@ -673,7 +1019,161 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (!isHosted)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8.5,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF00FF88).withOpacity(0.12)
+                        : const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFF00FF88).withOpacity(0.4)
+                          : const Color(0xFF6EE7B7),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.verified_rounded,
+                        size: 12.5,
+                        color: isDark
+                            ? const Color(0xFF00FF88)
+                            : const Color(0xFF047857),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Gamers ID Official',
+                        style: TextStyle(
+                          color: isDark
+                              ? const Color(0xFF00FF88)
+                              : const Color(0xFF047857),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8.5,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF7C3AED).withOpacity(0.18)
+                        : const Color(0xFFF3E8FF),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFFA855F7).withOpacity(0.5)
+                          : const Color(0xFFC084FC),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.shield_rounded,
+                        size: 12.5,
+                        color: Color(0xFFA855F7),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Hosted',
+                        style: TextStyle(
+                          color: isDark
+                              ? const Color(0xFFE9D5FF)
+                              : const Color(0xFF6B21A8),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: (hostMeta?.hostId.isNotEmpty ?? false)
+                      ? () {
+                          Clipboard.setData(
+                            ClipboardData(text: hostMeta!.hostId),
+                          );
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Host ID copied: ${hostMeta.hostId}',
+                              ),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        }
+                      : null,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 240),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8.5,
+                        vertical: 3.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: ThemeService.cardSecondary,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: ThemeService.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.person_rounded,
+                            size: 12,
+                            color: ThemeService.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              shortHostId.isNotEmpty
+                                  ? '${hostMeta!.displayName} • $shortHostId'
+                                  : hostMeta!.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: ThemeService.textPrimary,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (shortHostId.isNotEmpty) ...[
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.copy_rounded,
+                              size: 11,
+                              color: ThemeService.textSecondary,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
           Text(title, style: TextStyle(color: ThemeService.textPrimary, fontSize: 15, fontWeight: FontWeight.w900)),
           const SizedBox(height: 6),
           Row(
