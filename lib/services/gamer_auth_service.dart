@@ -751,21 +751,35 @@ class GamerAuthService {
       debugPrint(
         '[GamerAuthService] Native Google Sign-In failed (${lastPlatformException?.code ?? 'no idToken'}), launching Supabase OAuth fallback...',
       );
-      final Map<String, String>? queryParams =
-          (selectedEmailHint != null && selectedEmailHint.isNotEmpty)
-              ? <String, String>{'login_hint': selectedEmailHint}
-              : null;
-      final launched = await _supabase.auth
+      final Map<String, String> queryParams = <String, String>{
+        'prompt': 'select_account',
+        if (selectedEmailHint != null && selectedEmailHint.isNotEmpty)
+          'login_hint': selectedEmailHint,
+      };
+      bool launched = await _supabase.auth
           .signInWithOAuth(
             OAuthProvider.google,
             redirectTo: 'io.supabase.gameskhabar://login-callback',
-            authScreenLaunchMode: LaunchMode.externalApplication,
+            authScreenLaunchMode: LaunchMode.inAppBrowserView,
             queryParams: queryParams,
           )
           .timeout(
             const Duration(seconds: 15),
             onTimeout: () => throw TimeoutException('Browser launch timed out.'),
           );
+      if (!launched) {
+        launched = await _supabase.auth
+            .signInWithOAuth(
+              OAuthProvider.google,
+              redirectTo: 'io.supabase.gameskhabar://login-callback',
+              authScreenLaunchMode: LaunchMode.externalApplication,
+              queryParams: queryParams,
+            )
+            .timeout(
+              const Duration(seconds: 15),
+              onTimeout: () => throw TimeoutException('Browser launch timed out.'),
+            );
+      }
       return launched;
     } on AuthException catch (ae) {
       debugPrint('[GamerAuthService] Supabase AuthException: ${ae.message}');
@@ -1404,9 +1418,13 @@ class GamerAuthService {
     try {
       await SupabaseService.signOut();
     } catch (_) {}
+    try {
+      await GoogleSignIn().signOut().timeout(const Duration(seconds: 2));
+    } catch (_) {}
     if (uidToClear.isNotEmpty) {
       await _clearCachedGamerProfile(uidToClear);
     }
+    authUserNotifier.value = null;
     currentGamerNotifier.value = null;
     profileLoadErrorNotifier.value = false;
     isLoadingNotifier.value = false;
