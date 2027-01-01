@@ -560,13 +560,14 @@ class GamerAuthService {
   static const MethodChannel _authConfigChannel =
       MethodChannel('com.gameskhabar.games_khabar/auth_config');
 
-  /// Native-only Google Sign-In (in-app Android account picker sheet -> Supabase `signInWithIdToken`).
-  /// Never opens Chrome or Chrome Custom Tabs (`signInWithOAuth` is not used).
-  /// 1. Uses `SupabaseService.webClientId` (Web Client ID configured in Supabase Google provider)
-  ///    as `serverClientId`, falling back to `default_web_client_id` from Android resources if different.
-  /// 2. Signs into Supabase directly via `signInWithIdToken(provider: OAuthProvider.google, ...)`.
-  /// 3. If the user cancels the native account sheet, returns `false` cleanly.
+  /// Strictly Native Google Sign-In (in-app Android account picker -> Supabase `signInWithIdToken`).
+  /// No browser OAuth fallback or external redirect is ever triggered.
+  /// - Package / applicationId: `com.gameskhabar.games_khabar`
+  /// - Web Client ID (`serverClientId`): `713301178464-t3qotjr5fice17jfgbm0av73o0c0im3c.apps.googleusercontent.com`
   Future<bool> signInWithGoogle({String? webClientId}) async {
+    final String resolvedWebClientId =
+        (webClientId ?? SupabaseService.webClientId).trim();
+
     String? nativeDefaultWebClientId;
     if (!kIsWeb && Platform.isAndroid) {
       try {
@@ -576,177 +577,188 @@ class GamerAuthService {
         if (fromRes != null && fromRes.trim().isNotEmpty) {
           nativeDefaultWebClientId = fromRes.trim();
         }
-      } catch (_) {}
-    }
-
-    final String primaryWebClientId =
-        (webClientId ?? SupabaseService.webClientId).trim();
-
-    final List<String?> candidateServerClientIds = <String?>[];
-    if (primaryWebClientId.isNotEmpty) {
-      candidateServerClientIds.add(primaryWebClientId);
-    }
-    if (nativeDefaultWebClientId != null &&
-        nativeDefaultWebClientId.isNotEmpty &&
-        !candidateServerClientIds.contains(nativeDefaultWebClientId)) {
-      candidateServerClientIds.add(nativeDefaultWebClientId);
-    }
-    if (candidateServerClientIds.isEmpty) {
-      candidateServerClientIds.add(null);
-    }
-
-    PlatformException? lastPlatformException;
-    AuthException? lastAuthException;
-    Object? lastOtherError;
-
-    for (int i = 0; i < candidateServerClientIds.length; i++) {
-      final String? candidateId = candidateServerClientIds[i];
-      try {
-        debugPrint(
-          '[GamerAuthService] Attempting Native Google Sign-In (attempt ${i + 1}/${candidateServerClientIds.length}, serverClientId: "${candidateId ?? 'auto/default_web_client_id'}")',
+      } catch (e, st) {
+        debugPrint('[GamerAuthService] getDefaultWebClientId check error: $e');
+        debugPrintStack(
+          stackTrace: st,
+          label: '[GamerAuthService] getDefaultWebClientId stack',
         );
-        final GoogleSignIn googleSignIn = GoogleSignIn(
-          serverClientId:
-              (candidateId != null && candidateId.isNotEmpty) ? candidateId : null,
-          scopes: const ['email', 'profile'],
-        );
-
-        if (i == 0) {
-          try {
-            await googleSignIn.signOut().timeout(const Duration(seconds: 3));
-          } catch (_) {}
-        }
-
-        final GoogleSignInAccount? googleUser = i == 0
-            ? await googleSignIn.signIn().timeout(
-                const Duration(seconds: 60),
-                onTimeout: () => throw TimeoutException(
-                  'Google Sign-In prompt timed out. Please try again.',
-                ),
-              )
-            : (await googleSignIn.signInSilently() ??
-                await googleSignIn.signIn().timeout(
-                  const Duration(seconds: 60),
-                  onTimeout: () => throw TimeoutException(
-                    'Google Sign-In prompt timed out. Please try again.',
-                  ),
-                ));
-
-        if (googleUser == null) {
-          debugPrint('[GamerAuthService] Google Sign-In cancelled by user.');
-          return false;
-        }
-
-        GoogleSignInAuthentication googleAuth =
-            await googleUser.authentication.timeout(
-          const Duration(seconds: 12),
-          onTimeout: () => throw TimeoutException(
-            'Retrieving Google authentication tokens timed out.',
-          ),
-        );
-
-        String? idToken = googleAuth.idToken;
-        String? accessToken = googleAuth.accessToken;
-
-        if (idToken == null || idToken.isEmpty) {
-          try {
-            await googleUser.clearAuthCache();
-            googleAuth = await googleUser.authentication.timeout(
-              const Duration(seconds: 10),
-            );
-            idToken = googleAuth.idToken;
-            accessToken = googleAuth.accessToken;
-          } catch (_) {}
-        }
-
-        if (idToken == null || idToken.isEmpty) {
-          debugPrint(
-            '[GamerAuthService] idToken was null with serverClientId="${candidateId ?? 'auto'}"; trying next candidate if available...',
-          );
-          continue;
-        }
-
-        debugPrint(
-          '[GamerAuthService] Native Google Sign-In got idToken, authenticating with Supabase signInWithIdToken...',
-        );
-        final AuthResponse authRes = await _supabase.auth
-            .signInWithIdToken(
-              provider: OAuthProvider.google,
-              idToken: idToken,
-              accessToken: accessToken,
-            )
-            .timeout(
-              const Duration(seconds: 15),
-              onTimeout: () => throw TimeoutException(
-                'Supabase token exchange timed out. Please check your internet connection.',
-              ),
-            );
-
-        final User? user = authRes.user ?? _supabase.auth.currentUser;
-        if (user != null) {
-          authUserNotifier.value = user;
-          await refreshCurrentGamer().timeout(
-            const Duration(seconds: 6),
-            onTimeout: () => null,
-          );
-        }
-
-        debugPrint(
-          '[GamerAuthService] Supabase signInWithIdToken successfully completed!',
-        );
-        return true;
-      } on PlatformException catch (pe) {
-        lastPlatformException = pe;
-        debugPrint(
-          '[GamerAuthService] PlatformException on attempt ${i + 1}: code=${pe.code}, msg=${pe.message}',
-        );
-        final String codeLower = pe.code.toLowerCase();
-        final String msgLower = (pe.message ?? '').toLowerCase();
-        if (codeLower == 'sign_in_canceled' ||
-            codeLower == 'canceled' ||
-            msgLower.contains('12501') ||
-            msgLower.contains('canceled') ||
-            msgLower.contains('cancelled')) {
-          return false;
-        }
-        if (i + 1 < candidateServerClientIds.length) {
-          continue;
-        }
-      } on TimeoutException {
-        rethrow;
-      } on AuthException catch (ae) {
-        lastAuthException = ae;
-        debugPrint(
-          '[GamerAuthService] Supabase AuthException during signInWithIdToken: ${ae.message}',
-        );
-        if (i + 1 < candidateServerClientIds.length) {
-          continue;
-        }
-      } catch (e) {
-        lastOtherError = e;
-        debugPrint('[GamerAuthService] Native GoogleSignIn exception: $e');
-        final String errLower = e.toString().toLowerCase();
-        if (errLower.contains('cancel') || errLower.contains('12501')) {
-          return false;
-        }
-        if (i + 1 < candidateServerClientIds.length) {
-          continue;
-        }
       }
     }
 
-    if (lastAuthException != null) {
-      throw lastAuthException;
+    if (nativeDefaultWebClientId != null &&
+        nativeDefaultWebClientId != resolvedWebClientId) {
+      debugPrint(
+        '[GamerAuthService] WARNING: google-services.json default_web_client_id '
+        '("$nativeDefaultWebClientId") differs from configured serverClientId '
+        '("$resolvedWebClientId"). Ensure Android OAuth Client (com.gameskhabar.games_khabar + APK SHA-1) '
+        'is registered in the same Google Cloud project as serverClientId.',
+      );
     }
-    if (lastPlatformException != null) {
-      throw lastPlatformException;
+
+    try {
+      debugPrint(
+        '[GamerAuthService] Native Google Sign-In start | '
+        'package=com.gameskhabar.games_khabar | '
+        'serverClientId=$resolvedWebClientId | '
+        'googleServicesDefaultWebClientId=${nativeDefaultWebClientId ?? 'not_set'}',
+      );
+
+      final GoogleSignIn googleSignIn = GoogleSignIn(
+        serverClientId:
+            resolvedWebClientId.isNotEmpty ? resolvedWebClientId : null,
+        scopes: const ['email', 'profile'],
+      );
+
+      try {
+        await googleSignIn.signOut().timeout(const Duration(seconds: 3));
+      } catch (e, st) {
+        debugPrint('[GamerAuthService] Pre-login googleSignIn.signOut warning: $e');
+        debugPrintStack(stackTrace: st, label: '[GamerAuthService] pre-signOut stack');
+      }
+
+      final GoogleSignInAccount? googleUser = await googleSignIn.signIn().timeout(
+        const Duration(seconds: 60),
+        onTimeout: () => throw TimeoutException(
+          'Google Sign-In prompt timed out. Please try again.',
+        ),
+      );
+
+      if (googleUser == null) {
+        debugPrint('[GamerAuthService] Native Google Sign-In cancelled by user.');
+        return false;
+      }
+
+      GoogleSignInAuthentication googleAuth =
+          await googleUser.authentication.timeout(
+        const Duration(seconds: 12),
+        onTimeout: () => throw TimeoutException(
+          'Retrieving Google authentication tokens timed out.',
+        ),
+      );
+
+      String? idToken = googleAuth.idToken;
+      String? accessToken = googleAuth.accessToken;
+
+      if (idToken == null || idToken.isEmpty) {
+        try {
+          await googleUser.clearAuthCache();
+          googleAuth = await googleUser.authentication.timeout(
+            const Duration(seconds: 10),
+          );
+          idToken = googleAuth.idToken;
+          accessToken = googleAuth.accessToken;
+        } catch (e, st) {
+          debugPrint('[GamerAuthService] clearAuthCache retry error: $e');
+          debugPrintStack(stackTrace: st, label: '[GamerAuthService] clearAuthCache stack');
+        }
+      }
+
+      if (idToken == null || idToken.isEmpty) {
+        final err = Exception(
+          'Native Google Sign-In returned a null/empty ID token '
+          '(serverClientId=$resolvedWebClientId, '
+          'googleServicesDefaultWebClientId=${nativeDefaultWebClientId ?? 'not_set'}). '
+          'Verify Android OAuth Client (com.gameskhabar.games_khabar + APK SHA-1) and Web Client ID.',
+        );
+        debugPrint('[GamerAuthService] ERROR: $err');
+        throw err;
+      }
+
+      debugPrint(
+        '[GamerAuthService] Native Google Sign-In obtained idToken (len=${idToken.length}), '
+        'calling supabase.auth.signInWithIdToken...',
+      );
+      final AuthResponse authRes = await _supabase.auth
+          .signInWithIdToken(
+            provider: OAuthProvider.google,
+            idToken: idToken,
+            accessToken: accessToken,
+          )
+          .timeout(
+            const Duration(seconds: 15),
+            onTimeout: () => throw TimeoutException(
+              'Supabase token exchange timed out. Please check your internet connection.',
+            ),
+          );
+
+      final User? user = authRes.user ?? _supabase.auth.currentUser;
+      if (user != null) {
+        authUserNotifier.value = user;
+        await refreshCurrentGamer().timeout(
+          const Duration(seconds: 6),
+          onTimeout: () => null,
+        );
+      }
+
+      debugPrint(
+        '[GamerAuthService] Native Google Sign-In + Supabase signInWithIdToken succeeded (uid=${user?.id ?? 'null'}).',
+      );
+      return true;
+    } on PlatformException catch (pe, st) {
+      final String codeLower = pe.code.toLowerCase();
+      final String msgLower = (pe.message ?? '').toLowerCase();
+      if (codeLower == 'sign_in_canceled' ||
+          codeLower == 'canceled' ||
+          msgLower.contains('12501') ||
+          msgLower.contains('canceled') ||
+          msgLower.contains('cancelled')) {
+        debugPrint('[GamerAuthService] Native Google Sign-In cancelled (code=${pe.code}).');
+        return false;
+      }
+      debugPrint(
+        '[GamerAuthService] Native Google Sign-In PlatformException:\n'
+        '  code: ${pe.code}\n'
+        '  message: ${pe.message}\n'
+        '  details: ${pe.details}\n'
+        '  nativeStacktrace: ${pe.stacktrace}\n'
+        '  package: com.gameskhabar.games_khabar\n'
+        '  serverClientId: $resolvedWebClientId\n'
+        '  googleServicesDefaultWebClientId: ${nativeDefaultWebClientId ?? 'not_set'}',
+      );
+      debugPrintStack(
+        stackTrace: st,
+        label: '[GamerAuthService] Native Google Sign-In PlatformException stack',
+      );
+      Error.throwWithStackTrace(pe, st);
+    } on AuthException catch (ae, st) {
+      debugPrint(
+        '[GamerAuthService] Supabase signInWithIdToken AuthException:\n'
+        '  statusCode: ${ae.statusCode}\n'
+        '  code: ${ae.code}\n'
+        '  message: ${ae.message}\n'
+        '  serverClientId: $resolvedWebClientId',
+      );
+      debugPrintStack(
+        stackTrace: st,
+        label: '[GamerAuthService] Supabase signInWithIdToken AuthException stack',
+      );
+      Error.throwWithStackTrace(ae, st);
+    } on TimeoutException catch (te, st) {
+      debugPrint('[GamerAuthService] Native Google Sign-In TimeoutException: ${te.message}');
+      debugPrintStack(
+        stackTrace: st,
+        label: '[GamerAuthService] Native Google Sign-In TimeoutException stack',
+      );
+      Error.throwWithStackTrace(te, st);
+    } catch (e, st) {
+      final String errLower = e.toString().toLowerCase();
+      if (errLower.contains('cancel') || errLower.contains('12501')) {
+        debugPrint('[GamerAuthService] Native Google Sign-In cancelled: $e');
+        return false;
+      }
+      debugPrint(
+        '[GamerAuthService] Native Google Sign-In unexpected error: $e\n'
+        '  package: com.gameskhabar.games_khabar\n'
+        '  serverClientId: $resolvedWebClientId\n'
+        '  googleServicesDefaultWebClientId: ${nativeDefaultWebClientId ?? 'not_set'}',
+      );
+      debugPrintStack(
+        stackTrace: st,
+        label: '[GamerAuthService] Native Google Sign-In unexpected stack',
+      );
+      Error.throwWithStackTrace(e, st);
     }
-    if (lastOtherError != null) {
-      throw lastOtherError;
-    }
-    throw Exception(
-      'Native Google Sign-In did not return an ID token. Verify your Android OAuth client SHA-1 and Web Client ID.',
-    );
   }
 
   /// Guest / Instant Sign In
