@@ -18,6 +18,7 @@ class TournamentPaymentAccountConfig {
   final String accountNumber;
   final String bankName;
   final String instructions;
+  final bool isActive;
 
   const TournamentPaymentAccountConfig({
     this.method = 'EasyPaisa',
@@ -25,14 +26,35 @@ class TournamentPaymentAccountConfig {
     this.accountNumber = '',
     this.bankName = '',
     this.instructions = '',
+    this.isActive = true,
   });
 
   bool get isConfigured => accountNumber.trim().isNotEmpty;
+
+  bool get isActiveAndConfigured => isConfigured && isActive;
 
   String get displayMethod => normalizeMethodName(method);
 
   String get displayTitle =>
       accountTitle.trim().isNotEmpty ? accountTitle.trim() : 'Gamers ID Admin';
+
+  TournamentPaymentAccountConfig copyWith({
+    String? method,
+    String? accountTitle,
+    String? accountNumber,
+    String? bankName,
+    String? instructions,
+    bool? isActive,
+  }) {
+    return TournamentPaymentAccountConfig(
+      method: method ?? this.method,
+      accountTitle: accountTitle ?? this.accountTitle,
+      accountNumber: accountNumber ?? this.accountNumber,
+      bankName: bankName ?? this.bankName,
+      instructions: instructions ?? this.instructions,
+      isActive: isActive ?? this.isActive,
+    );
+  }
 
   static String normalizeMethodName(String raw) {
     final clean = raw.trim();
@@ -62,6 +84,19 @@ class TournamentPaymentAccountConfig {
     return '';
   }
 
+  static bool _parseActiveFlag(Map<String, dynamic> map) {
+    for (final k in const ['is_active', 'isActive', 'enabled', 'active']) {
+      if (!map.containsKey(k) || map[k] == null) continue;
+      final v = map[k];
+      if (v is bool) return v;
+      if (v is num) return v != 0;
+      final s = v.toString().trim().toLowerCase();
+      if (s == 'false' || s == '0' || s == 'no' || s == 'off') return false;
+      if (s == 'true' || s == '1' || s == 'yes' || s == 'on') return true;
+    }
+    return true;
+  }
+
   static String methodStorageKey(String raw) {
     final normalized = normalizeMethodName(raw).toLowerCase();
     if (normalized == 'easypaisa') return 'easypaisa';
@@ -72,8 +107,22 @@ class TournamentPaymentAccountConfig {
     return normalized.replaceAll(RegExp(r'[\s\-]+'), '_');
   }
 
-  /// Builds the exact JSONB structure stored in `public.app_settings`
-  /// under `key = 'payment_accounts'`.
+  /// Builds the exact row payload for `public.admin_payment_accounts`.
+  Map<String, dynamic> toTableRowJson({String? updatedBy}) => {
+        'method_key': methodStorageKey(displayMethod),
+        'display_method': displayMethod,
+        'account_title': accountTitle.trim(),
+        'account_number': accountNumber.trim(),
+        'bank_name': bankName.trim(),
+        'instructions': instructions.trim(),
+        'is_active': isActive,
+        if (updatedBy != null && updatedBy.trim().isNotEmpty)
+          'updated_by': updatedBy.trim(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+
+  /// Builds the JSONB structure stored in `public.app_settings`
+  /// under `key = 'payment_accounts'` (mirrored alongside `admin_payment_accounts`).
   static Map<String, dynamic> toAppSettingsJson(
     List<TournamentPaymentAccountConfig> accounts,
   ) {
@@ -87,6 +136,9 @@ class TournamentPaymentAccountConfig {
       return {
         'title': acc?.accountTitle.trim() ?? '',
         'number': acc?.accountNumber.trim() ?? '',
+        if ((acc?.instructions.trim() ?? '').isNotEmpty)
+          'instructions': acc!.instructions.trim(),
+        'is_active': acc?.isActive ?? true,
       };
     }
 
@@ -100,6 +152,9 @@ class TournamentPaymentAccountConfig {
         'title': bankAcc?.accountTitle.trim() ?? '',
         'number': bankAcc?.accountNumber.trim() ?? '',
         'bank_name': bankAcc?.bankName.trim() ?? '',
+        if ((bankAcc?.instructions.trim() ?? '').isNotEmpty)
+          'instructions': bankAcc!.instructions.trim(),
+        'is_active': bankAcc?.isActive ?? true,
       },
     };
   }
@@ -110,6 +165,7 @@ class TournamentPaymentAccountConfig {
         'n': accountNumber.trim(),
         if (bankName.trim().isNotEmpty) 'b': bankName.trim(),
         if (instructions.trim().isNotEmpty) 'i': instructions.trim(),
+        'is_active': isActive,
       };
 
   Map<String, dynamic> toStorageJson() => {
@@ -118,6 +174,7 @@ class TournamentPaymentAccountConfig {
         'account_number': accountNumber.trim(),
         'bank_name': bankName.trim(),
         'instructions': instructions.trim(),
+        'is_active': isActive,
       };
 
   static TournamentPaymentAccountConfig? fromJson(
@@ -138,6 +195,8 @@ class TournamentPaymentAccountConfig {
     }
     if (map == null) return null;
     final rawMethod = _firstNonEmptyString(map, const [
+      'display_method',
+      'method_key',
       'm',
       'method',
       'payment_method',
@@ -193,6 +252,7 @@ class TournamentPaymentAccountConfig {
       'details',
       'description',
     ]);
+    final bool isActive = _parseActiveFlag(map);
     if (number.isEmpty &&
         title.isEmpty &&
         bankName.isEmpty &&
@@ -205,16 +265,16 @@ class TournamentPaymentAccountConfig {
       accountNumber: number,
       bankName: bankName,
       instructions: instructions,
+      isActive: isActive,
     );
   }
 
   /// Parses one or multiple configured admin payment accounts from any JSON
-  /// shape stored in `app_settings.value` (`accounts` list, `methods` map,
-  /// direct method-keyed map like `{"EasyPaisa": {...}, "JazzCash": {...}}`,
-  /// top-level JSON array, or a single flat account object).
+  /// shape stored in `admin_payment_accounts` or `app_settings.value`.
   static List<TournamentPaymentAccountConfig> parseAccountsFromJson(
-    dynamic raw,
-  ) {
+    dynamic raw, {
+    bool includeInactive = false,
+  }) {
     if (raw == null) return const [];
     dynamic data = raw;
     if (data is String) {
@@ -232,6 +292,7 @@ class TournamentPaymentAccountConfig {
 
     void addIfConfigured(TournamentPaymentAccountConfig? cfg) {
       if (cfg == null || !cfg.isConfigured) return;
+      if (!includeInactive && !cfg.isActive) return;
       final key = cfg.displayMethod.toLowerCase();
       if (seenMethods.add(key)) {
         collected.add(cfg);
@@ -445,6 +506,7 @@ class TournamentEntryPaymentService {
 
   static const String entryPayWeekKeyPrefix = 'entry_fee_pay_';
   static const String entryPayNotePrefix = 'ENTRY_FEE_PAY_V1|';
+  static const String adminPaymentAccountsTable = 'admin_payment_accounts';
   static const String appSettingsTable = 'app_settings';
   static const String adminPaymentAccountSettingKey = 'payment_accounts';
   static const String legacyAdminPaymentAccountSettingKey =
@@ -472,9 +534,13 @@ class TournamentEntryPaymentService {
   /// Cached admin queue requests for Admin Dashboard unseen badge calculation.
   static List<TournamentEntryPaymentRequest> cachedAdminRequests = [];
 
-  /// Cached global admin payment account configs (supports multiple methods).
+  /// Cached global admin payment account configs:
+  /// - `_cachedGlobalAccounts`: ACTIVE accounts only (shown to players & hosts)
+  /// - `_cachedAllGlobalAccounts`: ALL saved accounts including disabled (Admin UI)
   static TournamentPaymentAccountConfig? _cachedGlobalConfig;
   static List<TournamentPaymentAccountConfig> _cachedGlobalAccounts = const [];
+  static List<TournamentPaymentAccountConfig> _cachedAllGlobalAccounts =
+      const [];
 
   /// Session + server user entry-payment state, keyed by `tIdLower|u:uidLower`
   /// (and for Squad also indexed by `tIdLower|t:teamIdLower`).
@@ -716,127 +782,200 @@ class TournamentEntryPaymentService {
     } catch (_) {}
   }
 
-  /// Synchronous snapshot of cached global Admin payment accounts (if already
-  /// loaded in this session), used to avoid loading flashes in popups/forms.
+  /// Synchronous snapshot of cached active global Admin payment accounts (if
+  /// already loaded in this session), used to avoid loading flashes in popups.
   List<TournamentPaymentAccountConfig> get cachedGlobalAccounts =>
       List<TournamentPaymentAccountConfig>.from(_cachedGlobalAccounts);
 
-  /// Fetches ALL configured global Admin Payment Accounts from `app_settings`
-  /// (`key = 'payment_accounts'`), supporting `easypaisa`, `jazzcash`,
-  /// `sadapay`, `nayapay`, and `bank_transfer` (`title`, `number`, `bank_name`),
-  /// with read-only legacy fallback and SharedPreferences offline fallback.
-  Future<List<TournamentPaymentAccountConfig>> fetchGlobalPaymentAccounts({
-    bool forceRefresh = false,
-  }) async {
-    if (!forceRefresh && _cachedGlobalAccounts.isNotEmpty) {
-      return List<TournamentPaymentAccountConfig>.from(_cachedGlobalAccounts);
+  /// Synchronous snapshot of ALL saved Admin payment accounts (active + disabled).
+  List<TournamentPaymentAccountConfig> get cachedAllGlobalAccounts =>
+      List<TournamentPaymentAccountConfig>.from(_cachedAllGlobalAccounts);
+
+  static List<TournamentPaymentAccountConfig> _sortAccountsByStandardOrder(
+    List<TournamentPaymentAccountConfig> list,
+  ) {
+    int rankOf(String displayMethod) {
+      final idx = paymentMethodOptions.indexWhere(
+        (m) => m.toLowerCase() == displayMethod.toLowerCase(),
+      );
+      return idx >= 0 ? idx : 99;
     }
 
-    Map<String, dynamic>? row;
-    bool serverResponded = false;
+    final sorted = List<TournamentPaymentAccountConfig>.from(list);
+    sorted.sort((a, b) => rankOf(a.displayMethod).compareTo(rankOf(b.displayMethod)));
+    return sorted;
+  }
 
-    Future<Map<String, dynamic>?> fetchRowByKey(String settingKey) async {
-      try {
-        final res = await SupabaseService.client
-            .from(appSettingsTable)
-            .select('value')
-            .eq('key', settingKey)
-            .maybeSingle();
-        serverResponded = true;
-        if (res != null) {
-          return Map<String, dynamic>.from(res);
-        }
-      } catch (e) {
-        debugPrint(
-          '[EntryPayment] app_settings select(value) [$settingKey] warning: $e',
+  Future<void> _updateCachedGlobalAccounts(
+    List<TournamentPaymentAccountConfig> allAccounts,
+  ) async {
+    final sortedAll = _sortAccountsByStandardOrder(allAccounts);
+    final activeOnly =
+        sortedAll.where((a) => a.isConfigured && a.isActive).toList();
+    _cachedAllGlobalAccounts = sortedAll;
+    _cachedGlobalAccounts = activeOnly;
+    _cachedGlobalConfig = activeOnly.isNotEmpty
+        ? activeOnly.first
+        : const TournamentPaymentAccountConfig();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefsGlobalAccountsKey,
+        jsonEncode(
+          TournamentPaymentAccountConfig.toAppSettingsJson(sortedAll),
+        ),
+      );
+      if (activeOnly.isNotEmpty) {
+        await prefs.setString(
+          _prefsGlobalConfigKey,
+          jsonEncode(activeOnly.first.toJson()),
         );
+      } else {
+        await prefs.remove(_prefsGlobalConfigKey);
+      }
+    } catch (_) {}
+  }
+
+  /// Fetches persistent global Admin Payment Accounts:
+  /// 1. Primary store: `public.admin_payment_accounts` (decoupled from tournaments)
+  /// 2. Fallback store: `public.app_settings` (`key = 'payment_accounts'`, then
+  ///    legacy `key = 'admin_payment_account'`)
+  /// 3. Offline fallback: SharedPreferences cache
+  ///
+  /// By default (`includeInactive = false`) returns only active/enabled accounts
+  /// for player/host UI. Pass `includeInactive: true` in Admin Panel management.
+  Future<List<TournamentPaymentAccountConfig>> fetchGlobalPaymentAccounts({
+    bool forceRefresh = false,
+    bool includeInactive = false,
+  }) async {
+    if (!forceRefresh) {
+      final cached = includeInactive
+          ? _cachedAllGlobalAccounts
+          : _cachedGlobalAccounts;
+      if (cached.isNotEmpty) {
+        return List<TournamentPaymentAccountConfig>.from(cached);
+      }
+    }
+
+    bool serverResponded = false;
+    List<TournamentPaymentAccountConfig> allLoaded = [];
+
+    // 1. Primary persistent table: public.admin_payment_accounts
+    try {
+      final res = await SupabaseService.client
+          .from(adminPaymentAccountsTable)
+          .select();
+      serverResponded = true;
+      if (res is List && res.isNotEmpty) {
+        allLoaded = TournamentPaymentAccountConfig.parseAccountsFromJson(
+          res,
+          includeInactive: true,
+        );
+      }
+    } catch (e) {
+      debugPrint(
+        '[EntryPayment] admin_payment_accounts fetch fallback -> app_settings: $e',
+      );
+    }
+
+    // 2. Fallback to public.app_settings (`payment_accounts` -> `admin_payment_account`)
+    if (allLoaded.isEmpty) {
+      Future<Map<String, dynamic>?> fetchRowByKey(String settingKey) async {
         try {
-          final fallbackRes = await SupabaseService.client
+          final res = await SupabaseService.client
               .from(appSettingsTable)
-              .select()
+              .select('value')
               .eq('key', settingKey)
               .maybeSingle();
           serverResponded = true;
-          if (fallbackRes != null) {
-            return Map<String, dynamic>.from(fallbackRes);
+          if (res != null) {
+            return Map<String, dynamic>.from(res);
           }
-        } catch (e2) {
+        } catch (e) {
           debugPrint(
-            '[EntryPayment] app_settings select() [$settingKey] warning: $e2',
+            '[EntryPayment] app_settings select(value) [$settingKey] warning: $e',
           );
+          try {
+            final fallbackRes = await SupabaseService.client
+                .from(appSettingsTable)
+                .select()
+                .eq('key', settingKey)
+                .maybeSingle();
+            serverResponded = true;
+            if (fallbackRes != null) {
+              return Map<String, dynamic>.from(fallbackRes);
+            }
+          } catch (e2) {
+            debugPrint(
+              '[EntryPayment] app_settings select() [$settingKey] warning: $e2',
+            );
+          }
         }
+        return null;
       }
-      return null;
-    }
 
-    row = await fetchRowByKey(adminPaymentAccountSettingKey);
-    if (row == null || row['value'] == null) {
-      row = await fetchRowByKey(legacyAdminPaymentAccountSettingKey);
-    }
-
-    if (row != null && row['value'] != null) {
-      final parsedList =
-          TournamentPaymentAccountConfig.parseAccountsFromJson(row['value']);
-      _cachedGlobalAccounts = parsedList;
-      _cachedGlobalConfig = parsedList.isNotEmpty
-          ? parsedList.first
-          : const TournamentPaymentAccountConfig();
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(
-          _prefsGlobalAccountsKey,
-          jsonEncode(
-            TournamentPaymentAccountConfig.toAppSettingsJson(parsedList),
-          ),
+      Map<String, dynamic>? row =
+          await fetchRowByKey(adminPaymentAccountSettingKey);
+      if (row == null || row['value'] == null) {
+        row = await fetchRowByKey(legacyAdminPaymentAccountSettingKey);
+      }
+      if (row != null && row['value'] != null) {
+        allLoaded = TournamentPaymentAccountConfig.parseAccountsFromJson(
+          row['value'],
+          includeInactive: true,
         );
-        if (parsedList.isNotEmpty) {
-          await prefs.setString(
-            _prefsGlobalConfigKey,
-            jsonEncode(parsedList.first.toJson()),
-          );
-        } else {
-          await prefs.remove(_prefsGlobalConfigKey);
-        }
-      } catch (_) {}
-      return List<TournamentPaymentAccountConfig>.from(parsedList);
+      }
+    }
+
+    if (allLoaded.isNotEmpty) {
+      await _updateCachedGlobalAccounts(allLoaded);
+      return List<TournamentPaymentAccountConfig>.from(
+        includeInactive ? _cachedAllGlobalAccounts : _cachedGlobalAccounts,
+      );
     }
 
     if (serverResponded) {
-      _cachedGlobalAccounts = const [];
-      _cachedGlobalConfig = const TournamentPaymentAccountConfig();
+      await _updateCachedGlobalAccounts(const []);
       return const [];
     }
 
-    // Offline fallback to SharedPreferences cache when Supabase is unreachable
+    // 3. Offline fallback to SharedPreferences cache when Supabase is unreachable
     try {
       final prefs = await SharedPreferences.getInstance();
       final rawList = prefs.getString(_prefsGlobalAccountsKey);
       if (rawList != null && rawList.trim().isNotEmpty) {
-        final parsedList =
-            TournamentPaymentAccountConfig.parseAccountsFromJson(rawList);
-        if (parsedList.isNotEmpty) {
-          _cachedGlobalAccounts = parsedList;
-          _cachedGlobalConfig = parsedList.first;
-          return List<TournamentPaymentAccountConfig>.from(parsedList);
+        final parsedAll = TournamentPaymentAccountConfig.parseAccountsFromJson(
+          rawList,
+          includeInactive: true,
+        );
+        if (parsedAll.isNotEmpty) {
+          await _updateCachedGlobalAccounts(parsedAll);
+          return List<TournamentPaymentAccountConfig>.from(
+            includeInactive ? _cachedAllGlobalAccounts : _cachedGlobalAccounts,
+          );
         }
       }
       final rawSingle = prefs.getString(_prefsGlobalConfigKey);
       if (rawSingle != null && rawSingle.trim().isNotEmpty) {
-        final parsed =
-            TournamentPaymentAccountConfig.parseAccountsFromJson(rawSingle);
+        final parsed = TournamentPaymentAccountConfig.parseAccountsFromJson(
+          rawSingle,
+          includeInactive: true,
+        );
         if (parsed.isNotEmpty) {
-          _cachedGlobalAccounts = parsed;
-          _cachedGlobalConfig = parsed.first;
-          return List<TournamentPaymentAccountConfig>.from(parsed);
+          await _updateCachedGlobalAccounts(parsed);
+          return List<TournamentPaymentAccountConfig>.from(
+            includeInactive ? _cachedAllGlobalAccounts : _cachedGlobalAccounts,
+          );
         }
       }
     } catch (_) {}
 
-    return List<TournamentPaymentAccountConfig>.from(_cachedGlobalAccounts);
+    return List<TournamentPaymentAccountConfig>.from(
+      includeInactive ? _cachedAllGlobalAccounts : _cachedGlobalAccounts,
+    );
   }
 
-  /// Fetches the primary global Admin Payment Account config from `app_settings`
-  /// (`key = 'payment_accounts'`), with SharedPreferences offline fallback.
+  /// Fetches the primary active global Admin Payment Account config.
   Future<TournamentPaymentAccountConfig> fetchGlobalPaymentAccountConfig({
     bool forceRefresh = false,
   }) async {
@@ -848,8 +987,25 @@ class TournamentEntryPaymentService {
     return _cachedGlobalConfig ?? const TournamentPaymentAccountConfig();
   }
 
-  /// Saves configured Admin Payment Accounts to `public.app_settings`
-  /// (`key = 'payment_accounts'`, `value` jsonb, `updated_at` timestamptz).
+  Future<void> _mirrorAccountsToAppSettings(
+    List<TournamentPaymentAccountConfig> allAccounts,
+  ) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final valuePayload =
+        TournamentPaymentAccountConfig.toAppSettingsJson(allAccounts);
+    await SupabaseService.client.from(appSettingsTable).upsert(
+      {
+        'key': adminPaymentAccountSettingKey,
+        'value': valuePayload,
+        'updated_at': nowIso,
+      },
+      onConflict: 'key',
+    );
+  }
+
+  /// Saves ALL configured Admin Payment Accounts cleanly into both
+  /// `public.admin_payment_accounts` (if present) and `public.app_settings`
+  /// (`key = 'payment_accounts'`).
   Future<void> saveGlobalPaymentAccounts(
     List<TournamentPaymentAccountConfig> accounts,
   ) async {
@@ -863,106 +1019,245 @@ class TournamentEntryPaymentService {
         accountNumber: a.accountNumber.trim(),
         bankName: a.bankName.trim(),
         instructions: a.instructions.trim(),
+        isActive: a.isActive,
       );
       if (seen.add(normalized.displayMethod.toLowerCase())) {
         cleanList.add(normalized);
       }
     }
 
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    final primary = cleanList.isNotEmpty
-        ? cleanList.first
-        : const TournamentPaymentAccountConfig();
-    final valuePayload =
-        TournamentPaymentAccountConfig.toAppSettingsJson(cleanList);
-
-    await SupabaseService.client.from(appSettingsTable).upsert(
-      {
-        'key': adminPaymentAccountSettingKey,
-        'value': valuePayload,
-        'updated_at': nowIso,
-      },
-      onConflict: 'key',
-    );
-
-    _cachedGlobalAccounts = List<TournamentPaymentAccountConfig>.from(cleanList);
-    _cachedGlobalConfig = primary;
+    final uid = SupabaseService.client.auth.currentUser?.id.trim();
+    bool wroteDedicatedTable = false;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _prefsGlobalAccountsKey,
-        jsonEncode(valuePayload),
-      );
-      if (cleanList.isNotEmpty) {
-        await prefs.setString(
-          _prefsGlobalConfigKey,
-          jsonEncode(primary.toJson()),
-        );
-      } else {
-        await prefs.remove(_prefsGlobalConfigKey);
+      for (final acc in cleanList) {
+        await SupabaseService.client
+            .from(adminPaymentAccountsTable)
+            .upsert(
+              acc.toTableRowJson(updatedBy: uid),
+              onConflict: 'method_key',
+            );
       }
-    } catch (_) {}
+      wroteDedicatedTable = true;
+    } catch (e) {
+      debugPrint(
+        '[EntryPayment] admin_payment_accounts batch upsert skipped: $e',
+      );
+    }
+
+    try {
+      await _mirrorAccountsToAppSettings(cleanList);
+    } catch (e) {
+      if (!wroteDedicatedTable) rethrow;
+      debugPrint('[EntryPayment] app_settings mirror warning: $e');
+    }
+
+    await _updateCachedGlobalAccounts(cleanList);
     _bumpRevision();
   }
 
-  /// Saves a single global Admin Payment Account config to `app_settings`,
-  /// preserving any other previously configured payment methods.
+  /// Adds or updates a SINGLE persistent Admin Payment Account without touching
+  /// or deleting any other saved payment accounts.
+  Future<List<TournamentPaymentAccountConfig>> upsertAdminPaymentAccount(
+    TournamentPaymentAccountConfig account,
+  ) async {
+    final normalized = TournamentPaymentAccountConfig(
+      method: account.displayMethod,
+      accountTitle: account.accountTitle.trim(),
+      accountNumber: account.accountNumber.trim(),
+      bankName: account.bankName.trim(),
+      instructions: account.instructions.trim(),
+      isActive: account.isActive,
+    );
+    if (!normalized.isConfigured) {
+      throw Exception('Please enter a valid account number.');
+    }
+
+    final existingAll = await fetchGlobalPaymentAccounts(
+      forceRefresh: true,
+      includeInactive: true,
+    );
+    final merged = _sortAccountsByStandardOrder([
+      ...existingAll.where(
+        (a) =>
+            a.displayMethod.toLowerCase() !=
+            normalized.displayMethod.toLowerCase(),
+      ),
+      normalized,
+    ]);
+
+    final uid = SupabaseService.client.auth.currentUser?.id.trim();
+    bool wroteDedicatedTable = false;
+    try {
+      await SupabaseService.client
+          .from(adminPaymentAccountsTable)
+          .upsert(
+            normalized.toTableRowJson(updatedBy: uid),
+            onConflict: 'method_key',
+          );
+      wroteDedicatedTable = true;
+    } catch (e) {
+      debugPrint('[EntryPayment] admin_payment_accounts upsert warning: $e');
+    }
+
+    try {
+      await _mirrorAccountsToAppSettings(merged);
+    } catch (e) {
+      if (!wroteDedicatedTable) rethrow;
+      debugPrint('[EntryPayment] app_settings mirror warning: $e');
+    }
+
+    await _updateCachedGlobalAccounts(merged);
+    _bumpRevision();
+    return List<TournamentPaymentAccountConfig>.from(_cachedAllGlobalAccounts);
+  }
+
+  /// Enables or disables a saved Admin Payment Account without deleting it.
+  Future<List<TournamentPaymentAccountConfig>> setAdminPaymentAccountActive(
+    String method,
+    bool isActive,
+  ) async {
+    final targetDisplay =
+        TournamentPaymentAccountConfig.normalizeMethodName(method);
+    final targetKey =
+        TournamentPaymentAccountConfig.methodStorageKey(targetDisplay);
+    final existingAll = await fetchGlobalPaymentAccounts(
+      forceRefresh: true,
+      includeInactive: true,
+    );
+    final idx = existingAll.indexWhere(
+      (a) => a.displayMethod.toLowerCase() == targetDisplay.toLowerCase(),
+    );
+    if (idx < 0) {
+      return existingAll;
+    }
+
+    final updatedItem = existingAll[idx].copyWith(isActive: isActive);
+    final updatedAll = List<TournamentPaymentAccountConfig>.from(existingAll);
+    updatedAll[idx] = updatedItem;
+
+    final uid = SupabaseService.client.auth.currentUser?.id.trim();
+    bool wroteDedicatedTable = false;
+    try {
+      await SupabaseService.client
+          .from(adminPaymentAccountsTable)
+          .upsert(
+            updatedItem.toTableRowJson(updatedBy: uid),
+            onConflict: 'method_key',
+          );
+      wroteDedicatedTable = true;
+    } catch (e) {
+      debugPrint(
+        '[EntryPayment] admin_payment_accounts toggle ($targetKey) warning: $e',
+      );
+    }
+
+    try {
+      await _mirrorAccountsToAppSettings(updatedAll);
+    } catch (e) {
+      if (!wroteDedicatedTable) rethrow;
+      debugPrint('[EntryPayment] app_settings mirror warning: $e');
+    }
+
+    await _updateCachedGlobalAccounts(updatedAll);
+    _bumpRevision();
+    return List<TournamentPaymentAccountConfig>.from(_cachedAllGlobalAccounts);
+  }
+
+  /// Explicitly deletes a SINGLE saved Admin Payment Account ONLY when Admin
+  /// clicks Delete on that account. Never triggered by tournament deletion.
+  Future<List<TournamentPaymentAccountConfig>> deleteAdminPaymentAccount(
+    String method,
+  ) async {
+    final targetDisplay =
+        TournamentPaymentAccountConfig.normalizeMethodName(method);
+    final targetKey =
+        TournamentPaymentAccountConfig.methodStorageKey(targetDisplay);
+    final existingAll = await fetchGlobalPaymentAccounts(
+      forceRefresh: true,
+      includeInactive: true,
+    );
+    final remaining = existingAll
+        .where(
+          (a) => a.displayMethod.toLowerCase() != targetDisplay.toLowerCase(),
+        )
+        .toList();
+
+    bool deletedFromDedicatedTable = false;
+    try {
+      await SupabaseService.client
+          .from(adminPaymentAccountsTable)
+          .delete()
+          .eq('method_key', targetKey);
+      deletedFromDedicatedTable = true;
+    } catch (e) {
+      debugPrint(
+        '[EntryPayment] admin_payment_accounts delete ($targetKey) warning: $e',
+      );
+    }
+
+    try {
+      await _mirrorAccountsToAppSettings(remaining);
+    } catch (e) {
+      if (!deletedFromDedicatedTable) rethrow;
+      debugPrint('[EntryPayment] app_settings delete mirror warning: $e');
+    }
+
+    await _updateCachedGlobalAccounts(remaining);
+    _bumpRevision();
+    return List<TournamentPaymentAccountConfig>.from(_cachedAllGlobalAccounts);
+  }
+
+  /// Saves a single global Admin Payment Account config, preserving all other
+  /// configured payment methods.
   Future<void> saveGlobalPaymentAccountConfig(
     TournamentPaymentAccountConfig config,
   ) async {
-    final existing = await fetchGlobalPaymentAccounts(forceRefresh: false);
-    final merged = <TournamentPaymentAccountConfig>[
-      TournamentPaymentAccountConfig(
-        method: config.displayMethod,
-        accountTitle: config.accountTitle.trim(),
-        accountNumber: config.accountNumber.trim(),
-        bankName: config.bankName.trim(),
-        instructions: config.instructions.trim(),
-      ),
-      ...existing.where(
-        (a) => a.displayMethod.toLowerCase() != config.displayMethod.toLowerCase(),
-      ),
-    ];
-    await saveGlobalPaymentAccounts(merged);
+    await upsertAdminPaymentAccount(config);
   }
 
-  /// Resolves ALL available payment accounts for [tournament]: per-tournament
-  /// columns (`payment_method`, `payment_account_title`, `payment_account_number`)
-  /// or `[PAY_ACC:...]` override are checked FIRST (including a fresh DB lookup
-  /// when [forceRefreshGlobal] is true), then merged with global Admin accounts
-  /// from `public.app_settings`.
+  /// Resolves ALL available payment accounts for [tournament]:
+  /// 1. Always resolves persistent active Global/Admin payment accounts FIRST
+  ///    (`public.admin_payment_accounts` -> `public.app_settings`), so Hosted
+  ///    tournaments continue working even after Official tournaments are deleted.
+  /// 2. Falls back to optional per-tournament columns (`payment_method`,
+  ///    `payment_account_title`, `payment_account_number`) or `[PAY_ACC:...]`
+  ///    only for methods not already covered by persistent active Admin accounts
+  ///    (or when no global accounts exist).
   Future<List<TournamentPaymentAccountConfig>>
       resolvePaymentAccountsForTournament(
     Map<String, dynamic>? tournament, {
     bool forceRefreshGlobal = false,
   }) async {
+    final globalList =
+        await fetchGlobalPaymentAccounts(forceRefresh: forceRefreshGlobal);
     TournamentPaymentAccountConfig? override =
         parsePaymentAccountFromTournament(tournament);
     final String tId = (tournament?['id'] ?? '').toString().trim();
-    if (tId.isNotEmpty && (forceRefreshGlobal || override == null)) {
+    if (tId.isNotEmpty && override == null && globalList.isEmpty) {
       final live = await fetchTournamentPaymentOverride(tId);
       if (live.account != null && live.account!.isConfigured) {
         override = live.account;
       }
     }
-    final globalList =
-        await fetchGlobalPaymentAccounts(forceRefresh: forceRefreshGlobal);
+
     final List<TournamentPaymentAccountConfig> result = [];
     final Set<String> seen = {};
-    if (override != null && override.isConfigured) {
-      result.add(override);
-      seen.add(override.displayMethod.toLowerCase());
-    }
     for (final acc in globalList) {
-      if (acc.isConfigured && seen.add(acc.displayMethod.toLowerCase())) {
+      if (acc.isActiveAndConfigured &&
+          seen.add(acc.displayMethod.toLowerCase())) {
         result.add(acc);
       }
+    }
+    if (override != null &&
+        override.isConfigured &&
+        seen.add(override.displayMethod.toLowerCase())) {
+      result.add(override);
     }
     return result;
   }
 
-  /// Resolves the primary payment account for [tournament]: per-tournament
-  /// override takes priority, falling back to the global Admin Payment Account.
+  /// Resolves the primary payment account for [tournament], prioritizing
+  /// persistent active global Admin Payment Accounts with tournament fallback.
   Future<TournamentPaymentAccountConfig> resolvePaymentAccountForTournament(
     Map<String, dynamic>? tournament, {
     bool forceRefreshGlobal = false,

@@ -1030,6 +1030,9 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
     );
     bool customBannerDirty = false;
     bool didHydrateCustomBanner = false;
+    bool didFetchGlobalPayAccounts = false;
+    List<TournamentPaymentAccountConfig> persistentGlobalAccounts =
+        TournamentEntryPaymentService.instance.cachedGlobalAccounts;
     final TournamentPaymentAccountConfig? existingPayAccount = isEdit
         ? TournamentEntryPaymentService.parsePaymentAccountFromTournament(
             existingData,
@@ -1120,6 +1123,17 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
+          if (!didFetchGlobalPayAccounts) {
+            didFetchGlobalPayAccounts = true;
+            TournamentEntryPaymentService.instance
+                .fetchGlobalPaymentAccounts(forceRefresh: true)
+                .then((accounts) {
+              if (!ctx.mounted) return;
+              setModalState(() {
+                persistentGlobalAccounts = accounts;
+              });
+            }).catchError((_) {});
+          }
           if (isEdit && !didHydrateCustomBanner) {
             didHydrateCustomBanner = true;
             final String editId = (existingData['id'] ?? '').toString().trim();
@@ -1948,12 +1962,37 @@ class AdminTournamentsTabState extends State<AdminTournamentsTab> {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            'Optional: Leave blank to automatically use your Global Admin Payment Account(s) from Entry Payments across all tournaments.',
+                            'Optional & non-destructive: Leave blank to automatically use your persistent Admin Payment Accounts (deleting this tournament will never remove them).',
                             style: TextStyle(
                               color: ThemeService.textSecondary,
                               fontSize: 10.5,
                             ),
                           ),
+                          if (persistentGlobalAccounts.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF00FF88).withOpacity(0.10),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: const Color(0xFF00FF88).withOpacity(0.35),
+                                ),
+                              ),
+                              child: Text(
+                                'Saved Global Active: ${persistentGlobalAccounts.map((a) => '${a.displayMethod} (${a.accountNumber})').join(' • ')}',
+                                style: TextStyle(
+                                  color: ThemeService.textPrimary,
+                                  fontSize: 10.8,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           DropdownButtonFormField<String>(
                             value: selectedPayMethod,

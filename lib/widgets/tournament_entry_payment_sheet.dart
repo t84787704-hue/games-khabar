@@ -264,18 +264,22 @@ class _TournamentEntryPaymentSheetState
   TournamentPaymentAccountConfig? _accountForMethod(String method) {
     final target =
         TournamentPaymentAccountConfig.normalizeMethodName(method).toLowerCase();
-    // 1. Check tournament override fields FIRST for the selected payment method
+    // 1. Always resolve persistent active Global/Admin payment accounts FIRST
+    //    so Hosted & Official tournaments keep working even after Official
+    //    tournaments are deleted.
+    for (final acc in _availableAccounts) {
+      if (acc.isActiveAndConfigured &&
+          acc.displayMethod.toLowerCase() == target) {
+        return acc;
+      }
+    }
+    // 2. Fallback to optional tournament-level override if global doesn't cover
+    //    this method (or if global accounts are empty).
     final override = _tournamentOverrideAccount;
     if (override != null &&
         override.isConfigured &&
         override.displayMethod.toLowerCase() == target) {
       return override;
-    }
-    // 2. Fall back to global admin payment accounts
-    for (final acc in _availableAccounts) {
-      if (acc.isConfigured && acc.displayMethod.toLowerCase() == target) {
-        return acc;
-      }
     }
     return null;
   }
@@ -286,15 +290,16 @@ class _TournamentEntryPaymentSheetState
   List<String> get _methodChipOptions {
     final List<String> ordered = [];
     final Set<String> seen = {};
+    for (final acc in _availableAccounts) {
+      if (acc.isActiveAndConfigured &&
+          seen.add(acc.displayMethod.toLowerCase())) {
+        ordered.add(acc.displayMethod);
+      }
+    }
     if (_tournamentOverrideAccount != null &&
         _tournamentOverrideAccount!.isConfigured &&
         seen.add(_tournamentOverrideAccount!.displayMethod.toLowerCase())) {
       ordered.add(_tournamentOverrideAccount!.displayMethod);
-    }
-    for (final acc in _availableAccounts) {
-      if (acc.isConfigured && seen.add(acc.displayMethod.toLowerCase())) {
-        ordered.add(acc.displayMethod);
-      }
     }
     for (final opt in TournamentEntryPaymentService.paymentMethodOptions) {
       if (seen.add(opt.toLowerCase())) {
@@ -312,21 +317,23 @@ class _TournamentEntryPaymentSheetState
   }
 
   void _seedInitialCachedAccounts() {
-    final override = TournamentEntryPaymentService
-        .parsePaymentAccountFromTournament(widget.tournament);
     final cachedGlobal =
         TournamentEntryPaymentService.instance.cachedGlobalAccounts;
+    final override = TournamentEntryPaymentService
+        .parsePaymentAccountFromTournament(widget.tournament);
     final List<TournamentPaymentAccountConfig> initial = [];
     final Set<String> seen = {};
+    for (final acc in cachedGlobal) {
+      if (acc.isActiveAndConfigured &&
+          seen.add(acc.displayMethod.toLowerCase())) {
+        initial.add(acc);
+      }
+    }
     if (override != null && override.isConfigured) {
       _tournamentOverrideAccount = override;
-      initial.add(override);
-      seen.add(override.displayMethod.toLowerCase());
-      _overrideMethodLower = override.displayMethod.toLowerCase();
-    }
-    for (final acc in cachedGlobal) {
-      if (acc.isConfigured && seen.add(acc.displayMethod.toLowerCase())) {
-        initial.add(acc);
+      if (seen.add(override.displayMethod.toLowerCase())) {
+        initial.add(override);
+        _overrideMethodLower = override.displayMethod.toLowerCase();
       }
     }
     if (initial.isNotEmpty) {
@@ -357,6 +364,16 @@ class _TournamentEntryPaymentSheetState
     List<TournamentPaymentAccountConfig> globalAccounts = const [];
 
     try {
+      // 1. Always fetch persistent active Global/Admin payment accounts FIRST
+      try {
+        globalAccounts = await TournamentEntryPaymentService.instance
+            .fetchGlobalPaymentAccounts(forceRefresh: true);
+      } catch (e) {
+        globalFetchError = e.toString();
+        debugPrint('[EntryPaymentModal] global accounts fetch error: $e');
+      }
+
+      // 2. Fetch per-tournament override fields as optional fallback
       if (tId.isNotEmpty) {
         final live = await TournamentEntryPaymentService.instance
             .fetchTournamentPaymentOverride(tId);
@@ -367,24 +384,21 @@ class _TournamentEntryPaymentSheetState
         }
       }
 
-      try {
-        globalAccounts = await TournamentEntryPaymentService.instance
-            .fetchGlobalPaymentAccounts(forceRefresh: true);
-      } catch (e) {
-        globalFetchError = e.toString();
-        debugPrint('[EntryPaymentModal] global accounts fetch error: $e');
-      }
-
       final List<TournamentPaymentAccountConfig> merged = [];
       final Set<String> seen = {};
-      if (resolvedOverride != null && resolvedOverride.isConfigured) {
-        merged.add(resolvedOverride);
-        seen.add(resolvedOverride.displayMethod.toLowerCase());
-      }
       for (final acc in globalAccounts) {
-        if (acc.isConfigured && seen.add(acc.displayMethod.toLowerCase())) {
+        if (acc.isActiveAndConfigured &&
+            seen.add(acc.displayMethod.toLowerCase())) {
           merged.add(acc);
         }
+      }
+      String? fallbackOverrideMethodLower;
+      if (resolvedOverride != null &&
+          resolvedOverride.isConfigured &&
+          seen.add(resolvedOverride.displayMethod.toLowerCase())) {
+        merged.add(resolvedOverride);
+        fallbackOverrideMethodLower =
+            resolvedOverride.displayMethod.toLowerCase();
       }
 
       final rawMethod = fetchedTournamentRow?['payment_method'] ??
@@ -395,12 +409,12 @@ class _TournamentEntryPaymentSheetState
           widget.tournament['payment_account_number'];
       final summary =
           'id=${tId.isEmpty ? 'empty' : tId} | '
+          'global_accounts=${globalAccounts.length} | '
           'payment_method=$rawMethod | '
           'payment_account_title=$rawTitle | '
-          'payment_account_number=$rawNumber | '
-          'global_accounts=${globalAccounts.length}'
-          '${tournamentFetchError != null ? ' | t_err=$tournamentFetchError' : ''}'
-          '${globalFetchError != null ? ' | g_err=$globalFetchError' : ''}';
+          'payment_account_number=$rawNumber'
+          '${globalFetchError != null ? ' | g_err=$globalFetchError' : ''}'
+          '${tournamentFetchError != null ? ' | t_err=$tournamentFetchError' : ''}';
       debugPrint('[EntryPaymentModal] resolved accounts=${merged.length} ($summary)');
 
       if (!mounted) return;
@@ -410,8 +424,7 @@ class _TournamentEntryPaymentSheetState
                 ? resolvedOverride
                 : null;
         _availableAccounts = merged;
-        _overrideMethodLower = _tournamentOverrideAccount?.displayMethod
-            .toLowerCase();
+        _overrideMethodLower = fallbackOverrideMethodLower;
         _debugFetchSummary = summary;
         _loadingConfig = false;
         if (_availableAccounts.isNotEmpty && _activeAccount == null) {
