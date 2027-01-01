@@ -287,6 +287,7 @@ class GamerAuthService {
   static final Map<String, DateTime> _userProfileCacheTime = {};
 
   Future<(Map<String, dynamic>?, bool)> _fetchProfileRow(String authUserId) async {
+    bool idQuerySucceeded = false;
     try {
       final res = await NetworkResilienceService.instance.runWithRetry(
         () => _supabase
@@ -297,6 +298,7 @@ class GamerAuthService {
         timeout: const Duration(seconds: 10),
         maxAttempts: 3,
       );
+      idQuerySucceeded = true;
       if (res != null) return (res, true);
     } catch (_) {}
 
@@ -317,10 +319,10 @@ class GamerAuthService {
         if (err.contains('42703') || err.contains('column') || err.contains('does not exist')) {
           _hasUsersUidColumn = false;
         }
-        return (null, false);
+        return (null, idQuerySucceeded);
       }
     }
-    return (null, false);
+    return (null, idQuerySucceeded);
   }
 
   Future<void> _applyPendingLoginReferralIfPresent(

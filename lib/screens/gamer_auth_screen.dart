@@ -43,8 +43,11 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
         final AuthChangeEvent event = data.event;
         final Session? session = data.session;
 
-        if ((event == AuthChangeEvent.signedIn || event == AuthChangeEvent.tokenRefreshed) &&
+        if ((event == AuthChangeEvent.initialSession ||
+                event == AuthChangeEvent.signedIn ||
+                event == AuthChangeEvent.tokenRefreshed) &&
             session != null) {
+          GamerAuthService().authUserNotifier.value = session.user;
           if (!_isNavigating) {
             _handlePostAuth();
           }
@@ -54,6 +57,16 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
         debugPrint('[GamerAuthScreen] onAuthStateChange error: $error');
       },
     );
+
+    final Session? existingSession = SupabaseService.client.auth.currentSession;
+    if (existingSession != null) {
+      GamerAuthService().authUserNotifier.value = existingSession.user;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_isNavigating) {
+          _handlePostAuth();
+        }
+      });
+    }
   }
 
   Future<void> _restorePendingReferralCode() async {
