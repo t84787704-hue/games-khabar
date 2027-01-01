@@ -33,6 +33,8 @@ class GamerAuthService {
 
   StreamSubscription<AuthState>? _authSubscription;
   Future<GamerUser?>? _inFlightRefresh;
+  final Set<String> _welcomeBonusInFlightUids = <String>{};
+  final Set<String> _welcomeBonusCheckedUids = <String>{};
 
   User? get currentUser {
     try {
@@ -1089,25 +1091,91 @@ class GamerAuthService {
     }
   }
 
-  /// Awards 1000 G-Coins welcome bonus on first signup (Issue #6)
-  Future<void> checkAndAwardWelcomeBonus(String userId) async {
-    if (userId.isEmpty) return;
+  static String _welcomeClaimedPrefsKey(String uid) =>
+      'welcome_bonus_claimed_v2_$uid';
+
+  Future<void> _markWelcomeBonusLocallyClaimed(String userId) async {
+    _welcomeBonusCheckedUids.add(userId);
     try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_welcomeClaimedPrefsKey(userId), true);
+    } catch (_) {}
+  }
+
+  /// Awards 1000 G-Coins welcome bonus strictly ONCE per user (idempotent).
+  /// 1) Prefers atomic DB RPC `claim_welcome_bonus_once` (PK ledger + advisory lock).
+  /// 2) Falls back fail-closed ONLY if the RPC is not yet deployed, verifying
+  ///    `users.welcome_bonus_claimed`, `coin_transactions`, and `notifications`
+  ///    before granting anything so re-logins or retries never double-grant.
+  Future<void> checkAndAwardWelcomeBonus(String userId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return;
+    if (_welcomeBonusCheckedUids.contains(cleanUid) ||
+        _welcomeBonusInFlightUids.contains(cleanUid)) {
+      return;
+    }
+
+    _welcomeBonusInFlightUids.add(cleanUid);
+    try {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (prefs.getBool(_welcomeClaimedPrefsKey(cleanUid)) == true) {
+          _welcomeBonusCheckedUids.add(cleanUid);
+          return;
+        }
+      } catch (_) {}
+
+      final targetUuid = SupabaseService.toUuid(cleanUid);
+
+      // 1. Atomic server-side claim via RPC (preferred)
+      try {
+        final dynamic rpcRaw = await _supabase.rpc(
+          'claim_welcome_bonus_once',
+          params: {'p_user_id': targetUuid},
+        );
+        if (rpcRaw is Map) {
+          final result = Map<String, dynamic>.from(rpcRaw);
+          final bool claimed = result['claimed'] == true;
+          final bool alreadyClaimed = result['already_claimed'] == true;
+          if (claimed || alreadyClaimed) {
+            await _markWelcomeBonusLocallyClaimed(cleanUid);
+            if (claimed) {
+              unawaited(CoinWalletService().getOrCreateWallet(cleanUid));
+            }
+            return;
+          }
+          // Unauthenticated/forbidden response: do not fall through and double-grant
+          return;
+        }
+      } catch (rpcErr) {
+        final lower = rpcErr.toString().toLowerCase();
+        final bool rpcMissing = lower.contains('pgrst202') ||
+            lower.contains('42883') ||
+            lower.contains('could not find the function') ||
+            lower.contains('does not exist');
+        if (!rpcMissing) {
+          debugPrint('[GamerAuthService] claim_welcome_bonus_once error (aborting fail-closed): $rpcErr');
+          return;
+        }
+      }
+
+      // 2. Fail-closed fallback ONLY when RPC is not yet deployed on Supabase
       final userRow = await _supabase
           .from('users')
           .select('welcome_bonus_claimed, id')
-          .or('id.eq.$userId,uid.eq.$userId')
+          .eq('id', targetUuid)
           .maybeSingle();
 
-      final bool alreadyClaimed =
-          userRow != null && (userRow['welcome_bonus_claimed'] == true);
-      if (alreadyClaimed) return;
+      if (userRow != null && userRow['welcome_bonus_claimed'] == true) {
+        await _markWelcomeBonusLocallyClaimed(cleanUid);
+        return;
+      }
 
-      // Duplicate prevention: check coin_transactions table
+      // Check coin_transactions ledger
       final existingTx = await _supabase
           .from('coin_transactions')
           .select('id')
-          .eq('user_id', SupabaseService.toUuid(userId))
+          .eq('user_id', targetUuid)
           .eq('type', 'welcome_bonus')
           .limit(1);
 
@@ -1116,37 +1184,59 @@ class GamerAuthService {
           await _supabase
               .from('users')
               .update({'welcome_bonus_claimed': true})
-              .or('id.eq.$userId,uid.eq.$userId');
+              .eq('id', targetUuid);
         } catch (_) {}
+        await _markWelcomeBonusLocallyClaimed(cleanUid);
         return;
       }
 
-      // Mark welcome_bonus_claimed = true
-      try {
-        await _supabase
-            .from('users')
-            .update({'welcome_bonus_claimed': true})
-            .or('id.eq.$userId,uid.eq.$userId');
-      } catch (_) {}
+      // Check notifications ledger as an extra duplicate guard
+      final existingNotif = await _supabase
+          .from('notifications')
+          .select('id')
+          .eq('user_id', targetUuid)
+          .eq('type', 'welcome_bonus')
+          .limit(1);
+
+      if (existingNotif.isNotEmpty) {
+        try {
+          await _supabase
+              .from('users')
+              .update({'welcome_bonus_claimed': true})
+              .eq('id', targetUuid);
+        } catch (_) {}
+        await _markWelcomeBonusLocallyClaimed(cleanUid);
+        return;
+      }
+
+      // Persist claimed flag first (fail-closed if flag write fails)
+      await _supabase
+          .from('users')
+          .update({'welcome_bonus_claimed': true})
+          .eq('id', targetUuid);
+
+      await _markWelcomeBonusLocallyClaimed(cleanUid);
 
       // Award 1000 G-Coins via CoinWalletService
       await CoinWalletService.updateCoins(
-        userId: userId,
+        userId: cleanUid,
         amount: 1000,
         type: 'welcome_bonus',
         title: 'Welcome Bonus',
         description: 'First time signup bonus',
       );
 
-      // Send welcome notification
+      // Send welcome notification once
       await NotificationService().createNotification(
-        userId: userId,
+        userId: cleanUid,
         title: 'Welcome to Gamers ID!',
         body: 'Welcome to Gamers ID! Aapko 1000 G-Coins mile hain!',
         type: 'welcome_bonus',
       );
     } catch (e) {
       debugPrint('[GamerAuthService] checkAndAwardWelcomeBonus error: $e');
+    } finally {
+      _welcomeBonusInFlightUids.remove(cleanUid);
     }
   }
 

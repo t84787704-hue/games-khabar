@@ -172,6 +172,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     _subscribeAnnouncementRealtime();
     NewsImageResolver.onImageResolved.addListener(_onNewsImageResolved);
     GamerSocialService().feedRefreshNotifier.addListener(_onSocialFeedRefreshed);
+    GamerAuthService().currentGamerNotifier.addListener(_onCurrentGamerChanged);
     NetworkResilienceService.instance.retryAllNotifier.addListener(_onGlobalRetry);
     _initScreen();
     NativeAdPreloadPool.instance.warmUp();
@@ -223,6 +224,68 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     } catch (_) {}
   }
 
+  String _cleanAvatarUrl(dynamic raw) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty || s.toLowerCase() == 'null') return '';
+    return s;
+  }
+
+  /// Unified avatar resolver shared by the Feed composer and Feed post cards.
+  /// Resolves live profile `avatar_url` / `GamerAuthService().currentGamer.photoUrl`
+  /// with safe fallback to empty string (initials) only when truly null/empty.
+  String _resolveAvatarForUser(String userId, {String? fallbackAvatar}) {
+    final cleanUid = userId.trim();
+    final gamer = GamerAuthService().currentGamer;
+    final bool isSelf = cleanUid.isNotEmpty &&
+        (cleanUid == currentUserId ||
+            (gamer != null && gamer.uid.isNotEmpty && gamer.uid == cleanUid));
+
+    if (isSelf) {
+      final liveGamerPhoto = _cleanAvatarUrl(gamer?.photoUrl);
+      if (liveGamerPhoto.isNotEmpty) return liveGamerPhoto;
+    }
+
+    if (cleanUid.isNotEmpty) {
+      final profilePhoto = _cleanAvatarUrl(userProfiles[cleanUid]?['avatar_url']);
+      if (profilePhoto.isNotEmpty) return profilePhoto;
+    }
+
+    if (isSelf) {
+      final cachedSelfPhoto = _cleanAvatarUrl(currentAvatarUrl);
+      if (cachedSelfPhoto.isNotEmpty) return cachedSelfPhoto;
+    }
+
+    return _cleanAvatarUrl(fallbackAvatar);
+  }
+
+  String _resolveCurrentUserAvatarUrl() {
+    final gamer = GamerAuthService().currentGamer;
+    final liveGamerPhoto = _cleanAvatarUrl(gamer?.photoUrl);
+    if (liveGamerPhoto.isNotEmpty) return liveGamerPhoto;
+    final uid = currentUserId.isNotEmpty
+        ? currentUserId
+        : (gamer?.uid ?? SupabaseService.client.auth.currentUser?.id ?? '');
+    return _resolveAvatarForUser(uid);
+  }
+
+  String _resolveCurrentUsername() {
+    final gamer = GamerAuthService().currentGamer;
+    if (gamer != null) {
+      if (gamer.username.trim().isNotEmpty) return gamer.username.trim();
+      if (gamer.displayName.trim().isNotEmpty) return gamer.displayName.trim();
+    }
+    final profileName =
+        (userProfiles[currentUserId]?['username'] ?? '').toString().trim();
+    if (profileName.isNotEmpty) return profileName;
+    if (currentUsername.trim().isNotEmpty) return currentUsername.trim();
+    return 'user_gamer'.tr();
+  }
+
+  void _onCurrentGamerChanged() {
+    _hydrateCurrentUserFromAuthSync();
+    if (mounted) setState(() {});
+  }
+
   void _hydrateCurrentUserFromAuthSync() {
     final gamer = GamerAuthService().currentGamer;
     if (gamer != null) {
@@ -232,8 +295,21 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
       } else if (gamer.displayName.trim().isNotEmpty) {
         currentUsername = gamer.displayName.trim();
       }
-      if (gamer.photoUrl.trim().isNotEmpty) {
-        currentAvatarUrl = gamer.photoUrl.trim();
+      final livePhoto = _cleanAvatarUrl(gamer.photoUrl);
+      if (livePhoto.isNotEmpty) {
+        currentAvatarUrl = livePhoto;
+      }
+      if (currentUserId.isNotEmpty) {
+        final existing = userProfiles[currentUserId];
+        final resolvedAvatar = livePhoto.isNotEmpty
+            ? livePhoto
+            : _cleanAvatarUrl(existing?['avatar_url']);
+        userProfiles[currentUserId] = {
+          ...?existing,
+          'id': currentUserId,
+          'username': currentUsername,
+          'avatar_url': resolvedAvatar,
+        };
       }
     } else {
       final authUid = SupabaseService.client.auth.currentUser?.id;
@@ -350,6 +426,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     }
     NewsImageResolver.onImageResolved.removeListener(_onNewsImageResolved);
     GamerSocialService().feedRefreshNotifier.removeListener(_onSocialFeedRefreshed);
+    GamerAuthService().currentGamerNotifier.removeListener(_onCurrentGamerChanged);
     NetworkResilienceService.instance.retryAllNotifier.removeListener(_onGlobalRetry);
     _timeAgoRefreshTimer?.cancel();
     _thirtyMinAutoFeedTimer?.cancel();
@@ -656,7 +733,27 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             currentUsername = (res['username'] ?? '').toString().isNotEmpty
                 ? res['username'].toString()
                 : (currentUsername.isNotEmpty ? currentUsername : 'user_gamer'.tr());
-            currentAvatarUrl = (res['avatar_url'] ?? '').toString();
+            String fetchedAvatar = _cleanAvatarUrl(res['avatar_url']);
+            if (fetchedAvatar.isEmpty) {
+              try {
+                final profRow = await SupabaseService.client
+                    .from('profiles')
+                    .select('avatar_url')
+                    .eq('id', sbId)
+                    .maybeSingle()
+                    .timeout(const Duration(seconds: 5));
+                fetchedAvatar = _cleanAvatarUrl(profRow?['avatar_url']);
+              } catch (_) {}
+            }
+            if (fetchedAvatar.isNotEmpty) {
+              currentAvatarUrl = fetchedAvatar;
+            }
+            userProfiles[sbId] = {
+              ...?userProfiles[sbId],
+              'id': sbId,
+              'username': currentUsername,
+              'avatar_url': currentAvatarUrl,
+            };
             if (mounted) setState(() {});
           }
         } catch (_) {}
@@ -679,7 +776,16 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                 currentUsername = (res['username'] ?? '').toString().isNotEmpty
                     ? res['username'].toString()
                     : sbEmail.split('@').first;
-                currentAvatarUrl = (res['avatar_url'] ?? '').toString();
+                final fetchedAvatar = _cleanAvatarUrl(res['avatar_url']);
+                if (fetchedAvatar.isNotEmpty) {
+                  currentAvatarUrl = fetchedAvatar;
+                }
+                userProfiles[idStr] = {
+                  ...?userProfiles[idStr],
+                  'id': idStr,
+                  'username': currentUsername,
+                  'avatar_url': currentAvatarUrl,
+                };
                 if (mounted) setState(() {});
               }
             }
@@ -1038,11 +1144,15 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
         }
       }
 
-      final userIds = combinedFeed
+      final userIdSet = combinedFeed
           .map((p) => p['user_id']?.toString())
           .where((id) => id != null && id.isNotEmpty && _uuidRegex.hasMatch(id))
-          .toSet()
-          .toList();
+          .cast<String>()
+          .toSet();
+      if (currentUserId.isNotEmpty && _uuidRegex.hasMatch(currentUserId)) {
+        userIdSet.add(currentUserId);
+      }
+      final userIds = userIdSet.toList();
 
       if (userIds.isNotEmpty) {
         try {
@@ -1058,6 +1168,17 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
             }
           }
           userProfiles = profiles;
+          if (currentUserId.isNotEmpty && profiles.containsKey(currentUserId)) {
+            final selfRow = profiles[currentUserId]!;
+            final selfAvatar = _cleanAvatarUrl(selfRow['avatar_url']);
+            if (selfAvatar.isNotEmpty) {
+              currentAvatarUrl = selfAvatar;
+            }
+            final selfName = (selfRow['username'] ?? '').toString().trim();
+            if (selfName.isNotEmpty) {
+              currentUsername = selfName;
+            }
+          }
         } catch (e) {
           debugPrint('Users fetch warning (ignored): $e');
         }
@@ -2232,14 +2353,14 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                   Row(
                     children: [
                       GamerAvatar(
-                        photoUrl: currentAvatarUrl,
-                        displayName: currentUsername,
+                        photoUrl: _resolveCurrentUserAvatarUrl(),
+                        displayName: _resolveCurrentUsername(),
                         radius: 20,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          currentUsername,
+                          _resolveCurrentUsername(),
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
@@ -2346,8 +2467,8 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                                       posts.insert(0, newPost);
                                       userProfiles[currentUserId] = {
                                         'id': currentUserId,
-                                        'username': currentUsername,
-                                        'avatar_url': currentAvatarUrl,
+                                        'username': _resolveCurrentUsername(),
+                                        'avatar_url': _resolveCurrentUserAvatarUrl(),
                                       };
                                       _globalCachedFeed = List<Map<String, dynamic>>.from(posts);
                                       _globalFeedCacheTime = DateTime.now();
@@ -2605,6 +2726,7 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
     }
     try {
       await Future.wait([
+        _loadCurrentUserInfo(),
         _loadFeed(isPullToRefresh: true),
         _loadAnnouncement(force: true),
       ]);
@@ -2795,8 +2917,9 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
                               child: Row(
                                 children: [
                                   GamerAvatar(
-                                    photoUrl: currentAvatarUrl,
-                                    displayName: currentUsername,
+                                    key: ValueKey('feed_composer_avatar_${_resolveCurrentUserAvatarUrl()}'),
+                                    photoUrl: _resolveCurrentUserAvatarUrl(),
+                                    displayName: _resolveCurrentUsername(),
                                     radius: 20,
                                   ),
                                   const SizedBox(width: 12),
@@ -2875,7 +2998,10 @@ class _GamerFeedScreenState extends State<GamerFeedScreen> {
 
                       final avatarUrl = isSteamNews
                           ? ''
-                          : (userProfile?['avatar_url'] ?? post['user_avatar'] ?? '').toString();
+                          : _resolveAvatarForUser(
+                              postUserId,
+                              fallbackAvatar: post['user_avatar']?.toString(),
+                            );
 
                       final postId = post['id']?.toString() ?? '';
                       final isLiked = likedPostIds.contains(postId);
