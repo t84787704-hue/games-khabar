@@ -560,6 +560,49 @@ class GamerAuthService {
   static const MethodChannel _authConfigChannel =
       MethodChannel('com.gameskhabar.games_khabar/auth_config');
 
+  String lastUsedServerClientId = SupabaseService.webClientId;
+  String? lastGoogleServicesDefaultWebClientId;
+  String? lastApkSigningSha1;
+  String? lastGoogleSignInDebugReport;
+
+  String buildPlatformExceptionReport(
+    PlatformException pe, {
+    String? serverClientId,
+    String? googleServicesDefaultWebClientId,
+    String? apkSigningSha1,
+  }) {
+    final String usedServerClientId =
+        (serverClientId ?? lastUsedServerClientId).trim();
+    final String gsDefaultWebClientId =
+        (googleServicesDefaultWebClientId ??
+                lastGoogleServicesDefaultWebClientId)
+            ?.trim()
+            .isNotEmpty ==
+            true
+        ? (googleServicesDefaultWebClientId ??
+              lastGoogleServicesDefaultWebClientId)!
+            .trim()
+        : 'not_set';
+    final String sha1 =
+        (apkSigningSha1 ?? lastApkSigningSha1)?.trim().isNotEmpty == true
+        ? (apkSigningSha1 ?? lastApkSigningSha1)!.trim()
+        : 'unavailable';
+    final String nativeTrace =
+        (pe.stacktrace != null && pe.stacktrace!.trim().isNotEmpty)
+        ? pe.stacktrace!.trim()
+        : 'null';
+
+    return 'PlatformException (Native Google Sign-In)\n'
+        'code: ${pe.code}\n'
+        'message: ${pe.message ?? 'null'}\n'
+        'details: ${pe.details ?? 'null'}\n'
+        'serverClientId: ${usedServerClientId.isNotEmpty ? usedServerClientId : 'EMPTY'}\n'
+        'googleServicesDefaultWebClientId: $gsDefaultWebClientId\n'
+        'package: com.gameskhabar.games_khabar\n'
+        'apkSigningSha1: $sha1\n'
+        'nativeStacktrace:\n$nativeTrace';
+  }
+
   /// Strictly Native Google Sign-In (in-app Android account picker -> Supabase `signInWithIdToken`).
   /// No browser OAuth fallback or external redirect is ever triggered.
   /// - Package / applicationId: `com.gameskhabar.games_khabar`
@@ -567,8 +610,11 @@ class GamerAuthService {
   Future<bool> signInWithGoogle({String? webClientId}) async {
     final String resolvedWebClientId =
         (webClientId ?? SupabaseService.webClientId).trim();
+    lastUsedServerClientId = resolvedWebClientId;
+    lastGoogleSignInDebugReport = null;
 
     String? nativeDefaultWebClientId;
+    String? apkSigningSha1;
     if (!kIsWeb && Platform.isAndroid) {
       try {
         final String? fromRes = await _authConfigChannel
@@ -584,7 +630,25 @@ class GamerAuthService {
           label: '[GamerAuthService] getDefaultWebClientId stack',
         );
       }
+
+      try {
+        final String? sha1FromNative = await _authConfigChannel
+            .invokeMethod<String>('getSigningSha1')
+            .timeout(const Duration(seconds: 2), onTimeout: () => null);
+        if (sha1FromNative != null && sha1FromNative.trim().isNotEmpty) {
+          apkSigningSha1 = sha1FromNative.trim();
+        }
+      } catch (e, st) {
+        debugPrint('[GamerAuthService] getSigningSha1 check error: $e');
+        debugPrintStack(
+          stackTrace: st,
+          label: '[GamerAuthService] getSigningSha1 stack',
+        );
+      }
     }
+
+    lastGoogleServicesDefaultWebClientId = nativeDefaultWebClientId;
+    lastApkSigningSha1 = apkSigningSha1;
 
     if (nativeDefaultWebClientId != null &&
         nativeDefaultWebClientId != resolvedWebClientId) {
@@ -601,7 +665,8 @@ class GamerAuthService {
         '[GamerAuthService] Native Google Sign-In start | '
         'package=com.gameskhabar.games_khabar | '
         'serverClientId=$resolvedWebClientId | '
-        'googleServicesDefaultWebClientId=${nativeDefaultWebClientId ?? 'not_set'}',
+        'googleServicesDefaultWebClientId=${nativeDefaultWebClientId ?? 'not_set'} | '
+        'apkSigningSha1=${apkSigningSha1 ?? 'unavailable'}',
       );
 
       final GoogleSignIn googleSignIn = GoogleSignIn(
@@ -655,13 +720,15 @@ class GamerAuthService {
       }
 
       if (idToken == null || idToken.isEmpty) {
-        final err = Exception(
-          'Native Google Sign-In returned a null/empty ID token '
-          '(serverClientId=$resolvedWebClientId, '
-          'googleServicesDefaultWebClientId=${nativeDefaultWebClientId ?? 'not_set'}). '
-          'Verify Android OAuth Client (com.gameskhabar.games_khabar + APK SHA-1) and Web Client ID.',
-        );
-        debugPrint('[GamerAuthService] ERROR: $err');
+        final String report =
+            'Native Google Sign-In returned a null/empty ID token.\n'
+            'serverClientId: $resolvedWebClientId\n'
+            'googleServicesDefaultWebClientId: ${nativeDefaultWebClientId ?? 'not_set'}\n'
+            'package: com.gameskhabar.games_khabar\n'
+            'apkSigningSha1: ${apkSigningSha1 ?? 'unavailable'}';
+        lastGoogleSignInDebugReport = report;
+        final err = Exception(report);
+        debugPrint('[GamerAuthService] ERROR:\n$report');
         throw err;
       }
 
@@ -706,36 +773,46 @@ class GamerAuthService {
         debugPrint('[GamerAuthService] Native Google Sign-In cancelled (code=${pe.code}).');
         return false;
       }
-      debugPrint(
-        '[GamerAuthService] Native Google Sign-In PlatformException:\n'
-        '  code: ${pe.code}\n'
-        '  message: ${pe.message}\n'
-        '  details: ${pe.details}\n'
-        '  nativeStacktrace: ${pe.stacktrace}\n'
-        '  package: com.gameskhabar.games_khabar\n'
-        '  serverClientId: $resolvedWebClientId\n'
-        '  googleServicesDefaultWebClientId: ${nativeDefaultWebClientId ?? 'not_set'}',
+      final String report = buildPlatformExceptionReport(
+        pe,
+        serverClientId: resolvedWebClientId,
+        googleServicesDefaultWebClientId: nativeDefaultWebClientId,
+        apkSigningSha1: apkSigningSha1,
       );
+      lastGoogleSignInDebugReport = report;
+      debugPrint('[GamerAuthService] $report');
       debugPrintStack(
         stackTrace: st,
         label: '[GamerAuthService] Native Google Sign-In PlatformException stack',
       );
       Error.throwWithStackTrace(pe, st);
     } on AuthException catch (ae, st) {
-      debugPrint(
-        '[GamerAuthService] Supabase signInWithIdToken AuthException:\n'
-        '  statusCode: ${ae.statusCode}\n'
-        '  code: ${ae.code}\n'
-        '  message: ${ae.message}\n'
-        '  serverClientId: $resolvedWebClientId',
-      );
+      final String report =
+          'Supabase AuthException (signInWithIdToken)\n'
+          'statusCode: ${ae.statusCode ?? 'null'}\n'
+          'code: ${ae.code ?? 'null'}\n'
+          'message: ${ae.message}\n'
+          'serverClientId: $resolvedWebClientId\n'
+          'googleServicesDefaultWebClientId: ${nativeDefaultWebClientId ?? 'not_set'}\n'
+          'package: com.gameskhabar.games_khabar\n'
+          'apkSigningSha1: ${apkSigningSha1 ?? 'unavailable'}';
+      lastGoogleSignInDebugReport = report;
+      debugPrint('[GamerAuthService] $report');
       debugPrintStack(
         stackTrace: st,
         label: '[GamerAuthService] Supabase signInWithIdToken AuthException stack',
       );
       Error.throwWithStackTrace(ae, st);
     } on TimeoutException catch (te, st) {
-      debugPrint('[GamerAuthService] Native Google Sign-In TimeoutException: ${te.message}');
+      final String report =
+          'TimeoutException (Native Google Sign-In)\n'
+          'message: ${te.message ?? 'null'}\n'
+          'serverClientId: $resolvedWebClientId\n'
+          'googleServicesDefaultWebClientId: ${nativeDefaultWebClientId ?? 'not_set'}\n'
+          'package: com.gameskhabar.games_khabar\n'
+          'apkSigningSha1: ${apkSigningSha1 ?? 'unavailable'}';
+      lastGoogleSignInDebugReport = report;
+      debugPrint('[GamerAuthService] $report');
       debugPrintStack(
         stackTrace: st,
         label: '[GamerAuthService] Native Google Sign-In TimeoutException stack',
@@ -747,12 +824,15 @@ class GamerAuthService {
         debugPrint('[GamerAuthService] Native Google Sign-In cancelled: $e');
         return false;
       }
-      debugPrint(
-        '[GamerAuthService] Native Google Sign-In unexpected error: $e\n'
-        '  package: com.gameskhabar.games_khabar\n'
-        '  serverClientId: $resolvedWebClientId\n'
-        '  googleServicesDefaultWebClientId: ${nativeDefaultWebClientId ?? 'not_set'}',
-      );
+      final String report =
+          'Unexpected Error (Native Google Sign-In)\n'
+          'error: $e\n'
+          'serverClientId: $resolvedWebClientId\n'
+          'googleServicesDefaultWebClientId: ${nativeDefaultWebClientId ?? 'not_set'}\n'
+          'package: com.gameskhabar.games_khabar\n'
+          'apkSigningSha1: ${apkSigningSha1 ?? 'unavailable'}';
+      lastGoogleSignInDebugReport = report;
+      debugPrint('[GamerAuthService] $report');
       debugPrintStack(
         stackTrace: st,
         label: '[GamerAuthService] Native Google Sign-In unexpected stack',

@@ -113,14 +113,53 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
           children: [
             const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 26),
             const SizedBox(width: 10),
-            Text('Google Sign-In Failed', style: TextStyle(color: ThemeService.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text(
+                'Google Sign-In Failed',
+                style: TextStyle(
+                  color: ThemeService.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
           ],
         ),
-        content: Text(
-          message,
-          style: TextStyle(color: ThemeService.textSecondary, fontSize: 14),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 380),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                message,
+                style: TextStyle(
+                  color: ThemeService.textSecondary,
+                  fontSize: 12.5,
+                  fontFamily: 'monospace',
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: message));
+              if (!mounted) return;
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('Error diagnostics copied to clipboard'),
+                    behavior: SnackBarBehavior.floating,
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+            },
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text('Copy'),
+          ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('OK', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -280,50 +319,74 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
         // External browser was launched; reset loading so user is not stuck on spinner if they switch back
         setState(() => _isLoading = false);
       }
-    } on PlatformException catch (pe) {
-      debugPrint('[GamerAuthScreen] PlatformException: ${pe.code} - ${pe.message}');
-      if (!mounted) return;
-
-      String errorText = 'Google Sign-In Error: ${pe.message ?? pe.code}';
-      if (pe.code == '10' || pe.message?.contains('10') == true || pe.code == 'sign_in_failed') {
-        errorText = 'Google Sign-In configuration error (ApiException: 10).\n\nCheck:\n1. Release SHA-1 matches Google Cloud Console.\n2. Web Client ID is set in SupabaseService.webClientId.';
-      } else if (pe.code == '12500' || pe.message?.contains('12500') == true) {
-        errorText = 'Google Play Services error (ApiException: 12500). Please check your internet or update Google Play Services.';
-      } else if (pe.code == '7' || pe.code == 'network_error') {
-        errorText = 'Network connection error. Please verify your internet connection and try again.';
-      } else if (pe.code == 'sign_in_canceled') {
-        setState(() => _isLoading = false);
+    } on PlatformException catch (pe, st) {
+      final String codeLower = pe.code.toLowerCase();
+      final String msgLower = (pe.message ?? '').toLowerCase();
+      if (codeLower == 'sign_in_canceled' ||
+          codeLower == 'canceled' ||
+          msgLower.contains('12501') ||
+          msgLower.contains('canceled') ||
+          msgLower.contains('cancelled')) {
+        if (mounted) setState(() => _isLoading = false);
         return;
       }
 
+      final GamerAuthService authService = GamerAuthService();
+      final String errorText =
+          authService.lastGoogleSignInDebugReport ??
+          authService.buildPlatformExceptionReport(pe);
+      debugPrint('[GamerAuthScreen] $errorText');
+      debugPrintStack(
+        stackTrace: st,
+        label: '[GamerAuthScreen] PlatformException stack',
+      );
+      if (!mounted) return;
+
       setState(() {
         _errorMessage = errorText;
         _isLoading = false;
       });
       _showErrorDialog(errorText);
-    } on TimeoutException catch (te) {
-      debugPrint('[GamerAuthScreen] TimeoutException: ${te.message}');
+    } on TimeoutException catch (te, st) {
+      final String errorText =
+          GamerAuthService().lastGoogleSignInDebugReport ??
+          'TimeoutException\nmessage: ${te.message ?? 'Authentication timed out.'}\nserverClientId: ${GamerAuthService().lastUsedServerClientId}';
+      debugPrint('[GamerAuthScreen] $errorText');
+      debugPrintStack(
+        stackTrace: st,
+        label: '[GamerAuthScreen] TimeoutException stack',
+      );
       if (!mounted) return;
-      final errorText = te.message ?? 'Authentication timed out. Please check your internet connection.';
-      setState(() {
-        _errorMessage = errorText;
-        _isLoading = false;
-      });
-      _showErrorSnackBar(errorText);
-    } on AuthException catch (ae) {
-      debugPrint('[GamerAuthScreen] Supabase AuthException: ${ae.message}');
-      if (!mounted) return;
-      final errorText = 'Authentication Error: ${ae.message}';
       setState(() {
         _errorMessage = errorText;
         _isLoading = false;
       });
       _showErrorDialog(errorText);
-    } catch (e) {
-      debugPrint('[GamerAuthScreen] Unexpected Google Sign-In error: $e');
+    } on AuthException catch (ae, st) {
+      final String errorText =
+          GamerAuthService().lastGoogleSignInDebugReport ??
+          'Supabase AuthException\nstatusCode: ${ae.statusCode ?? 'null'}\ncode: ${ae.code ?? 'null'}\nmessage: ${ae.message}\nserverClientId: ${GamerAuthService().lastUsedServerClientId}';
+      debugPrint('[GamerAuthScreen] $errorText');
+      debugPrintStack(
+        stackTrace: st,
+        label: '[GamerAuthScreen] AuthException stack',
+      );
       if (!mounted) return;
-      final rawMsg = e.toString().replaceAll('Exception:', '').trim();
-      final errorText = 'err_google_sign_in'.tr(args: [rawMsg.isNotEmpty ? rawMsg : 'Unknown error']);
+      setState(() {
+        _errorMessage = errorText;
+        _isLoading = false;
+      });
+      _showErrorDialog(errorText);
+    } catch (e, st) {
+      final String errorText =
+          GamerAuthService().lastGoogleSignInDebugReport ??
+          'Unexpected Error\nerror: $e\nserverClientId: ${GamerAuthService().lastUsedServerClientId}';
+      debugPrint('[GamerAuthScreen] $errorText');
+      debugPrintStack(
+        stackTrace: st,
+        label: '[GamerAuthScreen] Unexpected Google Sign-In stack',
+      );
+      if (!mounted) return;
       setState(() {
         _errorMessage = errorText;
         _isLoading = false;
@@ -391,36 +454,61 @@ class _GamerAuthScreenState extends State<GamerAuthScreen> {
                     const SizedBox(height: 32),
 
                     if (_errorMessage != null) ...[
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        decoration: BoxDecoration(
-                          color: GamerTheme.redAccent.withOpacity(0.18),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: GamerTheme.redAccent.withOpacity(0.6), width: 1.2),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.error_outline_rounded, color: GamerTheme.redAccent, size: 20),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                _errorMessage!,
-                                style: const TextStyle(
-                                  color: GamerTheme.redAccent,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
+                      InkWell(
+                        onTap: () => _showErrorDialog(_errorMessage!),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: GamerTheme.redAccent.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: GamerTheme.redAccent.withOpacity(0.6), width: 1.2),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Padding(
+                                padding: EdgeInsets.only(top: 2),
+                                child: Icon(Icons.error_outline_rounded, color: GamerTheme.redAccent, size: 20),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _errorMessage!,
+                                      maxLines: 6,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: GamerTheme.redAccent,
+                                        fontSize: 12,
+                                        fontFamily: 'monospace',
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Tap to view / copy full error details',
+                                      style: TextStyle(
+                                        color: ThemeService.textSecondary,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ),
-                            InkWell(
-                              onTap: () => setState(() => _errorMessage = null),
-                              child: Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: Icon(Icons.close_rounded, color: ThemeService.textSecondary, size: 18),
+                              InkWell(
+                                onTap: () => setState(() => _errorMessage = null),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: Icon(Icons.close_rounded, color: ThemeService.textSecondary, size: 18),
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                       const SizedBox(height: 20),

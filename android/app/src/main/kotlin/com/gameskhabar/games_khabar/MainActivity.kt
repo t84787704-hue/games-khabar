@@ -35,6 +35,7 @@ import io.flutter.plugins.googlemobileads.GoogleMobileAdsPlugin
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -86,6 +87,13 @@ class MainActivity : FlutterActivity() {
                             val resId = resources.getIdentifier("default_web_client_id", "string", packageName)
                             val webClientId = if (resId != 0) getString(resId).trim() else ""
                             result.success(webClientId)
+                        } catch (_: Exception) {
+                            result.success("")
+                        }
+                    }
+                    "getSigningSha1" -> {
+                        try {
+                            result.success(getSigningCertificateSha1())
                         } catch (_: Exception) {
                             result.success("")
                         }
@@ -239,6 +247,42 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun getSigningCertificateSha1(): String {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val pkgInfo = packageManager.getPackageInfo(
+                packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            val signingInfo = pkgInfo.signingInfo
+            if (signingInfo == null) {
+                emptyArray()
+            } else if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val pkgInfo = packageManager.getPackageInfo(
+                packageName,
+                PackageManager.GET_SIGNATURES
+            )
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures ?: emptyArray()
+        }
+
+        if (signatures.isEmpty()) return ""
+        val md = MessageDigest.getInstance("SHA-1")
+        return signatures.mapNotNull { sig ->
+            try {
+                val digest = md.digest(sig.toByteArray())
+                digest.joinToString(":") { "%02X".format(it) }
+            } catch (_: Exception) {
+                null
+            }
+        }.distinct().joinToString(", ")
     }
 
     private fun getScopedAndroidId(): String {
