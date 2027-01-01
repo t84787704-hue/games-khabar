@@ -15,7 +15,7 @@ class SupabaseService {
 
   /// Web Client ID from Google Cloud Console (OAuth 2.0 Client IDs -> Web application)
   /// Used for Native Google Sign-In with Supabase (signInWithIdToken).
-  static const String webClientId = '713301178464-t3qotjr5fice17jfgbm0av73o0c0im3c.apps.googleusercontent.com';
+  static const String webClientId = '798094452885-mrs2cg24htetqku8mue88ccpivi390n.apps.googleusercontent.com';
 
   static final SupabaseClient _fallbackClient = SupabaseClient(supabaseUrl, supabaseAnonKey);
 

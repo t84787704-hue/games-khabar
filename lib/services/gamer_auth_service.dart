@@ -606,7 +606,7 @@ class GamerAuthService {
   /// Strictly Native Google Sign-In (in-app Android account picker -> Supabase `signInWithIdToken`).
   /// No browser OAuth fallback or external redirect is ever triggered.
   /// - Package / applicationId: `com.gameskhabar.games_khabar`
-  /// - Web Client ID (`serverClientId`): `713301178464-t3qotjr5fice17jfgbm0av73o0c0im3c.apps.googleusercontent.com`
+  /// - Web Client ID (`serverClientId`): `798094452885-mrs2cg24htetqku8mue88ccpivi390n.apps.googleusercontent.com`
   Future<bool> signInWithGoogle({String? webClientId}) async {
     final String resolvedWebClientId =
         (webClientId ?? SupabaseService.webClientId).trim();
