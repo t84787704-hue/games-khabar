@@ -65,6 +65,15 @@
 -keep class com.google.android.gms.common.** { *; }
 -keep class com.google.android.gms.common.api.** { *; }
 -keep class com.google.android.gms.tasks.** { *; }
+-keepclassmembers class com.gameskhabar.games_khabar.R$string {
+    public static int default_web_client_id;
+    public static int gcm_defaultSenderId;
+    public static int google_api_key;
+    public static int google_app_id;
+    public static int google_crash_reporting_api_key;
+    public static int google_storage_bucket;
+    public static int project_id;
+}
 -dontwarn com.google.android.gms.**
 
 # Google ML Kit Text Recognition

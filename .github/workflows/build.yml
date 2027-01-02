@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       build_name:
-        description: 'Optional versionName override (defaults to pubspec.yaml, e.g. 1.0.8)'
+        description: 'Optional versionName override (defaults to pubspec.yaml, e.g. 1.0.9)'
         required: false
         default: ''
         type: string
       build_number:
-        description: 'Optional versionCode override (> 9, defaults to pubspec.yaml, e.g. 10)'
+        description: 'Optional versionCode override (>= 11, defaults to pubspec.yaml, e.g. 11)'
         required: false
         default: ''
         type: string
@@ -50,6 +50,23 @@ jobs:
             echo "ERROR: google-services.json still has old project 713301178464. Update GitHub Secret GOOGLE_SERVICES_JSON with the new games-khabar (798094452885) google-services.json."
             exit 1
           fi
+          python3 - << 'PY'
+          import json, sys
+          expected_pkg = "com.gameskhabar.games_khabar"
+          expected_web = "798094452885-mrs2cg24h1atqkutdmoe88ccpivl000m.apps.googleusercontent.com"
+          with open("android/app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          clients = data.get("client", [])
+          matched = [c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg]
+          if not matched:
+              print(f"ERROR: package {expected_pkg} not found in android/app/google-services.json")
+              sys.exit(1)
+          web_clients = [o.get("client_id") for o in matched[0].get("oauth_client", []) if o.get("client_type") == 3]
+          if expected_web not in web_clients:
+              print(f"ERROR: Missing oauth_client client_type=3 ({expected_web}) in android/app/google-services.json; found={web_clients}")
+              sys.exit(1)
+          print(f"PASS: google-services.json verified for {expected_pkg} with Web Client ID {expected_web}")
+          PY
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -150,8 +167,8 @@ jobs:
             echo "ERROR: build_number ('$BUILD_NUMBER') must be a positive integer."
             exit 1
           fi
-          if [ "$BUILD_NUMBER" -le 9 ]; then
-            echo "ERROR: versionCode ($BUILD_NUMBER) must be greater than 9 for Google Play Console."
+          if [ "$BUILD_NUMBER" -lt 11 ]; then
+            echo "ERROR: versionCode ($BUILD_NUMBER) must be at least 11 for Google Play Console."
             exit 1
           fi
 
@@ -240,6 +257,12 @@ jobs:
           fi
           test -s "$SYMBOLS_ZIP"
           echo "PASS: native-debug-symbols.zip ready ($(du -h "$SYMBOLS_ZIP" | cut -f1))."
+
+          echo "=== Checking Google Sign-In default_web_client_id resource in AAB ==="
+          test -s "$TMP_DIR/base/resources.pb"
+          grep -aFq "default_web_client_id" "$TMP_DIR/base/resources.pb"
+          grep -aFq "798094452885-mrs2cg24h1atqkutdmoe88ccpivl000m.apps.googleusercontent.com" "$TMP_DIR/base/resources.pb"
+          echo "PASS: default_web_client_id preserved in AAB resources.pb."
 
       - name: Build Split APKs (Lightweight ~25MB)
         env:

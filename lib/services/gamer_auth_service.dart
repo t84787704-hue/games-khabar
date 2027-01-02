@@ -608,9 +608,6 @@ class GamerAuthService {
   /// - Package / applicationId: `com.gameskhabar.games_khabar`
   /// - Web Client ID (`serverClientId`): `798094452885-mrs2cg24h1atqkutdmoe88ccpivl000m.apps.googleusercontent.com`
   Future<bool> signInWithGoogle({String? webClientId}) async {
-    final String resolvedWebClientId =
-        (webClientId ?? SupabaseService.webClientId).trim();
-    lastUsedServerClientId = resolvedWebClientId;
     lastGoogleSignInDebugReport = null;
 
     String? nativeDefaultWebClientId;
@@ -647,11 +644,22 @@ class GamerAuthService {
       }
     }
 
+    final String configuredWebClientId =
+        (webClientId ?? SupabaseService.webClientId).trim();
+    final String resolvedWebClientId = configuredWebClientId.isNotEmpty
+        ? configuredWebClientId
+        : (nativeDefaultWebClientId ?? '').trim();
+
+    lastUsedServerClientId = resolvedWebClientId;
     lastGoogleServicesDefaultWebClientId = nativeDefaultWebClientId;
     lastApkSigningSha1 = apkSigningSha1;
 
-    if (nativeDefaultWebClientId != null &&
-        nativeDefaultWebClientId != resolvedWebClientId) {
+    if (nativeDefaultWebClientId == null) {
+      debugPrint(
+        '[GamerAuthService] INFO: R.string.default_web_client_id was not resolved from resources; '
+        'proceeding directly with explicit serverClientId="$resolvedWebClientId".',
+      );
+    } else if (nativeDefaultWebClientId != resolvedWebClientId) {
       debugPrint(
         '[GamerAuthService] WARNING: google-services.json default_web_client_id '
         '("$nativeDefaultWebClientId") differs from configured serverClientId '
