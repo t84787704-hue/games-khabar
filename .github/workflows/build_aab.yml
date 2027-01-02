@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       build_name:
-        description: 'Optional versionName override (defaults to pubspec.yaml, e.g. 1.0.7)'
+        description: 'Optional versionName override (defaults to pubspec.yaml, e.g. 1.0.8)'
         required: false
         default: ''
         type: string
       build_number:
-        description: 'Optional versionCode override (> 7, defaults to pubspec.yaml, e.g. 8)'
+        description: 'Optional versionCode override (> 9, defaults to pubspec.yaml, e.g. 10)'
         required: false
         default: ''
         type: string
@@ -149,8 +149,8 @@ jobs:
             echo "ERROR: build_number ('$BUILD_NUMBER') must be a positive integer."
             exit 1
           fi
-          if [ "$BUILD_NUMBER" -le 7 ]; then
-            echo "ERROR: versionCode ($BUILD_NUMBER) must be greater than 7 for Google Play Console."
+          if [ "$BUILD_NUMBER" -le 9 ]; then
+            echo "ERROR: versionCode ($BUILD_NUMBER) must be greater than 9 for Google Play Console."
             exit 1
           fi
 

@@ -1,7 +1,7 @@
 name: games_khabar
 description: "Gamers ID - Pakistan's #1 Gaming News & Esports App"
 publish_to: "none"
-version: 1.0.7+8
+version: 1.0.8+10
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
