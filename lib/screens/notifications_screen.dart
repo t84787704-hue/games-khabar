@@ -1884,6 +1884,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         separatorBuilder: (_, __) => const SizedBox(width: 8),
         itemBuilder: (context, idx) {
           final isSelected = _selectedFilterIndex == idx;
+          final bool isHighlightTab = idx == 1 || idx == 2;
           final tab = tabs[idx];
           final Color accent = tab['accent'] as Color;
           final int badgeCount = tab['count'] as int;
@@ -1892,17 +1893,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
           final Color bgColor = isSelected
               ? accent.withOpacity(0.20)
-              : (isPayoutTab && badgeCount > 0
+              : (isHighlightTab && badgeCount > 0
                   ? accent.withOpacity(0.09)
                   : ThemeService.cardSecondary);
           final Color borderColor = isSelected
               ? accent
-              : (isPayoutTab && badgeCount > 0
+              : (isHighlightTab && badgeCount > 0
                   ? accent.withOpacity(0.55)
                   : ThemeService.border);
           final Color fgColor = isSelected
               ? accent
-              : (isPayoutTab && badgeCount > 0
+              : (isHighlightTab && badgeCount > 0
                   ? accent
                   : ThemeService.textSecondary);
 
@@ -1915,7 +1916,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
                   color: borderColor,
-                  width: isSelected ? 1.6 : (isPayoutTab ? 1.2 : 1.0),
+                  width: isSelected ? 1.6 : (isHighlightTab ? 1.2 : 1.0),
                 ),
               ),
               child: Row(
@@ -1932,7 +1933,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     style: TextStyle(
                       color: fgColor,
                       fontSize: 12,
-                      fontWeight: (isSelected || isPayoutTab)
+                      fontWeight: (isSelected || isHighlightTab)
                           ? FontWeight.w800
                           : FontWeight.w500,
                     ),
