@@ -5,6 +5,17 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      build_name:
+        description: 'Optional versionName override (defaults to pubspec.yaml, e.g. 1.0.7)'
+        required: false
+        default: ''
+        type: string
+      build_number:
+        description: 'Optional versionCode override (> 7, defaults to pubspec.yaml, e.g. 8)'
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: android-release-build-${{ github.ref }}
@@ -118,13 +129,45 @@ jobs:
             keytool -list -v -keystore android/app/upload-keystore.jks -alias "${{ secrets.KEY_ALIAS }}" -storepass "${{ secrets.KEYSTORE_PASSWORD }}" 2>/dev/null | grep -E "SHA1|SHA-256" || true
           fi
 
+      - name: Resolve & Validate App Version
+        env:
+          INPUT_BUILD_NAME: ${{ inputs.build_name }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          PUBSPEC_VERSION="$(grep -E '^version:[[:space:]]*' pubspec.yaml | head -n 1 | tr -d '\r' | sed -E 's/^version:[[:space:]]*//; s/[[:space:]]*#.*$//; s/^[[:space:]]+|[[:space:]]+$//g')"
+          PUBSPEC_NAME="${PUBSPEC_VERSION%%+*}"
+          PUBSPEC_NUMBER="${PUBSPEC_VERSION#*+}"
+
+          BUILD_NAME="${INPUT_BUILD_NAME:-$PUBSPEC_NAME}"
+          BUILD_NUMBER="${INPUT_BUILD_NUMBER:-$PUBSPEC_NUMBER}"
+
+          if [ -z "$BUILD_NAME" ]; then
+            echo "ERROR: Could not resolve build_name from workflow inputs or pubspec.yaml."
+            exit 1
+          fi
+          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: build_number ('$BUILD_NUMBER') must be a positive integer."
+            exit 1
+          fi
+          if [ "$BUILD_NUMBER" -le 7 ]; then
+            echo "ERROR: versionCode ($BUILD_NUMBER) must be greater than 7 for Google Play Console."
+            exit 1
+          fi
+
+          echo "Resolved release version: versionName=$BUILD_NAME, versionCode=$BUILD_NUMBER"
+          echo "BUILD_NAME=$BUILD_NAME" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+
       - name: Build Signed AAB (from pubspec.yaml)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for attempt in 1 2 3; do
-            echo "Building AAB (Attempt $attempt)..."
+            echo "Building AAB v${BUILD_NAME} (versionCode ${BUILD_NUMBER}) (Attempt $attempt)..."
             if flutter build appbundle --release \
+              --build-name="$BUILD_NAME" \
+              --build-number="$BUILD_NUMBER" \
               --android-skip-build-dependency-validation; then
               break
             fi
@@ -203,8 +246,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for attempt in 1 2 3; do
-            echo "Building Split APKs (Attempt $attempt)..."
+            echo "Building Split APKs v${BUILD_NAME} (versionCode ${BUILD_NUMBER}) (Attempt $attempt)..."
             if flutter build apk --release --split-per-abi \
+              --build-name="$BUILD_NAME" \
+              --build-number="$BUILD_NUMBER" \
               --android-skip-build-dependency-validation; then
               break
             fi
