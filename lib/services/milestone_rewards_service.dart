@@ -204,7 +204,32 @@ class MilestoneClaimSubmissionResult {
   });
 }
 
+class MilestoneCurrencyDetails {
+  final String rewardType;
+  final String currencyType;
+  final String currencyAmount;
+  final String currencyDisplay;
+  final String gameDisplay;
+
+  const MilestoneCurrencyDetails({
+    required this.rewardType,
+    required this.currencyType,
+    required this.currencyAmount,
+    required this.currencyDisplay,
+    required this.gameDisplay,
+  });
+}
+
 class MilestoneRewardsService {
+  static const List<String> serverRegions = [
+    'Asia / Pakistan',
+    'Middle East',
+    'Europe',
+    'North America',
+    'India / BGMI',
+    'South America',
+    'Global / Other',
+  ];
   static const List<MilestoneRewardTier> tiers = [
     MilestoneRewardTier(
       id: 'starter',
@@ -300,11 +325,18 @@ class MilestoneRewardsService {
 
   static bool isMilestoneClaimRow(Map<String, dynamic>? claim) {
     if (claim == null) return false;
+    final String rewardType =
+        (claim['reward_type'] ?? '').toString().trim().toLowerCase();
     final String wk = (claim['week_key'] ?? '').toString().trim().toLowerCase();
-    final String code = (claim['claim_code'] ?? '').toString().trim().toUpperCase();
-    final String note = (claim['admin_note'] ?? '').toString().trim().toUpperCase();
-    final String label = (claim['reward_label'] ?? '').toString().trim().toLowerCase();
-    return wk.startsWith('mission_') ||
+    final String code =
+        (claim['claim_code'] ?? '').toString().trim().toUpperCase();
+    final String note =
+        (claim['admin_note'] ?? '').toString().trim().toUpperCase();
+    final String label =
+        (claim['reward_label'] ?? '').toString().trim().toLowerCase();
+    return rewardType == 'game_currency' ||
+        note.contains('REWARD_TYPE=GAME_CURRENCY') ||
+        wk.startsWith('mission_') ||
         code.startsWith('#MSN-') ||
         note.startsWith('MILESTONE|') ||
         label.contains('milestone') ||
@@ -360,19 +392,196 @@ class MilestoneRewardsService {
     return null;
   }
 
-  /// Extracts a human-readable verification summary from a milestone claim's `admin_note`.
-  static String formatVerificationSummary(Map<String, dynamic> claim) {
+  /// Parses pipe-delimited key=value tags stored inside `admin_note`
+  /// (e.g. `MILESTONE|tier=starter|reward_type=game_currency|server=Asia / Pakistan|order_ref=ORD-123`).
+  static Map<String, String> parseAdminNoteTags(Map<String, dynamic> claim) {
     final raw = (claim['admin_note'] ?? '').toString().trim();
-    if (!raw.toUpperCase().startsWith('MILESTONE|')) return '';
-    final parts = raw.split('|');
     final Map<String, String> kv = {};
-    for (final part in parts.skip(1)) {
-      final idx = part.indexOf('=');
+    if (raw.isEmpty) return kv;
+    final parts = raw.split('|');
+    for (final part in parts) {
+      final trimmed = part.trim();
+      if (trimmed.isEmpty || trimmed.toUpperCase() == 'MILESTONE') continue;
+      final idx = trimmed.indexOf('=');
       if (idx > 0) {
-        kv[part.substring(0, idx).trim().toLowerCase()] =
-            part.substring(idx + 1).trim();
+        final key = trimmed.substring(0, idx).trim().toLowerCase();
+        final value = trimmed.substring(idx + 1).trim();
+        if (key.isNotEmpty && value.isNotEmpty) {
+          kv[key] = value;
+        }
       }
     }
+    return kv;
+  }
+
+  /// Safely sanitizes a tag value so pipe/newline delimiters never corrupt `admin_note`.
+  static String _sanitizeTagValue(String raw) {
+    return raw
+        .replaceAll('|', '/')
+        .replaceAll('\n', ' ')
+        .replaceAll('\r', ' ')
+        .trim();
+  }
+
+  /// Merges [updates] into a `MILESTONE|...` `admin_note` while preserving existing
+  /// verification counters (`tier`, `matches`, `squad`, `checkins`, `ads`, `refs`)
+  /// and guaranteeing `reward_type=game_currency`.
+  static String composeAdminNoteWithTags(
+    String existingAdminNote,
+    Map<String, String?> updates,
+  ) {
+    final existingTrimmed = existingAdminNote.trim();
+    final Map<String, String> ordered = {};
+    if (existingTrimmed.isNotEmpty) {
+      final parts = existingTrimmed.split('|');
+      for (final part in parts) {
+        final trimmed = part.trim();
+        if (trimmed.isEmpty || trimmed.toUpperCase() == 'MILESTONE') continue;
+        final idx = trimmed.indexOf('=');
+        if (idx > 0) {
+          final k = trimmed.substring(0, idx).trim().toLowerCase();
+          final v = trimmed.substring(idx + 1).trim();
+          if (k.isNotEmpty && v.isNotEmpty) {
+            ordered[k] = v;
+          }
+        }
+      }
+    }
+
+    ordered.putIfAbsent('reward_type', () => 'game_currency');
+    updates.forEach((rawKey, rawVal) {
+      final k = rawKey.trim().toLowerCase();
+      if (k.isEmpty) return;
+      final cleanVal = rawVal == null ? '' : _sanitizeTagValue(rawVal);
+      if (cleanVal.isEmpty) {
+        ordered.remove(k);
+      } else {
+        ordered[k] = cleanVal;
+      }
+    });
+
+    final buffer = StringBuffer('MILESTONE');
+    ordered.forEach((k, v) {
+      buffer.write('|$k=$v');
+    });
+    return buffer.toString();
+  }
+
+  /// Resolves game currency type (e.g., `UC`, `Diamonds`), amount (e.g., `60`, `130`),
+  /// display label (`60 UC`), and game display name for a milestone / game-currency claim.
+  static MilestoneCurrencyDetails extractCurrencyDetails(
+    Map<String, dynamic> claim,
+  ) {
+    final tags = parseAdminNoteTags(claim);
+    final rawGame = (claim['game_name'] ?? '').toString().trim();
+    final gameDisplay = displayGameName(rawGame);
+    final rewardLabel = (claim['reward_label'] ?? '').toString().trim();
+    final tier = findTierForClaim(claim);
+
+    String currencyType =
+        (claim['currency_type'] ?? tags['currency'] ?? '').toString().trim();
+    String currencyAmount =
+        (claim['currency_amount'] ?? tags['amount'] ?? '').toString().trim();
+
+    if (currencyType.isEmpty || currencyAmount.isEmpty) {
+      final sourceText = rewardLabel.isNotEmpty
+          ? rewardLabel
+          : (tier?.rewardLabelForGame(gameDisplay) ?? '');
+      final match = RegExp(
+        r'(\d[\d,]*)\s*(UC|Diamonds?|CP|VP|Gems?|Tokens?|Coins?)',
+        caseSensitive: false,
+      ).firstMatch(sourceText);
+      if (match != null) {
+        if (currencyAmount.isEmpty) {
+          currencyAmount = (match.group(1) ?? '').replaceAll(',', '').trim();
+        }
+        if (currencyType.isEmpty) {
+          final rawCur = (match.group(2) ?? '').trim();
+          if (rawCur.toLowerCase() == 'uc') {
+            currencyType = 'UC';
+          } else if (rawCur.toLowerCase().startsWith('diamond')) {
+            currencyType = 'Diamonds';
+          } else {
+            currencyType = rawCur;
+          }
+        }
+      }
+    }
+
+    if (currencyType.isEmpty) {
+      final lowerGame = gameDisplay.toLowerCase();
+      currencyType =
+          (lowerGame.contains('pubg') || lowerGame.contains('bgmi'))
+              ? 'UC'
+              : 'Diamonds';
+    }
+
+    final String currencyDisplay = currencyAmount.isNotEmpty
+        ? '$currencyAmount $currencyType'
+        : (rewardLabel.isNotEmpty ? rewardLabel : currencyType);
+
+    final String rewardType =
+        (claim['reward_type'] ?? tags['reward_type'] ?? 'game_currency')
+            .toString()
+            .trim()
+            .toLowerCase();
+
+    return MilestoneCurrencyDetails(
+      rewardType: rewardType.isEmpty ? 'game_currency' : rewardType,
+      currencyType: currencyType,
+      currencyAmount: currencyAmount,
+      currencyDisplay: currencyDisplay,
+      gameDisplay: gameDisplay,
+    );
+  }
+
+  /// Extracts the player's Server / Region from either an explicit column or `admin_note`.
+  static String extractServerRegion(Map<String, dynamic> claim) {
+    final direct =
+        (claim['server_region'] ?? claim['game_server'] ?? claim['region'] ?? '')
+            .toString()
+            .trim();
+    if (direct.isNotEmpty) return direct;
+    final tags = parseAdminNoteTags(claim);
+    return (tags['server'] ?? tags['region'] ?? '').trim();
+  }
+
+  /// Extracts the admin's optional Order ID / Top-Up Reference Note from either an
+  /// explicit column or `admin_note`.
+  static String extractOrderReference(Map<String, dynamic> claim) {
+    final direct =
+        (claim['order_reference'] ?? claim['order_id'] ?? claim['reference_note'] ?? '')
+            .toString()
+            .trim();
+    if (direct.isNotEmpty) return direct;
+    final tags = parseAdminNoteTags(claim);
+    return (tags['order_ref'] ?? tags['order_id'] ?? tags['ref'] ?? '').trim();
+  }
+
+  /// Returns true if any required in-game delivery field (`player_uid`, `player_ign`,
+  /// or `server_region`) is missing or placeholder on a milestone claim.
+  static bool hasMissingInGameDetails(Map<String, dynamic> claim) {
+    final uid = (claim['player_uid'] ?? '').toString().trim();
+    final ign = (claim['player_ign'] ?? '').toString().trim();
+    final server = extractServerRegion(claim);
+    bool isEmptyOrPlaceholder(String s) {
+      final upper = s.toUpperCase();
+      return s.isEmpty ||
+          upper == 'PENDING' ||
+          upper == 'PENDING_DETAILS' ||
+          upper == 'N/A' ||
+          upper == '-';
+    }
+
+    return isEmptyOrPlaceholder(uid) ||
+        isEmptyOrPlaceholder(ign) ||
+        isEmptyOrPlaceholder(server);
+  }
+
+  /// Extracts a human-readable verification summary from a milestone claim's `admin_note`.
+  static String formatVerificationSummary(Map<String, dynamic> claim) {
+    final kv = parseAdminNoteTags(claim);
+    if (kv.isEmpty) return '';
     final List<String> pieces = [];
     if (kv['matches'] != null) pieces.add('Matches: ${kv['matches']}');
     if (kv['squad'] != null) pieces.add('Squad: ${kv['squad']}');
@@ -783,13 +992,16 @@ class MilestoneRewardsService {
         : MilestoneClaimStatus.locked;
   }
 
-  /// Validates live server-backed milestone progress and submits a new claim
-  /// into `public.reward_claims` for the Admin Verification Queue (`pending`).
+  /// Validates live server-backed milestone progress and submits a new in-game
+  /// currency claim (`reward_type = 'game_currency'`) into `public.reward_claims`
+  /// for the Admin In-Game Top-Up / Milestone Queue (`pending` -> `approved` -> `sent`).
+  /// Never requests or attaches cash payout accounts (JazzCash / EasyPaisa / Bank).
   static Future<MilestoneClaimSubmissionResult> submitMilestoneClaim({
     required MilestoneRewardTier tier,
     required String gameName,
     required String playerGameUid,
     required String playerGameIgn,
+    String serverRegion = '',
     List<TeamModel> activeTeams = const [],
     DailyCheckInStreakState? localCheckInState,
     RewardedAdScheduleState? localAdState,
@@ -805,6 +1017,9 @@ class MilestoneRewardsService {
     final String authUid = authUser.id.trim();
     final String cleanGameUid = playerGameUid.trim();
     final String cleanGameIgn = playerGameIgn.trim();
+    final String cleanServer = _sanitizeTagValue(
+      serverRegion.trim().isNotEmpty ? serverRegion.trim() : serverRegions.first,
+    );
 
     // Input validation
     if (cleanGameUid.length < 5 ||
@@ -883,9 +1098,12 @@ class MilestoneRewardsService {
     final int randNum = 100000 + Random().nextInt(899999);
     final String claimCode = '#MSN-$randNum';
     final String nowIso = DateTime.now().toUtc().toIso8601String();
-    final String rewardLabel =
-        '${tier.rewardLabelForGame(displayGame)} (${tier.title})';
-    final int rewardValuePkr = tier.valuePkrForGame(displayGame);
+    final String rawCurrencyPack = tier.rewardLabelForGame(displayGame);
+    final String rewardLabel = '$rawCurrencyPack (${tier.title})';
+    final currencyDetails = extractCurrencyDetails({
+      'game_name': normalizedGameKey,
+      'reward_label': rawCurrencyPack,
+    });
 
     TeamModel? matchingTeam;
     for (final t in activeTeams) {
@@ -897,7 +1115,12 @@ class MilestoneRewardsService {
     matchingTeam ??= activeTeams.isNotEmpty ? activeTeams.first : null;
 
     final String verificationSnapshot =
-        'MILESTONE|tier=${tier.id}|matches=${liveProgress.completedMatches}/${tier.requiredMatches}'
+        'MILESTONE|tier=${tier.id}'
+        '|reward_type=game_currency'
+        '|currency=${_sanitizeTagValue(currencyDetails.currencyType)}'
+        '|amount=${_sanitizeTagValue(currencyDetails.currencyAmount)}'
+        '|server=$cleanServer'
+        '|matches=${liveProgress.completedMatches}/${tier.requiredMatches}'
         '|squad=${liveProgress.squadAttendance}/${tier.requiredSquadAttendance}'
         '|checkins=${liveProgress.checkInDays}/${tier.requiredCheckInDays}'
         '|ads=${liveProgress.adsWatched}/${tier.requiredAdsWatched}'
@@ -915,7 +1138,8 @@ class MilestoneRewardsService {
       'player_uid': cleanGameUid,
       'player_ign': cleanGameIgn,
       'reward_label': rewardLabel,
-      'share_amount_pkr': rewardValuePkr,
+      // Milestone rewards are in-game currency top-ups (never PKR cash payouts).
+      'share_amount_pkr': 0,
       'status': 'pending',
       'proof_image_url': null,
       'delivered_at': null,
@@ -932,7 +1156,7 @@ class MilestoneRewardsService {
             .select();
       } catch (firstErr) {
         final lower = firstErr.toString().toLowerCase();
-        // If team_id is null and column requires non-null text/uuid, retry with empty string/fallback
+        // If team_id is null and column requires non-null text/uuid, retry with deterministic uuid
         if (payload['team_id'] == null && lower.contains('null')) {
           final retryPayload = {
             ...payload,
@@ -961,9 +1185,145 @@ class MilestoneRewardsService {
       );
     } catch (e) {
       debugPrint('[MilestoneRewards] Submit claim failed: $e');
-      return MilestoneClaimSubmissionResult(
+      return const MilestoneClaimSubmissionResult(
         success: false,
         errorMessage: 'Could not submit milestone claim right now. Please try again.',
+      );
+    }
+  }
+
+  /// Updates ONLY the player's in-game delivery details (`player_uid`, `player_ign`,
+  /// and `server` tag inside `admin_note`) for their own pending/approved milestone
+  /// claim. Strictly avoids modifying `status` to comply with
+  /// `trg_protect_reward_claims_status` and `public.reward_claims` RLS policies.
+  static Future<MilestoneClaimSubmissionResult> updateMilestoneDeliveryDetails({
+    required Map<String, dynamic> claim,
+    required String playerGameUid,
+    required String playerGameIgn,
+    required String serverRegion,
+  }) async {
+    final authUser = SupabaseService.client.auth.currentUser;
+    if (authUser == null || authUser.id.trim().isEmpty) {
+      return const MilestoneClaimSubmissionResult(
+        success: false,
+        errorMessage: 'Please sign in to update in-game delivery details.',
+      );
+    }
+
+    final String authUid = authUser.id.trim();
+    final String claimUserId = (claim['user_id'] ?? '').toString().trim();
+    if (claimUserId.isNotEmpty &&
+        claimUserId.toLowerCase() != authUid.toLowerCase()) {
+      return const MilestoneClaimSubmissionResult(
+        success: false,
+        errorMessage: 'You can only update in-game details on your own claim.',
+      );
+    }
+
+    final normStatus = normalizeQueueStatus(claim['status']);
+    if (normStatus == 'sent' || normStatus == 'rejected') {
+      return const MilestoneClaimSubmissionResult(
+        success: false,
+        errorMessage:
+            'In-game delivery details can no longer be edited for this claim.',
+      );
+    }
+
+    final String cleanGameUid = playerGameUid.trim();
+    final String cleanGameIgn = playerGameIgn.trim();
+    final String cleanServer = _sanitizeTagValue(serverRegion.trim());
+
+    if (cleanGameUid.length < 5 ||
+        cleanGameUid.length > 24 ||
+        !RegExp(r'^[a-zA-Z0-9_\-]+$').hasMatch(cleanGameUid)) {
+      return const MilestoneClaimSubmissionResult(
+        success: false,
+        errorMessage: 'Enter a valid in-game Player UID (5–24 characters).',
+      );
+    }
+    if (cleanGameIgn.length < 2 || cleanGameIgn.length > 32) {
+      return const MilestoneClaimSubmissionResult(
+        success: false,
+        errorMessage: 'Enter your valid in-game name (2–32 characters).',
+      );
+    }
+    if (cleanServer.isEmpty) {
+      return const MilestoneClaimSubmissionResult(
+        success: false,
+        errorMessage: 'Please select your game Server / Region.',
+      );
+    }
+
+    final currencyDetails = extractCurrencyDetails(claim);
+    final updatedNote = composeAdminNoteWithTags(
+      (claim['admin_note'] ?? '').toString(),
+      {
+        'reward_type': 'game_currency',
+        'currency': currencyDetails.currencyType,
+        if (currencyDetails.currencyAmount.isNotEmpty)
+          'amount': currencyDetails.currencyAmount,
+        'server': cleanServer,
+      },
+    );
+
+    // IMPORTANT: Never include `status` in user-side updates so
+    // `trg_protect_reward_claims_status` stays satisfied.
+    final Map<String, dynamic> updatePayload = {
+      'player_uid': cleanGameUid,
+      'player_ign': cleanGameIgn,
+      'admin_note': updatedNote,
+    };
+
+    final String claimId = (claim['id'] ?? '').toString().trim();
+    final String claimCode = (claim['claim_code'] ?? '').toString().trim();
+    final String weekKey = (claim['week_key'] ?? '').toString().trim();
+
+    try {
+      List<dynamic> updatedRows = const [];
+      if (claimId.isNotEmpty) {
+        updatedRows = await SupabaseService.client
+            .from('reward_claims')
+            .update(updatePayload)
+            .eq('id', claimId)
+            .eq('user_id', authUid)
+            .select();
+      } else if (claimCode.isNotEmpty) {
+        updatedRows = await SupabaseService.client
+            .from('reward_claims')
+            .update(updatePayload)
+            .eq('claim_code', claimCode)
+            .eq('user_id', authUid)
+            .select();
+      } else if (weekKey.isNotEmpty) {
+        updatedRows = await SupabaseService.client
+            .from('reward_claims')
+            .update(updatePayload)
+            .eq('week_key', weekKey)
+            .eq('user_id', authUid)
+            .select();
+      }
+
+      final Map<String, dynamic> mergedRow = updatedRows.isNotEmpty
+          ? Map<String, dynamic>.from(updatedRows.first as Map)
+          : {
+              ...claim,
+              ...updatePayload,
+            };
+
+      SupabaseService.upsertCachedRewardClaim(mergedRow);
+      revisionNotifier.value = revisionNotifier.value + 1;
+
+      return MilestoneClaimSubmissionResult(
+        success: true,
+        claimCode: (mergedRow['claim_code'] ?? claimCode).toString(),
+        claimRow: mergedRow,
+      );
+    } catch (e) {
+      debugPrint('[MilestoneRewards] Update delivery details failed: $e');
+      return const MilestoneClaimSubmissionResult(
+        success: false,
+        errorMessage:
+            'Could not save in-game delivery details right now. Please try again.',
       );
     }
   }

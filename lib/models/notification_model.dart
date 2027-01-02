@@ -186,6 +186,9 @@ class InAppNotification {
         return Icons.shopping_bag_rounded;
       case 'perk_expiry':
         return Icons.alarm_rounded;
+      case 'milestone_claim_approved':
+      case 'milestone_reward_sent':
+        return Icons.sports_esports_rounded;
       case 'tournament_update':
       case 'room_update':
         return Icons.sports_esports_rounded;
@@ -237,6 +240,10 @@ class InAppNotification {
         return const Color(0xFF00E5FF);
       case 'perk_expiry':
         return GamerTheme.accentOrange;
+      case 'milestone_claim_approved':
+        return const Color(0xFF38BDF8);
+      case 'milestone_reward_sent':
+        return GamerTheme.neonGreen;
       case 'tournament_update':
       case 'room_update':
         return GamerTheme.neonGreen;
@@ -288,6 +295,10 @@ class InAppNotification {
         return 'Store';
       case 'perk_expiry':
         return 'Reminder';
+      case 'milestone_claim_approved':
+        return 'Top-Up Approved';
+      case 'milestone_reward_sent':
+        return 'Top-Up Sent';
       case 'tournament_update':
       case 'room_update':
         return 'Room';

@@ -25,7 +25,8 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
   bool _isLoading = true;
   List<Map<String, dynamic>> _claims = [];
   String _selectedGameTab = 'All Games'; // 'All Games', 'Free Fire', 'PUBG Mobile', 'Other Games'
-  String _statusFilter = 'All'; // 'All', 'Pending', 'Delivered', 'Rejected'
+  String _queueViewMode = 'all'; // 'all', 'milestone_topup', 'tournament_claims'
+  String _statusFilter = 'All'; // 'All', 'Pending', 'Approved', 'Sent', 'Rejected'
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
   final Map<String, bool> _busyClaims = {};
@@ -1012,6 +1013,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     required Map<String, dynamic> claim,
     required String newStatus,
     String? proofUrl,
+    String? orderReference,
   }) async {
     // Enforce live admin authorization before mutating any verification queue record
     final adminCheck = await Future.wait<dynamic>([
@@ -1053,6 +1055,32 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
         (claim['game_name'] ?? 'Free Fire').toString().trim();
     final String displayGameName =
         _formatDisplayGameName(rawGameName, rewardLabel);
+    final String playerUid = (claim['player_uid'] ?? '').toString().trim();
+    final String playerIgn = (claim['player_ign'] ?? '').toString().trim();
+
+    final MilestoneCurrencyDetails? milestoneCurrency = isMilestoneClaim
+        ? MilestoneRewardsService.extractCurrencyDetails(claim)
+        : null;
+    final String milestoneServer =
+        isMilestoneClaim ? MilestoneRewardsService.extractServerRegion(claim) : '';
+    final String cleanOrderRef = (orderReference ?? '').trim();
+    final String existingAdminNote = (claim['admin_note'] ?? '').toString().trim();
+    final String? updatedMilestoneAdminNote = isMilestoneClaim
+        ? MilestoneRewardsService.composeAdminNoteWithTags(
+            existingAdminNote,
+            {
+              'reward_type': 'game_currency',
+              if (milestoneCurrency != null &&
+                  milestoneCurrency.currencyType.isNotEmpty)
+                'currency': milestoneCurrency.currencyType,
+              if (milestoneCurrency != null &&
+                  milestoneCurrency.currencyAmount.isNotEmpty)
+                'amount': milestoneCurrency.currencyAmount,
+              if (milestoneServer.isNotEmpty) 'server': milestoneServer,
+              if (cleanOrderRef.isNotEmpty) 'order_ref': cleanOrderRef,
+            },
+          )
+        : null;
 
     final String cleanProofUrl = (proofUrl ?? '').trim();
     final String nowIso = DateTime.now().toUtc().toIso8601String();
@@ -1063,12 +1091,17 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
       else if (cleanProofUrl.isNotEmpty)
         'proof_image_url': cleanProofUrl,
       if (isSentTarget) 'delivered_at': nowIso,
+      if (updatedMilestoneAdminNote != null &&
+          updatedMilestoneAdminNote != existingAdminNote)
+        'admin_note': updatedMilestoneAdminNote,
     };
 
     // Update local state and cache immediately so Pending / Approved / Sent / Rejected tabs reflect the change right away
     final Map<String, dynamic> updatedClaimForCache = {
       ...claim,
       'status': dbStatusValue,
+      if (updatedMilestoneAdminNote != null)
+        'admin_note': updatedMilestoneAdminNote,
       if (isSentTarget) ...{
         'proof_image_url': cleanProofUrl.isNotEmpty ? cleanProofUrl : null,
         'delivery_proof_url': cleanProofUrl.isNotEmpty ? cleanProofUrl : null,
@@ -1136,7 +1169,9 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
         final String fallbackStatus = isSentTarget ? 'delivered' : dbStatusValue;
         final Map<String, dynamic> fallbackPayload = {
           'status': fallbackStatus,
-          if (cleanProofUrl.isNotEmpty && !isMilestoneClaim)
+          if (updatedMilestoneAdminNote != null)
+            'admin_note': updatedMilestoneAdminNote
+          else if (cleanProofUrl.isNotEmpty && !isMilestoneClaim)
             'admin_note': 'DELIVERY_PROOF|$cleanProofUrl',
           if (isSentTarget) 'delivered_at': nowIso,
         };
@@ -1152,18 +1187,43 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
 
     if (userId.isNotEmpty && isApprovedTarget) {
       try {
+        // Approving a milestone claim NEVER creates a cash payout request;
+        // it routes straight to the In-Game Top-Up Queue and notifies the player.
+        final String currencyDisp =
+            milestoneCurrency?.currencyDisplay ?? rewardLabel;
+        final String uidSegment =
+            playerUid.isNotEmpty ? ' to Player UID $playerUid' : '';
+        final bool missingDetails = isMilestoneClaim &&
+            MilestoneRewardsService.hasMissingInGameDetails(updatedClaimForCache);
         await NotificationService().createNotification(
           userId: userId,
           title: isMilestoneClaim
-              ? '🎯 Milestone Claim Approved!'
+              ? '🎯 Milestone Top-Up Approved!'
               : '✅ Reward Claim Approved!',
-          body:
-              'Your $displayGameName claim ($rewardLabel${claimCode.isNotEmpty ? ' • $claimCode' : ''}) has been verified and approved by admin. Top-up is being prepared.',
-          type: 'reward_claim_approved',
+          body: isMilestoneClaim
+              ? (missingDetails
+                  ? 'Your $displayGameName milestone reward ($currencyDisp${claimCode.isNotEmpty ? ' • $claimCode' : ''}) is approved! Tap to confirm your in-game UID, IGN, and Server/Region for direct top-up.'
+                  : 'Your $displayGameName milestone reward ($currencyDisp${claimCode.isNotEmpty ? ' • $claimCode' : ''}) is approved and queued for direct in-game top-up$uidSegment.')
+              : 'Your $displayGameName claim ($rewardLabel${claimCode.isNotEmpty ? ' • $claimCode' : ''}) has been verified and approved by admin. In-game top-up is being prepared.',
+          type: isMilestoneClaim
+              ? 'milestone_claim_approved'
+              : 'reward_claim_approved',
           additionalData: {
             if (claimId.isNotEmpty) 'claim_id': claimId,
             if (claimCode.isNotEmpty) 'claim_code': claimCode,
             if (weekKey.isNotEmpty) 'week_key': weekKey,
+            if (rawGameName.isNotEmpty) 'game_name': displayGameName,
+            if (playerUid.isNotEmpty) 'player_uid': playerUid,
+            if (playerIgn.isNotEmpty) 'player_ign': playerIgn,
+            if (isMilestoneClaim) ...{
+              'reward_type': 'game_currency',
+              'is_milestone_reward': true,
+              'currency_type': milestoneCurrency?.currencyType ?? '',
+              'currency_amount': milestoneCurrency?.currencyAmount ?? '',
+              'currency_display': currencyDisp,
+              if (milestoneServer.isNotEmpty) 'server_region': milestoneServer,
+              'needs_in_game_details': missingDetails,
+            },
           },
         );
       } catch (_) {}
@@ -1172,7 +1232,6 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     if (userId.isNotEmpty && isSentTarget) {
       // Only attach a proof URL if explicitly uploaded for this delivery — never fall back to previous/history images.
       final String effectiveProofUrl = cleanProofUrl;
-      final String playerUid = (claim['player_uid'] ?? '').toString().trim();
       final String rewardLblLower = rewardLabel.toLowerCase();
       final bool isTournClaim = !isMilestoneClaim &&
           (weekKey.toLowerCase().startsWith('tourn_') ||
@@ -1190,7 +1249,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
             teamId: (claim['team_id'] ?? '').toString().trim(),
             teamName: (claim['team_name'] ?? '').toString().trim(),
             playerUid: playerUid,
-            playerIgn: (claim['player_ign'] ?? '').toString().trim(),
+            playerIgn: playerIgn,
             rewardLabel: (claim['reward_label'] ?? '').toString().trim(),
             shareAmountPkr: ((claim['share_amount_pkr'] ?? claim['share_pkr']) as num?)?.toInt(),
             status: 'delivered',
@@ -1204,15 +1263,19 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
           await TeamService.isTournamentIdWeeklyReward(weekKey);
       if (canSendDeliveryNotification) {
         try {
+          final String currencyDisp =
+              milestoneCurrency?.currencyDisplay ?? rewardLabel;
+          final String orderRefText =
+              cleanOrderRef.isNotEmpty ? ' • Order Ref: $cleanOrderRef' : '';
           await NotificationService().createNotification(
             userId: userId,
             title: isMilestoneClaim
-                ? '🎯 Milestone Reward Sent!'
+                ? '🎯 Milestone Top-Up Completed!'
                 : (isTournClaim
                     ? '🏆 Tournament Reward Delivered!'
                     : '🎁 Weekly Leaderboard Reward Delivered!'),
             body: isMilestoneClaim
-                ? 'Your $displayGameName Milestone & Mission Reward ($rewardLabel) has been sent! Check your game account.'
+                ? 'Your $displayGameName in-game top-up ($currencyDisp) has been sent to Player UID ${playerUid.isNotEmpty ? playerUid : "your game account"}$orderRefText! Check your game account.'
                 : (isTournClaim
                     ? 'Your $displayGameName Weekly Reward Tournament prize ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.'
                     : 'Your $displayGameName reward ($rewardLabel) has been delivered! Check your game account — reward sent from Gamers ID.'),
@@ -1225,10 +1288,21 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
               if (claimId.isNotEmpty) 'claim_id': claimId,
               if (claimCode.isNotEmpty) 'claim_code': claimCode,
               if (playerUid.isNotEmpty) 'player_uid': playerUid,
+              if (playerIgn.isNotEmpty) 'player_ign': playerIgn,
               if (weekKey.isNotEmpty) 'week_key': weekKey,
-              if (rawGameName.isNotEmpty) 'game_name': rawGameName,
+              if (rawGameName.isNotEmpty) 'game_name': displayGameName,
               'is_tournament_reward': isTournClaim,
               'is_milestone_reward': isMilestoneClaim,
+              if (isMilestoneClaim) ...{
+                'reward_type': 'game_currency',
+                'currency_type': milestoneCurrency?.currencyType ?? '',
+                'currency_amount': milestoneCurrency?.currencyAmount ?? '',
+                'currency_display': currencyDisp,
+                if (milestoneServer.isNotEmpty)
+                  'server_region': milestoneServer,
+                if (cleanOrderRef.isNotEmpty)
+                  'order_reference': cleanOrderRef,
+              },
               if (effectiveProofUrl.isNotEmpty)
                 'proof_image_url': effectiveProofUrl,
               if (effectiveProofUrl.isNotEmpty)
@@ -1245,9 +1319,13 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
         SnackBar(
           content: Text(
             isSentTarget
-                ? 'Marked as Sent${(proofUrl != null && proofUrl.isNotEmpty) ? " with Delivery Proof ✅" : " ✅"}'
+                ? (isMilestoneClaim
+                    ? 'In-Game Top-Up Marked as Sent${cleanOrderRef.isNotEmpty ? " (Ref: $cleanOrderRef)" : ""}${(proofUrl != null && proofUrl.isNotEmpty) ? " with Proof ✅" : " ✅"}'
+                    : 'Marked as Sent${(proofUrl != null && proofUrl.isNotEmpty) ? " with Delivery Proof ✅" : " ✅"}')
                 : (isApprovedTarget
-                    ? 'Claim Approved & Queued for Top-Up ✅'
+                    ? (isMilestoneClaim
+                        ? 'Milestone Approved → Routed to In-Game Top-Up Queue ✅'
+                        : 'Claim Approved & Queued for Top-Up ✅')
                     : 'Claim status updated to ${normalizedTargetStatus.toUpperCase()}'),
           ),
           backgroundColor: isSentTarget
@@ -1267,6 +1345,18 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     bool isUploadingProof = false;
     bool isSaving = false;
 
+    final bool isMilestoneClaim =
+        TeamService.isMilestoneRewardClaimRow(claim);
+    final MilestoneCurrencyDetails? milestoneCurrency = isMilestoneClaim
+        ? MilestoneRewardsService.extractCurrencyDetails(claim)
+        : null;
+    final String serverRegion =
+        isMilestoneClaim ? MilestoneRewardsService.extractServerRegion(claim) : '';
+    final String existingOrderRef =
+        isMilestoneClaim ? MilestoneRewardsService.extractOrderReference(claim) : '';
+    final TextEditingController orderRefController =
+        TextEditingController(text: existingOrderRef);
+
     final String claimId = (claim['id'] ?? '').toString().trim();
     final String claimCode = (claim['claim_code'] ?? '').toString().trim();
     final String busyKey = claimId.isNotEmpty ? claimId : claimCode;
@@ -1274,6 +1364,10 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
         (claim['team_name'] ?? 'Winning Team').toString().trim();
     final String gameName =
         (claim['game_name'] ?? 'Free Fire').toString().trim();
+    final String displayGame = _formatDisplayGameName(
+      gameName,
+      (claim['reward_label'] ?? '').toString(),
+    );
     final int sharePkr =
         int.tryParse((claim['share_pkr'] ?? '375').toString()) ?? 375;
     final String rewardLabel =
@@ -1303,15 +1397,19 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
               ),
               title: Row(
                 children: [
-                  const Icon(
-                    Icons.verified_rounded,
-                    color: Color(0xFF10B981),
+                  Icon(
+                    isMilestoneClaim
+                        ? Icons.sports_esports_rounded
+                        : Icons.verified_rounded,
+                    color: const Color(0xFF10B981),
                     size: 22,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Mark Reward Delivered',
+                      isMilestoneClaim
+                          ? 'Complete In-Game Top-Up'
+                          : 'Mark Reward Delivered',
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontWeight: FontWeight.w900,
@@ -1326,35 +1424,129 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '$gameName • $rewardLabel ($sharePkr PKR)',
-                      style: const TextStyle(
-                        color: Color(0xFF10B981),
-                        fontWeight: FontWeight.w900,
-                        fontSize: 13,
+                    if (isMilestoneClaim) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF38BDF8).withOpacity(0.10),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(0xFF38BDF8).withOpacity(0.45),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${milestoneCurrency?.currencyDisplay ?? rewardLabel} • $displayGame',
+                              style: const TextStyle(
+                                color: Color(0xFF10B981),
+                                fontWeight: FontWeight.w900,
+                                fontSize: 13.2,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Currency Type: ${milestoneCurrency?.currencyType ?? "Game Currency"}${claimCode.isNotEmpty ? " • $claimCode" : ""}',
+                              style: TextStyle(
+                                color: ThemeService.textPrimary,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Player UID: $playerUid • IGN: $playerIgn',
+                              style: TextStyle(
+                                color: ThemeService.textSecondary,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            if (serverRegion.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                'Server / Region: $serverRegion',
+                                style: TextStyle(
+                                  color: ThemeService.textSecondary,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Team: $teamName${claimCode.isNotEmpty ? " • $claimCode" : ""}',
-                      style: TextStyle(
-                        color: ThemeService.textSecondary,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12,
+                      const SizedBox(height: 12),
+                      Text(
+                        'Order ID / Top-Up Reference Note (Optional):',
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Player UID: $playerUid • IGN: $playerIgn',
-                      style: TextStyle(
-                        color: ThemeService.textSecondary,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 11.5,
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: orderRefController,
+                        enabled: !isSaving,
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'e.g. Midasbuy / Codashop Order #123456',
+                          hintStyle: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 12,
+                          ),
+                          filled: true,
+                          fillColor: ThemeService.cardSecondary,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: ThemeService.border),
+                          ),
+                        ),
                       ),
-                    ),
+                    ] else ...[
+                      Text(
+                        '$displayGame • $rewardLabel ($sharePkr PKR)',
+                        style: const TextStyle(
+                          color: Color(0xFF10B981),
+                          fontWeight: FontWeight.w900,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Team: $teamName${claimCode.isNotEmpty ? " • $claimCode" : ""}',
+                        style: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Player UID: $playerUid • IGN: $playerIgn',
+                        style: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     Text(
-                      'Delivery Proof Image (Shown in Winner Profile -> Giveaway Reward):',
+                      isMilestoneClaim
+                          ? 'Top-Up Proof Screenshot (Optional):'
+                          : 'Delivery Proof Image (Shown in Winner Profile -> Giveaway Reward):',
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontWeight: FontWeight.w800,
@@ -1452,8 +1644,10 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                             : const Icon(Icons.upload_file_rounded, size: 18),
                         label: Text(
                           uploadedProofUrl.isEmpty
-                              ? 'Upload Delivery Proof Screenshot'
-                              : 'Change Delivery Proof Screenshot',
+                              ? (isMilestoneClaim
+                                  ? 'Upload Top-Up Proof Screenshot'
+                                  : 'Upload Delivery Proof Screenshot')
+                              : 'Change Proof Screenshot',
                           style: const TextStyle(
                             fontWeight: FontWeight.w800,
                             fontSize: 12,
@@ -1486,19 +1680,23 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                       ? null
                       : () async {
                           setDialogState(() => isSaving = true);
+                          final String refNote = orderRefController.text.trim();
                           Navigator.of(dialogCtx).pop();
                           await _applyClaimStatusAndProof(
                             claim: claim,
-                            newStatus: 'delivered',
+                            newStatus: isMilestoneClaim ? 'sent' : 'delivered',
                             proofUrl: uploadedProofUrl.isNotEmpty
                                 ? uploadedProofUrl
                                 : null,
+                            orderReference: refNote.isNotEmpty ? refNote : null,
                           );
                         },
                   icon: const Icon(Icons.check_circle_rounded, size: 17),
-                  label: const Text(
-                    'Confirm Delivered',
-                    style: TextStyle(fontWeight: FontWeight.w900),
+                  label: Text(
+                    isMilestoneClaim
+                        ? 'Mark as Sent / Top-Up Completed'
+                        : 'Confirm Delivered',
+                    style: const TextStyle(fontWeight: FontWeight.w900),
                   ),
                 ),
               ],
@@ -1507,6 +1705,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
         );
       },
     );
+    orderRefController.dispose();
   }
 
   void _showFullScreenImage(String imageUrl, String title) {
@@ -1615,7 +1814,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Game-Wise Tournament Reward Claims & Delivery Proofs',
+                      'In-Game Top-Up Queue & Reward Claims',
                       style: TextStyle(
                         color: ThemeService.textPrimary,
                         fontWeight: FontWeight.w900,
@@ -1633,6 +1832,121 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 6),
+              // Dedicated Queue Mode Switcher: separates Milestone In-Game Top-Up Queue
+              // from Weekly / Tournament reward claims cleanly.
+              Builder(
+                builder: (context) {
+                  final totalMilestones = filtered
+                      .where(TeamService.isMilestoneRewardClaimRow)
+                      .length;
+                  final readyTopUps = filtered.where((c) {
+                    if (!TeamService.isMilestoneRewardClaimRow(c)) return false;
+                    final st = _normalizeClaimStatus(
+                      _localStatusOverrides[_claimSelectionKey(c)] ??
+                          c['status'],
+                    );
+                    return st == 'approved';
+                  }).length;
+                  final totalTournamentClaims = filtered
+                      .where((c) => !TeamService.isMilestoneRewardClaimRow(c))
+                      .length;
+
+                  Widget queueChip({
+                    required String mode,
+                    required String label,
+                    required Color color,
+                    String? subBadge,
+                  }) {
+                    final selected = _queueViewMode == mode;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => setState(() => _queueViewMode = mode),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? color.withOpacity(0.18)
+                                : ThemeService.cardSecondary,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: selected ? color : ThemeService.border,
+                              width: selected ? 1.4 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                label,
+                                style: TextStyle(
+                                  color: selected
+                                      ? color
+                                      : ThemeService.textSecondary,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 11.2,
+                                ),
+                              ),
+                              if (subBadge != null) ...[
+                                const SizedBox(width: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: color,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    subBadge,
+                                    style: const TextStyle(
+                                      color: Colors.black,
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 9,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        queueChip(
+                          mode: 'all',
+                          label: 'All Queues (${filtered.length})',
+                          color: const Color(0xFF00FF88),
+                        ),
+                        queueChip(
+                          mode: 'milestone_topup',
+                          label: '🎯 In-Game Top-Up Queue ($totalMilestones)',
+                          color: const Color(0xFF38BDF8),
+                          subBadge: readyTopUps > 0
+                              ? '$readyTopUps READY'
+                              : null,
+                        ),
+                        queueChip(
+                          mode: 'tournament_claims',
+                          label: '🏆 Tournament Claims ($totalTournamentClaims)',
+                          color: const Color(0xFFFFB800),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 8),
               SingleChildScrollView(
@@ -1823,7 +2137,44 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                           final List<Map<String, dynamic>> milestoneClaims =
                               filtered
                                   .where(TeamService.isMilestoneRewardClaimRow)
-                                  .toList();
+                                  .toList()
+                                ..sort((a, b) {
+                                  int rank(Map<String, dynamic> c) {
+                                    final st = _normalizeClaimStatus(
+                                      _localStatusOverrides[
+                                              _claimSelectionKey(c)] ??
+                                          c['status'],
+                                    );
+                                    switch (st) {
+                                      case 'approved':
+                                        return 0; // Ready for In-Game Top-Up first!
+                                      case 'pending':
+                                        return 1;
+                                      case 'sent':
+                                        return 2;
+                                      default:
+                                        return 3;
+                                    }
+                                  }
+
+                                  return rank(a).compareTo(rank(b));
+                                });
+                          final List<Map<String, dynamic>> approvedTopUpReady =
+                              milestoneClaims.where((c) {
+                            final st = _normalizeClaimStatus(
+                              _localStatusOverrides[_claimSelectionKey(c)] ??
+                                  c['status'],
+                            );
+                            return st == 'approved';
+                          }).toList();
+                          final List<Map<String, dynamic>>
+                              otherMilestoneClaims = milestoneClaims.where((c) {
+                            final st = _normalizeClaimStatus(
+                              _localStatusOverrides[_claimSelectionKey(c)] ??
+                                  c['status'],
+                            );
+                            return st != 'approved';
+                          }).toList();
                           final List<Map<String, dynamic>> nonMilestoneClaims =
                               filtered
                                   .where((c) =>
@@ -1844,313 +2195,400 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                           final Color missionAccent = isDark
                               ? const Color(0xFF38BDF8)
                               : const Color(0xFF0284C7);
+                          final bool showMilestoneQueue =
+                              _queueViewMode == 'all' ||
+                                  _queueViewMode == 'milestone_topup';
+                          final bool showTournamentQueue =
+                              _queueViewMode == 'all' ||
+                                  _queueViewMode == 'tournament_claims';
 
                           return ListView(
                             padding: const EdgeInsets.all(10),
                             children: [
-                              // Dedicated Milestone & Mission Verification Queue Section
-                              Container(
-                                margin: const EdgeInsets.only(bottom: 12),
-                                padding: const EdgeInsets.all(9),
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: isDark
-                                        ? [
-                                            const Color(0xFF38BDF8)
-                                                .withOpacity(0.15),
-                                            const Color(0xFF0EA5E9)
-                                                .withOpacity(0.06),
-                                          ]
-                                        : [
-                                            const Color(0xFFF0F9FF),
-                                            const Color(0xFFE0F2FE),
-                                          ],
+                              if (showMilestoneQueue)
+                                // Dedicated In-Game Top-Up / Milestone Delivery Queue Section
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 12),
+                                  padding: const EdgeInsets.all(9),
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: isDark
+                                          ? [
+                                              const Color(0xFF38BDF8)
+                                                  .withOpacity(0.15),
+                                              const Color(0xFF0EA5E9)
+                                                  .withOpacity(0.06),
+                                            ]
+                                          : [
+                                              const Color(0xFFF0F9FF),
+                                              const Color(0xFFE0F2FE),
+                                            ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(13),
+                                    border: Border.all(
+                                      color: missionAccent.withOpacity(0.75),
+                                      width: 1.4,
+                                    ),
                                   ),
-                                  borderRadius: BorderRadius.circular(13),
-                                  border: Border.all(
-                                    color: missionAccent.withOpacity(0.75),
-                                    width: 1.4,
-                                  ),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.all(6),
+                                            decoration: BoxDecoration(
+                                              color: missionAccent
+                                                  .withOpacity(0.20),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: missionAccent
+                                                    .withOpacity(0.55),
+                                              ),
+                                            ),
+                                            child: Icon(
+                                              Icons.sports_esports_rounded,
+                                              color: missionAccent,
+                                              size: 16,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  'In-Game Top-Up / Milestone Delivery Queue',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: missionAccent,
+                                                    fontWeight: FontWeight.w900,
+                                                    fontSize: 13,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  'Game Currency (UC / Diamonds) only — separated from cash payouts',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: ThemeService
+                                                        .textSecondary,
+                                                    fontSize: 10.2,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: missionAccent,
+                                              borderRadius:
+                                                  BorderRadius.circular(16),
+                                            ),
+                                            child: Text(
+                                              '${milestoneClaims.length} TOP-UPS',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 9.5,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      if (milestoneClaims.isEmpty)
                                         Container(
-                                          padding: const EdgeInsets.all(6),
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 8,
+                                          ),
                                           decoration: BoxDecoration(
-                                            color:
-                                                missionAccent.withOpacity(0.20),
+                                            color: ThemeService.card
+                                                .withOpacity(0.85),
                                             borderRadius:
-                                                BorderRadius.circular(8),
+                                                BorderRadius.circular(10),
                                             border: Border.all(
                                               color: missionAccent
-                                                  .withOpacity(0.55),
+                                                  .withOpacity(0.3),
                                             ),
-                                          ),
-                                          child: Icon(
-                                            Icons.military_tech_rounded,
-                                            color: missionAccent,
-                                            size: 16,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                'Milestone & Mission Verification Queue',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color: missionAccent,
-                                                  fontWeight: FontWeight.w900,
-                                                  fontSize: 13,
-                                                ),
-                                              ),
-                                              Text(
-                                                'Activity-based UC / Diamonds claims (Pending → Approved → Sent)',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color:
-                                                      ThemeService.textSecondary,
-                                                  fontSize: 10.2,
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: missionAccent,
-                                            borderRadius:
-                                                BorderRadius.circular(16),
                                           ),
                                           child: Text(
-                                            '${milestoneClaims.length} CLAIMS',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontWeight: FontWeight.w900,
-                                              fontSize: 9.5,
+                                            'No Milestone In-Game Top-Up claims match this filter right now.',
+                                            style: TextStyle(
+                                              color: ThemeService.textSecondary,
+                                              fontSize: 11.8,
+                                              fontWeight: FontWeight.w600,
                                             ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    if (milestoneClaims.isEmpty)
-                                      Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: ThemeService.card
-                                              .withOpacity(0.85),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color:
-                                                missionAccent.withOpacity(0.3),
-                                          ),
-                                        ),
-                                        child: Text(
-                                          'No Milestone & Mission claims match this filter right now.',
-                                          style: TextStyle(
-                                            color: ThemeService.textSecondary,
-                                            fontSize: 11.8,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      )
-                                    else
-                                      ...milestoneClaims.map(
-                                        (claim) => _buildClaimCard(
-                                          claim,
-                                          isDark,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              // Highlighted "Weekly Tournament Reward" Section
-                              Container(
-                                margin: const EdgeInsets.only(bottom: 10),
-                                padding: const EdgeInsets.all(9),
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: isDark
-                                        ? [
-                                            const Color(0xFFFFB800)
-                                                .withOpacity(0.15),
-                                            const Color(0xFFFF6B00)
-                                                .withOpacity(0.07),
-                                          ]
-                                        : [
-                                            const Color(0xFFFFFBEB),
-                                            const Color(0xFFFEF3C7),
-                                          ],
-                                  ),
-                                  borderRadius: BorderRadius.circular(13),
-                                  border: Border.all(
-                                    color: goldAccent.withOpacity(0.75),
-                                    width: 1.4,
-                                  ),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.all(6),
-                                          decoration: BoxDecoration(
-                                            color: goldAccent.withOpacity(0.22),
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            border: Border.all(
-                                              color:
-                                                  goldAccent.withOpacity(0.6),
+                                        )
+                                      else ...[
+                                        if (approvedTopUpReady.isNotEmpty) ...[
+                                          Container(
+                                            width: double.infinity,
+                                            margin: const EdgeInsets.only(
+                                              bottom: 6,
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 9,
+                                              vertical: 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFF10B981)
+                                                  .withOpacity(0.14),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: const Color(0xFF10B981)
+                                                    .withOpacity(0.5),
+                                              ),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                const Icon(
+                                                  Icons.bolt_rounded,
+                                                  size: 14,
+                                                  color: Color(0xFF10B981),
+                                                ),
+                                                const SizedBox(width: 5),
+                                                Expanded(
+                                                  child: Text(
+                                                    'Approved • Ready for In-Game Top-Up (${approvedTopUpReady.length})',
+                                                    style: const TextStyle(
+                                                      color: Color(0xFF10B981),
+                                                      fontWeight:
+                                                          FontWeight.w900,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ),
-                                          child: Icon(
-                                            Icons.workspace_premium_rounded,
-                                            color: goldAccent,
-                                            size: 16,
+                                          ...approvedTopUpReady.map(
+                                            (claim) => _buildClaimCard(
+                                              claim,
+                                              isDark,
+                                            ),
                                           ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                'Weekly Reward Tournament Claims',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
+                                        ],
+                                        if (otherMilestoneClaims
+                                            .isNotEmpty) ...[
+                                          if (approvedTopUpReady.isNotEmpty)
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 4,
+                                                bottom: 6,
+                                                left: 2,
+                                              ),
+                                              child: Text(
+                                                'Pending Verification & Completed Top-Ups (${otherMilestoneClaims.length})',
                                                 style: TextStyle(
-                                                  color: goldAccent,
-                                                  fontWeight: FontWeight.w900,
-                                                  fontSize: 13,
+                                                  color: ThemeService
+                                                      .textSecondary,
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 10.8,
                                                 ),
                                               ),
-                                              Text(
-                                                'Payable reward proofs, claims & payout tracking',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color:
-                                                      ThemeService.textSecondary,
-                                                  fontSize: 10.2,
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: goldAccent,
-                                            borderRadius:
-                                                BorderRadius.circular(16),
-                                          ),
-                                          child: Text(
-                                            '${weeklyRewardClaims.length} PAYABLE',
-                                            style: const TextStyle(
-                                              color: Colors.black,
-                                              fontWeight: FontWeight.w900,
-                                              fontSize: 9.5,
+                                            ),
+                                          ...otherMilestoneClaims.map(
+                                            (claim) => _buildClaimCard(
+                                              claim,
+                                              isDark,
                                             ),
                                           ),
-                                        ),
+                                        ],
                                       ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    if (weeklyRewardClaims.isEmpty)
-                                      Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: ThemeService.card
-                                              .withOpacity(0.85),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: goldAccent.withOpacity(0.3),
-                                          ),
-                                        ),
-                                        child: Text(
-                                          'No Weekly Reward Tournament claims match this filter right now.',
-                                          style: TextStyle(
-                                            color: ThemeService.textSecondary,
-                                            fontSize: 11.8,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      )
-                                    else
-                                      ...weeklyRewardClaims.map(
-                                        (claim) => _buildClaimCard(
-                                          claim,
-                                          isDark,
-                                          isWeeklyRewardHighlighted: true,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              if (otherClaims.isNotEmpty) ...[
-                                Padding(
-                                  padding: const EdgeInsets.only(
-                                    left: 4,
-                                    bottom: 8,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.receipt_long_rounded,
-                                        size: 16,
-                                        color: ThemeService.textSecondary,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'Other Tournament Claims (${otherClaims.length})',
-                                        style: TextStyle(
-                                          color: ThemeService.textPrimary,
-                                          fontWeight: FontWeight.w900,
-                                          fontSize: 13,
-                                        ),
-                                      ),
                                     ],
                                   ),
                                 ),
-                                ...otherClaims.map(
-                                  (claim) => _buildClaimCard(claim, isDark),
+                              if (showTournamentQueue) ...[
+                                // Highlighted "Weekly Tournament Reward" Section
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.all(9),
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: isDark
+                                          ? [
+                                              const Color(0xFFFFB800)
+                                                  .withOpacity(0.15),
+                                              const Color(0xFFFF6B00)
+                                                  .withOpacity(0.07),
+                                            ]
+                                          : [
+                                              const Color(0xFFFFFBEB),
+                                              const Color(0xFFFEF3C7),
+                                            ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(13),
+                                    border: Border.all(
+                                      color: goldAccent.withOpacity(0.75),
+                                      width: 1.4,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.all(6),
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  goldAccent.withOpacity(0.22),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: goldAccent
+                                                    .withOpacity(0.6),
+                                              ),
+                                            ),
+                                            child: Icon(
+                                              Icons.workspace_premium_rounded,
+                                              color: goldAccent,
+                                              size: 16,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  'Weekly Reward Tournament Claims',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: goldAccent,
+                                                    fontWeight: FontWeight.w900,
+                                                    fontSize: 13,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  'Payable reward proofs, claims & payout tracking',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: ThemeService
+                                                        .textSecondary,
+                                                    fontSize: 10.2,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: goldAccent,
+                                              borderRadius:
+                                                  BorderRadius.circular(16),
+                                            ),
+                                            child: Text(
+                                              '${weeklyRewardClaims.length} PAYABLE',
+                                              style: const TextStyle(
+                                                color: Colors.black,
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 9.5,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      if (weeklyRewardClaims.isEmpty)
+                                        Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 8,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: ThemeService.card
+                                                .withOpacity(0.85),
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color:
+                                                  goldAccent.withOpacity(0.3),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            'No Weekly Reward Tournament claims match this filter right now.',
+                                            style: TextStyle(
+                                              color: ThemeService.textSecondary,
+                                              fontSize: 11.8,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        )
+                                      else
+                                        ...weeklyRewardClaims.map(
+                                          (claim) => _buildClaimCard(
+                                            claim,
+                                            isDark,
+                                            isWeeklyRewardHighlighted: true,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
+                                if (otherClaims.isNotEmpty) ...[
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      left: 4,
+                                      bottom: 8,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.receipt_long_rounded,
+                                          size: 16,
+                                          color: ThemeService.textSecondary,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          'Other Tournament Claims (${otherClaims.length})',
+                                          style: TextStyle(
+                                            color: ThemeService.textPrimary,
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  ...otherClaims.map(
+                                    (claim) => _buildClaimCard(claim, isDark),
+                                  ),
+                                ],
                               ],
                             ],
                           );
@@ -2193,6 +2631,14 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
     );
     final bool isMilestoneClaim =
         TeamService.isMilestoneRewardClaimRow(claim);
+    final MilestoneCurrencyDetails? milestoneCurrency = isMilestoneClaim
+        ? MilestoneRewardsService.extractCurrencyDetails(claim)
+        : null;
+    final String milestoneServer =
+        isMilestoneClaim ? MilestoneRewardsService.extractServerRegion(claim) : '';
+    final String milestoneOrderRef = isMilestoneClaim
+        ? MilestoneRewardsService.extractOrderReference(claim)
+        : '';
     final String milestoneSummary = isMilestoneClaim
         ? MilestoneRewardsService.formatVerificationSummary(claim)
         : '';
@@ -2282,7 +2728,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                 ),
                 child: Text(
                   isMilestoneClaim
-                      ? '🎯 Milestone Mission'
+                      ? '🎯 In-Game Top-Up'
                       : (isWeeklyRewardHighlighted
                           ? '🏆 Tournament Reward'
                           : '🏆 Tournament Win'),
@@ -2328,9 +2774,9 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                 ),
                 child: Text(
                   isDelivered
-                      ? 'SENT ✅'
+                      ? (isMilestoneClaim ? 'TOP-UP SENT ✅' : 'SENT ✅')
                       : (isApproved
-                          ? 'APPROVED'
+                          ? (isMilestoneClaim ? 'READY FOR TOP-UP' : 'APPROVED')
                           : (isRejected ? 'REJECTED' : 'PENDING')),
                   style: TextStyle(
                     color: statusBadgeColor,
@@ -2344,7 +2790,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
           const SizedBox(height: 6),
           Text(
             isMilestoneClaim
-                ? rewardLabel
+                ? '${milestoneCurrency?.currencyDisplay ?? rewardLabel}${milestoneCurrency != null ? ' (${milestoneCurrency.currencyType})' : ''}'
                 : '$rewardLabel • $sharePkr PKR Share',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -2354,32 +2800,59 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
               fontSize: 12.6,
             ),
           ),
-          if (milestoneSummary.isNotEmpty) ...[
+          if (isMilestoneClaim) ...[
             const SizedBox(height: 3),
             Text(
-              'Verified Progress: $milestoneSummary',
+              'Claim: $rewardLabel${claimCode.isNotEmpty ? " • $claimCode" : ""}${milestoneServer.isNotEmpty ? " • Server: $milestoneServer" : ""}',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Color(0xFF38BDF8),
+              style: TextStyle(
+                color: ThemeService.textSecondary,
                 fontWeight: FontWeight.w700,
-                fontSize: 10.4,
+                fontSize: 10.6,
+              ),
+            ),
+            if (milestoneSummary.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                'Verified Progress: $milestoneSummary',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFF38BDF8),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 10.2,
+                ),
+              ),
+            ],
+            if (milestoneOrderRef.isNotEmpty) ...[
+              const SizedBox(height: 3),
+              Text(
+                'Order ID / Ref: $milestoneOrderRef',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFF10B981),
+                  fontWeight: FontWeight.w900,
+                  fontSize: 10.5,
+                ),
+              ),
+            ],
+          ] else ...[
+            const SizedBox(height: 2),
+            Text(
+              '${tournamentTitle.isNotEmpty ? "$tournamentTitle • " : ""}Team: $teamName${claimCode.isNotEmpty ? " • $claimCode" : ""}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isWeeklyRewardHighlighted
+                    ? weeklyHighlightColor
+                    : ThemeService.textSecondary,
+                fontWeight: FontWeight.w700,
+                fontSize: 10.6,
               ),
             ),
           ],
-          const SizedBox(height: 2),
-          Text(
-            '${tournamentTitle.isNotEmpty ? "$tournamentTitle • " : ""}Team: $teamName${claimCode.isNotEmpty ? " • $claimCode" : ""}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: isWeeklyRewardHighlighted
-                  ? weeklyHighlightColor
-                  : ThemeService.textSecondary,
-              fontWeight: FontWeight.w700,
-              fontSize: 10.6,
-            ),
-          ),
           const SizedBox(height: 3),
           Row(
             children: [
@@ -2415,7 +2888,7 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
               children: [
                 Expanded(
                   child: Text(
-                    'UID: ${playerUid.isNotEmpty ? playerUid : "-"}  •  IGN: ${playerIgn.isNotEmpty ? playerIgn : "-"}',
+                    'UID: ${playerUid.isNotEmpty ? playerUid : "-"}  •  IGN: ${playerIgn.isNotEmpty ? playerIgn : "-"}${isMilestoneClaim && milestoneServer.isNotEmpty ? "  •  $milestoneServer" : ""}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -2644,9 +3117,9 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                             newStatus: 'approved',
                           ),
                   icon: const Icon(Icons.thumb_up_alt_rounded, size: 14),
-                  label: const Text(
-                    'Approve',
-                    style: TextStyle(
+                  label: Text(
+                    isMilestoneClaim ? 'Approve for Top-Up' : 'Approve',
+                    style: const TextStyle(
                       fontWeight: FontWeight.w900,
                       fontSize: 10.5,
                     ),
@@ -2667,7 +3140,11 @@ class _AdminTournamentClaimsTabState extends State<AdminTournamentClaimsTab> {
                 onPressed: isBusy ? null : () => _openMarkDeliveredDialog(claim),
                 icon: const Icon(Icons.verified_rounded, size: 14),
                 label: Text(
-                  isDelivered ? 'Sent ✓' : 'Mark Sent',
+                  isDelivered
+                      ? (isMilestoneClaim ? 'Top-Up Sent ✓' : 'Sent ✓')
+                      : (isMilestoneClaim
+                          ? 'Mark as Sent / Top-Up Completed'
+                          : 'Mark Sent'),
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 10.5,

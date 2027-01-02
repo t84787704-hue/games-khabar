@@ -3859,7 +3859,11 @@ class TeamService {
         (claim['admin_note'] ?? '').toString().trim().toUpperCase();
     final String label =
         (claim['reward_label'] ?? '').toString().trim().toLowerCase();
-    return wk.startsWith('mission_') ||
+    final String rewardType =
+        (claim['reward_type'] ?? '').toString().trim().toLowerCase();
+    return rewardType == 'game_currency' ||
+        note.contains('REWARD_TYPE=GAME_CURRENCY') ||
+        wk.startsWith('mission_') ||
         code.startsWith('#MSN-') ||
         note.startsWith('MILESTONE|') ||
         label.contains('milestone') ||

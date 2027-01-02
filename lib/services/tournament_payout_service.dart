@@ -306,8 +306,31 @@ class TournamentPayoutService {
     return 'payout_${cleanT}_u_$suffix';
   }
 
+  static bool isGameCurrencyOrMilestoneRow(Map<String, dynamic>? row) {
+    if (row == null) return false;
+    final rewardType =
+        (row['reward_type'] ?? '').toString().trim().toLowerCase();
+    final wk = (row['week_key'] ?? '').toString().trim().toLowerCase();
+    final code = (row['claim_code'] ?? '').toString().trim().toUpperCase();
+    final note = (row['admin_note'] ?? '').toString().trim().toUpperCase();
+    final tournId =
+        (row['tournament_id'] ?? '').toString().trim().toLowerCase();
+    final title = (row['tournament_title'] ?? row['reward_label'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    return rewardType == 'game_currency' ||
+        note.contains('REWARD_TYPE=GAME_CURRENCY') ||
+        wk.startsWith('mission_') ||
+        tournId.startsWith('mission_') ||
+        code.startsWith('#MSN-') ||
+        note.startsWith('MILESTONE|') ||
+        title.contains('milestone');
+  }
+
   static bool isFallbackPayoutClaimRow(Map<String, dynamic>? row) {
     if (row == null) return false;
+    if (isGameCurrencyOrMilestoneRow(row)) return false;
     final wk = (row['week_key'] ?? '').toString().trim().toLowerCase();
     final code = (row['claim_code'] ?? '').toString().trim().toUpperCase();
     final note = (row['admin_note'] ?? '').toString().trim();
@@ -870,7 +893,9 @@ class TournamentPayoutService {
         _dedicatedTableAvailable = true;
         for (final raw in (rows as List)) {
           if (raw is! Map) continue;
-          final req = _fromPrimaryRow(Map<String, dynamic>.from(raw));
+          final map = Map<String, dynamic>.from(raw);
+          if (isGameCurrencyOrMilestoneRow(map)) continue;
+          final req = _fromPrimaryRow(map);
           final key = req.tournamentId.toLowerCase();
           if (key.isNotEmpty) {
             mergedByTournament[key] = req;
@@ -1448,7 +1473,9 @@ class TournamentPayoutService {
         _dedicatedTableAvailable = true;
         for (final raw in (rows as List)) {
           if (raw is! Map) continue;
-          final req = _fromPrimaryRow(Map<String, dynamic>.from(raw));
+          final map = Map<String, dynamic>.from(raw);
+          if (isGameCurrencyOrMilestoneRow(map)) continue;
+          final req = _fromPrimaryRow(map);
           final key =
               '${req.tournamentId.toLowerCase()}|${req.userId.toLowerCase()}';
           merged[key] = req;

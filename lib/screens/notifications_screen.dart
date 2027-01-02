@@ -18,6 +18,7 @@ import '../services/live_stream_service.dart';
 import '../services/challenge_service.dart';
 import '../services/theme_service.dart';
 import '../services/team_service.dart';
+import '../services/milestone_rewards_service.dart';
 import '../services/tournament_entry_payment_service.dart';
 import '../services/tournament_payout_service.dart';
 import '../widgets/gamer_avatar.dart';
@@ -46,7 +47,7 @@ class NotificationsScreen extends StatefulWidget {
 
 class _NotificationsScreenState extends State<NotificationsScreen> {
   final NotificationService _notificationService = NotificationService();
-  int _selectedFilterIndex = 0; // 0: All, 1: Payouts, 2: Unread, 3: Social, 4: Matches, 5: Coins
+  int _selectedFilterIndex = 0; // 0: All, 1: Payouts, 2: Rewards, 3: Unread, 4: Social, 5: Matches, 6: Coins
   List<InAppNotification>? _localNotifications;
   Key _streamKey = UniqueKey();
   final Set<String> _locallyReadIds = {};
@@ -195,7 +196,47 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     return null;
   }
 
-  bool _isPayoutOrRewardNotification(InAppNotification n) {
+  bool _isMilestoneOrGameCurrencyNotification(InAppNotification n) {
+    final t = n.type.trim().toLowerCase();
+    final title = n.title.trim().toLowerCase();
+    final body = n.body.trim().toLowerCase();
+    final data = n.data ?? const <String, dynamic>{};
+    final rewardType =
+        (data['reward_type'] ?? '').toString().trim().toLowerCase();
+    final claimCode =
+        (data['claim_code'] ?? data['claimCode'] ?? '').toString().trim().toUpperCase();
+    final weekKey = (data['week_key'] ?? '').toString().trim().toLowerCase();
+
+    if (rewardType == 'game_currency' ||
+        data['is_milestone_reward'] == true ||
+        claimCode.startsWith('#MSN-') ||
+        weekKey.startsWith('mission_')) {
+      return true;
+    }
+
+    if (t == 'milestone_claim_approved' ||
+        t == 'milestone_reward_sent' ||
+        t.contains('milestone') ||
+        t.contains('uc_claim') ||
+        t.contains('diamond_claim')) {
+      return true;
+    }
+
+    if (title.contains('milestone') ||
+        body.contains('milestone reward') ||
+        body.contains('in-game top-up') ||
+        title.contains('top-up completed') ||
+        title.contains('top-up approved')) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /// Strictly matches cash Tournament Payout notifications (EasyPaisa / JazzCash / Bank IBAN).
+  /// Never matches game-currency milestone rewards or in-game top-ups.
+  bool _isCashPayoutNotification(InAppNotification n) {
+    if (_isMilestoneOrGameCurrencyNotification(n)) return false;
     final t = n.type.trim().toLowerCase();
     final title = n.title.trim().toLowerCase();
     final body = n.body.trim().toLowerCase();
@@ -203,48 +244,92 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
     if (t.startsWith('tournament_payout') ||
         t.contains('payout') ||
-        t.contains('payment') ||
-        t.contains('withdraw') ||
-        t.contains('reward') ||
-        t.contains('milestone') ||
-        t.contains('uc_claim') ||
-        t.contains('diamond_claim') ||
-        t == 'claim_approved' ||
-        t == 'claim_rejected' ||
-        t == 'claim_submitted') {
+        t.contains('withdraw')) {
       return true;
     }
 
-    if (_isRewardSentNotification(n)) return true;
+    if (data.containsKey('calculated_share_pkr') ||
+        data.containsKey('payout_method') ||
+        data.containsKey('payout_request_id')) {
+      return true;
+    }
 
     if (title.contains('payout') ||
         title.contains('payment receipt') ||
-        title.contains('weekly reward') ||
-        title.contains('reward champion') ||
-        title.contains('milestone reward') ||
-        title.contains('claim reward') ||
-        title.contains('reward approved') ||
-        title.contains('reward delivered') ||
-        title.contains('reward sent') ||
         body.contains('direct payout') ||
         body.contains('submit payout details') ||
         body.contains('payout details') ||
         body.contains('payment receipt') ||
         body.contains('easypaisa') ||
         body.contains('jazzcash') ||
-        body.contains('weekly reward') ||
-        body.contains('milestone reward')) {
+        body.contains('bank iban')) {
       return true;
     }
 
-    if (data.containsKey('calculated_share_pkr') ||
-        data.containsKey('payout_method') ||
-        data.containsKey('claim_code') ||
+    return false;
+  }
+
+  /// Strictly matches in-game rewards, Milestone top-ups (UC / Diamonds), and
+  /// weekly/tournament game-currency reward notifications (never cash payouts).
+  bool _isRewardOrTopUpNotification(InAppNotification n) {
+    if (_isCashPayoutNotification(n)) return false;
+    if (_isMilestoneOrGameCurrencyNotification(n)) return true;
+    if (_isRewardSentNotification(n)) return true;
+
+    final t = n.type.trim().toLowerCase();
+    final title = n.title.trim().toLowerCase();
+    final body = n.body.trim().toLowerCase();
+    final data = n.data ?? const <String, dynamic>{};
+
+    if (t.contains('reward') ||
+        t == 'claim_approved' ||
+        t == 'claim_rejected' ||
+        t == 'claim_submitted') {
+      return true;
+    }
+
+    if (title.contains('weekly reward') ||
+        title.contains('reward champion') ||
+        title.contains('claim reward') ||
+        title.contains('reward approved') ||
+        title.contains('reward delivered') ||
+        title.contains('reward sent') ||
+        body.contains('weekly reward')) {
+      return true;
+    }
+
+    if (data.containsKey('claim_code') ||
         data.containsKey('claimCode') ||
         data.containsKey('milestone_id')) {
       return true;
     }
 
+    return false;
+  }
+
+  bool _isPayoutOrRewardNotification(InAppNotification n) {
+    return _isCashPayoutNotification(n) || _isRewardOrTopUpNotification(n);
+  }
+
+  bool _isMilestoneApprovedNotification(InAppNotification n) {
+    final t = n.type.trim().toLowerCase();
+    final title = n.title.trim().toLowerCase();
+    final data = n.data ?? const <String, dynamic>{};
+    final dataStatus = (data['status'] ?? '').toString().trim().toLowerCase();
+    if (t == 'milestone_claim_approved') return true;
+    if (t == 'reward_claim_approved' &&
+        (_isMilestoneOrGameCurrencyNotification(n) ||
+            title.contains('milestone') ||
+            title.contains('top-up'))) {
+      return true;
+    }
+    if (_isMilestoneOrGameCurrencyNotification(n) &&
+        !_isRewardSentNotification(n) &&
+        (dataStatus == 'approved' ||
+            title.contains('approved') ||
+            t.contains('approved'))) {
+      return true;
+    }
     return false;
   }
 
@@ -256,6 +341,42 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final body = notif.body.trim().toLowerCase();
     final data = notif.data ?? const <String, dynamic>{};
     final dataStatus = (data['status'] ?? '').toString().trim().toLowerCase();
+    final bool isMilestoneOrTopUp = _isMilestoneOrGameCurrencyNotification(notif);
+
+    // Handle Milestone / In-Game Top-Up notifications first so they NEVER show cash PAID/payout labels
+    if (isMilestoneOrTopUp) {
+      if (_isRewardSentNotification(notif) ||
+          dataStatus == 'sent' ||
+          dataStatus == 'delivered') {
+        return (
+          label: 'TOP-UP SENT',
+          color: const Color(0xFF10B981),
+          icon: Icons.sports_esports_rounded,
+        );
+      }
+      if (_isMilestoneApprovedNotification(notif)) {
+        return (
+          label: 'APPROVED • TOP-UP',
+          color: const Color(0xFF38BDF8),
+          icon: Icons.sports_esports_rounded,
+        );
+      }
+      if (dataStatus == 'rejected' ||
+          t.contains('reject') ||
+          title.contains('rejected')) {
+        return (
+          label: 'REJECTED',
+          color: const Color(0xFFFF4655),
+          icon: Icons.cancel_rounded,
+        );
+      }
+      return (
+        label: 'TOP-UP REWARD',
+        color: const Color(0xFF38BDF8),
+        icon: Icons.redeem_rounded,
+      );
+    }
+
     final synced =
         t.startsWith('tournament_payout') ? _findSyncedPayoutForNotif(notif) : null;
 
@@ -288,10 +409,24 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       );
     }
 
+    if (_isRewardSentNotification(notif)) {
+      return (
+        label: 'TOP-UP SENT',
+        color: const Color(0xFF10B981),
+        icon: Icons.verified_rounded,
+      );
+    }
+
+    if (t == 'reward_claim_approved' || title.contains('claim approved')) {
+      return (
+        label: 'APPROVED • TOP-UP',
+        color: const Color(0xFF38BDF8),
+        icon: Icons.thumb_up_alt_rounded,
+      );
+    }
+
     if (t == 'tournament_payout_paid' ||
         dataStatus == 'paid' ||
-        dataStatus == 'delivered' ||
-        _isRewardSentNotification(notif) ||
         title.contains('payout sent') ||
         title.contains('payout paid') ||
         body.contains('has been paid') ||
@@ -320,7 +455,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         dataStatus == 'pending_details' ||
         title.contains('submit payout') ||
         title.contains('action needed') ||
-        title.contains('claim your') ||
         body.contains('submit payout details') ||
         body.contains('submit your payout')) {
       return (
@@ -353,12 +487,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   List<InAppNotification> _filterNotifications(List<InAppNotification> list) {
     switch (_selectedFilterIndex) {
       case 1:
-        return list.where(_isPayoutOrRewardNotification).toList();
+        // Strictly Cash Tournament Payouts (EasyPaisa / JazzCash / Bank)
+        return list.where(_isCashPayoutNotification).toList();
       case 2:
+        // Strictly Milestone & In-Game Currency Rewards / Top-Ups (UC / Diamonds)
+        return list.where(_isRewardOrTopUpNotification).toList();
+      case 3:
         return list
             .where((n) => !n.isRead && !_locallyReadIds.contains(n.id))
             .toList();
-      case 3:
+      case 4:
         return list
             .where((n) =>
                 n.type == 'follow' ||
@@ -368,7 +506,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 n.type == 'comment' ||
                 n.type.startsWith('live_stream'))
             .toList();
-      case 4:
+      case 5:
         return list
             .where((n) =>
                 n.type.contains('challenge') ||
@@ -378,7 +516,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 n.type.contains('tournament') ||
                 n.type.contains('room'))
             .toList();
-      case 5:
+      case 6:
         return list.where((n) {
           final t = n.type.toLowerCase();
           final b = n.body.toLowerCase();
@@ -386,8 +524,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               t.contains('store') ||
               t.contains('perk') ||
               t.contains('bonus') ||
-              t.contains('reward') ||
-              t.contains('payout') ||
               t.contains('referral') ||
               b.contains('wallet_referral_bonus_reason');
         }).toList();
@@ -399,6 +535,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   bool _isRewardSentNotification(InAppNotification notif) {
     final lowerType = notif.type.trim().toLowerCase();
+    if (lowerType.startsWith('tournament_payout')) return false;
     final lowerTitle = notif.title.trim().toLowerCase();
     final lowerBody = notif.body.toLowerCase();
     final data = notif.data ?? {};
@@ -409,17 +546,23 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             .toString()
             .trim()
             .isNotEmpty &&
-        (lowerType.contains('reward') || lowerType.contains('claim'));
-    return lowerType == 'reward_claim_delivered' ||
+        (lowerType.contains('reward') ||
+            lowerType.contains('claim') ||
+            lowerType.contains('milestone'));
+    return lowerType == 'milestone_reward_sent' ||
+        lowerType == 'reward_claim_delivered' ||
         lowerType == 'reward_delivered' ||
         lowerType == 'tournament_reward_delivered' ||
         lowerTitle.startsWith('reward sent') ||
         lowerTitle.contains('reward sent') ||
         lowerTitle.contains('reward delivered') ||
+        lowerTitle.contains('top-up completed') ||
+        lowerTitle.contains('top-up sent') ||
         lowerBody.contains('reward sent') ||
         lowerBody.contains('reward has been sent') ||
         lowerBody.contains('reward delivered') ||
         lowerBody.contains('has been delivered') ||
+        lowerBody.contains('in-game top-up') && lowerBody.contains('has been sent') ||
         notif.body.contains('آپ کا ریوارڈ بھیج دیا گیا ہے') ||
         hasDeliveryProofInData;
   }
@@ -429,6 +572,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   String _extractRewardHighlightSummary(InAppNotification notif) {
     final data = notif.data ?? {};
     for (final key in const [
+      'currency_display',
       'reward_label',
       'rewardLabel',
       'reward_text',
@@ -445,9 +589,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
 
     final body = _formatNotifText(notif.body);
-    // Extract balanced parentheses immediately following "reward ("
+    // Extract balanced parentheses immediately following "reward (" or "top-up ("
     final lowerBody = body.toLowerCase();
-    final markerIdx = lowerBody.indexOf('reward (');
+    int markerIdx = lowerBody.indexOf('top-up (');
+    if (markerIdx == -1) {
+      markerIdx = lowerBody.indexOf('reward (');
+    }
     if (markerIdx != -1) {
       final openIdx = body.indexOf('(', markerIdx);
       if (openIdx != -1) {
@@ -484,7 +631,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final data = notif.data ?? {};
     final fromData = (data['claim_code'] ?? data['claimCode'] ?? '').toString().trim();
     if (fromData.isNotEmpty) return fromData;
-    final reg = RegExp(r'#RW-[0-9A-Za-z_-]+');
+    final reg = RegExp(r'#(?:MSN|RW|TRW)-[0-9A-Za-z_-]+', caseSensitive: false);
     final titleMatch = reg.firstMatch(notif.title);
     if (titleMatch != null) return titleMatch.group(0) ?? '';
     final bodyMatch = reg.firstMatch(notif.body);
@@ -497,7 +644,23 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final fromData =
         (data['player_uid'] ?? data['playerUid'] ?? data['game_uid'] ?? '').toString().trim();
     if (fromData.isNotEmpty) return fromData;
-    final reg = RegExp(r'Game UID:\s*([^\)\s•,]+)', caseSensitive: false);
+    final reg = RegExp(r'(?:Game|Player)\s*UID:?\s*([^\)\s•,!]+)', caseSensitive: false);
+    final match = reg.firstMatch(notif.body);
+    if (match != null) return (match.group(1) ?? '').trim();
+    return '';
+  }
+
+  String _extractRewardOrderRef(InAppNotification notif) {
+    final data = notif.data ?? {};
+    final fromData = (data['order_reference'] ??
+            data['order_ref'] ??
+            data['order_id'] ??
+            data['reference_note'] ??
+            '')
+        .toString()
+        .trim();
+    if (fromData.isNotEmpty) return fromData;
+    final reg = RegExp(r'Order\s*Ref:\s*([^!•\n]+)', caseSensitive: false);
     final match = reg.firstMatch(notif.body);
     if (match != null) return (match.group(1) ?? '').trim();
     return '';
@@ -563,6 +726,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final bool isDark = ThemeService.isDarkMode;
     final String claimCode = _extractRewardClaimCode(notif);
     final String gameUid = _extractRewardGameUid(notif);
+    final String orderRef = _extractRewardOrderRef(notif);
+    final String serverRegion =
+        ((notif.data ?? const {})['server_region'] ?? '').toString().trim();
+    final bool isMilestoneTopUp = _isMilestoneOrGameCurrencyNotification(notif);
     final Color accentGreen = isDark ? GamerTheme.neonGreen : const Color(0xFF059669);
     final bool isExpired24h =
         DateTime.now().toUtc().difference(notif.createdAt.toUtc()) >=
@@ -611,7 +778,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
-                    Icons.verified_rounded,
+                    isMilestoneTopUp
+                        ? Icons.sports_esports_rounded
+                        : Icons.verified_rounded,
                     color: accentGreen,
                     size: 20,
                   ),
@@ -619,15 +788,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    (notif.type.toLowerCase().contains('tournament') ||
-                            notif.title.toLowerCase().contains('tournament') ||
-                            notif.title.toLowerCase().contains('giveaway reward delivered') ||
-                            ((notif.data?['week_key'] ?? '')
-                                .toString()
-                                .toLowerCase()
-                                .startsWith('tourn_')))
-                        ? 'Tournament Reward Delivered! 🏆'
-                        : 'Reward Sent! 🎁',
+                    isMilestoneTopUp
+                        ? 'Milestone Top-Up Completed! 🎯'
+                        : ((notif.type.toLowerCase().contains('tournament') ||
+                                notif.title.toLowerCase().contains('tournament') ||
+                                notif.title.toLowerCase().contains('giveaway reward delivered') ||
+                                ((notif.data?['week_key'] ?? '')
+                                    .toString()
+                                    .toLowerCase()
+                                    .startsWith('tourn_')))
+                            ? 'Tournament Reward Delivered! 🏆'
+                            : 'In-Game Reward Sent! 🎁'),
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 16,
@@ -643,7 +814,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Check your game account! Your reward has been sent from Gamers ID / Admin.',
+                    isMilestoneTopUp
+                        ? 'Your in-game currency top-up has been completed and sent directly to your game account.'
+                        : 'Check your game account! Your reward has been sent from Gamers ID / Admin.',
                     style: TextStyle(
                       color: ThemeService.textPrimary,
                       fontSize: 13.5,
@@ -651,7 +824,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       height: 1.4,
                     ),
                   ),
-                  if (claimCode.isNotEmpty || gameUid.isNotEmpty) ...[
+                  if (claimCode.isNotEmpty ||
+                      gameUid.isNotEmpty ||
+                      serverRegion.isNotEmpty ||
+                      orderRef.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     Container(
                       width: double.infinity,
@@ -673,9 +849,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
-                          if (claimCode.isNotEmpty && gameUid.isNotEmpty)
-                            const SizedBox(height: 4),
-                          if (gameUid.isNotEmpty)
+                          if (gameUid.isNotEmpty) ...[
+                            if (claimCode.isNotEmpty) const SizedBox(height: 4),
                             Text(
                               'Game UID: $gameUid',
                               style: TextStyle(
@@ -684,6 +859,29 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
+                          ],
+                          if (serverRegion.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Server / Region: $serverRegion',
+                              style: TextStyle(
+                                color: ThemeService.textPrimary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                          if (orderRef.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Order ID / Ref: $orderRef',
+                              style: const TextStyle(
+                                color: Color(0xFF38BDF8),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -845,6 +1043,363 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     );
   }
 
+  /// Shows an in-game delivery details confirmation/edit dialog when a user taps
+  /// an approved Milestone Reward notification (`#MSN-...`, `reward_type = 'game_currency'`).
+  /// Collects ONLY Game UID, IGN, and Server/Region — NEVER prompts for cash payout accounts.
+  Future<void> _showMilestoneApprovedDeliveryDialog(
+    InAppNotification notif,
+  ) async {
+    final data = notif.data ?? const <String, dynamic>{};
+    final String claimId = (data['claim_id'] ?? '').toString().trim();
+    final String claimCode = _extractRewardClaimCode(notif);
+    final String weekKey = (data['week_key'] ?? '').toString().trim();
+
+    Map<String, dynamic>? matchedClaim;
+    try {
+      final List<Map<String, dynamic>> pool = [
+        ...SupabaseService.cachedRewardClaims,
+      ];
+      if (pool.isEmpty && _currentUid.isNotEmpty) {
+        final fetched = await SupabaseService.fetchRewardClaims(
+          userId: _currentUid,
+          limit: 30,
+        );
+        pool.addAll(fetched);
+      }
+      for (final row in pool) {
+        final rId = (row['id'] ?? '').toString().trim();
+        final rCode = (row['claim_code'] ?? '').toString().trim();
+        final rWk = (row['week_key'] ?? '').toString().trim();
+        if ((claimId.isNotEmpty && rId == claimId) ||
+            (claimCode.isNotEmpty &&
+                rCode.toUpperCase() == claimCode.toUpperCase()) ||
+            (weekKey.isNotEmpty && rWk == weekKey)) {
+          matchedClaim = Map<String, dynamic>.from(row);
+          break;
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+
+    final Map<String, dynamic> effectiveClaim = matchedClaim ??
+        {
+          if (claimId.isNotEmpty) 'id': claimId,
+          if (claimCode.isNotEmpty) 'claim_code': claimCode,
+          if (weekKey.isNotEmpty) 'week_key': weekKey,
+          'user_id': _currentUid,
+          'game_name': (data['game_name'] ?? 'Free Fire').toString(),
+          'player_uid': _extractRewardGameUid(notif),
+          'player_ign': (data['player_ign'] ?? '').toString(),
+          'reward_label': _extractRewardHighlightSummary(notif),
+          'status': 'approved',
+          'admin_note':
+              'MILESTONE|reward_type=game_currency${(data['server_region'] ?? '').toString().trim().isNotEmpty ? '|server=${data['server_region']}' : ''}',
+        };
+
+    final currencyDetails =
+        MilestoneRewardsService.extractCurrencyDetails(effectiveClaim);
+    final existingUid = (effectiveClaim['player_uid'] ?? '').toString().trim();
+    final existingIgn = (effectiveClaim['player_ign'] ?? '').toString().trim();
+    final existingServer =
+        MilestoneRewardsService.extractServerRegion(effectiveClaim);
+
+    final uidCtrl = TextEditingController(
+      text: existingUid.toUpperCase() == 'PENDING_DETAILS' ? '' : existingUid,
+    );
+    final ignCtrl = TextEditingController(
+      text: existingIgn.toUpperCase() == 'PENDING_DETAILS' ? '' : existingIgn,
+    );
+    String selectedServer =
+        MilestoneRewardsService.serverRegions.contains(existingServer)
+            ? existingServer
+            : MilestoneRewardsService.serverRegions.first;
+    bool isSaving = false;
+    String? inlineError;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !isSaving,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              backgroundColor: ThemeService.card,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: const Color(0xFF38BDF8).withOpacity(0.55),
+                  width: 1.3,
+                ),
+              ),
+              title: Row(
+                children: [
+                  const Icon(
+                    Icons.sports_esports_rounded,
+                    color: Color(0xFF38BDF8),
+                    size: 22,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Milestone Top-Up Approved',
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 15.5,
+                          ),
+                        ),
+                        Text(
+                          '${currencyDetails.currencyDisplay} • ${currencyDetails.gameDisplay}${claimCode.isNotEmpty ? ' ($claimCode)' : ''}',
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 11.2,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF38BDF8).withOpacity(0.10),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFF38BDF8).withOpacity(0.4),
+                        ),
+                      ),
+                      child: Text(
+                        'Direct In-Game Top-Up Only — no JazzCash, EasyPaisa, or bank account required. Verify your Player UID, IGN, and Server/Region below so admin can complete your top-up.',
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '${currencyDetails.gameDisplay} Player UID',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    TextField(
+                      controller: uidCtrl,
+                      enabled: !isSaving,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Enter exact Player UID',
+                        hintStyle: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 12.5,
+                        ),
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: ThemeService.border),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'In-Game Name (IGN)',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    TextField(
+                      controller: ignCtrl,
+                      enabled: !isSaving,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Your exact in-game name',
+                        hintStyle: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 12.5,
+                        ),
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: ThemeService.border),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Server / Region',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    DropdownButtonFormField<String>(
+                      value: selectedServer,
+                      dropdownColor: ThemeService.card,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: ThemeService.border),
+                        ),
+                      ),
+                      items: MilestoneRewardsService.serverRegions
+                          .map(
+                            (region) => DropdownMenuItem<String>(
+                              value: region,
+                              child: Text(region),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: isSaving
+                          ? null
+                          : (val) {
+                              if (val != null) {
+                                setDialogState(() => selectedServer = val);
+                              }
+                            },
+                    ),
+                    if (inlineError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        inlineError!,
+                        style: const TextStyle(
+                          color: Color(0xFFFF4655),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
+                  child: Text(
+                    'Close',
+                    style: TextStyle(color: ThemeService.textSecondary),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF38BDF8),
+                    foregroundColor: Colors.black,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            isSaving = true;
+                            inlineError = null;
+                          });
+                          final res = await MilestoneRewardsService
+                              .updateMilestoneDeliveryDetails(
+                            claim: effectiveClaim,
+                            playerGameUid: uidCtrl.text,
+                            playerGameIgn: ignCtrl.text,
+                            serverRegion: selectedServer,
+                          );
+                          if (!ctx.mounted) return;
+                          if (res.success) {
+                            Navigator.pop(dialogCtx);
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'In-game delivery details saved for top-up!',
+                                  ),
+                                  backgroundColor: Color(0xFF10B981),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            }
+                          } else {
+                            setDialogState(() {
+                              isSaving = false;
+                              inlineError = res.errorMessage ??
+                                  'Unable to save in-game details.';
+                            });
+                          }
+                        },
+                  icon: isSaving
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.black,
+                          ),
+                        )
+                      : const Icon(Icons.check_circle_rounded, size: 15),
+                  label: Text(
+                    isSaving ? 'Saving...' : 'Save In-Game Details',
+                    style: const TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    uidCtrl.dispose();
+    ignCtrl.dispose();
+  }
+
   void _handleNotificationTap(InAppNotification notif) async {
     final notifId = notif.id;
     if (!notif.isRead && !_locallyReadIds.contains(notifId)) {
@@ -867,13 +1422,20 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final String groupId =
         (data['group_id'] ?? data['groupId'] ?? '').toString().trim();
 
-    if (lowerType.startsWith('tournament_payout')) {
-      await _openPayoutFormFromNotification(notif);
+    // Milestone / game-currency rewards NEVER open cash TournamentPayoutFormSheet.
+    if (_isMilestoneApprovedNotification(notif)) {
+      await _showMilestoneApprovedDeliveryDialog(notif);
       return;
     }
 
     if (_isRewardSentNotification(notif)) {
       _showRewardSentPopupDialog(notif);
+      return;
+    }
+
+    if (lowerType.startsWith('tournament_payout') &&
+        !_isMilestoneOrGameCurrencyNotification(notif)) {
+      await _openPayoutFormFromNotification(notif);
       return;
     }
 
@@ -1174,16 +1736,23 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
               final allNotifs = _localNotifications ?? snapshot.data ?? [];
               final int payoutCount =
-                  allNotifs.where(_isPayoutOrRewardNotification).length;
+                  allNotifs.where(_isCashPayoutNotification).length;
+              final int rewardsCount =
+                  allNotifs.where(_isRewardOrTopUpNotification).length;
               final int unreadCount = allNotifs
                   .where((n) => !n.isRead && !_locallyReadIds.contains(n.id))
                   .length;
               final filtered = _filterNotifications(allNotifs);
+              // Show cash TournamentPayoutBanner ONLY on All (0) and Payouts (1),
+              // NEVER on the Rewards / Top-Ups tab (2).
+              final bool showCashPayoutBanner =
+                  _selectedFilterIndex == 0 || _selectedFilterIndex == 1;
 
               return Column(
                 children: [
                   _buildFilterTabs(
                     payoutCount: payoutCount,
+                    rewardsCount: rewardsCount,
                     unreadCount: unreadCount,
                   ),
                   Expanded(
@@ -1206,9 +1775,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 ),
                                 child: Column(
                                   children: [
-                                    const TournamentPayoutBanner(
-                                      margin: EdgeInsets.only(bottom: 12),
-                                    ),
+                                    if (showCashPayoutBanner)
+                                      const TournamentPayoutBanner(
+                                        margin: EdgeInsets.only(bottom: 12),
+                                      ),
                                     _buildEmptyState(),
                                   ],
                                 ),
@@ -1216,18 +1786,22 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             : ListView.builder(
                                 padding:
                                     const EdgeInsets.fromLTRB(14, 6, 14, 24),
-                                itemCount: filtered.length + 1,
+                                itemCount: filtered.length +
+                                    (showCashPayoutBanner ? 1 : 0),
                                 itemBuilder: (context, index) {
-                                  if (index == 0) {
+                                  if (showCashPayoutBanner && index == 0) {
                                     return const TournamentPayoutBanner(
                                       margin: EdgeInsets.only(bottom: 8),
                                     );
                                   }
-                                  final notif = filtered[index - 1];
+                                  final notifIdx =
+                                      showCashPayoutBanner ? index - 1 : index;
+                                  final notif = filtered[notifIdx];
                                   return Padding(
                                     padding: EdgeInsets.only(
-                                      bottom:
-                                          index < filtered.length ? 8 : 0,
+                                      bottom: notifIdx < filtered.length - 1
+                                          ? 8
+                                          : 0,
                                     ),
                                     child: _buildNotificationCard(notif),
                                   );
@@ -1245,6 +1819,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   Widget _buildFilterTabs({
     required int payoutCount,
+    required int rewardsCount,
     required int unreadCount,
   }) {
     final tabs = [
@@ -1253,42 +1828,49 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         'icon': Icons.all_inbox_rounded,
         'accent': const Color(0xFF1877F2),
         'count': 0,
-        'isPayoutTab': false,
+        'alwaysShowBadge': false,
       },
       {
         'key': 'Payouts',
         'icon': Icons.payments_rounded,
         'accent': const Color(0xFF10B981),
         'count': payoutCount,
-        'isPayoutTab': true,
+        'alwaysShowBadge': true,
+      },
+      {
+        'key': 'Rewards',
+        'icon': Icons.redeem_rounded,
+        'accent': const Color(0xFF38BDF8),
+        'count': rewardsCount,
+        'alwaysShowBadge': true,
       },
       {
         'key': 'filter_tab_unread'.tr(),
         'icon': Icons.mark_email_unread_rounded,
         'accent': const Color(0xFF1877F2),
         'count': unreadCount,
-        'isPayoutTab': false,
+        'alwaysShowBadge': false,
       },
       {
         'key': 'filter_tab_social'.tr(),
         'icon': Icons.people_rounded,
         'accent': const Color(0xFF1877F2),
         'count': 0,
-        'isPayoutTab': false,
+        'alwaysShowBadge': false,
       },
       {
         'key': 'filter_tab_matches'.tr(),
         'icon': Icons.sports_esports_rounded,
         'accent': const Color(0xFF1877F2),
         'count': 0,
-        'isPayoutTab': false,
+        'alwaysShowBadge': false,
       },
       {
         'key': 'filter_tab_coins'.tr(),
         'icon': Icons.monetization_on_rounded,
         'accent': const Color(0xFF1877F2),
         'count': 0,
-        'isPayoutTab': false,
+        'alwaysShowBadge': false,
       },
     ];
 
@@ -1305,8 +1887,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           final tab = tabs[idx];
           final Color accent = tab['accent'] as Color;
           final int badgeCount = tab['count'] as int;
-          final bool isPayoutTab = tab['isPayoutTab'] == true;
-          final bool showBadge = isPayoutTab || badgeCount > 0;
+          final bool alwaysShowBadge = tab['alwaysShowBadge'] == true;
+          final bool showBadge = alwaysShowBadge || badgeCount > 0;
 
           final Color bgColor = isSelected
               ? accent.withOpacity(0.20)
@@ -1829,35 +2411,47 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                               vertical: 3,
                                             ),
                                             decoration: BoxDecoration(
-                                              gradient: const LinearGradient(
-                                                colors: [
-                                                  Color(0xFFF59E0B),
-                                                  Color(0xFF059669),
-                                                ],
+                                              gradient: LinearGradient(
+                                                colors: _isMilestoneOrGameCurrencyNotification(notif)
+                                                    ? const [
+                                                        Color(0xFF0EA5E9),
+                                                        Color(0xFF10B981),
+                                                      ]
+                                                    : const [
+                                                        Color(0xFFF59E0B),
+                                                        Color(0xFF059669),
+                                                      ],
                                               ),
                                               borderRadius: BorderRadius.circular(20),
                                               boxShadow: [
                                                 BoxShadow(
-                                                  color: const Color(0xFFF59E0B).withOpacity(0.28),
+                                                  color: (_isMilestoneOrGameCurrencyNotification(notif)
+                                                          ? const Color(0xFF0EA5E9)
+                                                          : const Color(0xFFF59E0B))
+                                                      .withOpacity(0.28),
                                                   blurRadius: 4,
                                                   offset: const Offset(0, 1),
                                                 ),
                                               ],
                                             ),
-                                            child: const Row(
+                                            child: Row(
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
                                                 Icon(
-                                                  Icons.verified_rounded,
+                                                  _isMilestoneOrGameCurrencyNotification(notif)
+                                                      ? Icons.sports_esports_rounded
+                                                      : Icons.verified_rounded,
                                                   color: Colors.white,
                                                   size: 10.5,
                                                 ),
-                                                SizedBox(width: 3),
+                                                const SizedBox(width: 3),
                                                 Text(
-                                                  'PAID',
-                                                  style: TextStyle(
+                                                  _isMilestoneOrGameCurrencyNotification(notif)
+                                                      ? 'TOP-UP SENT'
+                                                      : 'DELIVERED',
+                                                  style: const TextStyle(
                                                     color: Colors.white,
-                                                    fontSize: 9.5,
+                                                    fontSize: 9.2,
                                                     fontWeight: FontWeight.w900,
                                                     letterSpacing: 0.3,
                                                   ),
@@ -2221,7 +2815,47 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final tournamentId = data['tournament_id'] ?? data['tournamentId'];
     final lowerType = notif.type.trim().toLowerCase();
 
-    if (lowerType.startsWith('tournament_payout')) {
+    if (_isMilestoneApprovedNotification(notif)) {
+      return Padding(
+        padding: const EdgeInsetsDirectional.only(top: 10, start: 52),
+        child: ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF00E5FF),
+            foregroundColor: Colors.black,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 7,
+            ),
+            minimumSize: Size.zero,
+            elevation: 0,
+          ),
+          icon: const Icon(
+            Icons.sports_esports_rounded,
+            size: 14,
+          ),
+          label: const Text(
+            'Verify In-Game UID & Server',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          onPressed: () async {
+            setState(() {
+              _locallyReadIds.add(notif.id);
+            });
+            await _notificationService.markAsRead(notif.id);
+            await _showMilestoneApprovedDeliveryDialog(notif);
+          },
+        ),
+      );
+    }
+
+    if (lowerType.startsWith('tournament_payout') &&
+        !_isMilestoneOrGameCurrencyNotification(notif)) {
       final synced = _findSyncedPayoutForNotif(notif);
       final receiptUrl = _resolvePayoutReceiptUrl(notif, synced: synced);
       final bool isPaid =
@@ -2906,7 +3540,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   Widget _buildEmptyState() {
     final bool isPayoutsTab = _selectedFilterIndex == 1;
-    final bool isUnreadTab = _selectedFilterIndex == 2;
+    final bool isRewardsTab = _selectedFilterIndex == 2;
+    final bool isUnreadTab = _selectedFilterIndex == 3;
+    final Color emptyAccent = isPayoutsTab
+        ? const Color(0xFF10B981)
+        : (isRewardsTab ? const Color(0xFF38BDF8) : ThemeService.textSecondary);
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -2916,33 +3554,35 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: isPayoutsTab
-                    ? const Color(0xFF10B981).withOpacity(0.12)
+                color: (isPayoutsTab || isRewardsTab)
+                    ? emptyAccent.withOpacity(0.12)
                     : ThemeService.cardSecondary,
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: isPayoutsTab
-                      ? const Color(0xFF10B981).withOpacity(0.45)
+                  color: (isPayoutsTab || isRewardsTab)
+                      ? emptyAccent.withOpacity(0.45)
                       : ThemeService.border,
                 ),
               ),
               child: Icon(
                 isPayoutsTab
                     ? Icons.payments_outlined
-                    : Icons.notifications_none_rounded,
-                color: isPayoutsTab
-                    ? const Color(0xFF10B981)
-                    : ThemeService.textSecondary,
+                    : (isRewardsTab
+                        ? Icons.redeem_rounded
+                        : Icons.notifications_none_rounded),
+                color: emptyAccent,
                 size: 48,
               ),
             ),
             const SizedBox(height: 16),
             Text(
               isPayoutsTab
-                  ? 'No Payout or Reward Updates Yet'
-                  : (isUnreadTab
-                      ? 'no_unread_notifications'.tr()
-                      : 'no_notifications_yet'.tr()),
+                  ? 'No Cash Payout Updates Yet'
+                  : (isRewardsTab
+                      ? 'No In-Game Rewards or Top-Ups Yet'
+                      : (isUnreadTab
+                          ? 'no_unread_notifications'.tr()
+                          : 'no_notifications_yet'.tr())),
               style: TextStyle(
                 color: ThemeService.textPrimary,
                 fontSize: 16,
@@ -2952,8 +3592,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             const SizedBox(height: 6),
             Text(
               isPayoutsTab
-                  ? 'Direct tournament payouts, submitted details, payment receipts, and weekly or milestone rewards will appear here.'
-                  : 'notifications_empty_sub'.tr(),
+                  ? 'Direct cash tournament payouts (EasyPaisa, JazzCash, Bank IBAN) and payment receipts will appear here.'
+                  : (isRewardsTab
+                      ? 'Milestone UC / Diamonds approvals, in-game top-up confirmations, and weekly game rewards will appear here.'
+                      : 'notifications_empty_sub'.tr()),
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: ThemeService.textSecondary,

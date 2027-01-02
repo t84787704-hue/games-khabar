@@ -9888,6 +9888,18 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
 
     final bool isMilestoneClaim =
         MilestoneRewardsService.isMilestoneClaimRow(claim);
+    final MilestoneCurrencyDetails? milestoneCurrency = isMilestoneClaim
+        ? MilestoneRewardsService.extractCurrencyDetails(claim)
+        : null;
+    final String milestoneServer =
+        isMilestoneClaim ? MilestoneRewardsService.extractServerRegion(claim) : '';
+    final String milestoneOrderRef = isMilestoneClaim
+        ? MilestoneRewardsService.extractOrderReference(claim)
+        : '';
+    final String cleanDisplayAdminNote =
+        adminNote.toUpperCase().startsWith('MILESTONE|')
+            ? milestoneOrderRef
+            : adminNote;
     final bool isDelivered =
         status == 'delivered' || status == 'completed' || status == 'sent';
     final bool isApproved = status == 'approved' || status == 'verified';
@@ -9910,7 +9922,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
         ? DateFormat('dd MMM yyyy • hh:mm a').format(timestamp.toLocal())
         : (weekKey.isNotEmpty
             ? (isMilestoneClaim
-                ? 'Milestone Mission'
+                ? 'Milestone In-Game Top-Up'
                 : (isTournamentClaim ? 'Tournament Win Reward' : 'Week $weekKey'))
             : 'Recent');
 
@@ -9956,7 +9968,7 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                   children: [
                     Text(
                       isMilestoneClaim
-                          ? '🎯 Milestone & Mission Reward • $gameLabel'
+                          ? '🎯 Milestone Top-Up Reward • ${milestoneCurrency?.gameDisplay ?? gameLabel}'
                           : (isTournamentClaim
                               ? '🏆 Tournament Win Reward (+25 Pts) • $gameLabel'
                               : '🎁 Weekly #1 Team Reward • $gameLabel'),
@@ -9996,9 +10008,9 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                 ),
                 child: Text(
                   isDelivered
-                      ? (isMilestoneClaim ? '✅ Sent' : '✅ Claim Done (Delivered)')
+                      ? (isMilestoneClaim ? '✅ Top-Up Sent' : '✅ Claim Done (Delivered)')
                       : (isApproved
-                          ? '🔵 Approved (Preparing Top-Up)'
+                          ? '🔵 Approved • Top-Up Queue'
                           : (isRejected
                               ? '❌ Rejected'
                               : (isMilestoneClaim
@@ -10061,38 +10073,74 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                   ),
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: ThemeService.cardSecondary,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: ThemeService.border),
-                ),
-                child: Text(
-                  'Team: $teamName',
-                  style: TextStyle(
-                    color: ThemeService.textPrimary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 11,
+              if (isMilestoneClaim) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: ThemeService.cardSecondary,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFF38BDF8).withOpacity(0.5)),
+                  ),
+                  child: Text(
+                    'In-Game Currency: ${milestoneCurrency?.currencyDisplay ?? rewardLabel}',
+                    style: const TextStyle(
+                      color: Color(0xFF38BDF8),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11,
+                    ),
                   ),
                 ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: ThemeService.cardSecondary,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: ThemeService.border),
-                ),
-                child: Text(
-                  'Your Share: ${NumberFormat('#,###').format(shareAmountPkr)} PKR / 1,500 PKR Pool',
-                  style: TextStyle(
-                    color: greenColor,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 11,
+                if (milestoneServer.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: ThemeService.cardSecondary,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: ThemeService.border),
+                    ),
+                    child: Text(
+                      'Server: $milestoneServer',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+              ] else ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: ThemeService.cardSecondary,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: ThemeService.border),
+                  ),
+                  child: Text(
+                    'Team: $teamName',
+                    style: TextStyle(
+                      color: ThemeService.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11,
+                    ),
                   ),
                 ),
-              ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: ThemeService.cardSecondary,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: ThemeService.border),
+                  ),
+                  child: Text(
+                    'Your Share: ${NumberFormat('#,###').format(shareAmountPkr)} PKR / 1,500 PKR Pool',
+                    style: TextStyle(
+                      color: greenColor,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 10),
@@ -10109,10 +10157,16 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
               children: [
                 Text(
                   isDelivered
-                      ? 'Reward Sent! آپ کا ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ چیک کر لیں۔\n(Claim ID: $claimCode • Game UID: $playerUid)'
-                      : (isRejected
-                          ? 'Claim Status: Rejected${adminNote.isNotEmpty ? ' • Note: $adminNote' : ''}'
-                          : '✅ Claim Done • Pending Delivery (Top-up within 4 hrs) • Claim ID: $claimCode • Game UID: $playerUid'),
+                      ? (isMilestoneClaim
+                          ? 'In-Game Top-Up Completed! آپ کا ${milestoneCurrency?.currencyDisplay ?? 'ریوارڈ'} گیم اکاؤنٹ میں بھیج دیا گیا ہے۔\n(Claim ID: $claimCode • Game UID: $playerUid)'
+                          : 'Reward Sent! آپ کا ریوارڈ بھیج دیا گیا ہے — براہِ کرم اپنا گیم اکاؤنٹ چیک کر لیں۔\n(Claim ID: $claimCode • Game UID: $playerUid)')
+                      : (isApproved && isMilestoneClaim
+                          ? 'Approved for In-Game Top-Up! No JazzCash/EasyPaisa needed — currency will be delivered directly to Game UID $playerUid${milestoneServer.isNotEmpty ? ' ($milestoneServer)' : ''}.'
+                          : (isRejected
+                              ? 'Claim Status: Rejected${cleanDisplayAdminNote.isNotEmpty ? ' • Note: $cleanDisplayAdminNote' : ''}'
+                              : (isMilestoneClaim
+                                  ? '⏳ Pending Admin Verification • Direct In-Game Top-Up • Claim ID: $claimCode • Game UID: $playerUid'
+                                  : '✅ Claim Done • Pending Delivery (Top-up within 4 hrs) • Claim ID: $claimCode • Game UID: $playerUid'))),
                   style: TextStyle(
                     color: isDelivered ? greenColor : accentColor,
                     fontWeight: FontWeight.w800,
@@ -10120,10 +10174,12 @@ class _CoinWalletScreenState extends State<CoinWalletScreen>
                     height: 1.4,
                   ),
                 ),
-                if (isDelivered && adminNote.isNotEmpty) ...[
+                if (isDelivered && cleanDisplayAdminNote.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
-                    'Admin Note: $adminNote',
+                    isMilestoneClaim
+                        ? 'Order ID / Reference: $cleanDisplayAdminNote'
+                        : 'Admin Note: $cleanDisplayAdminNote',
                     style: TextStyle(
                       color: ThemeService.textSecondary,
                       fontSize: 11,

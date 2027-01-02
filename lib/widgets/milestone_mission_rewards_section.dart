@@ -127,6 +127,7 @@ class _MilestoneMissionRewardsSectionState
 
     final uidCtrl = TextEditingController();
     final ignCtrl = TextEditingController();
+    String selectedServer = MilestoneRewardsService.serverRegions.first;
     final String rewardText = tier.rewardLabelForGame(_selectedGame);
     final bool isPubg = _selectedGame == 'PUBG Mobile';
     bool isSubmitting = false;
@@ -182,7 +183,7 @@ class _MilestoneMissionRewardsSectionState
                           ),
                         ),
                         Text(
-                          '${tier.title} • $_selectedGame',
+                          '${tier.title} • $_selectedGame (In-Game Top-Up)',
                           style: TextStyle(
                             color: ThemeService.textSecondary,
                             fontSize: 11.5,
@@ -210,7 +211,7 @@ class _MilestoneMissionRewardsSectionState
                         ),
                       ),
                       child: Text(
-                        'All 5 milestone conditions are met. Your claim will be queued for admin verification (Pending → Approved → Sent).',
+                        'In-Game Currency Top-Up Only — no JazzCash, EasyPaisa, or bank account required. Your claim will be queued for direct top-up (Pending → Approved → Top-Up Sent).',
                         style: TextStyle(
                           color: ThemeService.textPrimary,
                           fontSize: 11.5,
@@ -291,6 +292,52 @@ class _MilestoneMissionRewardsSectionState
                         ),
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Server / Region',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    DropdownButtonFormField<String>(
+                      value: selectedServer,
+                      dropdownColor: ThemeService.card,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: ThemeService.border),
+                        ),
+                      ),
+                      items: MilestoneRewardsService.serverRegions
+                          .map(
+                            (region) => DropdownMenuItem<String>(
+                              value: region,
+                              child: Text(region),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: isSubmitting
+                          ? null
+                          : (val) {
+                              if (val != null) {
+                                setDialogState(() => selectedServer = val);
+                              }
+                            },
+                    ),
                     if (inlineError != null) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -334,6 +381,7 @@ class _MilestoneMissionRewardsSectionState
                             gameName: _selectedGame,
                             playerGameUid: uidCtrl.text,
                             playerGameIgn: ignCtrl.text,
+                            serverRegion: selectedServer,
                             activeTeams: widget.activeTeams,
                             localCheckInState: widget.dailyCheckInState,
                             localAdState: widget.adScheduleState,
@@ -347,7 +395,7 @@ class _MilestoneMissionRewardsSectionState
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    'Milestone claim ${res.claimCode ?? ''} submitted for admin verification!',
+                                    'Milestone claim ${res.claimCode ?? ''} submitted to In-Game Top-Up Queue!',
                                   ),
                                   backgroundColor: const Color(0xFF10B981),
                                   behavior: SnackBarBehavior.floating,
@@ -373,7 +421,318 @@ class _MilestoneMissionRewardsSectionState
                         )
                       : const Icon(Icons.send_rounded, size: 15),
                   label: Text(
-                    isSubmitting ? 'Verifying...' : 'Submit Claim',
+                    isSubmitting ? 'Verifying...' : 'Submit Top-Up Claim',
+                    style: const TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    uidCtrl.dispose();
+    ignCtrl.dispose();
+  }
+
+  /// Opens an in-game delivery details dialog for a pending or approved milestone
+  /// claim so the player can provide/confirm Player UID, IGN, and Server/Region
+  /// without ever being asked for JazzCash, EasyPaisa, or bank payout details.
+  Future<void> _openDeliveryDetailsDialog(
+    MilestoneRewardTier tier,
+    Map<String, dynamic> claim,
+  ) async {
+    final currencyDetails =
+        MilestoneRewardsService.extractCurrencyDetails(claim);
+    final existingUid = (claim['player_uid'] ?? '').toString().trim();
+    final existingIgn = (claim['player_ign'] ?? '').toString().trim();
+    final existingServer = MilestoneRewardsService.extractServerRegion(claim);
+    final claimCode = (claim['claim_code'] ?? '').toString().trim();
+
+    final uidCtrl = TextEditingController(
+      text: existingUid.toUpperCase() == 'PENDING_DETAILS' ? '' : existingUid,
+    );
+    final ignCtrl = TextEditingController(
+      text: existingIgn.toUpperCase() == 'PENDING_DETAILS' ? '' : existingIgn,
+    );
+    String selectedServer =
+        MilestoneRewardsService.serverRegions.contains(existingServer)
+            ? existingServer
+            : MilestoneRewardsService.serverRegions.first;
+    bool isSaving = false;
+    String? inlineError;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !isSaving,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              backgroundColor: ThemeService.card,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: const Color(0xFF38BDF8).withOpacity(0.55),
+                  width: 1.3,
+                ),
+              ),
+              title: Row(
+                children: [
+                  RewardCurrencyIcon.fromGameOrText(
+                    currencyDetails.gameDisplay,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'In-Game Delivery Details',
+                          style: TextStyle(
+                            color: ThemeService.textPrimary,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 15.5,
+                          ),
+                        ),
+                        Text(
+                          '${currencyDetails.currencyDisplay} • ${currencyDetails.gameDisplay}${claimCode.isNotEmpty ? ' ($claimCode)' : ''}',
+                          style: TextStyle(
+                            color: ThemeService.textSecondary,
+                            fontSize: 11.2,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF38BDF8).withOpacity(0.10),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFF38BDF8).withOpacity(0.4),
+                        ),
+                      ),
+                      child: Text(
+                        'Your milestone reward is delivered directly as in-game ${currencyDetails.currencyType}. Confirm your Player UID, IGN, and Server/Region below (no cash wallet or bank account needed).',
+                        style: TextStyle(
+                          color: ThemeService.textPrimary,
+                          fontSize: 11.3,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '${currencyDetails.gameDisplay} Player UID',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    TextField(
+                      controller: uidCtrl,
+                      enabled: !isSaving,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Enter exact in-game Player UID',
+                        hintStyle: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 12.5,
+                        ),
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: ThemeService.border),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'In-Game Name (IGN)',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    TextField(
+                      controller: ignCtrl,
+                      enabled: !isSaving,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Your exact in-game name',
+                        hintStyle: TextStyle(
+                          color: ThemeService.textSecondary,
+                          fontSize: 12.5,
+                        ),
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: ThemeService.border),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Server / Region',
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    DropdownButtonFormField<String>(
+                      value: selectedServer,
+                      dropdownColor: ThemeService.card,
+                      style: TextStyle(
+                        color: ThemeService.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: ThemeService.cardSecondary,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: ThemeService.border),
+                        ),
+                      ),
+                      items: MilestoneRewardsService.serverRegions
+                          .map(
+                            (region) => DropdownMenuItem<String>(
+                              value: region,
+                              child: Text(region),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: isSaving
+                          ? null
+                          : (val) {
+                              if (val != null) {
+                                setDialogState(() => selectedServer = val);
+                              }
+                            },
+                    ),
+                    if (inlineError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        inlineError!,
+                        style: const TextStyle(
+                          color: Color(0xFFFF4655),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
+                  child: Text(
+                    'Cancel',
+                    style: TextStyle(color: ThemeService.textSecondary),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF38BDF8),
+                    foregroundColor: Colors.black,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            isSaving = true;
+                            inlineError = null;
+                          });
+                          final res = await MilestoneRewardsService
+                              .updateMilestoneDeliveryDetails(
+                            claim: claim,
+                            playerGameUid: uidCtrl.text,
+                            playerGameIgn: ignCtrl.text,
+                            serverRegion: selectedServer,
+                          );
+                          if (!ctx.mounted) return;
+                          if (res.success) {
+                            Navigator.pop(dialogCtx);
+                            widget.onClaimSubmitted?.call();
+                            if (mounted) {
+                              setState(() {});
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'In-game delivery details saved for top-up!',
+                                  ),
+                                  backgroundColor: Color(0xFF10B981),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            }
+                          } else {
+                            setDialogState(() {
+                              isSaving = false;
+                              inlineError = res.errorMessage ??
+                                  'Unable to save in-game delivery details.';
+                            });
+                          }
+                        },
+                  icon: isSaving
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.black,
+                          ),
+                        )
+                      : const Icon(Icons.check_circle_rounded, size: 15),
+                  label: Text(
+                    isSaving ? 'Saving...' : 'Save In-Game Details',
                     style: const TextStyle(fontWeight: FontWeight.w900),
                   ),
                 ),
@@ -937,6 +1296,7 @@ class _MilestoneMissionRewardsSectionState
           _buildActionFooter(
             tier: tier,
             status: status,
+            existingClaim: existingClaim,
             rewardTitle: rewardTitle,
             claimCode: claimCode,
             metCount: metCount,
@@ -951,34 +1311,201 @@ class _MilestoneMissionRewardsSectionState
   Widget _buildActionFooter({
     required MilestoneRewardTier tier,
     required MilestoneClaimStatus status,
+    required Map<String, dynamic>? existingClaim,
     required String rewardTitle,
     required String claimCode,
     required int metCount,
     required int totalCount,
     required bool isUnlocked,
   }) {
+    final String uid = (existingClaim?['player_uid'] ?? '').toString().trim();
+    final String ign = (existingClaim?['player_ign'] ?? '').toString().trim();
+    final String server = existingClaim != null
+        ? MilestoneRewardsService.extractServerRegion(existingClaim)
+        : '';
+    final String orderRef = existingClaim != null
+        ? MilestoneRewardsService.extractOrderReference(existingClaim)
+        : '';
+    final bool missingDetails = existingClaim != null &&
+        MilestoneRewardsService.hasMissingInGameDetails(existingClaim);
+
+    Widget buildInGameDeliverySummary() {
+      if (existingClaim == null) return const SizedBox.shrink();
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(top: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: ThemeService.cardSecondary,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: ThemeService.border),
+        ),
+        child: Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          children: [
+            Text(
+              'UID: ${uid.isNotEmpty ? uid : 'Missing'}',
+              style: TextStyle(
+                color: uid.isNotEmpty
+                    ? ThemeService.textPrimary
+                    : const Color(0xFFF59E0B),
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            if (ign.isNotEmpty)
+              Text(
+                'IGN: $ign',
+                style: TextStyle(
+                  color: ThemeService.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            Text(
+              'Server: ${server.isNotEmpty ? server : 'Not set'}',
+              style: TextStyle(
+                color: server.isNotEmpty
+                    ? ThemeService.textSecondary
+                    : const Color(0xFFF59E0B),
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            if (orderRef.isNotEmpty)
+              Text(
+                'Order Ref: $orderRef',
+                style: const TextStyle(
+                  color: Color(0xFF10B981),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
     if (status == MilestoneClaimStatus.pending) {
-      return _statusBanner(
-        icon: Icons.hourglass_top_rounded,
-        text:
-            'Submitted to Admin Queue (Pending)${claimCode.isNotEmpty ? ' • $claimCode' : ''}',
-        color: const Color(0xFFF59E0B),
+      return Column(
+        children: [
+          _statusBanner(
+            icon: Icons.hourglass_top_rounded,
+            text:
+                'Queued for In-Game Top-Up (Pending)${claimCode.isNotEmpty ? ' • $claimCode' : ''}',
+            color: const Color(0xFFF59E0B),
+          ),
+          buildInGameDeliverySummary(),
+          if (existingClaim != null) ...[
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => _openDeliveryDetailsDialog(tier, existingClaim),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFF59E0B),
+                  side: BorderSide(
+                    color: const Color(0xFFF59E0B).withOpacity(0.55),
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                icon: const Icon(Icons.edit_rounded, size: 14),
+                label: Text(
+                  missingDetails
+                      ? 'Add Missing In-Game Details (UID / Server)'
+                      : 'Edit In-Game Delivery Details',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
       );
     }
     if (status == MilestoneClaimStatus.approved) {
-      return _statusBanner(
-        icon: Icons.verified_rounded,
-        text:
-            'Approved by Admin • Preparing Top-Up${claimCode.isNotEmpty ? ' • $claimCode' : ''}',
-        color: const Color(0xFF38BDF8),
+      return Column(
+        children: [
+          _statusBanner(
+            icon: Icons.verified_rounded,
+            text:
+                'Approved • Queued for In-Game Top-Up${claimCode.isNotEmpty ? ' • $claimCode' : ''}',
+            color: const Color(0xFF38BDF8),
+          ),
+          buildInGameDeliverySummary(),
+          if (existingClaim != null) ...[
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: missingDetails
+                  ? ElevatedButton.icon(
+                      onPressed: () =>
+                          _openDeliveryDetailsDialog(tier, existingClaim),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF38BDF8),
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 9,
+                          horizontal: 12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        elevation: 0,
+                      ),
+                      icon: const Icon(Icons.sports_esports_rounded, size: 15),
+                      label: const Text(
+                        'Confirm In-Game UID / Server for Top-Up',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 11.8,
+                        ),
+                      ),
+                    )
+                  : OutlinedButton.icon(
+                      onPressed: () =>
+                          _openDeliveryDetailsDialog(tier, existingClaim),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF38BDF8),
+                        side: BorderSide(
+                          color: const Color(0xFF38BDF8).withOpacity(0.55),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      icon: const Icon(Icons.sports_esports_rounded, size: 14),
+                      label: const Text(
+                        'Review / Update In-Game UID & Server',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ),
+            ),
+          ],
+        ],
       );
     }
     if (status == MilestoneClaimStatus.sent) {
-      return _statusBanner(
-        icon: Icons.check_circle_rounded,
-        text:
-            'Reward Sent ✓${claimCode.isNotEmpty ? ' • $claimCode' : ''}',
-        color: const Color(0xFF10B981),
+      return Column(
+        children: [
+          _statusBanner(
+            icon: Icons.check_circle_rounded,
+            text:
+                'Top-Up Completed ✓${claimCode.isNotEmpty ? ' • $claimCode' : ''}',
+            color: const Color(0xFF10B981),
+          ),
+          buildInGameDeliverySummary(),
+        ],
       );
     }
 
